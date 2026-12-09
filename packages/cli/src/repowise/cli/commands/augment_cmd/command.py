@@ -118,10 +118,10 @@ from .codex import _handle_codex_context_event, _handle_post_edit_use
 from .coverage_reingest import coverage_reingest_notice
 from .decision_capture import commit_capture_notice
 from .edit_capture import capture_edit
-from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent
+from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent, bound_ids
 from .search import _handle_search_post
 from .served_reads import _handle_mcp_read_post, _log_read_after_served
-from .session_start import _handle_claude_session_start
+from .session_start import _handle_claude_session_start, _handle_claude_subagent_start
 from .wrong_path import _handle_tool_failure
 
 #: One adapter per hook process, resolved from the ``--client`` marker. Every
@@ -245,6 +245,14 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         result = _handle_claude_session_start(cwd, session_id)
         if result:
             _emit_response(event, result, session_id)
+        _count_run(cwd, session_id, event, "", emitted=bool(result))
+        return
+
+    if event == "SubagentStart":
+        session_id, agent_id = bound_ids()
+        result = _handle_claude_subagent_start(cwd)
+        if result:
+            _emit_response(event, result, f"{session_id}/{agent_id}")
         _count_run(cwd, session_id, event, "", emitted=bool(result))
         return
 
@@ -477,11 +485,12 @@ def _claim_emission(event: str, context: str) -> bool:
     error returns True so a dedup glitch can never swallow a real emission.
 
     The session id is part of the key (the caller folds it into *context*).
-    Without it, two genuinely separate sessions — a parent and a subagent,
-    which never share an id — that read the same file at the same point in
-    their own tool sequence produce byte-identical notices, and the second one
-    is silently swallowed. The duplicates this exists to catch are two
-    processes on *one* tool event, which by definition share a session.
+    Without it, two genuinely separate sessions that read the same file at the
+    same point in their own tool sequence produce byte-identical notices, and
+    the second one is silently swallowed. A subagent shares its parent's
+    session id, so ``SubagentStart`` adds the ``agent_id`` to the key. The
+    duplicates this exists to catch are two processes on *one* tool event,
+    which by definition share a session.
     """
     import hashlib
     import os

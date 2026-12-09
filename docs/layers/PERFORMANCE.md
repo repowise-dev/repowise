@@ -64,11 +64,27 @@ A few shapes are deliberately quiet:
 - An awaited call on a line that an ESLint `no-await-in-loop` suppression covers
   is not reported: the comment states that the sequential await is intended.
 
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
 #### Across functions
 
 The loop and the I/O call do not have to be in the same function. Repowise
 follows the resolved call graph up to three hops and attaches the
 caller-to-sink path. Per-function linters cannot see that case.
+
+In Python a comprehension is such a loop too, for `io_in_loop` only: a list, set
+or dict comprehension, or a generator expression that a call such as `tuple`,
+`list`, `sum`, `any` or `"".join` iterates where it is written, runs its element
+once per item (`tuple(self._record(c) for c in page.items)`). A generator handed
+on or read once (`next(...)`), and an iterable that is constant or already
+chunked (`batched(ids, 500)`, a stepped `range`), are not loops. A comprehension
+inside a `for` loop changes nothing: that loop's findings stand.
 
 An I/O call is recognised by the library its receiver was imported from. In
 TypeScript and JavaScript only the module name counts, so a local variable named
@@ -99,7 +115,7 @@ Each opportunity gets one state:
 |---|---|
 | `plan_ready` | A fix strategy whose transformation is proven safe |
 | `advisory` | A strategy with a prerequisite Repowise cannot prove, such as bounded concurrency before parallelizing awaits against a database |
-| `investigate` | No supported strategy; a person has to decide |
+| `investigate` | No supported strategy, or a measured hotspot whose run no rule names a fix for; a person has to decide |
 | `expected` | The repetition is real and nothing should change, such as deleting N files, or the function is switched off by a constant flag (reason `gated_off`) or runs once per deploy, boot or incident (reason `cold_path`), or its loop runs a fixed number of times (reason `bounded_loop`) or grows only by reading tables that do not grow with the repository (reason `small_table`) |
 
 An opportunity whose marker has no fix strategy at all (such as
@@ -170,7 +186,7 @@ Everything else is counted by reason, not hidden:
 | `expected` | The repetition is intended |
 | `gated_off` | The function is switched off by a constant flag; see [dormant functions](CODE_HEALTH.md#fix-first) |
 | `cold_path` | The function is named for a migration, startup, shutdown or crash recovery, so it runs rarely |
-| `no_strategy` | The state is `investigate`: a fix strategy exists for the marker, but a fact it needs is not proven |
+| `no_strategy` | The state is `investigate`: a fix strategy exists for the marker, but a fact it needs is not proven, or a run measured the function and no rule names what to change |
 | `cold_role` | Only startup, a CLI command, tooling, tests or client UI code run the loop, so no server pays it per request |
 | `background_unproven` | A scheduled job runs the loop and nothing shows it grows with the data; listed under `proof=background_unproven` |
 
@@ -192,16 +208,20 @@ The findings above come from structure. Stored
 [runtime evidence](RUNTIME_EVIDENCE.md) adds what a real run measured, and it
 changes the work in five ways. Only a *leading* run counts: the newest run of an
 entry point, load test or production workload. A unit-test run says what the
-tests cost, not the product, and a benchmark profile gives each benchmark about
-the same time, so a function's share of it tracks how many benchmarks target it,
-not what it costs; neither creates, keeps, confirms or orders work, and nor does
-a tracer's run (cProfile gives an order, no share) or a stale one. Benchmark
+tests cost, not the product: it never creates or keeps work, and it confirms or
+orders a static cause only as `measured_in_tests` (its loop owner ranked above
+the lead bar in a unit-test run), when neither a leading run nor growing query
+counts confirm it.
+A benchmark profile gives each benchmark about the same time, so a function's
+share of it tracks how many benchmarks target it, not what it costs. It creates,
+keeps, confirms and orders nothing, and nor does a tracer's run (cProfile gives
+an order, no share) or a stale one. Benchmark
 results still show under `benchmarks`, each with the function it measures.
 
 **1. A measured function becomes work.** A function a leading run measured
 above the lead bar, with no static cause inside it, becomes a measured hotspot:
 a work item that carries the function's
-[measured row](RUNTIME_EVIDENCE.md#what-you-learn). Its title is "Speed up
+[measured row](RUNTIME_EVIDENCE.md#a-measured-row). Its title is "Speed up
 `<function>`", its first step is the row's next step, its why is what the run
 measured inside the function, its gain is its self share of the run (`up to 13%
 of the "repowise status" run`), its facts name the callers that drove the time,
@@ -213,15 +233,29 @@ run that ranks any function, unless that run had uncommitted changes or was
 capped and does not hold the function). A module body's import-time row never becomes an item.
 
 **2. A measured hotspot with a next step leads Fix first.** Of several, the one
-with the largest self share leads; every other item keeps its place. Without a
-next step (no rule names what the time is) the item keeps the generic "find the
-repeated work" step, is listed, and never leads. The agent surfaces
+with the largest self share leads, and the others follow it by self share: each
+goes ahead of every static item, and ahead of a measured item with no step only
+when its run measured it larger. None goes below a static item, or a measured
+item with no step, that it was ahead of. Without a next step (no rule names
+what the time is, an `investigate` verdict) the item's one step is what its run
+says the time is, as the measured table prints it (`96% of its time is its own
+code, and no callee names the cost`), or "Profile it to find the repeated work"
+when the run says nothing more; the web list shows it as "Look first". It is listed by value and never lifted: on the labelled corpus half of those rows had no fix
+to make. `repowise health`, the web UI and the REST queue label it `investigate`
+instead of a `now` tier, at the place its value puts it; it is not counted as
+due and does not become a Do next action. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do
 next) carry only the measured hotspots that have a next step; the generated
 CLAUDE.md and AGENTS.md list none. With no such hotspot, a database loop cause
 a production statement row confirmed with its N+1 step leads instead, the
-largest share of its window's statement time first (see rule 3 and
-[Runtime evidence](RUNTIME_EVIDENCE.md)).
+largest share of its window's statement time first; with one, those causes
+follow the hotspots that have a step, ahead of static items (see rule 3 and
+[Runtime evidence](RUNTIME_EVIDENCE.md)). `repowise evidence add` rebuilds the
+causes as soon as it stores a profile, a query count or a statement window, so
+a new run reaches Fix first without waiting for an update. A measured hotspot
+whose function issues statements a production window joined to it adds their
+share of that window's statement time as a `database time` fact (a CPU profile
+does not see the wait); its place and gain stay its profile's.
 
 **3. Evidence confirms a static cause.** A cause carries `confirmed` when
 runtime evidence backs it: `query_count` when its query counts grow with the
@@ -256,25 +290,42 @@ causes in three tiers: confirmed first, then causes a leading workload measured
 a cause with flat query counts, and a cause measured against its cold name,
 stay among the rest in their static order. Each row of the Performance tab
 carries `runtime_evidence`, what the evidence says about it: `confirmed`,
-`measured` (with the workload), `counter_evidence` (flat query counts), `ran`
+`measured` (with the workload, and `basis: measured_in_tests` when only a
+unit-test run ranks it), `counter_evidence` (flat query counts), `ran`
 (query counts that settle nothing), or `not_exercised`, with the leading
 workloads that ran and never reached it ("not exercised in `<workload>`"). A
 function a run sampled too rarely to rank reads as not exercised. The marks
-reflect the evidence of the last index or update; with no runtime evidence the
+reflect the evidence stored when the causes were last built (an index, an
+update, or an `evidence add` that stored a profile, query counts or a statement
+window). With no runtime evidence the
 order is the static one and rows carry no mark.
 
 Outside the queue, evidence names work in two more places: `repowise risk` and
 `get_change_risk` list the measured functions a change edits, each with the
 command to run before and after it, and `repowise evidence status --compare`
 says what got slower since earlier runs and the commits that changed what it
-ran ([Runtime Evidence](RUNTIME_EVIDENCE.md#what-you-learn)).
+ran ([Runtime Evidence](RUNTIME_EVIDENCE.md#what-got-slower-and-which-commit-did-it)).
 
 Every headline counts causes the same way, in the three scopes of the Performance
 tab: `now` (the default queue, worth fixing now), `production` (every open
 production cause) and `all`, plus `per_10k_loc` (every cause per 10K lines a
 detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 `repowise health`, `repowise status`, the Overview card and the Code Health page
-lead with `now`. The map's performance lens colours a file by its causes in the
+lead with `now`. A measured hotspot with no next step, which Fix first labels
+`investigate`, is not in `now`: `repowise health`, the Overview card and the
+Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`,
+and the Performance tab's `now` sentence reads `1 worth doing now. 3 to investigate
+before acting`), and the summary's `investigate` field holds that count when it
+is not 0.
+Its stored state is `investigate`, so it is left out of the default queue as
+`no_strategy` ("need investigation") while Fix first lists it. The Performance
+tab lists it under All production, marked "Needs investigation" in the row,
+the actionability bar and the `actionability=investigate` filter, with no fix
+offered (its generic plan is no rule's fix), and the REST queue's
+`scopes.investigate` and the row's `investigate` say so when true. Fix first
+offers no "Open the performance fix" link on such an item.
+`production` and `all` count it. The agent surfaces leave it out, so their
+counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.
 
 ## Tuning
@@ -314,7 +365,8 @@ MCP filters: `performance_view` (`detail` or `summary`), `performance_context`
 `performance_sort`. Parameters are listed in
 [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_health).
 
-`performance_measured` lists, for each workload's newest run, the functions
+`performance_measured` lists, for each workload's newest run that ranks any
+function, the functions
 ranked by self time (waits excluded), each with the next step its profile names
 (and its own verify command when a benchmark measures it) or, without one, its
 verdict and why (covered by a caller, waits, expected, investigate), beside its run's
@@ -328,7 +380,10 @@ through one shared helper while ranking for none of it (`covering`)
 ([fields](../reference/MCP_RESPONSE_FIELDS.md#performance)). Benchmarks are listed
 apart under `benchmarks`: each result with the production function it measures
 and its time and allocations per operation. A benchmark profile ranks nothing.
-With no profile stored it says `no_runtime_data` and names `repowise evidence setup`.
+Production windows list apart too: `statements` (the functions that issue each
+statement workload's statements) and `routes` (the handlers of each route
+workload's requests). With no profile stored it says `no_runtime_data` and names
+`repowise evidence setup`.
 
 ## See also
 

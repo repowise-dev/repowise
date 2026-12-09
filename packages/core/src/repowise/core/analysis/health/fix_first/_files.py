@@ -43,6 +43,7 @@ from ._parts import (
 )
 from .model import (
     FIX_EFFORTS,
+    INVESTIGATE_TIER,
     FixAction,
     FixContext,
     FixFact,
@@ -353,17 +354,24 @@ def _finish(
     cold_value: int | None = None,
     measured_share: float | None = None,
     window_share: float | None = None,
+    investigate: bool = False,
 ) -> _Unit:
     confidence = _one_of(confidence, LEVEL_RANK, "low")
     effort = _one_of(effort, FIX_EFFORTS, "M")
     unit_tier, why_tier = tier(value if cold_value is None else cold_value, confidence, ready, low)
+    # The label only: the unit keeps its value tier, so the order is unchanged.
+    label, why_label = (
+        (INVESTIGATE_TIER, f"no rule names the fix yet; ranked as {unit_tier}")
+        if investigate
+        else (unit_tier, why_tier)
+    )
     item_id = fix_id(kind, source_id)
 
     def write(rank: int) -> FixItem:
         return FixItem(
             id=item_id,
             rank=rank,
-            tier=unit_tier,
+            tier=label,
             kind=kind,
             improves=improves,
             value=value,
@@ -372,7 +380,7 @@ def _finish(
                 FixRankFact("value" if low is None else "value within later", str(value)),
                 *rank_inputs(),
                 FixRankFact("worth in band", f"{worth:.0f}"),
-                FixRankFact("tier", why_tier),
+                FixRankFact("tier", why_label),
             ),
             **fields(),
         )

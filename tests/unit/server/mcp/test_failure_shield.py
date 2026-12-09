@@ -371,8 +371,13 @@ async def test_gate_is_bounded(monkeypatch):
     ("exc", "reason"),
     [
         (LookupError("No repositories found. Run repowise init."), "no_index"),
-        (LookupError("Repository 'x' not found"), "not_found"),
+        (LookupError("Repository not found: x"), "not_found"),
         (ValueError("Unknown repo 'x'. Available: []"), "not_found"),
+        (LookupError("No repository row in /work/repo"), "no_index"),
+        # A lookup bug inside a tool is not an unknown repo.
+        (KeyError("Repository not found"), "internal"),
+        (IndexError("list index out of range"), "internal"),
+        (LookupError("no implementation registered for seam 'x'"), "internal"),
         (RuntimeError("boom"), "internal"),
     ],
 )
@@ -387,3 +392,16 @@ async def test_a_shielded_failure_notes_its_reason_code(exc, reason):
         result = await shield(get_answer)()
     assert result["error"]
     assert live.error_reason == reason
+
+
+@pytest.mark.asyncio
+async def test_a_key_error_inside_a_tool_is_not_answered_as_an_unknown_repo():
+    """Sending the agent to list_repos for a bug costs it a call that cannot help."""
+
+    async def get_context() -> dict:
+        return {}["missing"]
+
+    result = await shield(get_context)()
+
+    assert "internal error: KeyError" in result["error"]
+    assert "list_repos" not in str(result)

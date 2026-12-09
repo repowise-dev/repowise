@@ -119,7 +119,7 @@ from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
 from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
-from repowise.server.mcp_server._savings.interaction import timed_stage
+from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
     _gather_body_candidates,
@@ -186,6 +186,7 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
     lead_file,
@@ -226,6 +227,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     drop_ruled_out_files,
     lead_with_files,
     place_named_files,
+    role_named_symbols,
 )
 from repowise.server.mcp_server.tool_answer.synthesis import (
     _hash_answer_identity,
@@ -363,7 +365,13 @@ async def _run_retrieval_pipeline(
     hits = filter_dicts_by_key(hits, "target_path", exclude_spec)
     _stamp_hybrid_rank(hits)
 
-    question_ids = _extract_question_identifiers(question)
+    # A speed question's `GET /path` names a route: the measured row answers it.
+    question_ids = _extract_question_identifiers(question) - route_verbs(question)
+    # "the main function of agentd": a plain word typed as code by its noun,
+    # kept only when the question's words pin it to one file.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            question_ids |= await role_named_symbols(session, repo_id, question, question_ids)
 
     # Coverage re-rank before any graph-aware bias so conjunctive matches survive.
     hits = _rerank_by_coverage(hits, question)
@@ -742,12 +750,13 @@ async def _named_fix_history(ask: _Ask, hits: list[dict]) -> list[dict]:
 
 
 def _fallback_targets(hits: list[dict]) -> list[str]:
-    """Readable paths of the top hits, for the agent to verify."""
-    return [
-        h["target_path"]
-        for h in hits
-        if h.get("target_path") and _is_readable_path(h["target_path"])
-    ]
+    """Readable paths of the top hits, for the agent to verify.
+
+    A symbol row's target (``path::Name``) is reduced to its file: Read cannot
+    open the ``::`` form, and two rows of one file name it once.
+    """
+    paths = (str(h.get("target_path") or "").split("::", 1)[0] for h in hits)
+    return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
 
 async def _attach_excerpts(hits: list[dict], ctx) -> None:
@@ -904,6 +913,7 @@ async def _graded_payload(
     )
     if retrieved.scope and grade.split_names:
         grade = grade._replace(split_names=_split_in_scope(grade.split_names, retrieved.scope))
+    note_grade_reason(grade.grade_reason)
     if grade.off_topic:
         return _off_topic_payload(ask, grade.off_topic), grade, []
     payload = await build_synthesized_payload(

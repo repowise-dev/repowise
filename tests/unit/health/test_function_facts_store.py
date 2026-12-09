@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -438,3 +439,35 @@ async def test_the_event_log_keeps_only_the_newest(store, monkeypatch) -> None:
             commit=f"c{i}",
         )
     assert [e[4] for e in await _events(session, repo)] == ["c2", "c3", "c4"]
+
+
+_EAGER = b"""
+def track(self, rows):
+    for row in rows:
+        self.trackers.setdefault(row.key, ValueTracker()).add(row)
+"""
+
+
+async def test_a_stored_fact_row_reads_back_as_the_walk_wrote_it(store) -> None:
+    """Every key the walk's row carries survives the store and ``stored_fact_row``."""
+    from repowise.core.persistence.crud import get_function_facts, write_function_facts
+    from repowise.core.persistence.crud.analysis.function_facts import stored_fact_row
+
+    session, repo = store
+    rows = [
+        fc.fact_row(f"{path}::{fc.name}")
+        for path, language, source in (
+            ("store.py", "python", _PY),
+            ("track.py", "python", _EAGER),
+            ("counter.ts", "typescript", _TS),
+        )
+        for fc in walk_file(path, language, source).functions
+    ]
+    # A function the walk read no facts for (a language with no map, a failed read).
+    unread = dataclasses.replace(walk_file("store.py", "python", _PY).functions[0], facts=None)
+    rows.append(unread.fact_row("bare.py::f"))
+    assert any(r["eager_defaults"] for r in rows)
+    assert any(r["receiver_assigns"] == () for r in rows)
+    await write_function_facts(session, repo, rows)
+    stored = await get_function_facts(session, repo, [r["symbol_id"] for r in rows])
+    assert [stored_fact_row(stored[r["symbol_id"]]) for r in rows] == rows

@@ -565,13 +565,15 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     },
   };
   if (step) {
+    // A step with no files is the error tracker the code reports to; core's impact says which.
+    const files = (step.details ?? []).map((d) => d.path);
     return {
       ...base,
       tone: "found",
       status: msg("evidence.statusFound"),
-      detail: msg("evidence.detailFound"),
+      detail: files.length ? msg("evidence.detailFound") : { text: step.impact },
       action: { kind: "prompt" },
-      files: (step.details ?? []).map((d) => d.path),
+      files,
     };
   }
   // A stored run counts once the `runtime_missing` step is gone: while it is open, only

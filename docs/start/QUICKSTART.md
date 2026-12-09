@@ -103,7 +103,7 @@ default; add a model whenever you like from the dashboard or with
 | Agent context files | `.claude/CLAUDE.md` and Copilot instructions under `.github/`; `AGENTS.md` with `--codex` or `--agents` | by default |
 | Global repowise MCP entry for Claude Code and Claude Desktop | `~/.claude.json` and the Claude Desktop config | by default, added when absent; never moved off another repo it serves. One whose repo no longer exists is re-pointed here (the plan screen shows the move and `s` keeps it) |
 | Claude Code hooks (session briefing, post-edit context) | `~/.claude/settings.json` | with the global entry |
-| Post-commit hook that runs `repowise update` | the repo's git `post-commit` hook | by default; `e` turns it off, `--no-hook` skips it |
+| Git hooks that run `repowise update` | the repo's git `post-commit`, `post-merge` and `post-rewrite` hooks | by default; `e` turns it off, `--no-hook` skips it |
 
 Repo files such as `.vscode/mcp.json` start the bare `repowise` when it is on
 PATH, and the absolute path of the install that ran `init` when it is not. The
@@ -253,7 +253,7 @@ and embedder: [Modes, costs and providers](MODES.md).
 
 ## Keeping it fresh
 
-The post-commit hook, when installed, runs `repowise update` after every commit.
+The git hooks, when installed, run `repowise update` after every commit, pull and rebase.
 Other options:
 
 ```bash
@@ -262,7 +262,7 @@ repowise watch      # update continuously while you edit
 repowise status     # mode, counts, and how far behind HEAD
 ```
 
-`repowise hook uninstall` removes the post-commit hook. Webhooks and polling:
+`repowise hook uninstall` removes those hooks. Webhooks and polling:
 [Auto-Sync](../scale/AUTO_SYNC.md). Several repositories as one:
 [Workspaces](../scale/WORKSPACES.md); `init` in a folder of repos opens the
 same plan screen, where `r` chooses the repos, and `--repos a,b` picks them in

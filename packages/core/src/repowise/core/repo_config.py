@@ -47,6 +47,8 @@ CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
     # the server keeps the checkout current, not what the index holds.
     "state_only": frozenset(
         {
+            # Where git keeps blame's commit graph: every row is the same either way.
+            "commit_graph",
             # Opt-in contract extraction keeps its own stamp in contracts.json;
             # wiki.db does not depend on it.
             "contracts",

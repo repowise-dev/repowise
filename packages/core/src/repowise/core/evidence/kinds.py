@@ -11,8 +11,9 @@ writes each run's rows to the table its kind names. A kind declares:
   entry that lands on a row already taken);
 * ``join``: how its entries reach the code: ``frame`` and ``symbol`` (a
   function the entry names), ``site`` (the call site that issued a
-  statement), ``test`` (a test function), ``route`` (the route table) or
-  ``statement`` (the statement-site index);
+  statement), ``test`` (a test function), ``route`` (the route table),
+  ``statement`` (the statement-site index) or ``stack`` (each frame of a
+  sample stack, and its route: :mod:`.error_groups`);
 * ``table``, ``row`` and ``row_key``: the store table, an entry as a row of
   it, and the row's key within its run;
 * ``retention``: how its runs are pruned (``history``: the newest
@@ -20,15 +21,17 @@ writes each run's rows to the table its kind names. A kind declares:
 * ``classes``: the workload classes a run of the kind may carry. A kind
   whose only class is ``production`` (``route_latency``,
   ``statement_stats``) is production by what it measures, so its runs need
-  no ``--class`` and no commit: a production window spans deploys.
+  no ``--class`` and no commit: a production window spans deploys;
+* ``default_class``: the class a run takes when none is named
+  (``test_timing``: ``unit_test``, as a test report times tests);
+* ``join_cap``: the most entries joined per run, by ``cap_order``; the rest
+  are counted as truncated before the join reads anything (``error_event``);
+* ``stores_empty``: a run with no entry is stored, so "nothing over this
+  window" is a fact, not a gap (``error_event``).
 
-Reserved, documented here and in ``docs/layers/RUNTIME_EVIDENCE.md``, with
-no reader yet (a document of either kind is refused as unknown):
+Reserved, documented here and in ``docs/architecture/runtime-evidence.md``, with
+no reader yet (a document of the kind is refused as unknown):
 
-* ``error_event``: production errors, one entry per error group with its
-  stack ``frames`` (``{path, function, line}``, leaf first), ``count``,
-  ``users``, ``first_seen`` and ``last_seen`` (ISO 8601) and the ``release``
-  or ``commit_sha`` first seen in.
 * ``executed_set``: production coverage, the ``symbols`` (``{path,
   function}``) or ``files`` executed at least once over the run's window.
 
@@ -46,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import format_v1 as v1
+from .error_groups import MAX_GROUPS_PER_RUN
 
 #: Every workload class a run may carry, in the order of how far a claim may go.
 WORKLOAD_CLASSES = ("unit_test", "benchmark", "entry_point", "load_test", "production")
@@ -53,9 +57,11 @@ WORKLOAD_CLASSES = ("unit_test", "benchmark", "entry_point", "load_test", "produ
 #: host verified) or by a production-only kind, never by a flag someone types.
 FLAG_WORKLOAD_CLASSES = tuple(c for c in WORKLOAD_CLASSES if c != "production")
 
-JOINS = ("frame", "symbol", "site", "test", "route", "statement")
+JOINS = ("frame", "symbol", "site", "test", "route", "statement", "stack")
 #: Joins that resolve a ``{path, function, line}`` the entry carries.
 LOCATION_JOINS = frozenset({"frame", "symbol", "site", "test"})
+#: Joins that read the stored routes (``http_routes``).
+ROUTE_JOINS = frozenset({"route", "stack"})
 RETENTION_RULES = ("history",)
 #: The row tables a kind may store into. A new one comes with a core migration.
 STORE_TABLES = (
@@ -65,9 +71,10 @@ STORE_TABLES = (
     "evidence_query_counts",
     "evidence_route_latency",
     "evidence_statement_stats",
+    "evidence_error_groups",
 )
 #: Reserved kind names, with a documented shape and no reader yet.
-RESERVED_KINDS = ("error_event", "executed_set")
+RESERVED_KINDS = ("executed_set",)
 
 Entry = dict[str, Any]
 Row = dict[str, Any]
@@ -96,6 +103,12 @@ class EvidenceKind:
     cap_order: Callable[[Mapping[str, Any]], Any] | None = None
     #: The ``EvidenceCaps`` field that caps the kind's rows per run.
     cap: str = "max_rows_per_run"
+    #: The class a run takes when none is named; None: one must be.
+    default_class: str | None = None
+    #: Most entries joined per run, ``cap_order`` first; None: all of them.
+    join_cap: int | None = None
+    #: Whether a run with no entry is stored (an empty window is a fact).
+    stores_empty: bool = False
 
     @property
     def production_only(self) -> bool:
@@ -226,6 +239,31 @@ def _statement_row(entry: Mapping[str, Any], symbol_id: str | None) -> Row:
     }
 
 
+def _error_row(entry: Mapping[str, Any], symbol_id: str | None) -> Row:
+    return {
+        "group_key": entry["group_key"],
+        "fingerprint": entry["fingerprint"],
+        "exc_type": entry["type"],
+        "handled": entry["handled"],
+        "level": entry["level"],
+        "status": entry["status"],
+        "count": entry["count"],
+        "users": entry["users"],
+        "first_seen": entry["first_seen"],
+        "last_seen": entry["last_seen"],
+        "seen_scope": entry["seen_scope"],
+        "sample_event": entry["sample_event"],
+        "sample_commit": entry["sample_commit"],
+        "method": entry["method"],
+        "route": entry["route"],
+        "handler_symbol_id": entry["handler_symbol_id"],
+        "raised_symbol_id": symbol_id,
+        "raised_line": entry["raised_line"],
+        "raised_reason": entry["raised_reason"],
+        "frames_json": entry["frames_json"],
+    }
+
+
 def _costliest_profile(r: Mapping[str, Any]) -> Any:
     # Self, the cost waits excluded, then inclusive, then id, so the cut is stable.
     return (-(r["self_value"] or 0.0), -(r["total_value"] or 0.0), r["symbol_id"])
@@ -242,6 +280,11 @@ def _costliest_route(r: Mapping[str, Any]) -> Any:
 
 def _costliest_statement(r: Mapping[str, Any]) -> Any:
     return (r["total_ms"] is None, -(r["total_ms"] or 0.0), -r["calls"])
+
+
+def _most_users(r: Mapping[str, Any]) -> Any:
+    # An entry or a row: most users, then most events; unknown users last.
+    return (r["users"] is None, -(r["users"] or 0), -r["count"])
 
 
 _ANY_CLASS = WORKLOAD_CLASSES
@@ -285,6 +328,8 @@ _BUILT_IN = (
         clock=("wall", "s"),
         keeps_unlinked=True,
         cap_order=_slowest_test,
+        # A test report times tests; --class load_test (or another) overrides it.
+        default_class="unit_test",
     ),
     EvidenceKind(
         name="query_count",
@@ -330,6 +375,21 @@ _BUILT_IN = (
         clock=("wall", "ms"),
         cap_order=_costliest_statement,
     ),
+    EvidenceKind(
+        name="error_event",
+        entries="errors",
+        read_entry=v1.error_entry,
+        identity=lambda e: e["group_key"],
+        join="stack",
+        table="evidence_error_groups",
+        row=_error_row,
+        row_key=lambda r: r["group_key"],
+        classes=("production",),
+        clock=(None, "count"),
+        cap_order=_most_users,
+        join_cap=MAX_GROUPS_PER_RUN,
+        stores_empty=True,
+    ),
 )
 for _kind in _BUILT_IN:
     register_kind(_kind)
@@ -342,6 +402,7 @@ __all__ = [
     "LOCATION_JOINS",
     "RESERVED_KINDS",
     "RETENTION_RULES",
+    "ROUTE_JOINS",
     "STORE_TABLES",
     "WORKLOAD_CLASSES",
     "EvidenceKind",

@@ -2,7 +2,8 @@
 
 The same sync runs in ``repowise update`` for configured sources
 (:func:`sync_after_update`; issue sources at its start, the rest at its end), where a failing source costs one line and never
-the update. See :mod:`repowise.core.source_sync`.
+the update. ``repowise init`` runs the issue sources before its history walk
+(:func:`sync_before_index`). See :mod:`repowise.core.source_sync`.
 """
 
 from __future__ import annotations
@@ -19,7 +20,15 @@ from repowise.cli.output import emit_json, emit_refusal, format_option, notice_c
 
 _log = logging.getLogger("repowise.sources")
 
-_COLORS = {"stored": "green", "unavailable": "yellow", "not_configured": "yellow"}
+_COLORS = {
+    "stored": "green",
+    "not_due": "dim",
+    "busy": "dim",
+    "unavailable": "yellow",
+    "not_configured": "yellow",
+}
+#: Ended with nothing wrong: stored, nothing due yet, or another sync of it running.
+_FINE = frozenset({"stored", "not_due", "busy"})
 
 
 @click.group(name="sources")
@@ -32,20 +41,17 @@ async def _sync(
 ) -> list[dict[str, Any]] | None:
     """Run each configured source in *planned* into the index; ``None`` with no index.
 
-    Each source runs in its own session, committed before its cursor is kept,
-    and a source that raises past ``run_fetch`` costs only its own row. With
-    *named* (``--source``), a source whose settings are set runs even where it
-    does not apply, so its own refusal says why.
+    Each source runs under its lock (:func:`~repowise.core.source_sync.source_lock`;
+    another sync of it still running after a short wait skips it as ``busy``)
+    and in its own session, committed before its cursor is kept, and a source
+    that raises past ``run_fetch`` costs only its own row. With *named*
+    (``--source``), a source whose settings are set runs even where it does not
+    apply, so its own refusal says why.
     """
-    from repowise.cli.helpers import (
-        get_db_url_for_repo,
-        load_state,
-        reconcile_schema_best_effort,
-        save_state,
-    )
+    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.source_sync import ledger_cursor, not_configured, record_result, sync_source
+    from repowise.core.source_sync import busy, not_configured, source_lock
 
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
@@ -60,40 +66,57 @@ async def _sync(
             if not (p.configured or (named and p.settings_ready)):
                 results.append(not_configured(p))
                 continue
-            cursor = ledger_cursor(load_state(repo_path), p)
             try:
-                async with get_session(factory) as session:
-                    repo = await get_repository_by_path(session, str(repo_path))
-                    result, fetched = await sync_source(
-                        p,
-                        session=session,
-                        repo=repo,
-                        repo_path=repo_path,
-                        cursor=cursor,
-                    )
-                # Only now, with the batches committed, may the cursor move past them.
-                cursor = fetched
-            except Exception as exc:  # one source must not cost the others
-                _log.warning("source %s failed: %s", p.ledger_id, type(exc).__name__)
-                result = {
-                    "source": p.name,
-                    "seam": p.seam.name,
-                    "state": "failed",
-                    "batches": 0,
-                    "counts": {},
-                    "message": type(exc).__name__,
-                    "next_command": "repowise plugins",
-                    "missing": [],
-                }
-            # Read again just before the write: a fetch can take a while, and
-            # this keeps whatever else wrote state.json meanwhile.
-            state = load_state(repo_path)
-            record_result(state, p, result, cursor)
-            save_state(repo_path, state)
-            results.append(result)
+                with source_lock(repo_path, p) as held:
+                    # Skipped, it writes nothing: the sync holding the lock keeps the cursor.
+                    results.append(await _sync_one(repo_path, p, factory) if held else busy(p))
+            except (OSError, ValueError) as exc:  # its lock or ledger: this source only
+                _log.warning("source %s not synced: %s", p.ledger_id, type(exc).__name__)
+                results.append(_failed(p, exc))
         return results
     finally:
         await engine.dispose()
+
+
+async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
+    """Sync *p* from the cursor its ledger keeps and keep the new one; the caller holds its lock."""
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.source_sync import ledger_cursor, ledger_entry, record_result, sync_source
+
+    # Strict: a ledger that cannot be read fails the source before it fetches.
+    cursor = ledger_cursor(ledger_entry(repo_path, p, strict=True), p)
+    try:
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            result, fetched = await sync_source(
+                p,
+                session=session,
+                repo=repo,
+                repo_path=repo_path,
+                cursor=cursor,
+            )
+        # Only now, with the batches committed, may the cursor move past them.
+        cursor = fetched
+    except Exception as exc:  # one source must not cost the others
+        _log.warning("source %s failed: %s", p.ledger_id, type(exc).__name__)
+        result = _failed(p, exc)
+    record_result(repo_path, p, result, cursor)
+    return result
+
+
+def _failed(p: Any, exc: BaseException) -> dict[str, Any]:
+    """A source whose sync raised: only the exception's type, never its text."""
+    return {
+        "source": p.name,
+        "seam": p.seam.name,
+        "state": "failed",
+        "batches": 0,
+        "counts": {},
+        "message": type(exc).__name__,
+        "next_command": "repowise plugins",
+        "missing": [],
+    }
 
 
 def _plural(n: int, noun: str) -> str:
@@ -112,6 +135,18 @@ def _stored_text(r: dict[str, Any]) -> str:
     return f"stored {r['batches']} batch{'es' if r['batches'] != 1 else ''}"
 
 
+def _what(r: dict[str, Any]) -> str:
+    """How the sync of one source ended, in words."""
+    if r["state"] == "stored":
+        what = _stored_text(r)
+        # The source's note about the runs it stored.
+        return f"{what}. {r['message']}" if r["message"] else what
+    if r["state"] in ("not_due", "busy") and r["message"]:
+        return r["message"]  # a quiet line of its own: when it is due, or who is syncing it
+    what = r["state"].replace("_", " ")
+    return f"{what}: {r['message']}" if r["message"] else what
+
+
 def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     """One source's result, ending with the command to run next.
 
@@ -119,16 +154,8 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     the update running is that command.
     """
     color = _COLORS.get(r["state"], "red")
-    if r["state"] == "stored":
-        what = _stored_text(r)
-        if r["message"]:  # the source's note about the runs it stored
-            what += f". {r['message']}"
-    else:
-        what = r["state"].replace("_", " ")
-        if r["message"]:
-            what += f": {r['message']}"
     # A message is a sentence of its own; the line adds its one period.
-    what = what.rstrip(". ")
+    what = _what(r).rstrip(". ")
     head = f"{r['seam']} [bold]{escape(r['source'])}[/bold]: [{color}]{escape(what)}[/{color}]"
     command = r.get("next_command")
     if not command or (in_update and command == "repowise update"):
@@ -138,11 +165,12 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
 
 def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
     """The sources to report, narrowed to *only*; refuses an unreadable config or unknown name."""
+    from repowise.cli.ui import repo_environ
     from repowise.core.repo_config import RepoConfigError, load_repo_config
     from repowise.core.source_sync import plan_sources
 
     try:
-        planned = plan_sources(load_repo_config(repo_path), root=repo_path)
+        planned = plan_sources(load_repo_config(repo_path), repo_environ(repo_path), root=repo_path)
     except RepoConfigError as exc:
         emit_refusal(
             "config_unreadable", str(exc), fmt, remedy="Fix the file, then run this again."
@@ -206,8 +234,46 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
     else:
         for r in results:
             console.print(_line(r))
-    if only is not None and any(r["state"] != "stored" for r in results):
+    _refresh_agent_files(repo_path, results, notice_console(fmt))
+    if only is not None and any(r["state"] not in _FINE for r in results):
         raise click.exceptions.Exit(1)
+
+
+def _configured_at(repo_path: Path, *, before: bool) -> list[Any]:
+    """The configured sources that sync before (*before*) or after an index; [] for a broken config.
+
+    A broken config is the update's or the init's own to report. Raises what
+    loading a plugin raises, which the caller turns into one line.
+    """
+    from repowise.cli.ui import repo_environ
+    from repowise.core.repo_config import RepoConfigError, load_repo_config
+    from repowise.core.source_sync import plan_sources
+
+    try:
+        config = load_repo_config(repo_path)
+    except RepoConfigError:
+        return []
+    # This repo's own .env, never another workspace member's. One that cannot
+    # be read raises, so the caller says the sources did not sync.
+    environ = repo_environ(repo_path)
+    return [
+        p
+        for p in plan_sources(config, environ, root=repo_path)
+        if p.configured and p.seam.before_update == before
+    ]
+
+
+def _say_not_synced(exc: Exception) -> None:
+    _log.warning("source sync skipped: %s", type(exc).__name__)
+    console.print(
+        f"[yellow]Sources not synced ({escape(type(exc).__name__)}).[/yellow] "
+        "Next: [cyan]repowise sources sync[/cyan]"
+    )
+
+
+def _say_synced(results: list[dict[str, Any]]) -> None:
+    for r in results:
+        console.print(f"Sources: {_line(r, in_update=True)}")
 
 
 def sync_after_update(repo_path: Path, *, before: bool = False) -> None:
@@ -219,29 +285,58 @@ def sync_after_update(repo_path: Path, *, before: bool = False) -> None:
     writes nothing. A source that fails prints one line and the update
     carries on.
     """
-    from repowise.core.repo_config import RepoConfigError, load_repo_config
-
     try:
-        config = load_repo_config(repo_path)
-    except RepoConfigError:
-        return  # the update reports a broken config itself
-    try:
-        from repowise.core.source_sync import plan_sources
-
-        planned = [
-            p
-            for p in plan_sources(config, root=repo_path)
-            if p.configured and p.seam.before_update == before
-        ]
+        planned = _configured_at(repo_path, before=before)
         if not planned:
             return
         results = run_async(_sync(repo_path, planned)) or []
     except Exception as exc:  # a source must never fail the update
-        _log.warning("source sync skipped: %s", type(exc).__name__)
-        console.print(
-            f"[yellow]Sources not synced ({escape(type(exc).__name__)}).[/yellow] "
-            "Next: [cyan]repowise sources sync[/cyan]"
-        )
+        _say_not_synced(exc)
         return
-    for r in results:
-        console.print(f"Sources: {_line(r, in_update=True)}")
+    _say_synced(results)
+    _refresh_agent_files(repo_path, results, console)
+
+
+def _refresh_agent_files(repo_path: Path, results: list[dict[str, Any]], notices: Any) -> None:
+    """Re-render the agent files when an evidence source stored a run, as
+    ``evidence add`` does, so their production errors and speed-work lines
+    appear with the first synced run instead of at the update after it. Never
+    raises: the runs are stored, and a stale agent file costs only that line."""
+    try:
+        from repowise.cli.commands.evidence_cmd import _refresh_agent_files as refresh
+
+        # ``runs`` is the evidence seam's tally (an issue sync counts links), read
+        # from the result so the source seam stays the runner's import alone.
+        if any(r["state"] == "stored" and (r.get("counts") or {}).get("runs") for r in results):
+            refresh(repo_path, notices)
+    except Exception:
+        _log.debug("sources sync: agent file refresh skipped", exc_info=True)
+
+
+def sync_before_index(repo_path: Path) -> None:
+    """Run the sources an update runs first (``issue-source``) before ``repowise init`` indexes; never raises.
+
+    What they store is in the index before the history walk reads it, so the
+    first index counts a commit linked to a bug issue as a fix, as an update
+    after ``repowise sources sync`` would. Same sources, ledger and lines as
+    that sync. The repository row is created first, since there may be no
+    index yet. With no configured source this reads nothing past the plugin
+    list and touches neither the network nor the index.
+    """
+    try:
+        planned = _configured_at(repo_path, before=True)
+        if not planned:
+            return
+        results = run_async(_sync_into_new_index(repo_path, planned)) or []
+    except Exception as exc:  # a source must never fail the init
+        _say_not_synced(exc)
+        return
+    _say_synced(results)
+
+
+async def _sync_into_new_index(repo_path: Path, planned: list[Any]) -> list[dict[str, Any]] | None:
+    from repowise.cli._repo_session import open_repo_db
+
+    engine, _, _ = await open_repo_db(repo_path)
+    await engine.dispose()
+    return await _sync(repo_path, planned)

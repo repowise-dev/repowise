@@ -20,7 +20,8 @@ SETTINGS = (
         "float",
         20.0,
         "Largest evidence file read, in MB; a bigger one is refused before it is read. "
-        "jfr print text, which repeats every frame of every sample, may be four times this.",
+        "jfr print text, which repeats every frame of every sample, may be four times this, "
+        "and a dotnet-trace speedscope export ten times.",
         minimum=0,
         exclusive_minimum=True,
     ),
@@ -53,6 +54,15 @@ SETTINGS = (
         "Runs kept per evidence kind across all workloads; oldest go first, but each workload "
         "and environment always keeps its newest run, so the kind can exceed this by up to "
         "the number of workloads.",
+        minimum=1,
+    ),
+    _s(
+        "evidence.errors.max_workloads",
+        "int",
+        20,
+        "Most production error workloads (a Sentry project or an OpenTelemetry service, per "
+        "environment) stored. A run of one more is not stored. Every workload keeps its newest "
+        "run, so this bounds the error store.",
         minimum=1,
     ),
     _s(

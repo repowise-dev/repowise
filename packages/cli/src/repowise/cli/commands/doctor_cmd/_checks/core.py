@@ -59,11 +59,13 @@ def _repowise_dir_check(repowise_dir: _DoctorPath) -> DoctorCheck:
 
 
 def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
-    """Report the post-commit hook through hooks.status, which asks git for the
+    """Report the sync hooks through hooks.status, which asks git for the
     real hooks directory, so worktrees and core.hooksPath read correctly.
 
-    Never a fail: init installs it by default and ``--no-hook`` opts out, so
-    a missing hook is a warn naming the command that turns auto-sync on."""
+    Never a fail: init installs them by default and ``--no-hook`` opts out, so
+    a missing hook is a warn naming the command that turns auto-sync on. The
+    row keeps its post-commit name and id; a post-commit block whose
+    post-merge or post-rewrite sibling is missing is a warn too."""
     name, check_id = "Post-commit hook", "post-commit-hook"
     try:
         from repowise.cli.hooks import status as _hook_status
@@ -72,6 +74,9 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
     except Exception as exc:
         detail = f"could not read hook state ({exc})"
         return _check(name, True, detail, check_id=check_id, warn=True)
+    if state.startswith("installed") and "not set up;" in state:
+        # Commits sync, but a pull, merge or rebase leaves the index behind.
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     if state.startswith("installed"):
         return _check(name, True, state, check_id=check_id)
     if state == "not installed":

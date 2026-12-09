@@ -65,6 +65,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.procutils import try_lock_file as _try_lock_file
+from repowise.core.procutils import unlock_file as _unlock_file
 from repowise.core.providers.embedding.base import Embedder, MockEmbedder
 
 from ..search import _SNIPPET_LEN, SearchResult, snippet_around
@@ -667,40 +669,6 @@ def _process_lock(store_dir: Path) -> threading.Lock:
     key = os.path.normcase(str(store_dir.resolve()))
     with _PROCESS_LOCKS_GUARD:
         return _PROCESS_LOCKS.setdefault(key, threading.Lock())
-
-
-def _try_lock_file(fh) -> bool:
-    """Take an exclusive lock on *fh* without waiting. Released when the process dies."""
-    if os.name == "nt":
-        import msvcrt
-
-        fh.seek(0)
-        try:
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
-    import fcntl
-
-    try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
-def _unlock_file(fh) -> None:
-    if os.name == "nt":
-        import msvcrt
-
-        fh.seek(0)
-        with contextlib.suppress(OSError):
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        return
-    import fcntl
-
-    with contextlib.suppress(OSError):
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 @contextlib.contextmanager

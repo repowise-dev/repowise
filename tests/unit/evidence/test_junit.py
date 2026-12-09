@@ -386,3 +386,74 @@ def test_the_report_directory_is_part_of_the_run_key() -> None:
     assert run_key("x", provenance, "profile", "c", "web") == run_key("x", provenance, "profile", "c")
     # A run read from the root keeps the key it always had.
     assert run_key("x", provenance, "test_timing", "c") == run_key("x", provenance, "test_timing", "c", "")
+
+
+# Real reports of one small project: Vitest 3.2 (`--reporter=junit`), Jest 30
+# with jest-junit 16 as `evidence setup` runs it (JEST_JUNIT_CLASSNAME={filepath})
+# and Mocha 11's xunit reporter with relative paths.
+JS_REPORTS = Path(__file__).resolve().parents[2] / "fixtures" / "junit_js"
+
+
+def _lookup(path: str, *names: str) -> dict:
+    from repowise.core.evidence.ingest import IndexedSymbol, symbol_lookup
+
+    return {path: symbol_lookup(IndexedSymbol(f"{path}::{n}", n, n, i + 1) for i, n in enumerate(names))}
+
+
+@pytest.mark.parametrize(
+    ("report", "path", "cases"),
+    [("vitest.xml", "test/cart.test.ts", 5), ("jest.xml", "test/cart.test.js", 3),
+     ("mocha.xml", "test/cart.test.js", 1)],
+)
+def test_js_cases_join_their_test_file_never_a_helper_of_the_same_name(report, path, cases) -> None:
+    doc = _doc((JS_REPORTS / report).read_bytes())
+    # The test file declares a helper named like one of its cases (`parse`).
+    joined = join_entries(doc, _lookup(path, "parse"), {path: "test"}, frozenset())
+
+    assert (joined.matched, dict(joined.unlinked)) == (cases, {})
+    assert {r["symbol_id"] for r in joined.rows} == {f"{path}::__module__"}
+    assert all(r["test_id"].startswith(f"{path}::") for r in joined.rows)
+
+
+def test_a_js_case_of_a_file_the_index_lacks_is_kept_without_it() -> None:
+    joined = join_entries(_doc(VITEST), {}, {}, frozenset())
+
+    assert joined.unlinked == {"unknown_file": 1}
+    assert joined.rows[0]["symbol_id"] is None
+
+
+def test_a_pytest_case_still_joins_its_own_function() -> None:
+    doc = _doc(PYTEST_XUNIT1)
+    path = doc.entries[0]["test_file"]
+    functions = [e["location"]["function"] for e in doc.entries if e["location"]]
+
+    joined = join_entries(doc, _lookup(path, *functions), {path: "test"}, frozenset())
+
+    assert {r["symbol_id"] for r in joined.rows} == {f"{path}::{f}" for f in functions}
+
+
+def test_only_javascript_and_typescript_cases_join_their_file() -> None:
+    report = b"""<testsuite>
+<testcase classname="src/calc_test.cc" name="parse" time="0.1"/>
+<testcase classname="web/Cart.Test.TS" name="adds" time="0.1"/>
+</testsuite>"""
+    lookup = {**_lookup("src/calc_test.cc", "parse"), **_lookup("web/Cart.Test.TS", "adds")}
+
+    joined = join_entries(_doc(report), lookup, {}, frozenset())
+
+    # A C++ case keeps the name lookup; an upper-case TypeScript suffix is still TypeScript.
+    assert [r["symbol_id"] for r in joined.rows] == [
+        "src/calc_test.cc::parse", "web/Cart.Test.TS::__module__",
+    ]
+
+
+def test_a_v1_test_that_names_its_function_keeps_it() -> None:
+    doc = parse_evidence(json.dumps({
+        "format": "repowise-evidence-v1", "kind": "test_timing", "tool": {"name": "junit"},
+        "tests": [{"id": "test/cart.test.js::addsItem", "path": "test/cart.test.js",
+                   "function": "addsItem", "duration_s": 0.1, "outcome": "passed"}],
+    }))
+
+    joined = join_entries(doc, _lookup("test/cart.test.js", "addsItem"), {}, frozenset())
+
+    assert joined.rows[0]["symbol_id"] == "test/cart.test.js::addsItem"

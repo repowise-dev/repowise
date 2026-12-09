@@ -545,14 +545,14 @@ class GitIndexer:
         if not tracked_files:
             return _IndexSetup(outcome="no_tracked")
 
-        # Started first: the per-file pass waits for it, it reads only the
-        # object store, and on a long history it is the slowest step here.
-        graph_job = self._start_blame_graph(repo, timings, progress)
         # Two tiers. Code files get the full per-file pass (blame, churn
         # signals, the per-file fallback walk). Every other tracked file that
         # is not vendored, a lockfile or binary gets its history tier (counts,
         # span, authors) from the shared repo-wide walk only.
         indexable_files = [fp for fp in tracked_files if not _should_skip_index(fp)]
+        # Started next: the per-file pass waits for it, it reads only the
+        # object store, and on a long history it is the slowest step here.
+        graph_job = self._start_blame_graph(repo, len(indexable_files), timings, progress)
         history_files = _history_tier_files(
             self.repo_path, tracked_files, extra_exclude_patterns=self._exclude_patterns
         )
@@ -605,9 +605,9 @@ class GitIndexer:
         )
 
     def _start_blame_graph(
-        self, repo: Any, timings: Any | None, progress: Any | None = None
+        self, repo: Any, files: int, timings: Any | None, progress: Any | None = None
     ) -> Future[BlameGraph] | None:
-        """Write the per-file pass's :class:`BlameGraph` on a thread, when that pass blames."""
+        """Prepare the per-file pass's :class:`BlameGraph` on a thread, when that pass blames."""
         if not self.tier.includes_blame:
             return None
         target = BlameGraph.target(repo)
@@ -620,7 +620,9 @@ class GitIndexer:
         def _write() -> BlameGraph:
             with timed(timings, "git.blame_graph"), _step(progress, "git.blame_index") as on_count:
                 on_count(0, None)
-                return BlameGraph.write(*target)
+                return BlameGraph.prepare(
+                    *target, files=files, in_repo=BlameGraph.allowed_in_repo(self.repo_path)
+                )
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-graph")
         try:
@@ -778,8 +780,9 @@ class GitIndexer:
         fallback_note_agents = fallback_note_agents_for(repo, fallback_files, changed_file_paths)
         as_of_ts = self._resolve_as_of_ts(repo)
         people = _repo_people_or_none(repo)
+        graph = await self._changed_blame_graph(repo, len(changed_file_paths), timings)
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-idx")
-        get_thread_repo, close_thread_repos = self._thread_repo_pool()
+        get_thread_repo, close_thread_repos = self._thread_repo_pool(graph.env)
         executor_closed = False
 
         def _cleanup_executor(_task: asyncio.Task | None = None) -> None:
@@ -789,6 +792,7 @@ class GitIndexer:
             executor_closed = True
             executor.shutdown(wait=False, cancel_futures=True)
             close_thread_repos()
+            graph.close()
 
         def _abort() -> None:
             _cleanup_executor()
@@ -879,6 +883,21 @@ class GitIndexer:
         _cleanup_executor()
         repo.close()
         return results
+
+    async def _changed_blame_graph(self, repo: Any, files: int, timings: Any) -> BlameGraph:
+        """The :class:`BlameGraph` an update's *files* blames read (written only when it pays)."""
+        if not self.tier.includes_blame:
+            return BlameGraph()
+        target = BlameGraph.target(repo)
+        if target is None:
+            return BlameGraph()
+        from repowise.core.pipeline.phase_timing import timed
+
+        with timed(timings, "rebuild.git.blame_graph"):
+            in_repo = BlameGraph.allowed_in_repo(self.repo_path)
+            return await asyncio.to_thread(
+                BlameGraph.prepare, *target, files=files, in_repo=in_repo
+            )
 
     def _wants_idle_refresh(
         self, idle_decay_sink: dict[str, dict] | None, all_files: set[str] | None

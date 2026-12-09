@@ -11,7 +11,7 @@ import json
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -41,6 +41,7 @@ from repowise.core.persistence.models import (
     HealthFileMetric,
     Page,
 )
+from repowise.core.utc import as_utc
 from repowise.server.mcp_server._budget import cap_collection
 from repowise.server.mcp_server._changes import (
     file_changes,
@@ -305,7 +306,7 @@ _PATH_BATCH = 500
 
 async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
     """How many of the *flagged* hotspot paths the hotspot list shows: those
-    whose stored origin is not held (a file with no health row counts)."""
+    whose stored origin is not held (a file with no health row reads its path)."""
     h = HealthFileMetric
     origins: dict[str, tuple[Any, Any]] = {}
     for start in range(0, len(flagged), _PATH_BATCH):
@@ -316,7 +317,15 @@ async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
             )
         )
         origins.update((path, (origin, is_test)) for path, origin, is_test in res.all())
-    return sum(1 for p in flagged if counts_as_hotspot(True, *origins.get(p, (None, None))))
+    return sum(
+        1
+        for p in flagged
+        if counts_as_hotspot(
+            True,
+            *origins.get(p, (None, None)),
+            unscored_path=None if p in origins else p,
+        )
+    )
 
 
 def _decisions_off(card: CardState) -> bool:
@@ -398,7 +407,7 @@ async def _ownership_section(card: CardState) -> None:
 
 
 def _commit_leaders(
-    top_authors_json: str | None, recent_owner: str | None, contributors: int = 0
+    top_authors_json: str | list | None, recent_owner: str | None, contributors: int = 0
 ) -> dict[str, str]:
     """Who made the most commits to a file, all time and in the last 90 days.
 
@@ -409,13 +418,14 @@ def _commit_leaders(
     newest indexed commit. Bots never reach ``top_authors_json``. Each file
     keeps its top 50 authors, so a longer tail marks its total with ``+``.
     Empty when the stored authors carry no commit counts; only the all-time
-    line when they carry no 90-day counts.
+    line when they carry no 90-day counts. *top_authors_json* is the stored
+    JSON text, or the list it decodes to when a store hands rows back parsed.
     """
-    try:
-        authors = json.loads(top_authors_json or "[]")
-    except (TypeError, ValueError):
-        return {}
-    rows = [a for a in authors if isinstance(a, dict) and isinstance(a.get("commit_count"), int)]
+    rows = [
+        a
+        for a in _stored_authors(top_authors_json)
+        if isinstance(a, dict) and isinstance(a.get("commit_count"), int)
+    ]
     if not rows:
         return {}
     more = "+" if contributors > len(rows) else ""
@@ -426,6 +436,17 @@ def _commit_leaders(
     if recent:
         leaders["last_90d"] = recent
     return leaders
+
+
+def _stored_authors(value: str | list | None) -> list:
+    """``top_authors_json`` as a list: decoded text, or the list as given; ``[]`` if neither."""
+    if isinstance(value, list):
+        return value
+    try:
+        authors = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return authors if isinstance(authors, list) else []
 
 
 def _recent_leader(rows: list[dict], recent_owner: str | None, more: str) -> str | None:
@@ -545,7 +566,7 @@ async def _directory_last_change(card: CardState) -> dict[str, Any]:
     dated = [r for r in await card.dir_rows() if r.last_commit_at]
     if not dated:
         return await _change_of(card, None)
-    newest = max(dated, key=lambda r: (_as_utc(r.last_commit_at), r.file_path))
+    newest = max(dated, key=lambda r: (as_utc(r.last_commit_at), r.file_path))
     return {**await _change_of(card, newest), "path": newest.file_path}
 
 
@@ -562,7 +583,7 @@ async def _change_of(card: CardState, row: Any) -> dict[str, Any]:
     """
     if row is None or row.last_commit_at is None:
         return {"date": None, "days_ago": None}
-    moment, written = row.last_commit_at, _as_utc(row.last_commit_at)
+    moment, written = row.last_commit_at, as_utc(row.last_commit_at)
     landing = await file_landing(card.session, card.repo_id, row.file_path, moment)
     if landing is not None:
         merged, written = landing
@@ -963,8 +984,5 @@ async def _days_since_last_change(
             )
         ).scalar()
     reference = reference or last_commit_at
-    return max(0, (_as_utc(reference) - _as_utc(last_commit_at)).days)
+    return max(0, (as_utc(reference) - as_utc(last_commit_at)).days)
 
-
-def _as_utc(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)

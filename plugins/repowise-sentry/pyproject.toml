@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repowise-sentry"
+version = "0.1.0"
+description = "Production errors from Sentry as repowise evidence: which function raises each one, which route it breaks, which tests cover it."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+# PyPI keyword and GitHub topic repowise plugins share, so people can find it.
+keywords = ["repowise-plugin", "sentry", "errors"]
+# 0.64 reads the error_event kind and the sentry-issues export this plugin writes.
+dependencies = ["repowise>=0.64", "httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-sentry"
+Source = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-sentry"
+
+# repowise imports repowise_sentry and calls register() once per process.
+[project.entry-points."repowise.plugins"]
+sentry = "repowise_sentry:register"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repowise_sentry"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

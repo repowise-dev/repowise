@@ -80,7 +80,7 @@ dependencies = [
     # Structured logging
     "structlog>=24,<25",
     # Database (async)
-    "sqlalchemy[asyncio]>=2.0,<3",
+    "sqlalchemy[asyncio]>=2.0.42,<3",
     "aiosqlite>=0.20,<1",
     "alembic>=1.13,<2",
     # Data validation

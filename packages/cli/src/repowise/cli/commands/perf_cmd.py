@@ -22,6 +22,7 @@ from rich.markup import escape
 
 from repowise.cli.ci import EXIT_GATE_FAILED, cannot_evaluate
 from repowise.cli.commands.perf_profile_cmd import perf_profile_command
+from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
@@ -64,6 +65,7 @@ from repowise.core.perf_measure import (
     machine_mismatch,
     machine_probe,
     machine_scope,
+    placed_apart,
     save_baseline,
     spawn_cost,
     split_noise,
@@ -105,7 +107,8 @@ perf_group.add_command(perf_profile_command)
 @click.option(
     "--base-dir",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Run paired rounds between this checkout (base) and the current directory (head).",
+    help="Run paired rounds between this checkout (base) and the current directory (head). "
+    "Put it beside the head, e.g. ../main.",
 )
 @click.option(
     "--runs",
@@ -175,7 +178,9 @@ def perf_measure_command(
     It refuses a baseline taken on different hardware.
 
     The verdict is Faster or Slower only when the whole interval clears the
-    band, else Noise. When a base run takes under twice what an empty shell
+    band, else Noise. With --base-dir, base and head must sit side by side
+    (../main beside this checkout, on one filesystem): placed apart the
+    verdict is Noise, since where a checkout sits can move its time. When a base run takes under twice what an empty shell
     takes to start it is Too cheap to time, with no speed verdict. CPU time
     (user + system, child processes included) is shown next to wall time.
 
@@ -481,13 +486,19 @@ def _interleaved(job: _Job, base_root: Path) -> None:
     if job.check:
         job.refuse_failing_base(job.check, base_root)
         checked = job.check_head(job.check, "passed", baseline=None)
+    apart = placed_apart(base_root, job.here)
+    if apart:
+        notice_console(job.fmt).print(
+            f"[yellow]Warning:[/yellow] {escape(apart)}: where a checkout sits can move "
+            "its time, so this run gives no Faster or Slower verdict"
+        )
     job.announce(paired=True)
     rng = random.Random()
     runs = collect_rounds(
         job.runner, base_root, job.here, rounds=job.runs, warmup=job.warmup, rng=rng
     )
     spawn_s = job.spawn()
-    result = _paired(runs, base_root, job, spawn_s)
+    result = _paired(runs, base_root, job, spawn_s, apart)
     if straddles(result):
         most = EXTEND_FACTOR * job.runs
         notice_console(job.fmt).print(
@@ -495,12 +506,25 @@ def _interleaved(job: _Job, base_root: Path) -> None:
             "rounds in all"
         )
         runs = extend_rounds(job.runner, base_root, job.here, runs, rounds=most, rng=rng)
-        result = _paired(runs, base_root, job, spawn_s)
+        result = _paired(runs, base_root, job, spawn_s, apart)
     _emit_comparison(result, job, baseline=None, machine=machine_scope(), check=checked)
 
 
+def _apart_words(apart: str, here: Path) -> str:
+    """What a placed-apart run means and how to fix it."""
+    return (
+        f"{apart}. Where a checkout sits can move its time by a few percent, which the "
+        "A/A control cannot see, so the verdict is Noise whatever the times say. Put a "
+        f"copy of the base beside the head (in {here.parent}) and run again"
+    )
+
+
 def _paired(
-    runs: dict[RoundSide, list[CommandRun]], base_root: Path, job: _Job, spawn_s: float | None
+    runs: dict[RoundSide, list[CommandRun]],
+    base_root: Path,
+    job: _Job,
+    spawn_s: float | None,
+    apart: str | None = None,
 ) -> Comparison:
     control_wall, control_cpu = timings(runs["control"])
     return compare_paired(
@@ -509,6 +533,7 @@ def _paired(
         _side(runs["head"], job.here),
         spawn_s=spawn_s,
         planned_rounds=job.runs,
+        apart=apart,
     )
 
 
@@ -562,7 +587,16 @@ def _emit_behaviour_changed(
                 run,
             )
         )
-    raise click.exceptions.Exit(_EXIT_SLOWER)
+    raise _verdict_exit(_EXIT_SLOWER, "behaviour_changed")
+
+
+def _verdict_exit(code: int, verdict: str) -> click.exceptions.Exit:
+    """The exit for a verdict the command reached: it measured and said so, so
+    telemetry records ``check_failed`` with the verdict, never ``error``. Still
+    a Click ``Exit``, so an embedding caller gets the code back as before."""
+    exc = with_reason(click.exceptions.Exit(code), verdict)
+    exc.status = "check_failed"
+    return exc
 
 
 def _run_once(command: str, timeout: float, cwd: Path) -> CommandRun:
@@ -701,7 +735,7 @@ def _emit_comparison(
             click.echo(line)
     # Informational: a slower verdict exits 1 so an agent can branch on it.
     if result.verdict == "slower":
-        raise click.exceptions.Exit(_EXIT_SLOWER)
+        raise _verdict_exit(_EXIT_SLOWER, "slower")
 
 
 def _context_lines(
@@ -732,12 +766,19 @@ def _comparison_lines(result: Comparison) -> list[str]:
         how = f"interleaved: {used} paired rounds{grown} with an A/A control"
     else:
         how = "unpaired: runs from two different sessions, the baseline's and this one"
-    lines = [f"{_VERDICT_LABEL[result.verdict]} ({how})", _side_line("base", result.base)]
-    if result.control is not None:
-        lines.append(_side_line("control", result.control))
-    lines += [_side_line("head", result.head), _speed_line(result), _band_line(result)]
+    # The A/A control runs base and head in turn, so its times are no side of
+    # their own: only its ratios mean something, and the band line gives them.
+    lines = [
+        f"{_VERDICT_LABEL[result.verdict]} ({how})",
+        _side_line("base", result.base),
+        _side_line("head", result.head),
+        _speed_line(result),
+        _band_line(result),
+    ]
     if result.verdict == "too_cheap" and result.spawn_s is not None:
         lines.append(_too_cheap_line(result.base.median, result.spawn_s))
+    elif result.apart:
+        lines.append(f"  placed  {_apart_words(result.apart, Path(result.head.cwd or '.'))}")
     share = result.cpu_per_wall()
     if share is not None and (result.cpu_json() or {}).get("parallel"):
         lines.append(
@@ -1062,7 +1103,7 @@ def _emit_check(result: dict, name: str, fmt: str) -> None:
                 notices.print(f"[yellow]Not judged ({words}):[/yellow] {escape(', '.join(names))}")
         notices.print("[dim]Timing is not judged; perf measure compares wall time.[/dim]")
     if result["verdict"] == "regressed":
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise _verdict_exit(EXIT_GATE_FAILED, "regressed")
 
 
 __all__ = ["perf_check_command", "perf_group", "perf_measure_command"]

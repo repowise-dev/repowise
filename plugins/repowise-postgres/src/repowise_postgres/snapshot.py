@@ -161,7 +161,10 @@ def _refusal(text: str, sqlstate: str) -> SourceRefused | None:
             f"this one, made by an administrator: {ROLE_SQL}"
         )
     if sqlstate.startswith("28") or any(word in lowered for word in _LOGIN_WORDS):
-        return SourceRefused(f"the database refused the login or the database name: {text}")
+        return SourceRefused(
+            f"the database refused the login or the database name: {text}",
+            reauth=sqlstate == "28P01" or "password authentication failed" in lowered,
+        )
     if "ssl" in lowered and ("not support" in lowered or "required" in lowered):
         return SourceRefused(
             f"the server does not offer TLS ({text}); turn TLS on for it, or allow plain "

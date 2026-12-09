@@ -134,7 +134,7 @@ names `symbol_identity.clr_parameter_type` writes into ids before calling it.
 
 A skipped frame is counted under exactly one `SkipReason`. Use the existing
 ones; a new reason also needs the list in
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md#how-entries-join-to-code).
+[runtime-evidence.md](runtime-evidence.md#how-entries-join-to-code).
 
 | Reason | Set by | When |
 |---|---|---|
@@ -144,7 +144,8 @@ ones; a new reason also needs the list in
 | `dirty` | `_resolve`, `_unchanged_hit` | the file differs from the indexed commit and has no on-disk parse, the frame is JavaScript, or it is the file's module body |
 | `edited` | `_unchanged_hit`, `_resolve` | in a file parsed on disk (`WorkingTreeFile`), the function's source (for a `nested_def` frame, the enclosing function's) differs from HEAD's, is declared twice, or the index lacks it |
 | `changed_since_profile` | `resolve_frames` | a profile of another commit than the indexed one: what would be `dirty` or `edited` against the code the profile ran (`changed_reason`) |
-| `generated`, `vendored` | `_resolve`, `_jvm` | the file's code origin; a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
+| `generated`, `vendored` | `_resolve` | the file's code origin |
+| `compiler_made` | `_jvm` | a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
 | `not_indexed` | `_resolve` | under the root, but the index has no such file |
 | `no_span` | your join | no indexed function holds the line |
 | `ambiguous` | `_javascript`, `_name_join` | two indexed functions start on the line, or several fit the name and nothing picks one |
@@ -153,6 +154,7 @@ ones; a new reason also needs the list in
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
 | `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
 | `nested_def` | `_python` | a Python frame named only by its own name (`_do`, a bare `<lambda>`) inside an indexed function's body, where that body holds a `def` of the name; kept in `FrameResolution.nested` with that function, so a caller chain can pass through it |
+| `unmapped_template` | `_template` | a Jinja template's frame (an unsupported language whose function Jinja writes: `root`, `block_*`, `macro`, `loop`) whose compiled line maps to no one template line (`jinja_template_line`) |
 
 ### Generated and vendored code
 
@@ -276,7 +278,7 @@ and assert each entry's `test_id` and `test_file` after `place_test_entries`.
   "Must not change" line.
 - Run the test files named above locally; CI runs the full suite on the PR.
 - Update `docs/`: the sentences naming the joined languages (Python, Go,
-  JavaScript, Java, Kotlin, Rust, Pascal, C# and C/C++) in [RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md#accuracy-and-limits)
+  JavaScript, Java, Kotlin, Rust, Pascal, C# and C/C++) in [runtime-evidence.md](runtime-evidence.md#joins-per-language)
   and [LANGUAGE_SUPPORT.md](../layers/LANGUAGE_SUPPORT.md#runtime-evidence),
   and that page's table.
   The maintainers update the docs site.

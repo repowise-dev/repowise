@@ -291,8 +291,55 @@ def test_paired_text_names_the_control_and_the_aa_band(
     assert result.exit_code == 1
     lines = result.stdout.splitlines()
     assert "Slower (interleaved: 4 paired rounds with an A/A control)" in lines
-    assert any(line.startswith("  control ") for line in lines)
-    assert any("A/A band 2.0%" in line for line in lines)
+    # The control runs base and head in turn: its ratios are shown, never a median time of its own.
+    assert not any(line.startswith("  control ") for line in lines)
+    assert any("A/A band 2.0% (control ratios median" in line for line in lines)
+
+
+def test_a_base_placed_apart_from_the_head_reads_noise_and_says_where_to_put_it(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    # An install elsewhere (a deeper path, another parent): a 20% speedup still
+    # cannot be told from what the place does to a run.
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    calls = _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "noise" and doc["ratio"]["estimate"] == pytest.approx(0.8)
+    assert "not beside the head" in doc["placed_apart"]
+    assert "beside the head" in result.stderr
+    assert len(calls) == 2 + 4 * 3  # never extended: more rounds cannot move a placement
+    text = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "make").stdout
+    assert any(line.startswith("Noise (interleaved") for line in text.splitlines())
+    assert any(line.startswith("  placed  ") for line in text.splitlines())
+
+
+def test_a_base_placed_apart_never_reads_slower_and_too_cheap_still_comes_first(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 1.023)
+    slower = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert slower.exit_code == 0 and json.loads(slower.stdout)["verdict"] == "noise"
+    _fake_runner(monkeypatch, lambda cwd, i: 0.03 if cwd == base_dir else 0.06, spawn=0.02)
+    cheap = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "true")
+    assert "Too cheap to time" in cheap.stdout
+    assert "no Faster or Slower verdict" in cheap.stdout
+    assert not any(line.startswith("  placed  ") for line in cheap.stdout.splitlines())
+
+
+def test_a_base_beside_the_head_keeps_its_document(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = tmp_path_factory.mktemp("base").resolve()
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "faster" and "placed_apart" not in doc
+    assert "beside" not in result.stderr
 
 
 def test_a_command_quicker_than_twice_an_empty_shell_gets_no_speed_verdict(
@@ -614,3 +661,25 @@ def test_a_workload_filtered_save_keeps_the_baselines_other_workloads(indexed) -
     saved = _check(root, "--save", "base", "--workload", "other", "--format", "json")
     assert saved.exit_code == 0, saved.output
     assert json.loads(saved.stdout)["benchmarks"] == {"go bench results ./strs": 3, "other": 3}
+
+
+def test_a_slower_verdict_is_a_check_result_not_an_error(repo: Path, monkeypatch, instrumented):
+    _fake_runner(monkeypatch, _steady(1.0))
+    assert _invoke("--save", "base", "--", "pytest").exit_code == 0
+    _fake_runner(monkeypatch, _steady(1.5))
+
+    result, event = instrumented(perf_cmd.perf_group, ["measure", "--against", "base", "--", "pytest"])
+
+    assert result.exit_code == 1 and "Slower" in result.stdout
+    assert event["status"] == "check_failed" and event["error_type"] is None
+    assert event["extra"] == {"failure_reason": "slower"}
+
+
+def test_two_modes_record_the_usage_refusal(repo: Path, instrumented) -> None:
+    result, event = instrumented(
+        perf_cmd.perf_group, ["measure", "--save", "a", "--against", "b", "--", "pytest"]
+    )
+
+    assert result.exit_code == 2
+    assert event["status"] == "error"
+    assert event["extra"] == {"failure_reason": "usage"}

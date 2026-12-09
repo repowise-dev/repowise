@@ -98,6 +98,34 @@ describe("PluginsPanel", () => {
     await waitFor(() => expect(onSync).toHaveBeenCalledWith("forge"));
   });
 
+  it("shows the note a stored sync carries, and a sync with nothing due as no failure", () => {
+    const baseline = {
+      ...data.sources![0]!,
+      source: "postgres",
+      seam: "evidence-source",
+      last_sync: {
+        ...data.sources![0]!.last_sync!,
+        batches: 1,
+        message: "First sync, so this run is the baseline.",
+      },
+    };
+    const waiting = {
+      ...baseline,
+      source: "later",
+      last_sync: {
+        ...baseline.last_sync,
+        state: "not_due",
+        batches: 0,
+        message: "next window due in 7 h, after 2026-12-05 18:00 UTC",
+      },
+    };
+    render(<PluginsPanel data={{ ...data, sources: [baseline, waiting] }} guideHref="/guide" />);
+    expect(screen.getByText("Stored 1 batch")).toBeInTheDocument();
+    expect(screen.getByText("First sync, so this run is the baseline.")).toBeInTheDocument();
+    expect(screen.getByText("Not due yet")).toBeInTheDocument();
+    expect(screen.getByText(/next window due in 7 h/)).toBeInTheDocument();
+  });
+
   it("keeps a source's last sync once it is no longer configured", () => {
     const unset = {
       ...data.sources![0]!,

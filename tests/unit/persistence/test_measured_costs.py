@@ -223,9 +223,8 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # Its test runs on each side as the behaviour check.
     assert serve["verify"] == (
         "repowise perf measure --save before "
-        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
-        "before the change, "
-        "then --against before after it"
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>\n'
+        "repowise perf measure --against before -- <command that runs w-r1>"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
     assert (serve["share"], serve["share_low"], serve["share_high"]) == (0.1, 0.08, 0.12)
@@ -720,7 +719,13 @@ async def test_a_measured_function_no_static_cause_owns_becomes_one_item(async_s
         "reduce_measured_self_time",
         "proven",
     )
-    assert item.queue_eligible
+    # No step a rule fired on: stored ``investigate``, out of the default
+    # queue (``now``) as ``no_strategy``, while Fix first lists it.
+    assert (item.actionability_state, item.queue_eligible, item.queue_reason) == (
+        "investigate",
+        False,
+        "no_strategy",
+    )
     assert json.loads(item.details_json)["facets"]["confirmed"] == "measured"
 
     queue = await load_fix_first(async_session, repo.id, limit=None)
@@ -1112,7 +1117,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
         '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>'
     )
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
-    assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
+    assert ("self time with libraries", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
     assert "os.scandir" in compact["first_step"]["action"] and compact["verify"]["command"]
 
@@ -1141,6 +1146,71 @@ async def test_a_failed_row_read_keeps_the_health_write_and_the_item_never_leads
     assert len(items) == 2
     assert all(json.loads(r.details_json)["may_lead"] is False for r in items)
     assert all("measured_row" not in json.loads(r.details_json) for r in items)
+
+
+async def test_a_profile_row_carries_its_statements_database_time_beside_its_share(
+    async_session,
+) -> None:
+    """F-HO-6: a CPU profile does not see a wait, so a function whose queries
+    hold most of the database's time can show a small self share. Its profile
+    row and its Fix first item carry the statement join's database time beside
+    that share; the share, the rank and the order stay the profile's."""
+    from sqlalchemy import select
+
+    from repowise.core.evidence.action_row import row_text
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+    from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+
+    repo_id, _ = await _measured_items(async_session)
+    before = await load_fix_first(async_session, repo_id, limit=None)
+    await _seed_statements(async_session, repo_id)
+    await finalize_performance_opportunities(async_session, repo_id)
+
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    load, serve = view["measured"]["rows"]
+    assert (load["symbol_id"], load["share"], serve["share"]) == (f"{APP}::load", 0.2, 0.1)
+    assert serve["database"] == {
+        "run_id": "s1", "workload_name": "orders-db", "share": 0.5, "calls": 50,
+        "total_ms": 500.0, "mean_ms": 10.0, "statements": 2,
+    }
+    assert serve["sources"]["database"] == "statement_stats"
+    assert serve["sources"]["share"] == "workload_hotness"
+    assert load["database"]["share"] == 0.1
+    assert (
+        "database: its statements took 50% of the \"orders-db\" window's statement time "
+        "(2 statements, 50 calls, 10 ms mean)"
+    ) in row_text(serve)
+
+    after = await load_fix_first(async_session, repo_id, limit=None)
+    assert [i.id for i in after.items] == [i.id for i in before.items]
+    rows = (await async_session.execute(select(PerformanceOpportunity))).scalars().all()
+    serve_id = next(r.opportunity_id for r in rows if r.intervention_symbol == f"{APP}::serve")
+    item = next(i for i in after.items if i.source.opportunity_id == serve_id)
+    assert item.gain.text == 'up to 10% of the "w-r1" run'
+    assert ("database time", "50% of the \"orders-db\" window's statement time") in [
+        (f.label, f.value) for f in item.facts
+    ]
+    assert item.why.endswith(
+        "its statements took 50% of the \"orders-db\" window's statement time."
+    )
+
+
+async def test_a_unit_test_rows_function_gets_no_production_database_time(async_session) -> None:
+    """A unit-test run's rows stay apart from production: no database time."""
+    repo_id, _ = await _measured_items(async_session, "unit_test")
+    await _seed_statements(async_session, repo_id)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert view["measured_in_tests"]["rows"]
+    assert all("database" not in r for r in view["measured_in_tests"]["rows"])
+
+
+async def test_a_profile_row_with_no_joined_statement_has_no_database_time(async_session) -> None:
+    """Statements the join put on no single function never attach to a row."""
+    repo_id, _ = await _measured_items(async_session)
+    await _seed_statements(async_session, repo_id, joined=False)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert all("database" not in r for r in view["measured"]["rows"])
+    assert all("database" not in r["sources"] for r in view["measured"]["rows"])
 
 
 def _statement_run(repo_id: str, run_id: str, *, day: int = 16) -> EvidenceRun:
@@ -1284,6 +1354,119 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
         k: v for k, v in per_item.items() if k not in ("next_step", "sources")
     }
     assert load == before["statements"]["rows"][1]
+
+
+async def test_a_relationships_own_loads_list_as_its_row_with_who_reads_it(
+    async_session,
+) -> None:
+    """Statements only ``Project.versions``'s lazy load sends: one row named
+    for the relationship (declared where its site sits, read from the functions
+    its stored site lists), with its numbers and the next window as verify, no
+    function context and no step. Function rows stay as they were."""
+    from repowise.core.evidence.action_row import row_compact, row_text
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    await _seed_statements(async_session, repo.id)
+    before = await measured_costs(async_session, repo.id, now=NOW)
+    key = "app/models.py::Project::versions"
+    rel = EvidenceStatementStats(
+        run_id="s1",
+        statement_fp="f" * 16,
+        repository_id=repo.id,
+        query_text="select $1",
+        symbol_id=key,
+        issuer="relationship",
+        calls=9000,
+        total_ms=900.0,
+        mean_ms=0.1,
+    )
+    async_session.add(rel)
+    async_session.add(
+        StatementSiteRow(
+            repository_id=repo.id,
+            ordinal=0,
+            file_path="app/models.py",
+            line=42,
+            channel="sql",
+            target="table",
+            name="versions",
+            verb="select",
+            via="lazy",
+            relationship_json=json.dumps(
+                SiteRelationship(key, read_from=(f"{APP}::serve",)).as_json()
+            ),
+        )
+    )
+    await async_session.flush()
+    assert await measured_status(async_session, repo.id) == "measured"
+
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    *rest, first = view["statements"]["rows"]
+    # After the function rows, which keep their ranks.
+    assert (first["symbol_id"], first["rank"], first["share"]) == (key, 3, 900.0 / 1900.0)
+    assert first["relationship"] == {
+        "name": "Project.versions",
+        "defined": "app/models.py:42",
+        "read_from": [f"{APP}::serve"],
+        "read_from_total": 1,
+    }
+    assert first["statements"] == {
+        "calls": 9000,
+        "total_ms": 900.0,
+        "mean_ms": 0.1,
+        "statements": 1,
+    }
+    assert first["verify"] == "compare this row in the next orders-db window"
+    assert (first["lines"], first["callers_total"], first["owner"], first["tests"]) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert first["next_step"] is None and first["sources"]["relationship"] == "statement_sites"
+    # The function rows keep everything but their share (a larger whole).
+    old = {r["symbol_id"]: r for r in before["statements"]["rows"]}
+    assert [r["symbol_id"] for r in rest] == list(old)
+    for row in rest:
+        assert {k: v for k, v in row.items() if k != "share"} == {
+            k: v for k, v in old[row["symbol_id"]].items() if k != "share"
+        }
+    assert row_compact(first) == {
+        "symbol_id": key,
+        "run_id": "s1",
+        "share": 900.0 / 1900.0,
+        "calls": 9000,
+        "mean_ms": 0.1,
+        "relationship": "Project.versions",
+        "defined": "app/models.py:42",
+        "read_from": [f"{APP}::serve"],
+    }
+    assert row_text(first)[0].startswith(
+        "loaded by relationship Project.versions (app/models.py:42) · read from: app.py::serve"
+    )
+
+
+def test_a_relationships_readers_a_run_measured_come_first() -> None:
+    """r6 anitya (F-L54-1): the index stores readers by name, so admin views
+    came first and the reader the measured route goes through sat in "3 more".
+    Readers a leading run measured lead, largest first; the rest keep order."""
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.action_row import relationship_facts
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    key = "m.py::Project::versions_obj"
+    readers = ("admin.py::a", "admin.py::b", "m.py::Project::get_last", "m.py::Project::get_sorted")
+    site = SimpleNamespace(
+        file_path="m.py", line=9, relationship=SiteRelationship(key, read_from=readers)
+    )
+    shares = {"m.py::Project::get_sorted": 0.18, "m.py::Project::get_last": 0.02, "x.py::f": 0.3}
+    assert relationship_facts(key, site, shares)["read_from"] == [
+        "m.py::Project::get_sorted", "m.py::Project::get_last", "admin.py::a", "admin.py::b"
+    ]
+    assert relationship_facts(key, site)["read_from"] == list(readers)
 
 
 async def _statement_led_cause(session, *, per_item: bool = True):
@@ -1843,3 +2026,456 @@ async def test_a_current_program_run_that_mapped_nothing_is_not_stale(
         ],
     )
     assert await unranked_reason(async_session, repo.id) == reason
+
+
+async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async_session) -> None:
+    """``rows_driven_by``: a profile row whose time the handler drives through a
+    shared helper and a partial hop reads as under it; one another handler drives,
+    a run that is not a profile, and an unknown run read as none."""
+    from repowise.core.persistence.crud import rows_driven_by
+
+    repo = await insert_repo(async_session)
+    async_session.add(_run(repo.id, "r1"))
+    async_session.add(_route_run(repo.id, "w1"))
+
+    def cost(name: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=0.0, total_value=total,
+            drivers_json=json.dumps([{"symbol": f"{APP}::{d}", "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all([
+        cost("handler", 430.0),
+        cost("other", 70.0),
+        cost("serialize", 490.0, ("handler", 0.85), ("other", 0.13)),
+        cost("versions", 300.0, ("serialize", 0.99)),
+        cost("plugins", 300.0, ("versions", 0.6), ("search", 0.4)),
+        cost("search", 120.0, ("other", 1.0)),
+    ])
+    await async_session.flush()
+
+    asked = [("r1", f"{APP}::plugins"), ("r1", f"{APP}::search"), ("w1", f"{APP}::plugins"),
+             ("gone", f"{APP}::plugins")]
+    driven = await rows_driven_by(async_session, asked, {f"{APP}::handler"})
+
+    # plugins: 0.6 * 0.99 * 0.85 = 0.50 of its time under the handler.
+    assert driven == {("r1", f"{APP}::plugins")}
+    assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
+
+
+async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_session) -> None:
+    """``run_cost_shares``: self and inclusive shares of a profile run, as a
+    ranked row carries them; none for a run that is not a profile, a run that
+    counts calls, a function the run stores no cost for, or a stale body."""
+    from repowise.core.persistence.crud import run_cost_shares
+
+    repo = await insert_repo(async_session, head_commit="c" * 40)
+    old = _run(repo.id, "r2")
+    old.commit_sha = "d" * 40
+    counted = _run(repo.id, "r3")
+    async_session.add_all([_run(repo.id, "r1"), _route_run(repo.id, "w1"), old, counted])
+
+    def cost(run_id: str, name: str = "handler", **over) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id=run_id, symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=80.0, total_value=430.0, **over,
+        )
+
+    def under(caller: str, share: float) -> str:
+        return json.dumps([{"symbol": f"{APP}::{caller}", "share": share}])
+
+    async_session.add_all([
+        cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9),
+        cost("r1", "render", drivers_json=under("handler", 1.0)),
+        cost("r1", "count", drivers_json=under("render", 1.0)),
+        cost("r1", "shared", drivers_json=under("handler", 0.4)),
+        cost("r1", "below_shared", drivers_json=under("shared", 1.0)),
+        # A template line it drives, and a function that line drives (stored by
+        # the line's path and ``<path>:<line>`` name only).
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id="app/list.html::<template>:27", repository_id=repo.id,
+            self_value=0.0, total_value=80.0, drivers_json=under("handler", 1.0),
+        ),
+        cost("r1", "count_officers", drivers_json=json.dumps(
+            [{"name": "app/list.html:27", "path": "app/list.html", "share": 1.0}]
+        )),
+    ])
+    await async_session.flush()
+
+    def shares(run_id: str, name: str = "handler"):
+        return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}", whole=0.999)
+
+    # The functions it drives whole, hop by hop: not one it shares, nor below that.
+    assert await shares("r1") == (
+        0.08,
+        0.43,
+        {
+            f"{APP}::render": 0.08,
+            f"{APP}::count": 0.08,
+            "app/list.html::<template>:27": 0.0,
+            f"{APP}::count_officers": 0.08,
+        },
+    )
+    assert await shares("r1", "other") is None
+    assert await shares("w1") is None
+    assert await shares("gone") is None
+    # A tracer's run only orders its rows.
+    assert await shares("r3") is None
+    # Not at the indexed commit, and no body digest says the body is the same.
+    assert await shares("r2") is None
+    # Not at the indexed commit with the same bodies: read, but the walk stops at
+    # a body changed since the run.
+    old2 = _run(repo.id, "r4")
+    old2.commit_sha = "d" * 40
+    async_session.add(old2)
+    async_session.add_all([
+        FunctionFact(repository_id=repo.id, symbol_id=f"{APP}::{n}", execution_role="sync",
+                     body_digest=n[0] * 32)
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
+        cost("r4", body_digest="h" * 32),
+        cost("r4", "render", drivers_json=under("handler", 1.0), body_digest="x" * 32),
+        cost("r4", "count", drivers_json=under("render", 1.0), body_digest="c" * 32),
+        cost("r4", "direct", drivers_json=under("handler", 1.0), body_digest=None),
+    ])
+    await async_session.flush()
+    assert await shares("r4") == (0.08, 0.43, {})
+
+
+async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
+    async_session,
+) -> None:
+    """``rows_driven_by``: an ORM event listener every route's statements run is
+    driven under half by any one handler, yet reads as under the handler whose
+    time it holds a tenth or more of; a handler it is a sliver of reads none."""
+    from repowise.core.persistence.crud import rows_driven_by
+
+    repo = await insert_repo(async_session)
+    async_session.add(_run(repo.id, "r1"))
+
+    def cost(name: str, own: float, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=own, total_value=total,
+            drivers_json=json.dumps([{"symbol": f"{APP}::{d}", "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all([
+        cost("dashboard", 0.0, 260.0),
+        cost("alerts", 250.0, 300.0),
+        cost("serialize", 30.0, 230.0, ("dashboard", 0.99)),
+        cost("query", 40.0, 90.0, ("alerts", 1.0)),
+        cost("after_execute", 20.0, 250.0, ("serialize", 0.25), ("query", 0.05)),
+        cost("table_names", 230.0, 230.0, ("after_execute", 1.0)),
+    ])
+    await async_session.flush()
+
+    asked = [("r1", f"{APP}::table_names")]
+    # 0.25 * 0.99 of it under the dashboard: 230 * 0.2475 / 260 = 22% of the handler.
+    assert await rows_driven_by(async_session, asked, {f"{APP}::dashboard"}) == set(asked)
+    # 0.05 of it under alerts: 230 * 0.05 / 300 = 4% of that handler.
+    assert await rows_driven_by(async_session, asked, {f"{APP}::alerts"}) == set()
+    # A small handler a sliver of a shared helper reaches: 230 * 0.05 / 20 is
+    # over half its time by the estimate, but it drives under a tenth of the row.
+    async_session.add_all([cost("health", 0.0, 20.0), cost("probe", 0.0, 12.5, ("health", 1.0))])
+    hook = await async_session.get(EvidenceSymbolCost, ("r1", f"{APP}::after_execute"))
+    hook.drivers_json = json.dumps(
+        [{"symbol": f"{APP}::{d}", "share": s} for d, s in
+         (("serialize", 0.25), ("query", 0.05), ("probe", 0.05))]
+    )
+    await async_session.flush()
+    assert await rows_driven_by(async_session, asked, {f"{APP}::health"}) == set()
+
+
+async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
+    async_session,
+) -> None:
+    """``driven by`` does not stop at a caller whose time is all in the row (a
+    wrapper, a loader that only parses): the stored driver chain is read past
+    it, and past any caller above that passes its time on too. A caller doing
+    other work as well ends it."""
+    repo = await insert_repo(async_session)
+    load, wrap, mid, outer = (f"{APP}::{n}" for n in ("load", "wrap", "mid", "outer"))
+    async_session.add_all(
+        [
+            GraphNode(repository_id=repo.id, node_id=load, node_type="symbol"),
+            GraphEdge(repository_id=repo.id, source_node_id=wrap, target_node_id=load,
+                      edge_type="calls"),
+        ]
+    )
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+
+    def cost(sid: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=sid, repository_id=repo.id, self_value=total / 2,
+            total_value=total,
+            drivers_json=json.dumps([{"symbol": d, "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all(
+        [
+            cost(load, 300.0, (wrap, 1.0)),
+            cost(wrap, 310.0, (mid, 1.0)),
+            cost(mid, 320.0, (outer, 0.7), ("src/b.py::cli", 0.3)),
+            cost(outer, 600.0, ("src/main.py::main", 1.0)),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("load")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+
+    assert row["caller_shares"] == {wrap: 1.0}
+    # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
+    assert row["driven_through"] == {
+        wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }
+
+    # ``outer`` is a middleware whose time is Django's request chain
+    # (F-HO-PL-5): above every request, it is no driver of ``load``.
+    stored = await async_session.get(EvidenceSymbolCost, {"run_id": "r1", "symbol_id": outer})
+    stored.inside_json = json.dumps(
+        [{"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 1.0}]
+    )
+    await async_session.flush()
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    assert row["driven_through"] == {
+        wrap: {"drivers": {"src/b.py::cli": 0.2533}, "via": {"src/b.py::cli": [mid]}}
+    }
+
+
+VIEWS = (
+    "from app.models import Department\n\n\n"
+    "def list_page(i):\n"
+    "    department = Department.query.filter_by(id=i).one()\n"
+    "    return render_template('list.html', department=department)\n"
+)
+
+
+#: ``Incident.officers``' subquery-eager load, set off by ``Department.incidents``' lazy load.
+EAGER_OFFICERS = (
+    "SELECT officers.id AS officers_id, anon_1.incidents_id AS anon_1_incidents_id "
+    "FROM (SELECT incidents.id AS incidents_id FROM incidents "
+    "WHERE $1 = incidents.department_id) AS anon_1 "
+    "JOIN officer_incidents AS officer_incidents_1 ON anon_1.incidents_id = officer_incidents_1.incident_id "
+    "JOIN officers ON officers.id = officer_incidents_1.officer_id"
+)
+
+
+async def _template_line_window(
+    session, tmp_path, *, line: str, on_access: bool = True, views: str = VIEWS, more: str = "",
+    eager: tuple[str, ...] = (), rival: bool = False,
+) -> dict:
+    """A load-test run whose template line 2 spends its time in Jinja's attribute
+    access, driven by ``list_page``, a statement window with
+    ``Department.incidents``' lazy loads, and the checkout holding the template
+    and the view at the run's commit. *eager*: relationships with a
+    subquery-eager load whose subquery is ``Department.incidents``' load
+    (``EAGER_OFFICERS``, 200 ms each); *rival*: a second relationship whose
+    own load is that subquery too."""
+    import subprocess
+
+    from repowise.core.evidence.statement_join import Columns, SiteRelationship
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    (tmp_path / "app" / "templates").mkdir(parents=True)
+    (tmp_path / "app" / "templates" / "list.html").write_text(f"<h1>x</h1>\n{line}\n{more}")
+    (tmp_path / "app" / "views.py").write_text(views)
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    sha = git("rev-parse", "HEAD")
+    # The working copy moves on; the run's line is the commit's.
+    (tmp_path / "app" / "templates" / "list.html").write_text("<h1>x</h1>\n{{ nothing }}\n")
+    repo = await insert_repo(session, local_path=str(tmp_path))
+    template = "app/templates/list.html::<template>:2"
+    run = _run(repo.id, "r1", cls="load_test")
+    run.commit_sha = sha
+    session.add(run)
+    session.add(_statement_run(repo.id, "s1"))
+    await session.flush()
+    key = "app/models.py::Department::incidents"
+    getattr_inside = [{"name": "Environment.getattr", "kind": "library", "share": 0.99,
+                       "leaf": {"name": "InstanceState.__init__", "kind": "library", "share": 0.15}}]
+    session.add_all([
+        EvidenceSymbolCost(run_id="r1", symbol_id=template, repository_id=repo.id,
+                           inside_json=json.dumps(getattr_inside),
+                           drivers_json=json.dumps([{"name": "app.views.list_page", "share": 1.0,
+                                                     "symbol": "app/views.py::list_page"}])),
+        EvidenceStatementStats(run_id="s1", statement_fp="f" * 16, repository_id=repo.id,
+                               query_text="select $1", symbol_id=key, issuer="relationship",
+                               calls=199, total_ms=700.0, mean_ms=700.0 / 199),
+        _statement(repo.id, "s1", "a" * 16, None, "ambiguous", 3, 300.0),
+        StatementSiteRow(repository_id=repo.id, ordinal=0, file_path="app/models.py", line=887,
+                         channel="sql", target="table", name="incidents", verb="select", via="lazy",
+                         relationship_json=json.dumps(
+                             SiteRelationship(key, on_access=on_access,
+                                              key_filter=Columns(frozenset({"department_id"})))
+                             .as_json())),
+    ])  # fmt: skip
+    for n, other in enumerate(eager, start=1):
+        session.add_all([
+            EvidenceStatementStats(run_id="s1", statement_fp=f"{n:x}" * 16, repository_id=repo.id,
+                                   query_text=EAGER_OFFICERS, symbol_id=other, issuer="relationship",
+                                   calls=199, total_ms=200.0, mean_ms=1.0),
+            StatementSiteRow(repository_id=repo.id, ordinal=n, file_path="app/models.py", line=900 + n,
+                             channel="sql", target="table", name="officers", verb="select", via="lazy",
+                             relationship_json=json.dumps(SiteRelationship(other).as_json())),
+        ])  # fmt: skip
+    if rival:
+        # A second relationship whose own load is the same text.
+        session.add(StatementSiteRow(
+            repository_id=repo.id, ordinal=9, file_path="app/models.py", line=950, channel="sql",
+            target="table", name="incidents", verb="select", via="lazy",
+            relationship_json=json.dumps(SiteRelationship(
+                "app/models.py::Department::open_incidents",
+                key_filter=Columns(frozenset({"department_id"}))).as_json()),
+        ))  # fmt: skip
+    await session.flush()
+    await replace_workload_hotness(session, repo.id, [_hot("x", symbol_id=template)])
+    view = await measured_costs(session, repo.id, now=NOW)
+    return {r["symbol_id"]: r for r in view["measured"]["rows"]}[template]
+
+
+async def test_a_template_line_reads_through_to_the_relationship_it_lazy_loads(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }} documented)"
+    )
+    assert row["verdict"] == {
+        "kind": "investigate",
+        "reason": "99% of its time is in Environment.getattr reading `department.incidents`: "
+        "the lazy load of relationship `Department.incidents` (199 loads, 70% of "
+        "`orders-db` statement time)",
+        "symbol": "app/models.py::Department::incidents",
+    }
+
+
+async def test_a_lazy_load_counts_the_subquery_eager_loads_it_sets_off(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }} documented)",
+        eager=("app/models.py::Incident::officers",),
+    )
+    # 700 of 1,200 ms is the lazy load, 200 the eager load its subquery names.
+    assert row["verdict"]["reason"].endswith(
+        "(199 loads, 58% of `orders-db` statement time; 75% with the subquery-eager loads "
+        "of `Incident.officers` they set off)"
+    )
+
+
+async def test_a_subquery_two_relationships_could_send_sets_off_nothing(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }})",
+        eager=("app/models.py::Incident::officers",), rival=True,
+    )
+    assert row["verdict"]["reason"].endswith("(199 loads, 58% of `orders-db` statement time)")
+
+
+_COUNT = "({{ department.incidents | length }})"
+
+
+@pytest.mark.parametrize(
+    ("line", "on_access", "views", "more"),
+    [
+        # The line reads no such relationship; its loads may be eager ones.
+        ("({{ department.name }})", True, VIEWS, ""),
+        (_COUNT, False, VIEWS, ""),
+        # The view binds another class's row to the name, renders it through an
+        # include, or does not pass it.
+        (_COUNT, True, VIEWS.replace("= Department.query", "= Officer.query"), ""),
+        (_COUNT, True, VIEWS.replace("'list.html'", "'page.html'"), ""),
+        (_COUNT, True, VIEWS.replace(", department=department", ""), ""),
+        # The template rebinds the name; the read sits in a comment.
+        (_COUNT, True, VIEWS, "{% for department in departments %}{% endfor %}\n"),
+        ("{# {{ department.incidents }} #}{{ x.y }}", True, VIEWS, ""),
+    ],
+)
+async def test_a_template_line_that_reads_no_lazy_load_keeps_its_verdict(
+    async_session, tmp_path, line: str, on_access: bool, views: str, more: str
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line=line, on_access=on_access, views=views, more=more
+    )
+    assert row["verdict"] == {
+        "kind": "investigate",
+        "reason": "99% of its time is in Environment.getattr, which no rule reads yet",
+    }
+
+
+def test_only_a_template_row_left_to_investigate_reads_through() -> None:
+    """A row another row covers, or one that waits, keeps its verdict."""
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.next_step import UNNAMED, Silence
+    from repowise.core.evidence.verdict import Verdict
+    from repowise.core.persistence.crud.analysis.performance import _reading_rows
+
+    run = SimpleNamespace(id="r1", commit_sha="c" * 40)
+    rows = [SimpleNamespace(symbol_id=f"t.html::<template>:{n}") for n in (1, 2, 3)]
+    found = {("r1", r.symbol_id): Silence(UNNAMED, "Environment.getattr", 1.0) for r in rows}
+    verdicts = {
+        ("r1", "t.html::<template>:1"): Verdict("investigate", "x"),
+        ("r1", "t.html::<template>:2"): Verdict("covered", "y", "app.py::f"),
+        ("r1", "t.html::<template>:3"): Verdict("waits", "z"),
+    }
+    assert [sid for _, sid in _reading_rows([(run, rows)], found, verdicts)] == [
+        "t.html::<template>:1"
+    ]
+
+
+async def test_the_join_status_of_an_asked_route(async_session):
+    from repowise.core.persistence.crud import route_join_status
+    from repowise.core.persistence.models import EvidenceRouteLatency, HttpRoute
+
+    repo = await insert_repo(async_session)
+    async_session.add(
+        EvidenceRun(
+            id="q1", repository_id=repo.id, run_key="q1", kind="route_latency",
+            format="repowise-evidence-v1", source="plugin", workload_name="api",
+            workload_class="production", value_kind="wall", unit="ms", environment="prod",
+            commit_sha="d" * 40, measured_at=NOW,
+        )
+    )  # fmt: skip
+    await async_session.flush()
+    async_session.add_all(
+        EvidenceRouteLatency(
+            run_id="q1", method="GET", route=route, repository_id=repo.id,
+            handler_symbol_id=handler, request_count=5, total_ms=10.0,
+        )
+        for route, handler in [
+            ("/api/recipes", None), ("/api/users/:id", "app/u.py::get"), ("/api/dup", None),
+            ("/api/new", None),
+        ]
+    )  # fmt: skip
+    async_session.add_all(
+        HttpRoute(
+            repository_id=repo.id, method="GET", path=path, framework="fastapi",
+            file_path=f"app/{n}.py", line=1, handler_symbol_id=handler,
+        )
+        for n, (path, handler) in enumerate(
+            [("/api/dup", "app/a.py::f"), ("/api/dup", "app/b.py::g"), ("/api/new", "app/c.py::h")]
+        )
+    )  # fmt: skip
+    await async_session.flush()
+
+    status = await route_join_status(
+        async_session, repo.id,
+        {"GET /api/recipes", "GET /api/users/{param}", "GET /api/dup", "GET /api/new", "GET /gone"},
+    )  # fmt: skip
+    assert status == {
+        "GET /api/recipes": "unknown_route",
+        "GET /api/dup": "ambiguous_route",
+        "GET /api/new": "not_joined",
+        "GET /gone": "not_stored",
+    }
