@@ -1941,6 +1941,23 @@ column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
 
+### TypeORM
+
+In TypeScript and JavaScript, a decorated `@Entity` supplies the table and
+column names for repository and entity manager calls. A repository can come
+from `getRepository(User)`, a `Repository<User>` annotation or NestJS's
+`@InjectRepository(User)`. A find reads the selected columns and possible
+filter columns. A count has a computed projection. An insert can include
+`DEFAULT` for fields omitted in code. A `save` with a primary key can check
+for an existing row before it inserts or updates.
+
+The reader follows an inline `createQueryBuilder` through simple `where` and
+`andWhere` predicates to a terminal read. An escaped builder, an unsupported
+step or dynamic options leave open sites on the entity and its reachable
+relations. These sites prevent a competing function from getting credit for
+the same SQL. Resolution uses unique class names across the checkout. It does
+not trace repository values through arbitrary helpers or custom naming strategies.
+
 ### Prisma
 
 In a repo with a Prisma schema (a `.prisma` file that declares a model), the

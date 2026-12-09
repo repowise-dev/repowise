@@ -685,6 +685,7 @@ export interface ChangeFeaturesResponse {
   ns: number;
   entropy: number;
   exp: number | null;
+  lines_set_aside?: Record<string, number>;
 }
 
 export interface ChangeFile {
@@ -4329,7 +4330,7 @@ export interface PerformanceOpportunityDetail {
 
 /** One raw observation behind a cause (``serving.evidence_payload``). */
 export interface PerformanceOpportunityEvidence {
-  finding_id: string;
+  finding_id: string | null;
   file_path: string;
   biomarker_type: string;
   function_name: string | null;

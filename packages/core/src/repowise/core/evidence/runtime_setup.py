@@ -1408,6 +1408,33 @@ def _dotnet_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[st
     return {**target, "serves": True}
 
 
+def _native_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
+    """A C or C++ run under gperftools, for the agent to start: never a step.
+
+    Which binary to measure is the agent's call: the build is the project's
+    own, so no command names it. Like the JVM target, the target is shown
+    but not offered (no ``ingest``) until the run exists; the reason carries
+    the ``perf profile`` line, which stores the run itself once the binary
+    is built.
+    """
+    root = stack.root
+    cwd = str(repo_root / root) if root else str(repo_root)
+    name, _ = _named(root, "native run", ".pb.gz")
+    return _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason=(
+            "Build the project first (its build file says how: autotools, CMake or Meson), "
+            "then run `repowise perf profile -- <binary> <args>` with the built binary in "
+            "place of <binary>: it stores the run itself, so no ingest line is needed."
+        ),
+    )
+
+
 def runtime_targets(
     stack: Stack,
     repo_root: Path,
@@ -1484,6 +1511,8 @@ def _unit_targets(
         found = [_jvm_target(stack, repo_root, commit)]
     elif stack.language == "dotnet":
         found = [_dotnet_target(stack, repo_root, commit)]
+    elif stack.language in ("c", "cpp"):
+        found = [_native_target(stack, repo_root, commit)]
     else:
         found = []
     return sorted(found, key=lambda t: CLASS_ORDER.index(t["class"]))

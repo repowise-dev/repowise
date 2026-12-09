@@ -50,8 +50,15 @@ def repo(tmp_path: Path, tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> P
     return tmp_path
 
 
-def _stand_in(monkeypatch: pytest.MonkeyPatch, root: Path, *, exit_code: int = 0) -> None:
-    """Plan every command as a run that writes a v1 profile, timed as a quick python call."""
+def _stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    exit_code: int = 0,
+    workload_class: str = "entry_point",
+    timed: tuple[str, ...] | None = None,
+) -> None:
+    """Plan every command as a run that writes a v1 profile."""
     profile = ".repowise/app-build.json"
     plan = ProfilePlan(
         language="python",
@@ -61,8 +68,8 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, root: Path, *, exit_code: int = 0
         input_format="repowise-evidence-v1",
         value_kind=None,
         workload="app build",
-        workload_class="entry_point",
-        timed=(sys.executable, "-c", "pass"),
+        workload_class=workload_class,
+        timed=timed if timed is not None else (sys.executable, "-c", "pass"),
     )
     monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: plan)
 
@@ -78,7 +85,11 @@ def test_one_command_profiles_stores_shows_the_rows_and_saves_a_baseline(repo, m
 
     assert result.exit_code == 0, (result.stdout, result.stderr)
     doc = json.loads(result.stdout)
-    assert doc["status"] == "profiled" and doc["class"] == "entry_point"
+    assert (
+        doc["status"] == "profiled"
+        and doc["class"] == "entry_point"
+        and doc["class_inferred"] is True
+    )
     assert doc["evidence"]["stored"] is True and doc["evidence"]["matched"] == 1
     (row,) = doc["measured"]["measured"]["rows"]
     assert row["symbol_id"] == "src/app.py::build"
@@ -112,6 +123,41 @@ def test_no_baseline_profiles_and_stores_only(repo, monkeypatch) -> None:
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
     assert doc["status"] == "profiled" and doc["baseline"] is None and doc["next_call"] is None
+
+
+@pytest.mark.parametrize(
+    ("class_option", "workload_class", "command", "expected_header"),
+    [
+        ((), "entry_point", ("python", "app.py"), "Profiling `python app.py` with stand-in"),
+        (
+            ("--class", "entry_point"),
+            "entry_point",
+            ("python", "app.py"),
+            'Profiling `python app.py` with stand-in as entry_point "app build"',
+        ),
+        (
+            (),
+            "unit_test",
+            ("pytest", "tests/test_app.py"),
+            'Profiling `pytest tests/test_app.py` with stand-in as unit_test "app build"',
+        ),
+        (
+            (),
+            "benchmark",
+            ("python", "benchmark.py"),
+            'Profiling `python benchmark.py` with stand-in as benchmark "app build"',
+        ),
+    ],
+)
+def test_profile_header_only_omits_an_inferred_entry_point_class(
+    repo, monkeypatch, class_option, workload_class, command, expected_header
+) -> None:
+    _stand_in(monkeypatch, repo, workload_class=workload_class, timed=command)
+
+    result = _profile("--no-baseline", *class_option, "--", *command)
+
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    assert result.stdout.splitlines()[0] == expected_header
 
 
 def _stopped(monkeypatch: pytest.MonkeyPatch) -> list[dict]:

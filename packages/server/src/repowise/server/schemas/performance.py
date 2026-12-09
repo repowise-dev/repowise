@@ -88,8 +88,8 @@ class PerformanceValidation(_Wire):
 class PerformanceOpportunityEvidence(_Wire):
     """One raw observation behind a cause (``serving.evidence_payload``)."""
 
-    #: Empty on a measured hotspot's row, which no static finding backs.
-    finding_id: str
+    #: Null on a measured hotspot's row, which no static finding backs.
+    finding_id: str | None
     file_path: str
     biomarker_type: str
     function_name: str | None

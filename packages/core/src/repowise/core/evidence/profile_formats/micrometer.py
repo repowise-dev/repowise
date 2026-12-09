@@ -21,13 +21,19 @@ resource handler (``/**``, ``/webjars/**``) as often as a controller's.
 
 Ceilings: the counters are cumulative since the service started, so the
 window is unknown and a scrape covers everything the process served (scrape
-right after the load, or from a fresh process). p50 and p95 are not read: a
-histogram's buckets and a client-side percentile both need a choice of
-interval the scrape does not make. ``_max`` is a decaying gauge and is not read.
+right after the load, or from a fresh process). With
+``percentiles-histogram`` on, ``p50_ms`` and ``p95_ms`` are read from the
+cumulative ``_bucket`` series (the same window as ``_count`` and ``_sum``),
+interpolated as Prometheus' ``histogram_quantile``, and only when a route's
+buckets are complete (``+Inf`` equal to the count) and non-decreasing.
+Client-side percentile gauges (``quantile="0.95"``) cover a decaying window
+that does not match the counts and are not read. ``_max`` is a decaying gauge
+and is not read.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import Counter
@@ -138,6 +144,72 @@ def _fold(
     return routes, dict(Counter(skipped.values()))
 
 
+def _bucket_sample(match: re.Match[str]) -> tuple[tuple[str, str], float, float] | None:
+    """``((method, uri), le, count)`` of one ``_bucket`` sample, or None when
+    the sample names no bound or no route: a client-side percentile gauge (a
+    ``quantile`` label) covers a decaying window that does not match the
+    counts and is left out."""
+    labels = _labels(match.group("labels"))
+    value = _value(match.group("value"))
+    if labels is None or value is None or "quantile" in labels:
+        return None
+    method, uri, le = labels.get("method"), labels.get("uri"), labels.get("le")
+    if not method or uri is None or le is None:
+        return None
+    try:
+        bound = float(le)
+    except ValueError:
+        return None
+    if not (math.isfinite(bound) and bound >= 0) and bound != math.inf:
+        return None
+    return (method, uri), bound, value
+
+
+def _bucket_rows(text: str) -> dict[tuple[str, str], dict[float, float]]:
+    """``le``-bounded cumulative counts per ``(method, uri)``, summed over the
+    series that fold into one entry exactly as ``_fold`` sums counts."""
+    rows: dict[tuple[str, str], dict[float, float]] = {}
+    for line in text.splitlines():
+        if not line.startswith(_METRIC):
+            continue
+        match = _SAMPLE_RE.match(line)
+        if match is None or match.group("name") != f"{_METRIC}_bucket":
+            continue
+        sample = _bucket_sample(match)
+        if sample is None:
+            continue
+        (method, uri), bound, value = sample
+        row = rows.setdefault((method, uri), {})
+        row[bound] = row.get(bound, 0.0) + value
+    return rows
+
+
+def _quantile(buckets: dict[float, float], count: int, q: float) -> float | None:
+    """``q``'s latency in seconds, interpolated linearly inside the bucket that
+    holds the rank, as Prometheus' ``histogram_quantile``. None when the
+    buckets are incomplete (``+Inf`` not equal to the count), not
+    non-decreasing, or the rank lands past the last finite bucket."""
+    if buckets.get(math.inf) != float(count):
+        return None
+    bounds = sorted(buckets)
+    cumulative = [buckets[bound] for bound in bounds]
+    if any(hi < lo for lo, hi in itertools.pairwise(cumulative)):
+        return None
+    rank = q * count
+    previous_bound = 0.0
+    previous_count = 0.0
+    for bound, hit in zip(bounds, cumulative, strict=False):
+        if hit < rank:
+            previous_bound, previous_count = bound, hit
+            continue
+        if bound == math.inf:
+            return None
+        return previous_bound + (bound - previous_bound) * (rank - previous_count) / (
+            hit - previous_count
+        )
+    return None
+
+
 def to_v1(data: bytes) -> dict[str, Any]:
     """The scrape's HTTP server timer as a v1 ``route_latency`` document."""
     try:
@@ -148,6 +220,15 @@ def to_v1(data: bytes) -> dict[str, Any]:
     if not series:
         raise EvidenceFormatError(f"the Prometheus scrape holds no {_METRIC}_count series", _HINT)
     routes, skipped = _fold(series)
+    rows = _bucket_rows(text)
+    for key, entry in routes.items():
+        buckets = rows.get(key)
+        if not buckets:
+            continue
+        for field, q in (("p50_ms", 0.5), ("p95_ms", 0.95)):
+            seconds = _quantile(buckets, entry["count"], q)
+            if seconds is not None:
+                entry[field] = seconds * 1000.0
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "route_latency",
