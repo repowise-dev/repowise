@@ -80,7 +80,22 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    try {
+      setCollapsed(window.localStorage.getItem("repowise:sidebar:collapsed") === "true");
+    } catch {
+      setCollapsed(false);
+    }
+  }, []);
+  React.useEffect(() => {
+    if (collapsed === null) return;
+    try {
+      window.localStorage.setItem("repowise:sidebar:collapsed", String(collapsed));
+    } catch {
+      // A blocked or full storage area should not make the sidebar unusable.
+    }
+  }, [collapsed]);
   // Read here, not only in the Setup row: its page decides which row is marked.
   const setup = useSetupEntry(repos, derivedActiveRepoId);
 
@@ -105,7 +120,7 @@ export function Sidebar({
     });
   };
 
-  const isIconOnly = collapsed;
+  const isIconOnly = collapsed === true;
 
   return (
     <aside
