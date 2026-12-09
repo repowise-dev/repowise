@@ -67,6 +67,23 @@ def test_rungs_done_never_shrink_and_completed_follows_the_last_read(tmp_path: P
     assert state["agent"] == agent
 
 
+def test_a_slower_read_cannot_reopen_a_rung_a_newer_one_closed(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 2, 3, 4, 5, 6, 7]})
+    # Read before rung 5 was done, written after.
+    stale = {
+        "open": 1,
+        "offer": "finish_setup",
+        "completed": False,
+        "rungs_done": [1, 2, 3, 4, 6, 7],
+        "rungs_open": [5],
+    }
+    record_setup(tmp_path, stale)
+    state = read_setup_state(tmp_path)
+    assert state["completed"] is True and state["offer"] is None
+    assert offered_steps(tmp_path) == 0
+
+
 def test_the_sync_hook_read(tmp_path: Path) -> None:
     from repowise.cli.hooks import install
 

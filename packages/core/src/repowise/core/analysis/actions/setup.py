@@ -178,21 +178,25 @@ def setup_block(
     dismissed: bool,
     *,
     pending_rungs: Collection[int] = (),
+    unread_rungs: Collection[int] = (),
 ) -> dict[str, Any]:
     """The view's ``setup``: steps left, rungs done, and whether the agent pass is offered.
 
     A step is any visible ``improve_signal`` action, stored or live: the pass
     works through exactly those. *pending_rungs* are the rungs with a visible
     step or one hidden only by a snooze (it comes back): no other rung is
-    left, so a read that saw every fact adds them to the done ones. Setup is
-    complete while every pending rung is done; a step on a rung not done yet
-    opens it again.
+    left, so a read that saw every fact adds them to the done ones, less
+    *unread_rungs*, where a rule could not tell this time. Setup is complete
+    while every pending rung is done; a step on a rung not done yet opens it
+    again. ``rungs_open`` names the pending rungs, so a stale answer written
+    after a newer one cannot reopen a rung that answer closed
+    (``setup_state.record_setup``).
     """
     week = horizons.get("week") or {}
     left = int((week.get("by_tier") or {}).get("improve_signal", 0))
     done = set(setup.rungs_done)
     if setup.readable:
-        done |= set(RUNGS.values()) - set(pending_rungs)
+        done |= set(RUNGS.values()) - set(pending_rungs) - set(unread_rungs)
     completed = bool(done) and set(pending_rungs) <= done
     offered = left > 0 and not dismissed and not completed and (setup.agent_calls or 0) > 0
     return {
@@ -201,6 +205,7 @@ def setup_block(
         "dismissed": dismissed,
         "completed": completed,
         "rungs_done": sorted(done),
+        "rungs_open": sorted(pending_rungs),
         "agent": agent_fact(setup),
         "agent_calls": setup.agent_calls,
         "claude_code_calls": setup.claude_code_calls,

@@ -278,6 +278,11 @@ def rank_actions(
             setup,
             answer is not None and answer.state == "dismissed",
             pending_rungs=_pending_rungs(actions, states, now),
+            unread_rungs={
+                RULE_RUNG[o["rule"]]
+                for o in ruled["rules"]
+                if o.get("status") == "unavailable" and o["rule"] in RULE_RUNG
+            },
         )
     return view
 

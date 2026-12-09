@@ -130,6 +130,10 @@ class ActionsSetup(BaseModel):
         default_factory=list,
         description="Setup ladder rungs done so far; a rung once done stays done.",
     )
+    rungs_open: list[int] = Field(
+        default_factory=list,
+        description="Setup ladder rungs with a step left, shown or snoozed.",
+    )
     agent: SetupAgentFact | None = None
     agent_calls: int | None = Field(description="Calls to this index from every agent.")
     claude_code_calls: int = 0

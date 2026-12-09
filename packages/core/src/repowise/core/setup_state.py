@@ -119,20 +119,28 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     Written only when the answer changed, so a read that finds the same steps
     touches no file. ``rungs_done`` is sticky: a rung once done stays done,
     and ``completed`` goes false again only while a rung not done yet has a
-    step, which re-offers the pass. ``agent`` is the agent fact the block
-    carries (called, configured or none).
+    step (``rungs_open``), which re-offers the pass. Checked against the done
+    rungs stored here too, so a slower read cannot reopen what a newer one
+    closed. ``agent`` is the agent fact the block carries (called,
+    configured or none).
     """
     if not root:
         return
     last = read_setup_state(root)
     stored = last.get("rungs_done")
     rungs = [*(block.get("rungs_done") or ()), *(stored if isinstance(stored, list) else ())]
+    done = {r for r in rungs if isinstance(r, int)}
+    opened = block.get("rungs_open")
+    completed = bool(block.get("completed")) or (
+        isinstance(opened, list) and bool(done) and set(opened) <= done
+    )
     answer = {
         "open": block.get("open", 0),
-        "offer": block.get("offer"),
+        "offer": None if completed else block.get("offer"),
         "dismissed": bool(block.get("dismissed")),
-        "completed": bool(block.get("completed")),
-        "rungs_done": sorted({r for r in rungs if isinstance(r, int)}),
+        "completed": completed,
+        "rungs_done": sorted(done),
+        "rungs_open": opened if isinstance(opened, list) else [],
     }
     if block.get("agent") is not None:
         answer["agent"] = block["agent"]
