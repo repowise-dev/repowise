@@ -5,7 +5,9 @@ payload on stdin with ``hook_event_name``/``tool_name``/``tool_input``/``cwd``
 (snake_case) and may answer with camelCase ``hookSpecificOutput`` JSON on
 stdout. ``updatedInput`` replaces only the fields it names; with
 ``permissionDecision: "ask"`` the user is shown the *modified* command for
-approval, which is exactly the posture we want for a rewritten command.
+approval. The payload's ``permission_mode`` decides whether that prompt is
+ours to raise: a hook ``ask`` prompts even in a mode that never would
+(``rewrite_hook._ask_under_mode``).
 """
 
 from __future__ import annotations
@@ -94,11 +96,13 @@ class ClaudeCodeAdapter(AgentAdapter):
             return None
         cwd = payload.get("cwd")
         session_id = payload.get("session_id")
+        mode = payload.get("permission_mode")
         return RewriteRequest(
             command=command,
             cwd=cwd if isinstance(cwd, str) else "",
             shell=SHELL_POWERSHELL if tool_name == "PowerShell" else SHELL_POSIX,
             session_id=session_id if isinstance(session_id, str) else "",
+            permission_mode=mode if isinstance(mode, str) else "",
         )
 
     def render_response(self, result: RewriteResult) -> str:

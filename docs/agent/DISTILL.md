@@ -215,7 +215,15 @@ and applies them to the command as written:
 |---|---|
 | A `deny` or `ask` rule matches any part | Leaves the command alone, so your rule decides it |
 | Every part is covered by an `allow` rule or read-only | Rewrites it and allows it: `pytest -x && git status` with `Bash(pytest:*)` allowed runs without a prompt (see [What runs without a prompt](#what-runs-without-a-prompt)) |
-| Any part is neither | Rewrites it and asks you |
+| Any part is neither | Rewrites it and asks you, in a mode that prompts (see below) |
+
+A rewrite never prompts more than your permission mode would. In the
+`default`, `acceptEdits` and `plan` modes, the rewrite of a command no rule
+covers asks you, as Claude Code would for the original. In `auto` and `dontAsk`
+the hook leaves that command alone, so the mode judges the command the agent
+wrote. In `bypassPermissions` the rewrite is allowed, since the original would
+run without a prompt anyway. Deny and ask rules leave the command alone in every
+mode, and a repo config `ask` is never turned into an allow.
 
 Rules come from `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), the
 project's `.claude/settings.json` and `.claude/settings.local.json`, and the
