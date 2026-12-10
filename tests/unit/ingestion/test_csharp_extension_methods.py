@@ -590,3 +590,100 @@ class TestLibraryReceivers:
             ),
         }
         assert "Tag" not in _resolve(tmp_path, files, "src/Consumer.cs")
+
+
+LOADER = 'namespace Acme;\npublic class AssetLoader { public string Root() { return ""; } }\n'
+
+
+class TestStaticExtensionMembers:
+    """C# 14 ``extension(AssetLoader) { public static ... }``, called as ``AssetLoader.M()``."""
+
+    STATIC_BLOCK = (
+        "namespace Acme;\npublic static class AssetLoaderExtensions\n{\n"
+        "    extension(AssetLoader)\n    {\n"
+        "        public static string ReadAllText(string uri) => uri;\n    }\n}\n"
+    )
+    INSTANCE_BLOCK = (
+        "namespace Acme;\npublic static class LoaderInstanceExtensions\n{\n"
+        "    extension(AssetLoader loader)\n    {\n"
+        "        public string ReadHeader(string uri) => uri;\n    }\n}\n"
+    )
+
+    def test_a_static_member_is_called_on_its_type(self, tmp_path: Path) -> None:
+        files = {
+            "Core/AssetLoader.cs": LOADER,
+            "Core/AssetLoaderExtensions.cs": self.STATIC_BLOCK,
+            "Core/LoaderInstanceExtensions.cs": self.INSTANCE_BLOCK,
+            "App/ConsoleService.cs": (
+                "namespace Acme;\npublic class ConsoleService\n{\n"
+                "    public static void Main()\n    {\n"
+                "        var loader = new AssetLoader();\n"
+                '        loader.ReadHeader("a");\n'
+                '        AssetLoader.ReadAllText("b");\n    }\n}\n'
+            ),
+        }
+        found = _resolve(tmp_path, files, "App/ConsoleService.cs")
+        assert found["ReadAllText"] == ("receiver_extension_global", 0.75)
+        assert found["ReadHeader"] == ("receiver_extension_global", 0.75)
+
+    def test_the_signature_keeps_no_receiver(self, tmp_path: Path) -> None:
+        parsed = ASTParser().parse_file(
+            FileInfo(
+                path="Ext.cs",
+                abs_path=str(tmp_path / "Ext.cs"),
+                language="csharp",
+                size_bytes=len(self.STATIC_BLOCK),
+                git_hash="",
+                last_modified=datetime.now(),
+                is_test=False,
+                is_config=False,
+                is_api_contract=False,
+                is_entry_point=False,
+            ),
+            self.STATIC_BLOCK.encode(),
+        )
+        (member,) = [s for s in parsed.symbols if s.name == "ReadAllText"]
+        assert member.signature == "ReadAllText(string uri) -> string"
+        assert member.extension_receiver == "AssetLoader"
+
+    def test_a_method_the_type_declares_outranks_a_static_member(self, tmp_path: Path) -> None:
+        files = {
+            "Core/AssetLoader.cs": (
+                "namespace Acme;\npublic class AssetLoader {\n"
+                "  public static string ReadAllText(string uri) { return uri; }\n}\n"
+            ),
+            "Core/AssetLoaderExtensions.cs": self.STATIC_BLOCK,
+            "App/ConsoleService.cs": (
+                "namespace Acme;\npublic class ConsoleService {\n"
+                '  public static void Main() { AssetLoader.ReadAllText("b"); }\n}\n'
+            ),
+        }
+        found = _resolve(tmp_path, files, "App/ConsoleService.cs")
+        assert found["ReadAllText"][0] != "receiver_extension_global"
+        assert found["ReadAllText"][0].startswith("receiver_")
+
+    def test_a_name_two_blocks_add_to_one_type_is_refused(self, tmp_path: Path) -> None:
+        other = self.STATIC_BLOCK.replace("AssetLoaderExtensions", "MoreLoaderExtensions")
+        files = {
+            "Core/AssetLoader.cs": LOADER,
+            "Core/AssetLoaderExtensions.cs": self.STATIC_BLOCK,
+            "Core/MoreLoaderExtensions.cs": other,
+            "App/ConsoleService.cs": (
+                "namespace Acme;\npublic class ConsoleService {\n"
+                '  public static void Main() { AssetLoader.ReadAllText("b"); }\n}\n'
+            ),
+        }
+        assert "ReadAllText" not in _resolve(tmp_path, files, "App/ConsoleService.cs")
+
+    def test_a_value_receiver_does_not_reach_a_static_member(self, tmp_path: Path) -> None:
+        """A static member is called on the type; ``loader.ReadAllText()`` is not it."""
+        files = {
+            "Core/AssetLoader.cs": LOADER,
+            "Core/AssetLoaderExtensions.cs": self.STATIC_BLOCK,
+            "App/ConsoleService.cs": (
+                "namespace Acme;\npublic class ConsoleService {\n"
+                "  public static void Main() {\n"
+                '    AssetLoader loader = new AssetLoader(); loader.ReadAllText("b");\n  }\n}\n'
+            ),
+        }
+        assert "ReadAllText" not in _resolve(tmp_path, files, "App/ConsoleService.cs")

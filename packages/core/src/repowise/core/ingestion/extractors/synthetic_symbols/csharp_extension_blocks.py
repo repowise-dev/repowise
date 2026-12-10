@@ -12,7 +12,9 @@ matches real code. Each member becomes a method of the holder class, written
 like the classic extension method the compiler lowers it to:
 
   - ``public bool IsBlank()`` → ``IsBlank(this string value) -> bool``
-  - ``public static string Create(int n)`` → ``Create(int n) -> string``
+  - ``public static string Create(int n)`` → ``Create(int n) -> string``, with
+    ``extension_receiver`` naming the block's type, so a call on a repository
+    type (``Order.Create(3)``) can still find it
 
 ``drop_extension_block_symbols`` removes the bogus ``extension`` method.
 """
@@ -22,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...models import FileInfo, Symbol
+from ...type_names import csharp_extension_receiver
 from ..helpers import node_text
 from ._helpers import build_synthetic_symbol
 
@@ -92,6 +95,10 @@ def _member_symbol(
     )
     # Every extension member compiles to a static method of the holder.
     symbol.modifiers = tuple(modifiers) if is_static else (*modifiers, "static")
+    if is_static:
+        # No ``this`` parameter carries the type, so record it beside the
+        # signature, read the way a classic receiver is.
+        symbol.extension_receiver = csharp_extension_receiver(f"{name}(this {receiver})")
     return symbol
 
 

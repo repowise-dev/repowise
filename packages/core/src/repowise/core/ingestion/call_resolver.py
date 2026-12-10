@@ -820,7 +820,8 @@ class CallResolver(
         """
         if sym.language != "csharp":
             return None
-        extended = csharp_extension_receiver(sym.signature)
+        # A static member of a C# 14 ``extension(T)`` block has no ``this``.
+        extended = csharp_extension_receiver(sym.signature) or sym.extension_receiver
         bare = extended.partition("`")[0] if extended else None
         if bare is None or not is_resolvable_type_name(bare, "csharp"):
             return None
@@ -2810,6 +2811,10 @@ class CallResolver(
 
         handled, hit = self._receiver_class_call(file_path, call, caller_id)
         if handled:
+            return True, hit
+
+        hit = self._csharp_static_extension_call(file_path, call, caller_id)
+        if hit is not None:
             return True, hit
 
         hit = self._unclassed_receiver_call(file_path, call, caller_id)
