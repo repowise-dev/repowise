@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
 
 from repowise.core.persistence.database import get_session
@@ -191,6 +192,14 @@ def ui_ports(request: HTTPConnection) -> set[int]:
     return ports
 
 
+def _hosts_are_loopback(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both name loopback."""
+    forwarded = headers.get("x-forwarded-host")
+    return _loopback_port(f"http://{headers.get('host') or ''}") is not None and (
+        forwarded is None or _loopback_port(f"http://{forwarded}") is not None
+    )
+
+
 def from_other_page(request: HTTPConnection) -> bool:
     """True when a browser sent this request for a page that is not this
     server's own UI on loopback.
@@ -201,20 +210,16 @@ def from_other_page(request: HTTPConnection) -> bool:
     proxy sets must name loopback, which turns away a DNS-rebound name on the
     API port and on the UI port. A same-origin GET carries no ``Origin``.
 
-    Ceiling: a browser that sends neither header (pre-2020) is treated as a
-    tool; it still cannot read a cross-origin response the CORS policy refuses.
+    Ceiling: a browser without Fetch Metadata (pre-2020) sends no browser header
+    on a no-cors load or a same-origin GET, so DNS rebinding there reads as a
+    tool; every cross-origin fetch it makes still carries ``Origin``.
     """
     headers = request.headers
     origin = headers.get("origin")
     site = headers.get("sec-fetch-site")
     if origin is None and site is None:
         return False
-    if _loopback_port(f"http://{headers.get('host') or ''}") is None:
-        return True
-    forwarded_host = headers.get("x-forwarded-host")
-    if forwarded_host is not None and _loopback_port(f"http://{forwarded_host}") is None:
-        return True
-    if site not in (None, "same-origin", "none"):
+    if not _hosts_are_loopback(headers) or site not in (None, "same-origin", "none"):
         return True
     if origin is None:
         return False
