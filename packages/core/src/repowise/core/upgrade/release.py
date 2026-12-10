@@ -196,6 +196,10 @@ class ReleaseCheck:
     error: str | None = None
 
 
+#: How long a failed or empty lookup counts as fresh, in hours.
+_EMPTY_TTL_HOURS = 0.25
+
+
 def check_latest_version_cached(
     current_version: str,
     *,
@@ -207,12 +211,17 @@ def check_latest_version_cached(
     Reuses the last fetched ``latest_version`` from the shared
     ``~/.repowise/update-check.json`` while younger than *ttl_hours* (the same
     file the CLI advisory uses, so the two share a single network call). On a
-    miss it fetches live and persists the result. All cache I/O is best-effort.
+    miss it fetches live and persists the result, a failure included; a failed
+    entry only counts as fresh for :data:`_EMPTY_TTL_HOURS`, so a transient
+    error cannot hide a release for the full TTL. All cache I/O is best-effort.
     """
     latest, error = _read_cached_latest(ttl_hours)
     if latest is _MISS:
         latest, error = fetch_latest_version(timeout=timeout)
-        if latest is not None:
+        # A failure is kept too, so an offline machine pays the timeout once per
+        # short TTL instead of on every request. With checks off, ``fetch``
+        # already returned without touching the network, and nothing is written.
+        if latest is not None or not update_check_disabled():
             _write_cached_latest(latest, error)
     update_available = is_newer_version(latest, current_version) if latest else None
     return ReleaseCheck(
@@ -231,7 +240,10 @@ def _read_cached_latest(ttl_hours: float):
     try:
         cached = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
         age = time.time() - float(cached["checked_at"])
-        if 0 <= age < ttl_hours * 3600:
+        # A success lasts the configured TTL; a recorded failure only the short
+        # one, so one network hiccup does not hide a release for the full TTL.
+        fresh_for = ttl_hours if cached.get("latest_version") else _EMPTY_TTL_HOURS
+        if 0 <= age < fresh_for * 3600:
             return cached.get("latest_version"), cached.get("error")
     except Exception:
         pass
@@ -269,9 +281,6 @@ def fetch_release_highlights(version: str, timeout: float = 2.0) -> list[str] | 
         if entry.version == version:
             return [h.title for h in entry.highlights]
     return []
-
-
-_EMPTY_TTL_HOURS = 0.25
 
 
 def latest_highlights_cached(
