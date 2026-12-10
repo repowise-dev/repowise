@@ -11,7 +11,9 @@ not index XML), pull the component ``android:name`` attributes, and link
 the named class's source file from the ``framework:android`` anchor. A
 relative name (``.MainActivity``) is completed with the manifest
 ``package``, or with the module's Gradle ``namespace`` when the manifest
-has none (AGP 7+).
+has none (AGP 7+). A class a ``<meta-data>`` value names, which a library
+loads by reflection (Google Cast's options provider), gets the same edge
+without the entry-point stamp.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ from .base import (
 if TYPE_CHECKING:
     import networkx as nx
 
+    from ..resolvers.jvm_workspace import JvmWorkspaceIndex
+
 
 # XML allows either quote and spaces around ``=``.
 _ANDROID_NAME_RE = re.compile(r"""android:name\s*=\s*['"]([\w.$]+)['"]""")
@@ -41,6 +45,17 @@ _APPLICATION_CLASS_ATTR_RE = re.compile(
     r"""(?:android:backupAgent|android:manageSpaceActivity|android:appComponentFactory)\s*=\s*['"]([\w.$]+)['"]"""
 )
 _ANDROID_COMPONENT_TAGS = ("<activity", "<service", "<receiver", "<provider", "<application")
+_APPLICATION_BODY_RE = re.compile(r"<application\b[^>]*>(.*?)</application\s*>", re.DOTALL)
+# Components whose metadata is not read: what remains of the application body
+# is its own metadata and that of its activities and services.
+_UNREAD_COMPONENT_RE = re.compile(
+    r"<(receiver|provider|activity-alias)\b[^>]*?(?:/>|>.*?</\1\s*>)", re.DOTALL
+)
+# ``android:value`` is a plain string: only a fully-qualified name can be a
+# class, a ``@string/...`` reference or a number never is.
+_META_DATA_CLASS_RE = re.compile(
+    r"""<meta-data\b[^>]*?\bandroid:value\s*=\s*['"]([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)['"]"""
+)
 
 
 _MANIFEST_PACKAGE_RE = re.compile(r"""<manifest\b[^>]*?\bpackage\s*=\s*['"]([\w.]+)['"]""")
@@ -75,21 +90,71 @@ def _add_android_edges(graph: nx.DiGraph, path_set: set[str], ctx: ResolverConte
             if node is not None:
                 node["is_entry_point"] = True
 
+    return count + _add_meta_data_edges(graph, path_set, root, ctx, jvm_index)
+
+
+def _add_meta_data_edges(
+    graph: nx.DiGraph,
+    path_set: set[str],
+    root: Path,
+    ctx: ResolverContext,
+    jvm_index: JvmWorkspaceIndex,
+) -> int:
+    """Link each class a ``<meta-data>`` value names.
+
+    A library loads that class, the runtime does not start it: it gets the
+    edge only, and only when its name resolves to exactly one file.
+    """
+    count = 0
+    for name in set(_meta_data_class_names(root, ctx)):
+        targets = jvm_index.files_for_fqn(name)
+        if len(targets) == 1 and targets[0] in path_set:
+            count += anchor_edge(graph, ANDROID, targets[0])
     return count
 
 
-def _registered_class_names(root: Path, ctx: ResolverContext) -> Iterator[str]:
-    """Fully-qualified component class names from every manifest under *root*."""
+def _manifests(root: Path, ctx: ResolverContext) -> Iterator[tuple[Path, str]]:
+    """Every readable ``AndroidManifest.xml`` under *root*, with its text."""
     for manifest in glob_via(
         ctx.walk_snapshot, root, "AndroidManifest.xml", prune_nested_git=ctx.prune_nested_git
     ):
         try:
-            text = manifest.read_text(encoding="utf-8", errors="ignore")
+            yield manifest, manifest.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
+
+
+def _registered_class_names(root: Path, ctx: ResolverContext) -> Iterator[str]:
+    """Fully-qualified component class names from every manifest under *root*."""
+    for manifest, text in _manifests(root, ctx):
         package = _manifest_package(manifest, text)
         for name in _component_class_names(text):
             yield _qualify(name, package)
+
+
+def _meta_data_class_names(root: Path, ctx: ResolverContext) -> Iterator[str]:
+    """Class names in ``<meta-data>`` values of every manifest under *root*
+    outside a test source set."""
+    from repowise.core.code_origin import path_origin
+
+    for manifest, text in _manifests(root, ctx):
+        try:
+            rel = manifest.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if path_origin(rel) != "test":
+            yield from _meta_data_classes(text)
+
+
+def _meta_data_classes(text: str) -> Iterator[str]:
+    """Fully-qualified class names a ``<meta-data android:value>`` gives.
+
+    Read from metadata the ``<application>``, an ``<activity>`` or a
+    ``<service>`` declares; metadata inside an XML comment is switched off.
+    """
+    for app in _APPLICATION_BODY_RE.finditer(_XML_COMMENT_RE.sub("", text)):
+        for m in _META_DATA_CLASS_RE.finditer(_UNREAD_COMPONENT_RE.sub("", app.group(1))):
+            yield m.group(1)
 
 
 def _manifest_package(manifest: Path, text: str) -> str:
