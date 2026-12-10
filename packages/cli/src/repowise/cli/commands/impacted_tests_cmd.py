@@ -130,21 +130,25 @@ def _read_change(repo_path, revspec: str | None, staged: bool, fmt: str):
     """``(change set, selection config or None)``, or :class:`CannotEvaluateError`."""
     from repowise.core.ci.base import in_ci
 
-    config = _selection_config(repo_path) if fmt in ("json", "args") else None
+    config = _selection_config(repo_path, strict=fmt in ("json", "args"))
     if revspec is None and not staged and in_ci():
         # In CI the change to test is the pull request's, not the staged index.
         revspec = ci_revspec(str(repo_root(str(repo_path))), None)
     return change_set(str(repo_path), revspec, staged=staged), config
 
 
-def _selection_config(repo_path):
+def _selection_config(repo_path, *, strict: bool = True):
     from repowise.core.analysis.test_selection import TestSelectionConfig
     from repowise.core.repo_config import RepoConfigError, load_repo_config
 
     try:
         return TestSelectionConfig.from_repo_config(load_repo_config(repo_path))
     except (RepoConfigError, ValueError) as exc:
-        raise CannotEvaluateError("config_invalid", str(exc)) from exc
+        if strict:
+            raise CannotEvaluateError("config_invalid", str(exc)) from exc
+        # A human format keeps today's behaviour without a selection: the raw
+        # unknown caveat stands (see _needs_caveat).
+        return None
 
 
 async def _collect(repo_path, change) -> dict:
@@ -525,9 +529,9 @@ def _render(result: dict, fmt: str, runner: str = "auto") -> None:
             click.echo(tid)
         if result["no_index"]:
             err_console.print("[yellow]No index - run `repowise init`.[/yellow]")
-        elif result["unknown"]:
+        elif (unknown := _needs_caveat(result)):
             err_console.print(
-                f"[yellow]{len(result['unknown'])} changed file(s) have no coverage, no "
+                f"[yellow]{len(unknown)} changed file(s) have no coverage, no "
                 f"test reaching them in the graph and no paired test; run the full suite "
                 f"to be safe.[/yellow]"
             )
@@ -572,7 +576,7 @@ def _render_selection(result: dict, fmt: str, runner: str) -> None:
                 for tid, info in result["covered"].items()
             ],
             "inferred_tests": result["inferred"],
-            "unknown_files": result["unknown"],
+            "unknown_files": _needs_caveat(result),
             "indexed_commit": result["indexed_commit"],
             "map_current": result["map_current"],
             "run_all": run_all,
@@ -598,7 +602,22 @@ def _render_table(result: dict) -> None:
     _print_map_state(result)
     _print_covered(result)
     _print_inferred(result["inferred"])
-    _print_unknown(result["unknown"])
+    _print_unknown(result)
+
+
+def _needs_caveat(result: dict) -> list[str]:
+    """The collector's unknown files the selection could not answer for.
+
+    The collector puts every changed file nothing vouches for - documentation
+    included - into ``unknown``. The selection then decides docs and test-tree
+    files need no test, so the caveat must only name the files whose
+    ``selection.basis`` is still ``unknown``. Without a selection (a config the
+    table or list formats could not read), the raw list stands.
+    """
+    selection = result.get("selection")
+    if selection is None:
+        return list(result["unknown"])
+    return [path for path in result["unknown"] if selection.basis.get(path) == "unknown"]
 
 
 def _print_map_state(result: dict) -> None:
@@ -661,12 +680,25 @@ def _print_inferred(inferred: list[dict]) -> None:
     )
 
 
-def _print_unknown(unknown: list[str]) -> None:
-    if not unknown:
+def _print_unknown(result: dict) -> None:
+    unknown = _needs_caveat(result)
+    if unknown:
+        console.print(
+            f"[red]{len(unknown)} changed file(s)[/red] have no coverage, no test "
+            "reaching them in the graph and no paired test - run the full suite to be safe:"
+        )
+        for path in unknown:
+            console.print(f"  [red]{path}[/red]")
+    selection = result.get("selection")
+    if selection is None:
         return
-    console.print(
-        f"[red]{len(unknown)} changed file(s)[/red] have no coverage, no test "
-        "reaching them in the graph and no paired test - run the full suite to be safe:"
-    )
-    for path in unknown:
-        console.print(f"  [red]{path}[/red]")
+    answered = [p for p in result["unknown"] if p not in set(unknown)]
+    if answered:
+        # The selection already vouched for the rest: say what answered, the
+        # way the basis column of ``--format json`` does.
+        console.print(
+            f"[dim]{len(answered)} changed file(s) the selection already answered "
+            "(no full run needed):[/dim]"
+        )
+        for path in answered:
+            console.print(f"  [dim]{path}: {selection.basis.get(path, 'none')}[/dim]")

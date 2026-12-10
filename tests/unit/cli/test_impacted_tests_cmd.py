@@ -206,6 +206,35 @@ def test_list_prints_one_test_per_line(repo) -> None:
     assert result.stdout == "tests/test_a.py\n"
 
 
+def test_a_docs_only_change_prints_no_full_suite_caveat(repo) -> None:
+    _git(repo, "switch", "-qc", "docs", "main")
+    _write(repo, {"README.md": "more docs still\n"})
+    _git(repo, "commit", "-qam", "docs")
+    for fmt in ("table", "list"):
+        result = _run(repo, "main...docs", "--format", fmt)
+        assert result.exit_code == 0, result.output
+        assert "run the full suite" not in (result.output + result.stderr)
+    table = _run(repo, "main...docs", "--format", "table")
+    assert "README.md: no-tests-needed" in table.output
+    data = json.loads(_run(repo, "main...docs", "--format", "json").stdout)
+    assert data["unknown_files"] == []
+    assert data["selected"]["basis"] == {"README.md": "no-tests-needed"}
+
+
+def test_an_unreached_source_file_still_gets_the_caveat(repo) -> None:
+    _git(repo, "switch", "-qc", "unreached", "main")
+    _write(repo, {"src/b.py": "B = 2\n"})
+    _git(repo, "commit", "-qam", "b")
+    for fmt in ("table", "list"):
+        result = _run(repo, "main...unreached", "--format", fmt)
+        assert result.exit_code == 0, result.output
+        # The table caveat prints to stdout, the list caveat to stderr.
+        assert "run the full suite" in (result.output + result.stderr)
+    data = json.loads(_run(repo, "main...unreached", "--format", "json").stdout)
+    assert data["unknown_files"] == ["src/b.py"]
+    assert data["selected"]["basis"]["src/b.py"] == "unknown"
+
+
 def test_an_index_that_disagrees_about_its_commit_runs_everything(repo) -> None:
     (repo / ".repowise" / "state.json").write_text(
         json.dumps({"last_sync_commit": _git(repo, "rev-parse", "feat")}), encoding="utf-8"
