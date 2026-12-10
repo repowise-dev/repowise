@@ -162,14 +162,14 @@
   "0.64.0": {
     "since": "0.63.0",
     "days": 8,
-    "prs": 404,
+    "prs": 405,
     "contributors": 73,
     "first_time_contributors": 42,
     "files_changed": 1656,
-    "lines_added": 168106,
+    "lines_added": 168131,
     "lines_removed": 14795,
     "types": {
-      "fixes": 234,
+      "fixes": 235,
       "features": 115,
       "perf": 24,
       "refactors": 15,

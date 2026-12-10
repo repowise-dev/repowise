@@ -30,9 +30,9 @@ Agents get a rename preview in `get_context`, new clones in `get_change_risk`, a
 
 In the 8 days since 0.63.0:
 
-- **404 pull requests** merged, from **73 contributors**, **42 of them first-time contributors**
-- **1,656 files** changed, **+168,106 / -14,795** lines
-- **234 fixes, 115 features, 24 performance changes**, 15 refactors and 9 documentation changes
+- **405 pull requests** merged, from **73 contributors**, **42 of them first-time contributors**
+- **1,656 files** changed, **+168,131 / -14,795** lines
+- **235 fixes, 115 features, 24 performance changes**, 15 refactors and 9 documentation changes
 - **689 test files** touched, **266** of them new
 - **104 issues** closed
 
@@ -119,6 +119,7 @@ Thank you to everyone who built this release with us.
 
 - **MCP tools accept loose arguments and answer a bad one in-band** (#7147, #7161). A bare string where a list is expected and `null` for an optional argument are accepted. A wrong type or missing argument returns `invalid_args` naming the argument and a value to retry with, and an unknown key lists `unrecognized_arguments` and `expected_arguments`.
 - **A server with no index says so first** (#7164). Its instructions lead with that state and the init suggestion instead of asking the agent to call each tool for the same notice.
+- **A server older than the install says to restart** (#7309). When an MCP server still runs older code than the repowise on disk, `get_overview` gives the restart notice where it cannot read next actions.
 - **`get_change_risk` says what to pass when git cannot read a change** (#7150). An unknown ref, a path, a missing upstream or a commit past a shallow clone's cut returns `invalid_args` with the revspec forms and the branch base to use, a repository with no commits answers `nothing_to_score`, and dubious ownership names the `safe.directory` command.
 - **`get_answer` keeps its grade on honest answers** (#7163, #7156, #6908). A closing caveat grades low only when its gap is the question, an en-dash line range or numbered list is not read as a value, and a data-shape answer cites only the asked name's own documented shape inside the scope.
 - **`get_answer` finds a function named in words** (#7190). "Where is the main function of the agentd daemon" anchors `main` in the file the other words name, and `next_action_hint` points at the file the answer rests on.
