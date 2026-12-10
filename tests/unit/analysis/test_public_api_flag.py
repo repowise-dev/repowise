@@ -250,6 +250,21 @@ def test_gradle_and_jpms_published_module_flags_public_api(tmp_path: Path) -> No
     assert flags.get("app/src/main/java/b/AppMain.java::AppMain", "") == ""
 
 
+def test_a_root_module_flags_only_the_packages_its_module_info_exports(tmp_path: Path) -> None:
+    files = {
+        "pom.xml": (
+            "<project><groupId>com.example</groupId><artifactId>lib</artifactId>"
+            "<version>1</version><packaging>jar</packaging></project>\n"
+        ),
+        "src/main/java/module-info.java": "module lib {\n    exports a;\n}\n",
+        "src/main/java/a/Api.java": "package a;\n\npublic class Api {}\n",
+        "src/main/java/a/impl/Internal.java": "package a.impl;\n\npublic class Internal {}\n",
+    }
+    flags = _public_flags(build_fixture(tmp_path, files).graph())
+    assert flags["src/main/java/a/Api.java::Api"] == "src/main/java/a/Api.java"
+    assert flags.get("src/main/java/a/impl/Internal.java::Internal", "") == ""
+
+
 def test_kotlin_public_api_and_visibility(tmp_path: Path) -> None:
     files = {
         "build.gradle.kts": 'plugins {\n    `java-library`\n}\n',
