@@ -49,9 +49,13 @@ _PROCESS_ONLY_VARS = frozenset(
         "CLAUDE_CONFIG_DIR",
         "SSH_ASKPASS",
         "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
         "RUBYOPT",
+        "RUBYLIB",
         "PERL5OPT",
         "PERL5LIB",
+        "PERLLIB",
     }
 )
 _PROCESS_ONLY_PREFIXES = (

@@ -39,6 +39,10 @@ _SKIPPED = (
     "npm_config_script_shell",
     "SSL_SECURITY_LEVEL",
     "REQUEST_METHOD",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "RUBYLIB",
+    "PERLLIB",
 )
 
 
