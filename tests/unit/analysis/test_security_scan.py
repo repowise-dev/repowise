@@ -1769,6 +1769,7 @@ class TestSecretPrecision:
             ('password = "@Zx9Qw8:Rt5Yu"\n', "hardcoded_password"),
             ('password = "@ops:PASS9WORD"\n', "hardcoded_password"),
             ('password = "@env:AB12CD34"\n', "hardcoded_password"),
+            ('password = "@ops:ADMIN123"\n', "hardcoded_password"),
             ('next_token = "{1},{2},{3}"\n', "hardcoded_secret"),
             ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
             ('password = "correct horse battery staple"\n', "hardcoded_password"),
