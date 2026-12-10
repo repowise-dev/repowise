@@ -47,7 +47,7 @@ def to_v1(data: bytes) -> dict[str, Any]:
             "write it with --benchmark_format=json",
         )
     entries: dict[str, dict[str, Any]] = {}
-    not_run: dict[str, set[Any]] = {}
+    not_run: dict[str, set[str]] = {}
     for raw in benchmarks:
         if not isinstance(raw, dict):
             raise EvidenceFormatError(
@@ -56,7 +56,7 @@ def to_v1(data: bytes) -> dict[str, Any]:
             )
         if reason := _not_run(raw):
             # A repetition run repeats the row, so each benchmark counts once.
-            not_run.setdefault(reason, set()).add(raw.get("name"))
+            not_run.setdefault(reason, set()).add(_name(raw))
             continue
         _row(entries, raw)
     out: dict[str, Any] = {
@@ -82,13 +82,18 @@ def _not_run(raw: dict[str, Any]) -> str | None:
     return None
 
 
-def _row(entries: dict[str, dict[str, Any]], raw: dict[str, Any]) -> None:
+def _name(raw: dict[str, Any]) -> str:
     name = raw.get("name")
     if not isinstance(name, str) or not name:
         raise EvidenceFormatError(
             'the file is not Google Benchmark JSON: a benchmark row has no "name"',
             "write it with --benchmark_format=json",
         )
+    return name
+
+
+def _row(entries: dict[str, dict[str, Any]], raw: dict[str, Any]) -> None:
+    name = _name(raw)
     if raw.get("run_type") == "aggregate":
         # The aggregates the v1 entry carries; ``cv`` adds nothing the
         # stddev does not. An aggregate row's name is the benchmark's

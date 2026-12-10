@@ -236,6 +236,17 @@ def test_a_benchmark_with_some_timed_repetitions_is_stored_not_skipped() -> None
     assert not doc.skipped
 
 
+def test_a_not_run_row_without_a_name_is_refused() -> None:
+    # A row that ran no timing still has to name its benchmark, as a timed row
+    # does: a list or a missing name is a format error, not a TypeError.
+    for name in ([], {}, None, ""):
+        row = {"run_type": "iteration", "error_occurred": True, "real_time": 0.0}
+        if name is not None:
+            row["name"] = name
+        with pytest.raises(EvidenceFormatError):
+            _convert({"context": {}, "benchmarks": [row]})
+
+
 def test_a_file_without_a_benchmarks_list_is_refused() -> None:
     with pytest.raises(EvidenceFormatError):
         _convert({"context": {"num_cpus": 8}})
