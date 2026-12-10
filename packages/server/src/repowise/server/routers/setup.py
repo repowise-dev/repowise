@@ -10,11 +10,9 @@ Every write runs the CLI command a person would type, so the two never differ.
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -23,14 +21,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.persistence.models import Repository
 from repowise.core.platform import account, onboarding
 from repowise.server.auth import get_authenticator
-from repowise.server.deps import auth_is_open, client_is_local, get_db_session, verify_api_key
+from repowise.server.deps import (
+    auth_is_open,
+    client_is_local,
+    from_other_page,
+    get_db_session,
+    verify_api_key,
+)
 from repowise.server.routers._local_git import resolve_local_repo
 from repowise.server.schemas.actions import ActionsSetup, NextAction
 from repowise.server.services import setup_cli, setup_status
 
 router = APIRouter(tags=["setup"], dependencies=[Depends(verify_api_key)])
-
-_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 #: An agent id as the registry spells them; ``--target`` keywords are refused
 #: so one click can never mean "every agent".
@@ -280,42 +282,13 @@ class OnboardingPatch(BaseModel):
 # -- write guard ---------------------------------------------------------------
 
 
-def _ui_ports(request: Request) -> set[int]:
-    """The API's own port, and the UI's when ``repowise serve`` started one.
-
-    Nothing else on the usual UI port is trusted by default; a UI started some
-    other way sets ``REPOWISE_UI_PORT`` for the API.
-    """
-    ports = {request.url.port or (443 if request.url.scheme == "https" else 80)}
-    raw = os.environ.get("REPOWISE_UI_PORT", "")
-    if raw.isdigit():
-        ports.add(int(raw))
-    return ports
-
-
-def _loopback_port(value: str) -> int | None:
-    """The port of an http(s) origin on a loopback name, else ``None``."""
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or parts.hostname not in _LOOPBACK_NAMES:
-        return None
-    try:
-        return parts.port or (443 if parts.scheme == "https" else 80)
-    except ValueError:
-        return None
-
-
 def _from_own_ui(request: Request) -> bool:
     """A browser request whose Origin is this server's UI on loopback.
 
     Browsers send ``Origin`` on every write, same-origin included, and a page
-    cannot forge it. The Host check also turns away a DNS-rebound name.
+    cannot forge it; ``from_other_page`` checks the rest.
     """
-    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-        return False
-    if _loopback_port(f"http://{request.headers.get('host') or ''}") is None:
-        return False
-    port = _loopback_port(request.headers.get("origin") or "")
-    return port is not None and port in _ui_ports(request)
+    return bool(request.headers.get("origin")) and not from_other_page(request)
 
 
 def require_local_write(request: Request) -> None:
@@ -410,9 +383,7 @@ def _write_response(
 ) -> SetupWriteResponse:
     message = note if run.ok else f"That didn't work here. Run it in a terminal: {command}"
     output = [] if run.json() is not None else run.lines()
-    return SetupWriteResponse(
-        ok=run.ok, command=command, message=message, output=output, **extra
-    )
+    return SetupWriteResponse(ok=run.ok, command=command, message=message, output=output, **extra)
 
 
 async def _agents_write(repo: Repository, target: str, *, remove: bool) -> SetupWriteResponse:
