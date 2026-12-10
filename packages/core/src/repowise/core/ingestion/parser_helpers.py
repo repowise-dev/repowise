@@ -164,8 +164,80 @@ def _collect_error_nodes(root: Node) -> list[str]:
     return errors
 
 
-def _is_async_node(node: Node, src: str) -> bool:
-    return node.type == "async_function_definition" or any(c.type == "async" for c in node.children)
+# Keyword tokens that make a callable a coroutine: ``async`` (Python, TS/JS,
+# Rust, C#, Dart), Dart's ``async*`` generators and Kotlin's ``suspend``.
+_ASYNC_KEYWORDS: frozenset[str] = frozenset({"async", "async*", "suspend"})
+# Nodes a grammar nests the keyword under: Rust ``function_modifiers``, C#
+# ``modifier``, Kotlin ``modifiers > function_modifier``.
+_ASYNC_MODIFIER_WRAPPERS: frozenset[str] = frozenset(
+    {"function_modifiers", "modifier", "modifiers", "function_modifier"}
+)
+# TS/JS function values a binding (const, var, class field, property) holds.
+_TS_JS_FUNCTION_VALUES: frozenset[str] = frozenset(
+    {"arrow_function", "function_expression", "function"}
+)
+# Wrappers around a bound function whose first named child is the function.
+_TS_JS_VALUE_WRAPPERS: frozenset[str] = frozenset(
+    {"parenthesized_expression", "as_expression", "satisfies_expression"}
+)
+
+
+def _has_async_keyword(node: Node) -> bool:
+    for child in node.children:
+        if child.type in _ASYNC_KEYWORDS:
+            return True
+        if child.type in _ASYNC_MODIFIER_WRAPPERS and _has_async_keyword(child):
+            return True
+    return False
+
+
+def _bound_function_value(node: Node, name: str | None, src: str) -> Node | None:
+    """The function a TS/JS binding definition holds, or None.
+
+    ``const f = async () => {}`` is captured as the ``lexical_declaration``
+    (or its ``variable_declarator``), a class field as ``public_field_definition``
+    / ``field_definition``, ``obj.f = async function () {}`` as the
+    ``assignment_expression``. The ``async`` keyword sits on the value, not on
+    the captured node. A ``const a = ..., b = ...`` declaration holds one
+    declarator per name, so the one named ``name`` is used.
+    """
+    value: Node | None = None
+    if node.type == "lexical_declaration":
+        for declarator in node.named_children:
+            if declarator.type != "variable_declarator":
+                continue
+            if name is None or node_text(declarator.child_by_field_name("name"), src) == name:
+                value = declarator.child_by_field_name("value")
+                break
+    elif node.type in ("variable_declarator", "public_field_definition", "field_definition"):
+        value = node.child_by_field_name("value")
+    elif node.type == "assignment_expression":
+        value = node.child_by_field_name("right")
+    # ``(async () => {})``, ``(async function () {}) as Handler``.
+    while value is not None and value.type in _TS_JS_VALUE_WRAPPERS and value.named_children:
+        value = value.named_children[0]
+    if value is not None and value.type in _TS_JS_FUNCTION_VALUES:
+        return value
+    return None
+
+
+def _dart_function_body(node: Node) -> Node | None:
+    """Dart: the ``function_body`` after a signature (or its ``method_signature``)."""
+    if node.type != "function_signature":
+        return None
+    parent = node.parent
+    anchor = parent if parent is not None and parent.type == "method_signature" else node
+    body = anchor.next_named_sibling
+    return body if body is not None and body.type == "function_body" else None
+
+
+def _is_async_node(node: Node, src: str, name: str | None = None) -> bool:
+    if node.type == "async_function_definition" or _has_async_keyword(node):
+        return True
+    # TS/JS bindings carry ``async`` on the bound function; Dart's
+    # ``Future<T> f() async {}`` carries it on the body after the signature.
+    carrier = _bound_function_value(node, name, src) or _dart_function_body(node)
+    return carrier is not None and _has_async_keyword(carrier)
 
 
 _CALLABLE_KINDS: frozenset[str] = frozenset({"function", "method"})
