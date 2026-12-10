@@ -279,6 +279,28 @@ async def test_signals_name_the_package_and_manifest_that_production_code_declar
     }
 
 
+async def test_signals_read_the_registry_package_of_an_alias(indexed) -> None:
+    from repowise.core.persistence.models import ExternalSystem
+
+    root, factory, repo_id = indexed
+    await _add(factory, repo_id, files=(("web/src/index.ts", "production"),))
+    async with get_session(factory) as session:
+        session.add_all(
+            ExternalSystem(repository_id=repo_id, name=name, package=package, ecosystem="npm",
+                           declared_in="web/package.json", is_dev_dep=False)
+            for name, package in (("db", "pg"), ("errors", "@sentry/node"))
+        )  # fmt: skip
+        await session.commit()
+
+    async with get_session(factory) as session:
+        signals = await load_signals(session, repo_id, root)
+
+    assert signals == {
+        "postgres": Signal("postgres", "postgres_driver", "pg in web/package.json"),
+        "sentry": Signal("sentry", "error_reporter:sentry", "@sentry/node in web/package.json"),
+    }
+
+
 async def test_postgrest_calls_in_production_code_suggest_postgres(indexed) -> None:
     root, factory, repo_id = indexed
     await _add(
