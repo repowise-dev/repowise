@@ -1729,6 +1729,8 @@ class TestSecretPrecision:
             # An environment lookup read when the tool runs, in either case.
             ("etc/sign.hcl", 'password = "@env:AC_PASSWORD"\n'),
             ("etc/sign.hcl", 'password = "@env:ac_password"\n'),
+            ("etc/sign.hcl", 'password = "@env:AC_PASSWORD2"\n'),
+            ("etc/sign.hcl", 'password = "@env:AWS_S3_KEY"\n'),
             # No letter or digit: a format string, not a key.
             ("app/queries.py", 'next_token = "{},{},{}".format(a, b, c)\n'),
             ("config.py", 'DB_PASSWORD = "secrets/db/password"\n'),
@@ -1765,6 +1767,8 @@ class TestSecretPrecision:
             ('password = "{Zx9Qw8Rt5Yu3}"\n', "hardcoded_password"),
             ('password = "@env:Zx9Qw8Rt5Yu"\n', "hardcoded_password"),
             ('password = "@Zx9Qw8:Rt5Yu"\n', "hardcoded_password"),
+            ('password = "@ops:PASS9WORD"\n', "hardcoded_password"),
+            ('password = "@env:AB12CD34"\n', "hardcoded_password"),
             ('next_token = "{1},{2},{3}"\n', "hardcoded_secret"),
             ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
             ('password = "correct horse battery staple"\n', "hardcoded_password"),

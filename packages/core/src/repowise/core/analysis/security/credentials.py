@@ -103,10 +103,10 @@ def _is_key_name_value(kind: str, value: str) -> bool:
 # either a leading ``@`` lookup, a leading ``/`` path, or 3+ slash/colon
 # segments with no mid-string ``@`` so embedded ``user:pass@host`` credentials
 # and lowercase dotted/colon-joined passwords stay flagged. The ``@`` lookup may
-# end in an uppercase environment name (``@env:AC_PASSWORD``), the same name
-# shape a whole-value ``$NAME`` takes below.
+# end in an uppercase environment name (``@env:AC_PASSWORD``, ``@env:AWS_S3_KEY``)
+# whose digits only close a word, so ``@ops:PASS9WORD`` stays a password.
 _REFERENCE_PATH_VALUE = re.compile(
-    r"@[a-z]+(?:[:/.][a-z]+)*[:/.](?:[a-z_]+|[A-Z_][A-Z0-9_]*)"
+    r"@[a-z]+(?:[:/.][a-z]+)*[:/.](?:[a-z_]+|_?[A-Z]+[0-9]{0,3}(?:_[A-Z]+[0-9]{0,3})*)"
     r"|/[a-z]+(?:/[a-z]+)+"
     r"|[a-z]+(?:/[a-z]+){2,}"
     r"|[a-z]+(?::[a-z]+){2,}"
