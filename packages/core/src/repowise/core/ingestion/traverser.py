@@ -480,11 +480,12 @@ class FileTraverser:
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
-        self._extra_ignore = load_extra_ignore_spec(self.repo_root, extra_ignore_filename)
+        # Read once: the root file's lines feed both the spec and its re-includes.
+        root_ignore_lines = repowise_ignore_lines(self.repo_root, extra_ignore_filename)
+        self._extra_ignore = _compile_gitignore(root_ignore_lines)
         self._blocked_patterns = _BLOCKED_FILENAME_SPEC
         patterns = extra_exclude_patterns or []
         self._extra_exclude = _compile_gitignore(patterns)
-        root_ignore_lines = repowise_ignore_lines(self.repo_root, extra_ignore_filename)
         self._reincluded_patterns: tuple[re.Pattern[str], ...] = _compile_reincluded_patterns(
             (*root_ignore_lines, *patterns)
         )
