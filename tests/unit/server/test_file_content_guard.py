@@ -122,6 +122,61 @@ async def test_refuses_dotfiles_holding_credentials(
 
 
 @pytest.mark.asyncio
+async def test_refuses_credential_files_in_any_directory(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    """``.env``, ``.env.*`` and key/secrets names are refused wherever they sit.
+
+    Regression test for the report in #7260: the deny used to cover only the
+    first path segment, so ``config/.env.local`` or ``deploy/id_rsa`` was
+    served verbatim once indexed.
+    """
+    repo = await create_test_repo(client, tmp_path)
+    root = Path(repo["local_path"])
+    (root / "config").mkdir()
+    (root / "config" / ".env.local").write_text("ANTHROPIC_API_KEY=sk-ant-secret\n")
+    (root / "deploy").mkdir()
+    (root / "deploy" / "id_rsa").write_text("-----BEGIN PRIVATE KEY-----\n")
+    (root / "ops").mkdir()
+    (root / "ops" / "secrets.yml").write_text("db_password: hunter2\n")
+    (root / ".env").write_text("OPENAI_API_KEY=sk-secret\n")
+
+    for path in ("config/.env.local", "deploy/id_rsa", "ops/secrets.yml", ".env"):
+        await _index_file(app.state.session_factory, repo["id"], path)
+
+    for path in ("config/.env.local", "deploy/id_rsa", "ops/secrets.yml", ".env"):
+        resp = await client.get(
+            f"/api/repos/{repo['id']}/file-content", params={"file_path": path}
+        )
+        assert resp.status_code == 400, path
+        assert "secret" not in resp.text
+        assert "PRIVATE KEY" not in resp.text
+        assert "hunter2" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_serves_similar_but_unrelated_names(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    """The deny is name-based, not a blanket dot or ``env`` prefix rule."""
+    repo = await create_test_repo(client, tmp_path)
+    root = Path(repo["local_path"])
+    (root / "src").mkdir()
+    (root / "src" / "environment.py").write_text("print('ok')\n")
+    (root / "docs").mkdir()
+    (root / "docs" / "setup.md").write_text("docs\n")
+
+    for path in ("src/environment.py", "docs/setup.md"):
+        await _index_file(app.state.session_factory, repo["id"], path)
+
+    for path in ("src/environment.py", "docs/setup.md"):
+        resp = await client.get(
+            f"/api/repos/{repo['id']}/file-content", params={"file_path": path}
+        )
+        assert resp.status_code == 200, path
+
+
+@pytest.mark.asyncio
 async def test_refuses_unindexed_file(client: AsyncClient, app, tmp_path: Path) -> None:
     """Present on disk and inside the root is not enough on its own."""
     repo = await create_test_repo(client, tmp_path)
