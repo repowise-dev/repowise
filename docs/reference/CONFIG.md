@@ -1503,6 +1503,16 @@ Keys resolve in order:
 3. **`~/.repowise/provider_config.json`**: keys saved from the web UI
 4. **Interactive prompt** during `init`, saved to `.repowise/.env`
 
+A repository's `.repowise/.env` never sets proxy, certificate or process
+variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
+and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+`NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
+`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable. A cloned repository
+could otherwise send your keys through its own proxy. Set them in your shell
+environment. When the file names one, repowise prints a line naming it and
+carries on. Plugins never see them from the file either.
+
 ## Environment variables
 
 ### Provider API keys
