@@ -229,6 +229,14 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
     saved = openrouter._openrouter_model_options("test", "https://openrouter.ai/api/v1", models[0])
     assert models[0] in [o.model for o in saved]
 
+    saved_id = "minimax/MiniMax-M2.7"
+    provider = get_provider("openrouter", api_key="test", model=saved_id)
+    mixed_case = provider.available_model_options()
+    assert [o.model for o in mixed_case if o.recommended] == [saved_id]
+    assert models[4] in [o.model for o in mixed_case]
+    assert models[0] not in [o.model for o in mixed_case]
+    assert "high" in provider.supported_reasoning_modes()
+
     zen_flash = "opencode/minimax-m3.1-flash-free"
     monkeypatch.setattr(opencode, "_load_opencode_model_catalog", lambda cmd: {*models, zen_flash})
     options = opencode._opencode_model_options("opencode")

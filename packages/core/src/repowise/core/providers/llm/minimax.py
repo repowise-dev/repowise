@@ -85,7 +85,7 @@ def _minimax_reasoning_kwargs(model: str, reasoning: ReasoningMode) -> dict[str,
 
     ``auto`` sends nothing: M3 keeps its adaptive default and M2.7 stays
     always-on. ``off``/``none`` disable thinking, which only M3 accepts —
-    :func:`_resolve_minimax_reasoning_mode` has already rejected it for the
+    :func:`~repowise.core.providers.llm.base.ensure_reasoning_supported` rejects it for the
     always-on family by the time this runs.
     """
     mode = normalize_reasoning(reasoning)
