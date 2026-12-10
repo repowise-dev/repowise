@@ -826,9 +826,39 @@ def test_one_call_lists_the_untracked_files_once(scan_repo, monkeypatch):
     assert len(listings) == 2
 
 
-@pytest.mark.parametrize("needle", ["a\nb", "a\0b", "-e", "café"])
+@pytest.mark.parametrize("needle", ["a\nb", "a\0b", "-e"])
 def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, needle):
     assert _line_hits._files_holding(scan_repo, needle) is None
+
+
+def test_non_ascii_needle_narrows_like_an_ascii_one(scan_repo, monkeypatch):
+    (scan_repo / "src" / "net" / "client.py").write_text(
+        "retryLimit = 5\n# Dernière mise à jour\n", encoding="utf-8"
+    )
+    needle = "Dernière mise à jour"
+
+    held = _line_hits._files_holding(scan_repo, needle)
+    assert held == ["src/net/client.py"]
+    # The narrowed scan reads only the holding file and stays complete.
+    rows, reasons = _line_hits._scan_listed(scan_repo, needle, True)
+    assert reasons == []
+    assert [(r["path"], r["line"]) for r in rows] == [("src/net/client.py", 2)]
+    _python_only(monkeypatch)
+    assert _line_hits._scan_listed(scan_repo, needle, True) == (rows, reasons)
+
+
+def test_non_ascii_needle_in_a_non_utf8_file_needs_the_python_scan(scan_repo):
+    (scan_repo / "docs" / "guide.md").write_bytes(
+        "Dernière mise à jour\n".encode("latin-1")
+    )
+    needle = "Dernière mise à jour"
+
+    # The latin-1 bytes are grepped too, so the file is narrowed onto, and the
+    # reader alone can say the needle is not there in its UTF-8 spelling.
+    assert _line_hits._files_holding(scan_repo, needle) == ["docs/guide.md"]
+    rows, reasons = _line_hits._scan_listed(scan_repo, needle, True)
+    assert rows == []
+    assert "1 non-UTF-8 text files not scanned" in reasons
 
 
 @pytest.mark.parametrize(
