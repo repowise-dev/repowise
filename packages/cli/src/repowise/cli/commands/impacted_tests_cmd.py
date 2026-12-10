@@ -279,9 +279,9 @@ def _render(
             click.echo(tid)
         if result["no_index"]:
             err_console.print("[yellow]No index - run `repowise init`.[/yellow]")
-        elif result["unknown"]:
+        elif unknown := _unknown_files(result):
             err_console.print(
-                f"[yellow]{len(result['unknown'])} changed file(s) have no per-test coverage, no "
+                f"[yellow]{len(unknown)} changed file(s) have no per-test coverage, no "
                 f"test reaching them in the graph and no paired test; run the full suite "
                 f"to be safe.[/yellow]"
             )
@@ -396,7 +396,7 @@ def _render_selection(
                 for tid, info in result["covered"].items()
             ],
             "inferred_tests": result["inferred"],
-            "unknown_files": result["unknown"],
+            "unknown_files": _unknown_files(result),
             "indexed_commit": result["indexed_commit"],
             "map_current": result["map_current"],
             "matched_by_file": result.get("matched_by_file", []),
@@ -426,7 +426,18 @@ def _render_table(result: dict) -> None:
     _print_map_state(result)
     _print_covered(result)
     _print_inferred(result["inferred"])
-    _print_unknown(result["unknown"])
+    _print_unknown(_unknown_files(result))
+    
+  
+def _unknown_files(result: dict) -> list[str]:
+    """Filter ``result["unknown"]`` by the selection's per-file basis so files
+    classified as ``no-tests-needed`` (e.g. docs) do not trigger full-suite warnings.
+    """
+    unknown = result["unknown"]
+    selection = result.get("selection")
+    if selection is None:
+        return unknown
+    return [path for path in unknown if selection.basis.get(path, "unknown") == "unknown"]
 
 
 def _print_map_state(result: dict) -> None:
