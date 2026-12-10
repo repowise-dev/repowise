@@ -249,11 +249,16 @@ string.
   `allow_credentials=False`, `allow_methods=["*"]`, `allow_headers=["*"]`
   (`app.py`, `_cors_settings`). Verified by request: a preflight from an
   arbitrary origin is answered `200` with `access-control-allow-origin: *`, and
-  the same header comes back on a simple request. Any origin can therefore call
-  the API from a browser, and the key is what guards the data. Setting
+  the same header comes back on a simple request. With an API key set, any origin
+  can therefore call the API from a browser, and the key is what guards the
+  data. Without a key, a browser request from a page other than the server's
+  own UI on loopback is refused with `403`, preflights included: the `Origin`,
+  `Sec-Fetch-Site`, `Host` and `X-Forwarded-Host` headers decide it
+  (`deps.py`, `from_other_page`). Requests with no browser headers (the CLI,
+  the VS Code extension, scripts) are served as before. Setting
   `REPOWISE_CORS_ORIGINS` to a comma-separated list of origins allows only those
   origins and turns credentials on (browsers reject a wildcard origin with
-  credentials). `REPOWISE_CORS_ALLOW_CREDENTIALS` without explicit origins logs
+  credentials); a keyless server also answers those origins. `REPOWISE_CORS_ALLOW_CREDENTIALS` without explicit origins logs
   a warning and changes nothing.
 - `POST /api/providers/{provider_id}/key` stores a key server-side and, when
   `repo_id` is supplied, also writes it to that repository's `.repowise/.env`

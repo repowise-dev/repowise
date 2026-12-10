@@ -17,34 +17,28 @@ import { useRepo } from "@/lib/hooks/use-repo";
 import { NUDGES, hostedLink, placeNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { HostedNudgeSlot, useNudgeId } from "@/components/hosted/hosted-nudge-slot";
 import { useSetupData } from "./use-setup";
+import { pluginPrompt } from "./setup-rows";
 
 /** The pages that show a setup step, by view id, and their hidden-chip message. */
 const HIDDEN_KEY = {
   "repo.tests": "hidden.tests",
   "repo.docs": "hidden.docs",
+  "repo.production": "hidden.production",
+  "repo.commits": "hidden.commits",
 } as const;
 
 export type StepView = keyof typeof HIDDEN_KEY;
 
-const NO_SKIP: readonly string[] = [];
 const NO_NUDGES: readonly NudgeId[] = [];
 
 /**
  * The first open setup step whose payoff lands on this page, from the Setup
  * payload (the rows `repowise next` and the Setup page list); null once done.
- * `skip` names rules the page already asks for in its own words. `settled` is
- * false until the payload is read (or failed).
+ * `settled` is false until the payload is read (or failed).
  */
-function usePageStep(
-  repoId: string,
-  view: StepView,
-  skip: readonly string[] = NO_SKIP,
-): { step: StepRow | null; settled: boolean } {
+function usePageStep(repoId: string, view: StepView): { step: StepRow | null; settled: boolean } {
   const { data, error } = useSetupData(repoId);
-  const step = useMemo(
-    () => stepsForView(data?.setup?.actions, view).find((s) => !skip.includes(s.rule)) ?? null,
-    [data, view, skip],
-  );
+  const step = useMemo(() => stepsForView(data?.setup?.actions, view)[0] ?? null, [data, view]);
   return { step, settled: data !== undefined || error !== undefined };
 }
 
@@ -66,13 +60,16 @@ function useBandNudge(id: NudgeId | null): StepSecondary | undefined {
 export interface PageStepOptions {
   repoId: string;
   view: StepView;
-  /** Rules this page already asks for in its own words, so the band leaves them out. */
-  skip?: readonly string[];
   /** The page's hosted tip candidates, most specific first (`pickNudge`). */
   nudges?: readonly (NudgeId | false | null | undefined)[];
   /** The page's own way to take a step in place, by rule: it moves into the
    *  band, and the page hides its own control while the band is up. */
   actions?: Partial<Record<string, StepAction>>;
+  /** The page has its own ask for this view's payoff, in its own words, that
+   *  stands in while no step is served (a setup payload with nothing open
+   *  here). While it is up (`ownAskUp`) the hosted tip folds into it as
+   *  `tipLink` rather than standing as a banner beside it. */
+  ownAsk?: boolean;
   className?: string;
 }
 
@@ -84,6 +81,10 @@ export interface PageStep {
   shown: boolean;
   /** The Setup payload is read, so `shown` is final. */
   settled: boolean;
+  /** The page's own ask is up: asked for (`ownAsk`), read, and no step open. */
+  ownAskUp: boolean;
+  /** The hosted tip as a quiet link, for the page's own ask to carry. */
+  tipLink: StepSecondary | undefined;
   /** The band (or its chip), plus the page's hosted tip as its own banner
    *  while no band is up. */
   element: ReactNode;
@@ -99,23 +100,28 @@ export interface PageStep {
 export function usePageStepBand({
   repoId,
   view,
-  skip,
   nudges = NO_NUDGES,
   actions,
+  ownAsk = false,
   className,
 }: PageStepOptions): PageStep {
   const t = useTranslations("setup.step");
   const { repo } = useRepo(repoId);
-  const { step, settled } = usePageStep(repoId, view, skip);
-  const { dismissed, dismiss, restore } = useStepDismissal(repoId, step?.rule ?? "");
+  const { step, settled } = usePageStep(repoId, view);
+  // Plugin rows land on Production and on Commits: hiding one page's band
+  // leaves the other's up. Every other rule lands on one page, keyed by rule alone.
+  const dismissKey = step?.rule === "plugin_suggested" ? `${step.rule}.${view}` : (step?.rule ?? "");
+  const { dismissed, dismiss, restore } = useStepDismissal(repoId, dismissKey);
   const shown = step !== null && !dismissed;
-  const placed = placeNudge(useNudgeId(nudges), shown);
+  const ownAskUp = ownAsk && settled && step === null;
+  const placed = placeNudge(useNudgeId(nudges), shown || ownAskUp);
   const secondary = useBandNudge(placed?.place === "band" ? placed.id : null);
   const banner =
     placed?.place === "banner" ? (
       <HostedNudgeSlot candidates={[placed.id]} repoId={repoId} className={className} />
     ) : null;
-  if (!step) return { step, shown, settled, element: banner };
+  const tipLink = ownAskUp ? secondary : undefined;
+  if (!step) return { step, shown, settled, ownAskUp, tipLink, element: banner };
 
   const labels: StepLabels = {
     copyPrompt: t("copyPrompt"),
@@ -125,17 +131,9 @@ export function usePageStepBand({
     dismiss: t("dismiss"),
     restore: () => t(HIDDEN_KEY[view]),
     refresh: t("refresh"),
+    fillNote: t("fillNote", { placeholder: "<value>" }),
   };
-  // The prompt the Setup page builds for a served step: core's title and full
-  // account (with any cost or ask-first warning), and its command.
-  const prompt = () =>
-    buildSetupAiPrompt({
-      repoName: repo?.name ?? repoId,
-      title: step.title,
-      state: step.impact,
-      ...(step.command ? { command: step.command } : {}),
-      verify: "status",
-    });
+  const prompt = () => stepPrompt(repo?.name ?? repoId, step);
 
   const element = (
     <>
@@ -153,7 +151,26 @@ export function usePageStepBand({
       {banner}
     </>
   );
-  return { step, shown, settled, element };
+  return { step, shown, settled, ownAskUp, tipLink, element };
+}
+
+/**
+ * The prompt the Setup page builds for a served step: core's title and full
+ * account (with any cost or ask-first warning), and its command. A plugin
+ * step carries its whole ordered step list, the secret left to the person,
+ * word for word the Setup row's prompt.
+ */
+export function stepPrompt(repoName: string, step: StepRow): string {
+  if (step.rule === "plugin_suggested" && step.commands?.length) {
+    return buildSetupAiPrompt(pluginPrompt(repoName, step, step.commands).prompt);
+  }
+  return buildSetupAiPrompt({
+    repoName,
+    title: step.title,
+    state: step.impact,
+    ...(step.command ? { command: step.command } : {}),
+    verify: "status",
+  });
 }
 
 /** {@link usePageStepBand}'s element, for a page that needs nothing else from it. */

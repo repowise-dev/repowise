@@ -43,9 +43,12 @@ your allow rules cover is rewritten and allowed. With no rule, a read-only
 command (git status/log/diff, searches, listings, logs, file reads) is rewritten
 and allowed, and the rest (tests, lints, builds, installs, infra plans) are
 rewritten and ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
+A rewrite never prompts more than your permission mode: in `auto` and `dontAsk`
+a command that would ask passes through unchanged, and in `bypassPermissions`
+it is rewritten and allowed.
 
-**What you may notice:** tests and builds now prompt unless you allow them in
-Claude Code. To keep them distilled without a prompt, add rules such as these to
+**What you may notice:** in the default mode, tests and builds now prompt unless
+you allow them in Claude Code. To keep them distilled without a prompt, add rules such as these to
 `~/.claude/settings.json`:
 
 ```jsonc
@@ -57,6 +60,26 @@ Claude Code. To keep them distilled without a prompt, add rules such as these to
 Under Codex and Cursor, which cannot prompt on a rewritten command, a rewrite
 that would ask passes through unchanged. See
 [DISTILL.md](../agent/DISTILL.md#permissions).
+
+### 0.64.0: lancedb and pyarrow leave the install
+
+The default install drops `lancedb` and `pyarrow` (and the packages only
+they needed). Repowise 0.63 converted every LanceDB vector store it opened into
+`.repowise/vectors/`, so an index that 0.63 ever updated, served or searched
+needs nothing.
+
+**Who runs `repowise reindex`:** an index last opened by 0.62 or earlier with a
+real embedder. Its vectors are still only in `.repowise/lancedb/`, which this
+release does not read. `update`, `status`, `doctor` and the MCP tools say so
+once, with the fix:
+
+```bash
+repowise reindex           # embedding calls only, no LLM
+repowise doctor --repair   # then removes the old .repowise/lancedb folder
+```
+
+Until then semantic search is off and full-text search keeps working. A keyless
+index needs nothing.
 
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 

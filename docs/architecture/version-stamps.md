@@ -125,6 +125,7 @@ differently say so.
 | `EVENT_SCHEMA_VERSION` | `core/events/model.py` | Written to each engine event's `schema_version` | The event payload changes for an existing reader |
 | `SCHEMA_VERSION` | `core/edit_capture/notes.py` | Versions authorship notes under `refs/notes/ai` | The note format changes |
 | `_EXPORT_VERSION` | `core/evidence/profile_formats/sentry.py` | The `repowise_sentry_export` value a `sentry-issues` file (what the `repowise-sentry` plugin writes) must carry; a file with another value is refused, not misread. It never changes a stored row | The export's shape changes for an existing reader |
+| `_EXPORT_VERSION` | `core/evidence/profile_formats/errors_export.py` | The `repowise_errors_export` value an `errors-export` file (what a plugin for any error tracker writes) must carry; a file with another value is refused, not misread. It never changes a stored row | The export's shape changes for an existing reader |
 | `INDEX_SCOPE_VERSION` | `core/index_scope.py` | Versions `state.json:index_scope` | The projection changes for an existing reader |
 | `INVENTORY_VERSION` | `core/inventory/components.py` | Versions the component inventory payload | The payload changes for an existing reader |
 | `ADVISORY_TIERS_VERSION` | `core/inventory/vuln_reach.py` | Versions what an advisory tier means. Tiers are computed on read here, so nothing recomputes; a reader that stores tiers recomputes them on a mismatch | The tier fold, the production roots, the package linker or the shown policy changes an outcome |

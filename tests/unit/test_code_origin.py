@@ -444,6 +444,28 @@ def test_visual_cpp_resource_header_is_generated_without_skipping_ingestion(
 
 
 @pytest.mark.parametrize(
+    "banner",
+    [
+        "This is auto-generated file. See gen_helpers.py for details.",
+        "This is an auto-generated file.",
+        "This is an automatically generated file.",
+    ],
+)
+def test_this_is_auto_generated_file_banner_is_generated_without_skipping_ingestion(
+    banner: str,
+) -> None:
+    text = f"/* {banner} */\n\nstatic void *(* const bpf_map_lookup_elem)(void *map, const void *key) = (void *) 1;\n"
+    assert code_origin("headers/helper_defs.h", text) == "generated"
+    # The declarations must remain in the graph for their includers.
+    assert not is_generated_header(text)
+
+
+def test_prose_about_an_auto_generated_file_is_not_a_banner() -> None:
+    text = "/* This is the hand-written companion to the auto-generated file above. */\n\nint add(int a, int b);\n"
+    assert code_origin("headers/notes.h", text) == "production"
+
+
+@pytest.mark.parametrize(
     "comment",
     [
         "Workaround for a Microsoft Visual C++ generated warning",
@@ -1326,6 +1348,8 @@ def test_reference_stub_markers_are_anchored() -> None:
         "rollup.config.prod.mjs",
         "gulpfile.js",
         "Rakefile",
+        "SConstruct",
+        "system/camerad/SConscript",
         "foo.gemspec",
         "build.cake",
         "build/tasks.cake",

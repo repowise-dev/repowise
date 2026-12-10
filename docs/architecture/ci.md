@@ -159,7 +159,7 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
   venv pinned to `uv.lock`, and fails when the install size or distribution
   count passes its budget in `ci/footprint_budget.json`, or when the CLI, the
   MCP server, `serve` or a Claude Code hook loads a module its entry forbids
-  (scipy, lancedb, pyarrow and the LLM SDKs among them). A budget rises only
+  (scipy, numpy and the LLM SDKs among them). A budget rises only
   by editing that file in the pull request that needs it.
 - The Apex and COBOL grammars, which download on first use, are staged once per
   job with retries and cached on `uv.lock`.

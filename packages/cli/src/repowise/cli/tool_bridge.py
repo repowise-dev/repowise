@@ -14,11 +14,10 @@ exactly that, and this module is the CLI's caller of it — the same wiring the
 HTTP server's chat router already does, built from the same pieces
 ``search_cmd`` builds its own store from.
 
-Deliberately *not* set: ``_vector_store_ready`` and ``_converter_import_ready``. Those
-are the MCP server's signals that a background load has finished, and a command
-here loads synchronously before it calls anything, so there is nothing to wait
-for. ``tool_search._wait_for_vector_state`` skips the wait when they are
-``None``, which is the state a fresh process is already in.
+Deliberately *not* set: ``_vector_store_ready``. That is the MCP server's signal
+that a background load has finished, and a command here loads synchronously
+before it calls anything, so there is nothing to wait for.
+``tool_search._wait_for_vector_state`` skips the wait when it is ``None``, which is the state a fresh process is already in.
 
 Single-repo by default: ``--repo`` on these commands picks *which repo's*
 resources get wired. A caller passing ``workspace_root`` gets the MCP server's
@@ -246,8 +245,8 @@ _VECTOR_TOOLS = frozenset({"search_codebase", "get_answer"})
 async def _connect_or_degrade(store: Any) -> Any:
     """Open the vector store now, or fall back and say so in ``_meta``.
 
-    The store loads lazily, so an unreadable one (or a LanceDB store that
-    cannot be converted) only fails on first use. A vector tool makes that
+    The store loads lazily, so an unreadable one (or only a LanceDB store
+    from before 0.63, which needs ``repowise reindex``) only fails on first use. A vector tool makes that
     use, so it is made here, where a failure can still be reported instead of
     passing for healthy.
     """

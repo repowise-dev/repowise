@@ -16,6 +16,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from "../ui/dialog";
 import { Label } from "../ui/label";
@@ -128,10 +129,44 @@ function signedInLine(names: string[] | undefined): string | null {
   return `${names.join(", ")} ${many ? "are" : "is"} signed in here: choose ${many ? "one" : "it"} under Models to have it write the docs. `;
 }
 
+/** The details step's copy; a host passes translations over these. */
+export interface AddRepoWizardLabels {
+  title: string;
+  /** What happens after Continue, under the title. */
+  lede: string;
+  name: string;
+  localPath: string;
+  localPathHint: string;
+  remoteUrl: string;
+  optional: string;
+  branch: string;
+  docStyle: string;
+  cancel: string;
+  submit: string;
+  submitting: string;
+}
+
+export const DEFAULT_ADD_REPO_WIZARD_LABELS: AddRepoWizardLabels = {
+  title: "Add repository",
+  lede:
+    "Indexing runs on this machine and needs no API key. Then connect your agent, so it answers from the map instead of reading file after file.",
+  name: "Name",
+  localPath: "Local path",
+  localPathHint: "Absolute path to a local git checkout.",
+  remoteUrl: "Remote URL",
+  optional: "(optional)",
+  branch: "Default branch",
+  docStyle: "Documentation style",
+  cancel: "Cancel",
+  submit: "Continue",
+  submitting: "Adding…",
+};
+
 export interface AddRepoWizardProps {
   adapter: AddRepoWizardAdapter;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  labels?: Partial<AddRepoWizardLabels> | undefined;
 }
 
 /**
@@ -141,7 +176,8 @@ export interface AddRepoWizardProps {
  * explicit confirm, and a configured provider that fails its check surfaces
  * its error with recovery paths before any spend.
  */
-export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProps) {
+export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }: AddRepoWizardProps) {
+  const l = { ...DEFAULT_ADD_REPO_WIZARD_LABELS, ...overrides };
   const [step, setStep] = useState<Step>("details");
   const [name, setName] = useState("");
   const [localPath, setLocalPath] = useState("");
@@ -286,12 +322,15 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
         {step === "details" && (
           <>
             <DialogHeader>
-              <DialogTitle>Add repository</DialogTitle>
+              <DialogTitle>{l.title}</DialogTitle>
+              <DialogDescription className="text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+                {l.lede}
+              </DialogDescription>
             </DialogHeader>
 
             <form onSubmit={handleDetailsSubmit} className="space-y-4 py-2 min-w-0">
               <div className="space-y-1.5">
-                <Label htmlFor="repo-name">Name</Label>
+                <Label htmlFor="repo-name">{l.name}</Label>
                 <Input
                   id="repo-name"
                   placeholder="my-project"
@@ -302,7 +341,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="repo-path">Local Path</Label>
+                <Label htmlFor="repo-path">{l.localPath}</Label>
                 <Input
                   id="repo-path"
                   placeholder="C:\Users\you\projects\my-project"
@@ -322,7 +361,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
                   </p>
                 ) : (
                   <p id="repo-path-hint" className="text-xs text-[var(--color-text-tertiary)]">
-                    Absolute path to a local git checkout.
+                    {l.localPathHint}
                   </p>
                 )}
               </div>
@@ -330,9 +369,9 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="repo-url">
-                    Remote URL{" "}
+                    {l.remoteUrl}{" "}
                     <span className="font-normal text-[var(--color-text-tertiary)]">
-                      (optional)
+                      {l.optional}
                     </span>
                   </Label>
                   <Input
@@ -343,7 +382,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="repo-branch">Default Branch</Label>
+                  <Label htmlFor="repo-branch">{l.branch}</Label>
                   <Input
                     id="repo-branch"
                     placeholder="main"
@@ -354,9 +393,9 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="repo-style">Wiki style</Label>
+                <Label htmlFor="repo-style">{l.docStyle}</Label>
                 <Select value={wikiStyle} onValueChange={setWikiStyle}>
-                  <SelectTrigger id="repo-style" aria-label="Wiki style">
+                  <SelectTrigger id="repo-style" aria-label={l.docStyle}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -403,13 +442,13 @@ export function AddRepoWizard({ adapter, open, onOpenChange }: AddRepoWizardProp
 
               <DialogFooter>
                 <Button type="button" variant="ghost" onClick={() => handleOpenChange(false)}>
-                  Cancel
+                  {l.cancel}
                 </Button>
                 <Button
                   type="submit"
                   disabled={submitting || !name.trim() || !localPath.trim()}
                 >
-                  {submitting ? "Adding…" : "Continue"}
+                  {submitting ? l.submitting : l.submit}
                 </Button>
               </DialogFooter>
             </form>

@@ -307,17 +307,25 @@ def plugins_report() -> dict:
 
 
 @click.group("plugins", invoke_without_command=True)
+@click.option(
+    "--seams",
+    "show_seams",
+    is_flag=True,
+    help="Also list each seam's implementations, each plugin's registrations and the "
+    "document extractors.",
+)
 @format_option()
 @click.pass_context
-def plugins_command(ctx: click.Context, fmt: str) -> None:
-    """List loaded plugins and the implementation each seam uses."""
+def plugins_command(ctx: click.Context, show_seams: bool, fmt: str) -> None:
+    """List loaded plugins, their sources and the catalog of plugins to add.
+
+    --seams adds the implementation each seam uses, and --format json always holds it.
+    """
     if ctx.invoked_subcommand is None:
-        _list_plugins(fmt)
+        _list_plugins(fmt, show_seams=show_seams)
 
 
-def _list_plugins(fmt: str) -> None:
-    from rich.markup import escape
-
+def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
     from repowise.cli.helpers import console
     from repowise.core.registry.plugins import ENTRY_POINT_GROUP, ENV_VAR
 
@@ -335,10 +343,29 @@ def _list_plugins(fmt: str) -> None:
             f"[bold]{ENV_VAR}[/bold]."
         )
     for r in report["plugins"]:
-        _print_plugin_row(r)
+        _print_plugin_row(r, show_seams=show_seams)
+    # A never-synced source whose catalog row names the same next step is said once, there.
+    catalog_next = {r["id"]: r["next_command"] for r in report["available"]}
     for src in report["sources"]:
-        _print_source_row(src)
+        said = src["source"] in catalog_next and catalog_next[src["source"]] == src["next_command"]
+        if src["last_sync"] or not said:
+            _print_source_row(src)
     _print_available(report["available"])
+    _print_seams(report, show_seams=show_seams)
+
+
+def _print_seams(report: dict, *, show_seams: bool) -> None:
+    """Each seam's implementations and the document extractors, else one line counting the seams."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    if not show_seams:
+        console.print(
+            f"[dim]{len(report['seams'])} seams: "
+            "repowise plugins --seams lists each one's implementations.[/dim]"
+        )
+        return
     for name, row in report["seams"].items():
         others = ", ".join(row["implementations"])
         console.print(
@@ -390,7 +417,7 @@ def _print_source_row(src: dict) -> None:
     )
 
 
-def _print_plugin_row(r: dict) -> None:
+def _print_plugin_row(r: dict, *, show_seams: bool = False) -> None:
     from rich.markup import escape
 
     from repowise.cli.helpers import console
@@ -405,7 +432,7 @@ def _print_plugin_row(r: dict) -> None:
     )
     if r.get("description"):
         console.print(f"  [dim]{escape(r['description'])}[/dim]")
-    if r["seams"]:
+    if show_seams and r["seams"]:
         console.print(f"  registered: {escape(', '.join(r['seams']))}")
     for m in r.get("missing", ()):
         console.print(
@@ -453,7 +480,15 @@ def add_command(plugin_id: str, yes: bool, fmt: str) -> None:
     if not yes and not _confirmed(item, plan, fmt):
         return
     version = _install_plugin(item, plan, fmt)
+    _record_added(item, "installed")
     _report_added(item, "installed", fmt, version=version, plan=plan)
+
+
+def _record_added(item, status: str) -> None:
+    """Where an install ends, once per plugin: ``installed``, ``failed`` or ``declined``."""
+    from repowise.cli.platform.telemetry import record_plugin_added
+
+    record_plugin_added(item.id, status)
 
 
 def _refuse_unknown_plugin(plugin_id: str, fmt: str) -> None:
@@ -472,6 +507,8 @@ def _refuse_unknown_plugin(plugin_id: str, fmt: str) -> None:
 
 def _plan_payload(item, plan) -> dict:
     payload = {"plugin": item.id, "package": item.package, "method": plan.method}
+    if plan.first:
+        payload["first_command"] = plan.first
     payload["command"] = plan.command
     if plan.keep:
         payload["keep_command"] = plan.keep
@@ -491,7 +528,9 @@ def _hand_over(item, plan, fmt: str) -> None:
     else:
         notices = notice_console(fmt)
         notices.print(f"[yellow]{escape(why)}[/yellow] Run it yourself:")
-        notices.print(f"  [bold]{escape(plan.command)}[/bold]")
+        for line in (plan.first, plan.command):
+            if line:
+                notices.print(f"  [bold]{escape(line)}[/bold]")
         notices.print(
             f"[dim]Then run repowise plugins add {escape(item.id)} again for the steps left.[/dim]"
         )
@@ -514,14 +553,15 @@ def _confirmed(item, plan, fmt: str) -> bool:
         return False
     if click.confirm(f"Install {item.package} with `{plan.command}`?", default=True):
         return True
+    _record_added(item, "declined")
     console.print(f"Not installed. Later: [cyan]{escape(again)}[/cyan]")
     return False
 
 
 def _interactive() -> bool:
-    import sys
+    from repowise.cli._stdio import stdin_is_console
 
-    return sys.stdin is not None and sys.stdin.isatty()
+    return stdin_is_console()
 
 
 def _install_plugin(item, plan, fmt: str) -> str:
@@ -536,6 +576,7 @@ def _install_plugin(item, plan, fmt: str) -> str:
         with spinner:
             return extras.install_plugin(item.id, item.package, plan=plan)
     except extras.ExtraInstallError as exc:
+        _record_added(item, "failed")
         emit_refusal(
             "install_failed",
             str(exc),

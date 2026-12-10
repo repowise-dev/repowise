@@ -464,9 +464,18 @@ The file can be what the tracker gives you, read as it is:
   exporter writes. Exceptions recorded on spans and logged with their
   `exception.*` attributes are read; each service is its own workload
   (`otel:<service.name>`).
+- any other error tracker's grouped errors (Datadog Error Tracking, Rollbar,
+  New Relic, Honeybadger, Bugsnag, Application Insights, Google Cloud Error
+  Reporting) in the `errors-export` format a plugin writes: the tracker's
+  issues for one project or service and window, each with one sample stack,
+  structured frames or the stack text as the runtime printed it. Each project
+  is its own workload (`<provider>:<instance>/<scope>`). The format is the
+  contract for writing such a plugin, see
+  [Runtime evidence](../architecture/runtime-evidence.md).
 
 `--workload` is optional for a file that names one service (an
-OpenTelemetry `service.name`, a `repowise-sentry` export's project): the run is
+OpenTelemetry `service.name`, a `repowise-sentry` export's or an
+`errors-export`'s project): the run is
 stored under that name (`otel:api`, `sentry:sentry.io/acme/api`). A file that
 names several needs `--workload` with one of them, and a Sentry event's JSON,
 which names none, needs it too.
@@ -625,8 +634,9 @@ in the environment that runs repowise. It says where the token is sent, so it is
 never read from `.repowise/.env`.
 
 An agent running this step from `evidence setup` asks you once for the
-organization and project slugs and to save the token in `.repowise/.env`
-yourself. It never asks for the token in the chat and never makes one up, and
+organization and project slugs and to save the token yourself with
+`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
+terminal. It never asks for the token in the chat and never makes one up, and
 it checks that the SDK's release is set to the deployed commit (below).
 
 With no token, any event's JSON (the event page's JSON link) works offline:

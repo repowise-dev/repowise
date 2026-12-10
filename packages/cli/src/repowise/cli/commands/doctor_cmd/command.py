@@ -51,8 +51,21 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         line = suggested_line(len(suggested), path) if suggestions_unlocked(repo_path) else None
         if line:
             console.print(f"[dim]{line}[/dim]")
+        console.print(_next_line(repo_path))
     if not all_ok:
         raise IntendedExit(1, "check_failed")
+
+
+def _next_line(repo_path: Path) -> str:
+    """Where doctor hands over: ``repowise next``, with the setup steps the last read left."""
+    from repowise.core.analysis.actions.rules._text import plural
+    from repowise.core.setup_state import read_setup_state
+
+    left = read_setup_state(repo_path).get("open")
+    what = "what is worth doing"
+    if isinstance(left, int) and left:
+        what = f"the {plural(left, 'setup step')} left"
+    return f"[dim]Next: [bold]repowise next[/bold] lists {what}.[/dim]"
 
 
 @click.command("doctor")

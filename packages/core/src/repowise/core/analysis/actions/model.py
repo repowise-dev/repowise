@@ -38,6 +38,9 @@ ActionRule = Literal[
     # is the order ``repowise next``, Do next, the Setup page and the agent's
     # setup pass list them in. The map (sync), written answers, coverage (a
     # found report ahead of "add a report"), the running system, then depth.
+    # On the running system, runs already on disk or stored lead, then the
+    # plugins (error tracker, database, issue tracker, as the catalog lists
+    # them) and their sources, and the generic "profile a real run" last.
     # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
     "docs_model_ready",
@@ -47,10 +50,10 @@ ActionRule = Literal[
     "coverage_missing",
     "coverage_stale",
     "evidence_found",
-    "runtime_missing",
     "runtime_stale",
     "plugin_suggested",
     "sources_unsynced",
+    "runtime_missing",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",
@@ -68,6 +71,18 @@ RUNGS: dict[str, int] = {
     "running_system": 5,
     "team": 6,
     "depth": 7,
+}
+
+#: Each rung in plain words, by key: the headings ``repowise next`` groups
+#: setup rows under, in the words the web Setup page uses for them.
+RUNG_LABELS: dict[str, str] = {
+    "map": "Map the code",
+    "agent": "Connect your agent",
+    "answers": "Written answers",
+    "coverage": "Test coverage",
+    "running_system": "Connect the running system",
+    "team": "Team",
+    "depth": "Tune",
 }
 
 #: The rung each ``improve_signal`` rule's rows belong to. Setup completes per
@@ -106,6 +121,8 @@ RULE_VIEW: dict[str, str | None] = {
     "evidence_found": "repo.production",
     "runtime_missing": "repo.production",
     "runtime_stale": "repo.production",
+    # A plugin row's own entry overrides both (``engine._landing``): issue
+    # history lands on Commits.
     "plugin_suggested": "repo.production",
     "sources_unsynced": "repo.production",
     "settings_suggested": "repo.settings",
@@ -121,6 +138,7 @@ RULE_VIEW: dict[str, str | None] = {
 RULE_PAYOFF: dict[str, str] = {
     "docs_model_ready": "Add a model to write how and why into every page.",
     "provider_missing": "Set a provider to get written answers, not only code.",
+    "provider_none": "Set up a model to get answers that explain how and why.",
     "coverage_found": "Add the report on disk to see what is tested, not guessed.",
     "coverage_missing": "Add a coverage report to see what is tested, not guessed.",
     "coverage_stale": "Refresh the coverage report so changed files read as measured.",

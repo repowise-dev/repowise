@@ -38,8 +38,7 @@ log = structlog.get_logger(__name__)
 
 # ``spawn`` rather than the POSIX default ``fork``: graph metrics run after
 # ingestion, by which point the parent may hold native runtimes and threads
-# (embedding SDK clients, lancedb when it converts an old vector store) that a
-# forked child inherits half-initialised. Clean spawned workers inherit none.
+# (embedding SDK clients) that a forked child inherits half-initialised. Clean spawned workers inherit none.
 # Same rationale as the parse pool in ``pipeline/parse_pool.py`` (issue #678).
 _MP_SPAWN = multiprocessing.get_context("spawn")
 

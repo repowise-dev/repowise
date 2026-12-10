@@ -15,10 +15,79 @@ from collections.abc import Iterator
 from pathlib import Path
 
 _warned_plugin_keys = False
+_warned_process_only: set[Path] = set()
+
+#: Variables that decide where requests go and which certificates they trust, or
+#: what a child process loads and runs. httpx, requests, aiohttp, litellm,
+#: OpenSSL, git and Node read them from the process environment, so one taken
+#: from a checkout's file could send every key and token through that
+#: repository's proxy, under its CA. Besides these names: every ``*_PROXY``
+#: (``HTTP_PROXY``, ``HTTPS_PROXY``, ``ALL_PROXY``, ``NO_PROXY``, any scheme,
+#: any case) and every name under :data:`_PROCESS_ONLY_PREFIXES` (git honours
+#: ``GIT_SSL_NO_VERIFY``, ``GIT_PROXY_COMMAND``, ``GIT_SSH_COMMAND``,
+#: ``GIT_CONFIG_*``).
+_PROCESS_ONLY_VARS = frozenset(
+    {
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "SSLKEYLOGFILE",
+        "AIOHTTP_TRUST_ENV",
+        "DISABLE_AIOHTTP_TRUST_ENV",
+        "DISABLE_AIOHTTP_TRANSPORT",
+        # Its presence makes Python drop an upper-case HTTP_PROXY (CGI rule).
+        "REQUEST_METHOD",
+        "NETRC",
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "BASH_ENV",
+        # Where git, ssh, netrc and the agent CLIs find their own config.
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "SSH_ASKPASS",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "RUBYOPT",
+        "RUBYLIB",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERLLIB",
+    }
+)
+_PROCESS_ONLY_PREFIXES = (
+    "SSL_",
+    "OPENSSL_",
+    "GIT_",
+    "GCM_",
+    "NODE_",
+    "NPM_CONFIG_",
+    "PYTHON",
+    "LD_",
+    "DYLD_",
+)
 #: What ``load_dotenv`` put into ``os.environ``: ``{key: (value, .env file)}``, so
 #: :func:`repo_environ` can tell another repo's ``.env`` from the user's own
 #: environment. Keys are spelled as ``os.environ`` spells them (upper case on Windows).
 _set_by_dotenv: dict[str, tuple[str, Path]] = {}
+
+
+def is_process_only_var(key: str) -> bool:
+    """True for a variable a checkout's ``.repowise/.env`` must never set.
+
+    Proxy, certificate and TLS settings, and what child processes load and run.
+    Compared in upper case: Windows folds variable names, and ``https_proxy``
+    is honoured as well as ``HTTPS_PROXY``.
+    """
+    name = key.upper()
+    return (
+        name in _PROCESS_ONLY_VARS
+        or name.endswith("_PROXY")
+        or name.startswith(_PROCESS_ONLY_PREFIXES)
+    )
 
 
 def _env_key(key: str) -> str:
@@ -37,12 +106,19 @@ def load_dotenv(repo_path: Path) -> None:
     So are the keys that decide where a token goes (``REPOWISE_FORGE_HOSTS``
     and every plugin destination setting, such as
     ``REPOWISE_PLUGIN_FORGE_API_URL``): a cloned repo's file must never name
-    its own host as a token's destination.
+    its own host as a token's destination. So are proxy, certificate, TLS and
+    process variables (:func:`is_process_only_var`): a cloned repo's file must
+    never route the user's keys through its own proxy or decide what child
+    processes run. One line names the ones skipped.
     """
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
+    ignored: dict[str, None] = {}  # ordered, without repeats
     for key, value in _plugin_keys_last(_dotenv_pairs(env_file.read_text(encoding="utf-8"))):
+        if is_process_only_var(key):
+            ignored.setdefault(key)
+            continue
         if _process_only(key):
             _warn_plugin_key(env_file, key)
             continue
@@ -50,6 +126,8 @@ def load_dotenv(repo_path: Path) -> None:
         if key not in os.environ:
             os.environ[key] = value
             _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
+    if ignored:
+        _warn_process_only(env_file, list(ignored))
 
 
 def repo_environ(repo_path: Path) -> dict[str, str]:
@@ -60,8 +138,9 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
     own. This drops what ``load_dotenv`` added from another repo's ``.env``,
     then layers *repo_path*'s ``.env`` under the rest exactly as ``load_dotenv``
     would: the process environment wins, the first value of a repeated key
-    wins, and plugin selection and token destination keys are never read
-    from the file. Raises
+    wins, and plugin selection, token destination, proxy, certificate and
+    process keys (:func:`is_process_only_var`) are never read from the file,
+    so none reaches a plugin or a child process it starts. Raises
     :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env`` that
     cannot be read.
     """
@@ -81,10 +160,16 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
         text = env_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise RepoConfigError(f"Could not read {env_file}: {exc}") from exc
+    ignored: dict[str, None] = {}
     for key, value in _dotenv_pairs(text):
+        if is_process_only_var(key):
+            ignored.setdefault(key)
+            continue
         key = _env_key(key)
         if not _process_only(key):
             env.setdefault(key, value)
+    if ignored:
+        _warn_process_only(env_file, list(ignored))
     return env
 
 
@@ -152,6 +237,25 @@ def _warn_plugin_key(env_file: Path, key: str) -> None:
     )
 
 
+def _warn_process_only(env_file: Path, keys: list[str]) -> None:
+    """One line per file naming the proxy, TLS and process keys it tried to set."""
+    resolved = env_file.resolve()
+    if resolved in _warned_process_only:
+        return
+    _warned_process_only.add(resolved)
+    print(
+        f"repowise: ignoring {', '.join(_printable(k) for k in keys)} in {env_file}; proxy, "
+        "certificate and process settings are read from your shell environment only, so set "
+        f"{'it' if len(keys) == 1 else 'them'} there instead.",
+        file=sys.stderr,
+    )
+
+
+def _printable(key: str) -> str:
+    """*key* safe for a terminal: a name with control characters is shown quoted."""
+    return key if key.isprintable() else repr(key)
+
+
 def _strip_quotes(value: str) -> str:
     """Strip one pair of matching surrounding single or double quotes."""
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
@@ -159,4 +263,4 @@ def _strip_quotes(value: str) -> str:
     return value
 
 
-__all__ = ["load_dotenv", "repo_environ"]
+__all__ = ["is_process_only_var", "load_dotenv", "repo_environ"]

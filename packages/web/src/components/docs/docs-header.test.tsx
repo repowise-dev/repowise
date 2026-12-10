@@ -64,4 +64,21 @@ describe("DocsHeader", () => {
       "Download ZIP archive",
     ]);
   });
+
+  it("puts the leading control in the row before the view switch, with labelled views", () => {
+    render(<DocsHeader leading={<button type="button">Pages</button>} />);
+    const pages = screen.getByRole("button", { name: "Pages" });
+    const views = screen.getByRole("navigation", { name: "Docs views" });
+    // In the bar's own flow, so it can never sit on top of the switch.
+    expect(pages.parentElement).toBe(views.parentElement);
+    expect(pages.compareDocumentPosition(views) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Labels stay at every width: nothing hides them behind a breakpoint.
+    for (const label of Array.from(views.querySelectorAll("a span:not(.font-mono)"))) {
+      expect(label.className).not.toMatch(/hidden/);
+    }
+    expect(Array.from(views.querySelectorAll("a")).map((a) => a.textContent)).toEqual([
+      "Explorer",
+      "Doc drift",
+    ]);
+  });
 });

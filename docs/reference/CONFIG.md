@@ -1503,6 +1503,16 @@ Keys resolve in order:
 3. **`~/.repowise/provider_config.json`**: keys saved from the web UI
 4. **Interactive prompt** during `init`, saved to `.repowise/.env`
 
+A repository's `.repowise/.env` never sets proxy, certificate or process
+variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
+and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+`NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
+`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable. A cloned repository
+could otherwise send your keys through its own proxy. Set them in your shell
+environment. When the file names one, repowise prints a line naming it and
+carries on. Plugins never see them from the file either.
+
 ## Environment variables
 
 ### Provider API keys
@@ -1667,7 +1677,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_POSTGRES_KEEPALIVES_INTERVAL` | `15` | >= 1 | Seconds between keepalive probes, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_KEEPALIVES_COUNT` | `4` | >= 1 | Unanswered keepalive probes before the server drops the connection, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_COMMAND_TIMEOUT` | `300` | >= 1 | Seconds one database command may run, when REPOWISE_POSTGRES_KEEPALIVE is on. |
-| `REPOWISE_CORS_ORIGINS` | unset |  | Comma-separated web origins allowed to call the API from a browser. Unset allows any origin without credentials. |
+| `REPOWISE_CORS_ORIGINS` | unset |  | Comma-separated web origins allowed to call the API from a browser. Unset allows any origin without credentials once an API key is set; a keyless server answers only its own UI and the origins listed here. |
 | `REPOWISE_PUBLIC_URL` | unset |  | Public https address of the MCP server behind a proxy. |
 | `REPOWISE_TOKENS_FILE` | `~/.repowise/tokens.yaml` |  | File of scoped access tokens for the server. |
 | `REPOWISE_GITHUB_WEBHOOK_SECRET` | unset |  | Secret that verifies GitHub webhooks. |

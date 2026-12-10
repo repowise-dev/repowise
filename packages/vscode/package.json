@@ -32,7 +32,7 @@
     "hotspots",
     "knowledge graph",
     "documentation",
-    "codebase intelligence"
+    "dependency graph"
   ],
   "icon": "media/icon.png",
   "pricing": "Free",
@@ -331,7 +331,7 @@
       {
         "view": "repowise.home",
         "when": "isWorkspaceTrusted && repowise.state == 'no-index'",
-        "contents": "This repository is not indexed yet.\n\nSet up Repowise to build the index and unlock codebase intelligence.\n\n[Set Up This Repository](command:repowise.runInit)"
+        "contents": "This repository is not indexed yet.\n\nSet up Repowise to build the index and give you and your agent its dependency graph, git history and decisions.\n\n[Set Up This Repository](command:repowise.runInit)"
       },
       {
         "view": "repowise.home",
@@ -433,7 +433,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "@vscode/test-cli": "^0.0.12",
     "@vscode/test-electron": "^3.0.0",
-    "@vscode/vsce": "^3.0.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.0",
     "geist": "^1.3.0",
     "jsdom": "^26.0.0",

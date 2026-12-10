@@ -2074,6 +2074,13 @@ class TestGetWorkspaceSetup:
         assert "this workspace: `./backend`." in data["prompt"]
         assert "`./frontend`" not in data["prompt"]
 
+    def test_stored_data_that_no_longer_counts_reads_stale_never_on(self) -> None:
+        assert workspace._evidence_state(True, (), stale=True) == "stale"
+        assert workspace._evidence_state(True, ()) == "on"
+        # Nothing stored: stale says nothing, a file on disk is still found.
+        assert workspace._evidence_state(False, ("x",), stale=True) == "found"
+        assert workspace._evidence_state(None, ()) is None
+
     @pytest.mark.asyncio
     async def test_an_unindexed_member_is_named_not_read(self) -> None:
         member = _make_ws_config().repos[1]

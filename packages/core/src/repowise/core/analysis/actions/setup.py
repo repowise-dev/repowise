@@ -10,11 +10,12 @@ same ranking.
 Every row belongs to a rung of the setup ladder (``model.RULE_RUNG``), and
 setup completes per rung: a rung is done once a read that saw every fact
 shows no open and no snoozed row on it (the running system also needs an
-evidence run or a synced source stored), and stays done
-(``.repowise/setup.json`` ``rungs_done``). The finish-setup pass is offered
+evidence run or a synced source stored), and stays reached
+(``.repowise/setup.json`` ``rungs_reached``); it counts as done while no
+step is open on it (``rungs_done``). The finish-setup pass is offered
 from the first agent call while a rung not done yet has a row, until the
-person dismisses it (``repowise next --dismiss setup``), which holds for
-good. A row that appears later on a done rung (a depth row usage unlocked)
+person dismisses it (``repowise next --dismiss setup``), which holds until
+they take it back. A row that appears later on a done rung (a depth row usage unlocked)
 shows quietly in the lists only; one on a rung not done yet (a plugin for
 the running system) offers the pass once more. Surfaces that cannot afford
 the read (the SessionStart hook, the MCP handshake) read the last answer
@@ -147,11 +148,29 @@ RUNGS_WITH_ROWS = frozenset(RULE_RUNG.values())
 
 
 def stored_rungs_done(state: Mapping[str, Any]) -> frozenset[int]:
-    """The rungs a ``.repowise/setup.json`` answer counts done (see :data:`LEGACY_RUNGS_DONE`)."""
-    done = state.get("rungs_done")
-    if isinstance(done, list):
-        return frozenset(r for r in done if isinstance(r, int))
+    """The rungs a ``.repowise/setup.json`` answer has reached (see :data:`LEGACY_RUNGS_DONE`).
+
+    Sticky: ``rungs_reached``, else ``rungs_done`` from an answer written
+    before the two were split (it was the sticky set then).
+    """
+    for key in ("rungs_reached", "rungs_done"):
+        done = state.get(key)
+        if isinstance(done, list):
+            return frozenset(r for r in done if isinstance(r, int))
     return LEGACY_RUNGS_DONE if state.get("completed") else frozenset()
+
+
+def rungs_done_now(
+    reached: Collection[int], rungs_open: Collection[int], agent_called: bool
+) -> list[int]:
+    """The rungs done as of this read, for every surface that counts them.
+
+    *reached* is sticky, so a row that appears later on a reached rung shows
+    quietly; but a rung with an open step now (coverage once it applies) is
+    not done, and the agent rung is done only once an agent has called.
+    """
+    left = set(rungs_open) | (set() if agent_called else {RUNGS["agent"]})
+    return sorted(set(reached) - left)
 
 
 def agent_usage(root: str | Path) -> dict[str, Any]:
@@ -183,6 +202,28 @@ def agent_fact(setup: SetupFacts) -> dict[str, Any]:
     return {"state": state, "first_call_at": setup.first_call_at, "configured": configured}
 
 
+#: The rungs the setup count reads: the ladder up to the running system. Team
+#: is hosted and depth is tuning, not finishing setup, so neither is counted.
+LADDER_RUNGS = tuple(r for r in sorted(RUNGS.values()) if r <= RUNGS["running_system"])
+
+
+def ladder_left(shown: Collection[int], *, agent_called: bool) -> list[int]:
+    """The ladder rungs with a step to take now: the one setup count, rungs not rows.
+
+    A rung counts while a visible row stands on it (*shown*), and the agent
+    rung, which has no row, until an agent has called. ``repowise next``, its
+    JSON, the SessionStart line and ``get_overview`` all print this count, so
+    a list whose rows sit under four rung headings says four steps, however
+    many rows each holds. The web Setup page counts the same rungs as "done
+    of 5" (``ladderProgress`` in ``packages/web/src/components/setup/setup-rows.ts``);
+    it also holds open a rung with nothing to take now (a snoozed row, an
+    index behind, a running system not yet connected), which no list here
+    could name a step for.
+    """
+    agent = RUNGS["agent"]
+    return [r for r in LADDER_RUNGS if (not agent_called if r == agent else r in shown)]
+
+
 def setup_block(
     horizons: Mapping[str, Any],
     setup: SetupFacts,
@@ -190,11 +231,14 @@ def setup_block(
     *,
     pending_rungs: Collection[int] = (),
     unread_rungs: Collection[int] = (),
+    shown_rungs: Collection[int] = (),
 ) -> dict[str, Any]:
     """The view's ``setup``: steps left, rungs done, and whether the agent pass is offered.
 
-    A step is any visible ``improve_signal`` action, stored or live: the pass
-    works through exactly those. *pending_rungs* are the rungs with a visible
+    ``open`` counts the rungs with a visible row, *shown_rungs*, and the
+    agent rung until an agent called (:func:`ladder_left`). The pass is
+    offered while a ladder rung has a visible ``improve_signal`` row, stored
+    or live, and works through every such row, depth rows included. *pending_rungs* are the rungs with a visible
     step or one hidden only by a snooze (it comes back): no other rung is
     left, so a read that saw every fact adds them to the done ones, less
     *unread_rungs*, where a rule could not tell this time, and less the
@@ -202,10 +246,9 @@ def setup_block(
     while every pending rung is done; a step on a rung not done yet opens it
     again. ``rungs_open`` names the pending rungs, so a stale answer written
     after a newer one cannot reopen a rung that answer closed
-    (``setup_state.record_setup``).
+    (``setup_state.record_setup``). ``rungs_reached`` is that sticky set;
+    ``rungs_done`` is what every surface counts (:func:`rungs_done_now`).
     """
-    week = horizons.get("week") or {}
-    left = int((week.get("by_tier") or {}).get("improve_signal", 0))
     done = set(setup.rungs_done)
     if setup.readable:
         done |= set(RUNGS.values()) - set(pending_rungs) - set(unread_rungs)
@@ -214,14 +257,20 @@ def setup_block(
             # asks yet: a plugin step that shows up later offers the pass once.
             done -= {RUNGS["running_system"]} - set(setup.rungs_done)
     completed = bool(done) and set(pending_rungs) <= done
-    offered = left > 0 and not dismissed and not completed and (setup.agent_calls or 0) > 0
+    called = (setup.agent_calls or 0) > 0
+    # Offered while a ladder rung has a row: depth rows are tuning, so they
+    # neither count as a step nor offer the pass on their own.
+    rows_left = bool(set(shown_rungs) & set(LADDER_RUNGS))
+    offered = rows_left and not dismissed and not completed and called
     return {
-        "open": left,
+        # The count every surface shows; the pass itself works through the rows.
+        "open": len(ladder_left(shown_rungs, agent_called=called)),
         "offer": FINISH_SETUP_OFFER if offered else None,
         "dismissed": dismissed,
         "completed": completed,
-        "rungs_done": sorted(done),
+        "rungs_done": rungs_done_now(done, pending_rungs, bool(setup.agent_calls)),
         "rungs_open": sorted(pending_rungs),
+        "rungs_reached": sorted(done),
         "agent": agent_fact(setup),
         "agent_calls": setup.agent_calls,
         "claude_code_calls": setup.claude_code_calls,
@@ -401,6 +450,7 @@ def step_fields(step: OnboardingStep) -> dict[str, Any]:
 __all__ = [
     "AGENT_CALLS_UNLOCK",
     "CONNECT_COMMAND",
+    "LADDER_RUNGS",
     "LEGACY_RUNGS_DONE",
     "NAMED_FILES",
     "RUNGS_WITH_ROWS",
@@ -413,8 +463,10 @@ __all__ = [
     "SetupFacts",
     "agent_fact",
     "agent_usage",
+    "ladder_left",
     "onboarding_step",
     "onboarding_step_at",
+    "rungs_done_now",
     "setup_block",
     "step_fields",
     "stored_rungs_done",

@@ -105,3 +105,28 @@ def test_malformed_inputs_return_empty(tmp_path):
     assert cargo.parse(bad_cargo, tmp_path) == []
     bad_xml = _write(tmp_path, "Bad.csproj", "<Project><not closed")
     assert nuget.parse(bad_xml, tmp_path) == []
+
+
+def test_cargo_rename_records_the_crate_and_build_deps_are_dev(tmp_path):
+    p = _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[dependencies]
+pg = { package = "tokio-postgres", version = "0.7" }
+serde = "1.0"
+
+[build-dependencies]
+postgres = "0.19"
+serde = "1.0"
+""",
+    )
+    by_name = {r.name: r for r in cargo.parse(p, tmp_path)}
+
+    assert by_name["pg"].package == "tokio-postgres"
+    assert by_name["pg"].io_kind == "db"
+    assert by_name["pg"].version == "0.7"
+    assert by_name["serde"].package is None
+    # A build-only crate runs in build.rs; one also in [dependencies] stays runtime.
+    assert by_name["postgres"].is_dev_dep is True
+    assert by_name["serde"].is_dev_dep is False

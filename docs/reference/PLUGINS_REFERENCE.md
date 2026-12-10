@@ -117,7 +117,9 @@ connecting it gives), `state` (`not_installed`, `not_loaded`,
 [`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
 
 The web UI shows the same listing on the repository's Settings > Plugins page,
-with a Sync now button for each configured source. The page reads
+with the `available` entries as cards first (suggested ones on top, each with an
+agent prompt and its commands), then the sources with a Sync now button for
+each configured one, then the installed plugins. The page reads
 `GET /api/repos/{id}/plugins`, which returns this JSON, so an agent can call
 it too. `POST /api/repos/{id}/plugins/sync` starts a sync of one source
 (`{"source": "<name>"}`) or of every configured one (`{}`) and answers `202`
@@ -539,9 +541,13 @@ Batches are stored with `ingest_batch`, and each source's cursor is kept in
 its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
 for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
-`--format json` the same numbers are in `counts`. Secrets are read from the environment on every run and
-are never written down. A secret that shows up in a failure message is printed
-as `***`.
+`--format json` the same numbers are in `counts`. Secrets are read on every
+run, from the environment or the git-ignored `.repowise/.env` that
+`repowise config set-secret` writes, the exported variable winning over the
+file. A destination setting is read from the process environment only. A sync never adds them to a log, its
+output or the cursor file (the cursor a source returns is stored as given, so
+keep secrets out of it). A secret that shows up in a failure message
+is printed as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
 prints one line and the update carries on.

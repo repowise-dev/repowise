@@ -104,8 +104,6 @@ def test_build_vector_store_returns_a_store(tmp_path) -> None:
 
     store = providers.build_vector_store(tmp_path, MockEmbedder())
     assert store is not None
-    # LanceDB (when installed) creates its dir under .repowise/lancedb.
-    assert store is not None
 
 
 class _FakeKG:

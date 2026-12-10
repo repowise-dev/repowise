@@ -48,6 +48,9 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 continue
             seen.add(name)
             version = _normalize_version(raw_version)
+            package = _alias_package(version)
+            if package == name:
+                package = None
             records.append(
                 ExternalSystemRecord(
                     name=name,
@@ -55,15 +58,28 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                     declared_in=declared_in,
                     version=version,
                     display_name=display_name_for(name),
-                    category=classify(name),
-                    io_kind=classify_io_kind(name),
+                    category=classify(package or name),
+                    io_kind=classify_io_kind(package or name),
                     is_dev_dep=is_dev,
+                    package=package,
                 )
             )
     return records
 
 
 _LOCAL_PROTOCOLS = ("workspace:", "link:", "file:")
+_ALIAS_PROTOCOL = "npm:"
+
+
+def _alias_package(version: str | None) -> str | None:
+    """The package of an alias version (``npm:pg@^8``, ``npm:@sentry/node@^8``), else None."""
+    if version is None or not version.startswith(_ALIAS_PROTOCOL):
+        return None
+    spec = version[len(_ALIAS_PROTOCOL) :]
+    # The range follows the last "@" that is not the leading "@" of a scope.
+    at = spec.find("@", 1)
+    package = (spec if at == -1 else spec[:at]).strip()
+    return package or None
 
 
 def _is_local(version: object) -> bool:

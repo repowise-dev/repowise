@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-repowise serves its codebase intelligence to AI coding assistants (Claude Code, Codex, Cursor, Cline, Windsurf and any other [Model Context Protocol](https://modelcontextprotocol.io) client) as MCP tools. They answer from the index: dependency graph, git history, generated docs, decision records, health and dead-code analysis. No tool edits your code.
+repowise serves your repo's dependency graph, git history and decisions to AI coding assistants (Claude Code, Codex, Cursor, Cline, Windsurf and any other [Model Context Protocol](https://modelcontextprotocol.io) client) as MCP tools. They answer from the index: dependency graph, git history, generated docs, decision records, health and dead-code analysis. No tool edits your code.
 
 Two opt-in tools go further: `set_finding_status` records a triage verdict in the index, and `generate_refactoring_code` calls your LLM to draft a diff.
 
@@ -587,6 +587,8 @@ A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo 
 | `get_dependency_path`, `get_execution_flows`, `generate_refactoring_code`, `set_finding_status` | No |
 | `get_conformance` | No `"all"`; omitting `repo` covers the workspace |
 | `get_blast_radius`, `get_architecture`, `list_repos` | No `repo` parameter; always the whole workspace |
+
+A CLI command in a reply for a repo other than the default (a `get_overview` setup row's `command`, `get_health` errors `connect.command`, `get_answer` `measured.command`) names that repo, `--path <dir>` or a PATH argument as the command takes it, so it acts on that repo when run from the workspace root. `repowise next --repo <alias>` prints its rows the same way.
 
 Unsupported tools return an error naming the aliases. A `repo="all"` call queries 4 repos at a time with 60 seconds each (`REPOWISE_WORKSPACE_CONCURRENCY`, `REPOWISE_WORKSPACE_REPO_TIMEOUT_S`). Failed or timed-out repos are listed in `repos_failed` with a reason while the rest answer; repos behind their checkout are in `repos_stale` with `indexed_commit` and `live_head`, their rows marked `stale: true`. Both keys appear only when non-empty.
 

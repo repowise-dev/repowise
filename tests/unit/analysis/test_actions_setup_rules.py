@@ -178,6 +178,10 @@ def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
     assert action.command == "repowise config set provider <provider>"
     assert [c.cli for c in action.commands] == ["repowise config explain provider"]
     assert action.done_when == "A model provider is configured."
+    # One colon: `repowise next` prints it as "model found: <value>".
+    assert [(w.label, w.value) for w in action.why] == [
+        ("model found", "none (no key, local model or signed-in agent CLI)")
+    ]
     assert RULE_RUNG["provider_none"] == RUNGS["answers"]
     assert RULE_VIEW["provider_none"] == "repo.chat"
 
@@ -212,7 +216,8 @@ def test_the_view_ranks_setup_steps_in_their_tier_and_carries_the_offer() -> Non
         "decisions_unchecked",
     ]
     setup = view["setup"]
-    assert setup["open"] == week["by_tier"]["improve_signal"] == 4
+    # Four rows on three rungs (sync, coverage, the running system) and a depth row.
+    assert week["by_tier"]["improve_signal"] == 4 and setup["open"] == 3
     assert setup["offer"] == "finish_setup"
     assert setup["first_call_at"] == "2026-11-19T10:42:07Z"
     assert "setup" not in rank_actions(ruled, {}, now=NOW)
@@ -225,7 +230,7 @@ def test_the_offer_waits_for_an_agent_call_and_stops_when_dismissed() -> None:
 
     declined = {SETUP_STATE_ID: ActionStateRecord("dismissed", "")}
     setup = rank_actions(ruled, declined, now=NOW, setup=FRESH)["setup"]
-    assert setup["dismissed"] is True and setup["offer"] is None and setup["open"] == 4
+    assert setup["dismissed"] is True and setup["offer"] is None and setup["open"] == 3
 
     done = replace(
         FRESH, sync_hook=True, coverage_ingested=True, runtime_stored=True, background_records=0
@@ -342,7 +347,8 @@ def test_once_completed_later_rows_appear_quietly_without_the_offer() -> None:
     view = rank_actions(ruled, {}, now=NOW, setup=later)
     rows = {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert {"always_load_suggested", "distill_suggested"} <= rows
-    assert view["setup"]["open"] == 2 and view["setup"]["offer"] is None
+    # Depth rows are tuning, not setup: they show, and count no step.
+    assert view["setup"]["open"] == 0 and view["setup"]["offer"] is None
 
 
 @pytest.mark.parametrize(
@@ -673,7 +679,7 @@ def test_rungs_done_are_sticky_and_a_step_on_a_done_rung_stays_quiet() -> None:
         DONE, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(RUNGS.values())
     )
     block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
-    assert block["open"] == 2 and block["completed"] is True and block["offer"] is None
+    assert block["open"] == 0 and block["completed"] is True and block["offer"] is None
 
 
 def test_a_finished_setup_from_before_rungs_is_offered_again_for_the_running_system() -> None:
@@ -791,3 +797,99 @@ def test_the_running_system_is_done_once_connected_not_while_nothing_asks() -> N
     assert 5 in rank_actions(ruled, {}, now=NOW, setup=synced)["setup"]["rungs_done"]
     kept = replace(quiet, rungs_done=frozenset(RUNGS.values()))
     assert 5 in rank_actions(ruled, {}, now=NOW, setup=kept)["setup"]["rungs_done"]
+
+
+def test_a_reached_rung_with_a_step_open_now_is_not_counted_done() -> None:
+    from repowise.core.analysis.actions.setup import setup_block
+
+    # Coverage did not apply under 20 production files, so rung 4 was reached;
+    # past 20 its step opens. It shows quietly (no new offer) but is not done.
+    week = {"week": {"by_tier": {"improve_signal": 1}}}
+    reached = replace(DONE, rungs_done=frozenset({1, 2, 3, 4, 6, 7}))
+    block = setup_block(week, reached, False, pending_rungs=[4])
+    assert block["rungs_open"] == [4]
+    assert 4 not in block["rungs_done"] and 4 in block["rungs_reached"]
+    assert block["completed"] is True and block["offer"] is None
+
+
+def test_the_agent_rung_is_done_only_after_the_first_call() -> None:
+    from repowise.core.analysis.actions.setup import setup_block
+
+    none = replace(DONE, agent_calls=0, claude_code_calls=0, first_call_at=None)
+    block = setup_block({}, none, False)
+    assert RUNGS["agent"] not in block["rungs_done"]
+    assert block["agent"]["state"] == "none"
+    assert RUNGS["agent"] in setup_block({}, DONE, False)["rungs_done"]
+
+
+@pytest.mark.parametrize(
+    ("missing", "says"),
+    [
+        (
+            [{"key": "REPOWISE_PLUGIN_FORGE_TOKEN", "fix": "x"}],
+            "It still needs REPOWISE_PLUGIN_FORGE_TOKEN, a secret only the person has",
+        ),
+        (
+            [{"key": "plugins.postgres.schema", "fix": "x"}, {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"}],
+            "It still needs plugins.postgres.schema. It also needs REPOWISE_PLUGIN_POSTGRES_URL, a secret",
+        ),
+    ],
+)
+def test_a_plugin_row_names_each_missing_setting_once(missing, says) -> None:
+    row = _plugin("forge", "needs_settings", "remote on github.com", missing=missing)
+    impact = rules.plugin_suggested(replace(FRESH, plugins=(row,))).actions[0].impact
+    assert says in impact
+    for m in missing:
+        assert impact.count(m["key"]) == 1
+
+
+def test_the_setup_count_is_rungs_with_a_row_and_the_agent_until_it_calls() -> None:
+    from repowise.core.analysis.actions.setup import ladder_left
+
+    # Rows on rungs 1, 5 and 5, a depth row, no call: four rows, three rungs.
+    assert ladder_left({1, 5, 7}, agent_called=False) == [1, 2, 5]
+    assert ladder_left({1, 5, 7}, agent_called=True) == [1, 5]
+    assert ladder_left(set(), agent_called=True) == []
+
+
+def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:
+    """Rung 5's rows as ``(rule, plugin)`` in ranked order, with a stored row
+    for each rule in *stored*, worded as the setup rows are (low, S, high)."""
+    ruled = rule_actions(RepoFacts(anchor=None))
+    for rule in stored:
+        row = rules._row(
+            rule, title=rule, impact="", why=(), surface="performance",
+            done_when="", command="repowise evidence setup", marks=(rule,),
+        )  # fmt: skip
+        ruled["actions"].append((0.0, row.as_dict()))
+    rows = rank_actions(ruled, {}, now=NOW, setup=facts, keep_setup=True)
+    week = rows["horizons"]["week"]["actions"]
+    return [(a["rule"], a["plugin"]) for a in week if a["rung"] == RUNGS["running_system"]]
+
+
+def test_rung_five_leads_with_the_plugins_and_profiles_a_run_last() -> None:
+    # Error tracker, database, issue tracker, then the generic profiling ask,
+    # even past two rows of one rule (the head's per-rule cap is not for setup).
+    facts = replace(FRESH, evidence_files=(), plugins=(_SENTRY, _POSTGRES, _FORGE))
+    assert _ranked_rung5(facts, "runtime_missing") == [
+        ("plugin_suggested", "sentry"),
+        ("plugin_suggested", "postgres"),
+        ("plugin_suggested", "forge"),
+        ("runtime_missing", None),
+    ]
+    # Profiles on disk lead: they are the running system's data already here.
+    found = replace(facts, evidence_files=FRESH.evidence_files)
+    assert _ranked_rung5(found)[0] == ("evidence_found", None)
+
+
+def test_each_plugin_row_carries_its_own_payoff_and_view() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _POSTGRES, _FORGE))
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
+    rows = {a["plugin"]: a for a in view["horizons"]["week"]["actions"] if a["plugin"]}
+    for plugin, row in rows.items():
+        item = catalog_entry(plugin)
+        assert (row["view"], row["payoff"]) == (item.view, item.payoff)
+    assert rows["sentry"]["view"] == rows["postgres"]["view"] == "repo.production"
+    # Issue history is not production data: it lands where commits are marked fixes.
+    assert rows["forge"]["view"] == catalog_entry("linear").view == "repo.commits"
+    assert len({r["payoff"] for r in rows.values()}) == 3

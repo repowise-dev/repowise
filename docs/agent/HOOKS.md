@@ -110,6 +110,9 @@ nothing: the generated `CLAUDE.md` already carries the indexed commit.
 - **Setup unfinished**: while the finish-setup pass is offered, one line with
   the steps left and `repowise next --prompt setup`, read from
   `.repowise/setup.json`. Silent once setup is done or the pass is dismissed.
+  The pass is offered once an agent has called, so a fresh install's first
+  session has no line; that first call is stored at once, so the next session
+  has it even when the first one ended right after its call.
 
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
@@ -283,6 +286,9 @@ repowise hook rewrite uninstall
   allowed. With no rule, a read-only command (git status/log/diff, searches,
   listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
   the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  That ask never adds a prompt your permission mode would not show: in `auto`
+  and `dontAsk` the command passes through unchanged, and in
+  `bypassPermissions` the rewrite is allowed.
   A chain is allowed when every part is either read-only or allowed. Allow a test or build command
   (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
   full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).

@@ -644,13 +644,13 @@ Groups changed files over index edges, co-change pairs and (for a range) shared 
 | `commands` | Build, test, lint, dev, format, typecheck from manifests: `"."` plus packages naming a task the root lacks |
 | `code_health` | Score, band, `production_average`, hotspot health, worst file, open findings, `code_files`, `files_scored`, `files_by_band` |
 | `git_health` | Hotspot count, churn trend, `riskiest_files` (5: bug magnets, then fix mass, then churn) |
-| `next_actions` | First 3 actions for the week (or quarter): `id`, `tier`, `title`, `impact`, `target`, `command` on a setup row (`improve_signal`) that has one, `plugin` (catalog id) on a suggested-plugin row, plus each horizon's `total` |
+| `next_actions` | First 3 actions for the week (or quarter), the setup slots given to the first row of each open rung before a second row of any one: `id`, `tier`, `title`, `impact`, `target`, `command` on a setup row (`improve_signal`) that has one, `plugin` (catalog id) on a suggested-plugin row, plus each horizon's `total`; `setup.open` counts the rungs with a step left |
 | `submodules_not_indexed` | Git submodules the last index skipped (`.gitmodules` entries, without `--include-submodules`): up to 10 `{path, url}`, then `submodules_not_indexed_total`. Absent when there are none |
 | `more`, `workspace` | Opt-in block names; workspace footer |
 
 - **`dependencies`:** the ten heaviest package edges (`from`, `to`, `verb`, `weight`), `edges_total` when more; absent in a single-package repo.
 - **`code_health`:** `production_average` when tests, tooling, vendored or generated files are in the reading; `files_scored` when some files have no score.
-- **`next_actions`:** `include=["actions"]` serves both horizons with `done_when`, `by_tier` and every row's `command` (and `plugin` where set); `get_health(fix_id="act_...")` opens one. `unavailable` names inputs the list was built without and `unavailable_reasons` gives each one's reason; both are absent when every input was read.
+- **`next_actions`:** `include=["actions"]` serves both horizons with `done_when`, `by_tier` and every row's `command` (and `plugin` where set), and every setup row in the lead horizon; `get_health(fix_id="act_...")` opens one. `unavailable` names inputs the list was built without and `unavailable_reasons` gives each one's reason; both are absent when every input was read.
 - **`repo="all"`:** each repo has `summary` (essay's first sentence), `code_files` (its `code_health.code_files`, or graph code files before health runs) and `symbol_count`; `total_code_files` sums them.
 
 Opt-in blocks, computed only when named: `outline` (page tree, two levels), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).

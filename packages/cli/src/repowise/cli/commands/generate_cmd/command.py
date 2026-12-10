@@ -304,6 +304,8 @@ def generate_command(
     .repowise/config.yaml once it has written a page.
 
     Examples:
+
+    
       repowise generate                 # write the unwritten concept pages
       repowise generate --unwritten     # same, explicitly
       repowise generate --all           # rewrite the prose on every concept page

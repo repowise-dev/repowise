@@ -88,7 +88,8 @@ The COBOL and Apex grammars download on first use; offline, set
 `REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
 <dir>` stages that cache on a machine with network access; copy `<dir>` to the
 offline machine. `repowise doctor` reports whether each grammar is cached.
-COBOL is read in fixed reference format, with `EXEC SQL/CICS/DLI` blocks and
+COBOL is read in fixed reference format, or in free format when the source
+carries a free-format directive such as `>>SOURCE FORMAT FREE`, with `EXEC SQL/CICS/DLI` blocks and
 `COPY` statements masked before parsing; a copybook parses as a data or
 procedure fragment. `COPY` and `EXEC SQL INCLUDE` members resolve to the
 nearest copybook with that name; system copybooks such as `DFHAID` stay external.
@@ -153,7 +154,7 @@ reported as unreachable.
 | C# | ASP.NET (attribute and minimal API), EF Core, gRPC-dotnet, host-builder extensions, CommunityToolkit MVVM |
 | Go | net/http, gin, echo, chi, fiber, gorilla/mux, gRPC server registration |
 | Rust | Axum, Actix |
-| JS / TS / Svelte | Next.js App Router, Hono / Fastify / Koa / Elysia, Remix / SvelteKit / Astro, tRPC, Express / NestJS, Angular |
+| JS / TS / Svelte | Next.js App Router, Hono / Fastify / Koa / Elysia, Remix / SvelteKit / Astro, React Router framework mode, tRPC, Express / NestJS, Angular |
 | C++ | GoogleTest, Catch2, Boost.Test, doctest, Google Benchmark, libFuzzer |
 | PHP | Laravel, TYPO3 |
 | Dart | Flutter route tables, `runApp()` and widget trees |
@@ -370,7 +371,7 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
   and in PHP, Ruby and Swift, where computed
   includes, autoloaded constants and same-module types reach a file with no
   edge. See [DEAD_CODE.md](DEAD_CODE.md#confidence).
-- COBOL dynamic `CALL` targets and free-format source produce no edges.
+- COBOL dynamic `CALL` targets produce no edges.
 - Perl method calls are typed only from `$self`-style invocants, package names and constructor assignments (by variable name within the calling sub, so an inner `my $o` shadowing an outer one is not told apart); `use mro 'c3'` is read as the default depth-first order, and `use Foo;` as importing all of Foo's subs, since its `@EXPORT` list is not read. An imported sub is reached only by its bare name (not as `App::helper()` or as a method of the importing package), and a package's own sub wins over an import of the same name wherever the two sit in the file. Perl 5.38 `class` blocks own their methods, but a `:isa(Parent)` attribute is not read as inheritance.
 - Tcl resolves commands through `namespace eval` and qualified names, and follows
   literal `source` paths and `package require`; `namespace import` and commands

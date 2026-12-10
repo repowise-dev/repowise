@@ -37,7 +37,9 @@ def _is_valid_credential_value(val: str) -> bool:
     v = val.lower().strip()
     if v.startswith("<") or _ANGLE_SLOT.search(v) or v in _CREDENTIAL_EXACT_PLACEHOLDERS:
         return False
-    if len(set(v)) == 1 and not v.isalnum():
+    # No letter or digit (``"{},{},{}"``, ``"**********"``): a format string or
+    # a mask, never a credential.
+    if not any(c.isalnum() for c in v):
         return False
     return not any(p in v for p in _CREDENTIAL_SUBSTRING_PLACEHOLDERS)
 
@@ -69,7 +71,8 @@ _REGEX_VALUE = re.compile(
     r"|\A\^.*\([^()]*\|[^()]*\).*\$\Z"
 )
 # ``$`` joins a namespace to a key in JavaScript names (``SECRETS$ADD_SECRET``).
-_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-]+")
+# Digits may follow the first character (``S3_ACCESS_KEY = "s3_access_key"``).
+_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$-]*")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
 # A dotted lowercase key path of three or more parts, each opening with a letter
@@ -79,12 +82,33 @@ _DOTTED_KEY_NAME_VALUE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,}")
 # consecutive digits are credential-shaped, so keep those values reportable.
 _UPPER_KEY_NAME_VALUE = re.compile(r"[A-Z_][A-Z0-9_]*")
 _LONG_DIGIT_RUN = re.compile(r"[0-9]{4,}")
+# A password value is a name only as an env-var name for a password setting
+# (``FINERACT_RO_SCHEMA_PASSWORD``): ``SECRET_PHRASE`` may be the password itself.
+_PASSWORD_NAME_SUFFIX = re.compile(r"_(?:PASSWORD|PASSWD|PWD)\Z")
+
+
+def _is_key_name_value(kind: str, value: str) -> bool:
+    """Whether a keyword-matched *value* is a setting's or variable's name."""
+    upper_name = (
+        "_" in value and _UPPER_KEY_NAME_VALUE.fullmatch(value) and not _LONG_DIGIT_RUN.search(value)
+    )
+    if kind == "hardcoded_password":
+        return bool(upper_name and _PASSWORD_NAME_SUFFIX.search(value))
+    return bool(
+        _KEY_NAME_VALUE.fullmatch(value) or _DOTTED_KEY_NAME_VALUE.fullmatch(value) or upper_name
+    )
+
+
 # Lookup/reference paths (``@group:reference:api``, ``secrets/db/password``):
 # either a leading ``@`` lookup, a leading ``/`` path, or 3+ slash/colon
 # segments with no mid-string ``@`` so embedded ``user:pass@host`` credentials
-# and lowercase dotted/colon-joined passwords stay flagged.
+# and lowercase dotted/colon-joined passwords stay flagged. The ``@`` lookup may
+# end in an uppercase environment name (``@env:AC_PASSWORD``, ``@env:AWS_S3_KEY``).
+# A digit only closes a word of a name joined by ``_``, as for an uppercase key
+# name above, so ``@ops:PASS9WORD`` and ``@ops:ADMIN123`` stay passwords.
 _REFERENCE_PATH_VALUE = re.compile(
-    r"@[a-z]+(?:[:/.][a-z]+)+"
+    r"@[a-z]+(?:[:/.][a-z]+)*[:/.]"
+    r"(?:[a-z_]+|_?[A-Z]+|_?[A-Z]+[0-9]{0,3}(?:_[A-Z]+[0-9]{0,3})+)"
     r"|/[a-z]+(?:/[a-z]+)+"
     r"|[a-z]+(?:/[a-z]+){2,}"
     r"|[a-z]+(?::[a-z]+){2,}"
@@ -98,7 +122,10 @@ _FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\
 
 
 def _is_own_name_value(value: str, name: str) -> bool:
-    """Whether a letter-only constant holds its own name or a suffix of it."""
+    """Whether a constant holds its own name or a suffix of it.
+
+    Digits are allowed here: ``S3_ACCESS_KEY = "s3_access_key"`` names itself.
+    """
     if not _OWN_NAME_VALUE.fullmatch(value):
         return False
     # ``$`` is kept: ``pass$word`` is not the name ``password``.
@@ -136,17 +163,12 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     if name.lower().rsplit("$", 1)[-1] in _KEYWORD_EXCLUDED_NAMES:
         return False
     value = val.strip()
-    if kind == "hardcoded_secret" and (
-        _KEY_NAME_VALUE.fullmatch(value)
-        or _DOTTED_KEY_NAME_VALUE.fullmatch(value)
-        or (
-            "_" in value
-            and _UPPER_KEY_NAME_VALUE.fullmatch(value)
-            and not _LONG_DIGIT_RUN.search(value)
-        )
-    ):
-        return False
-    if _is_own_name_value(value, name):
+    # Digits count toward a constant's own name only for secrets: a password
+    # such as ``ADMIN_PASSWORD2 = "password2"`` is still reported.
+    own_name = _is_own_name_value(value, name) and not (
+        kind == "hardcoded_password" and any(c.isdigit() for c in value)
+    )
+    if _is_key_name_value(kind, value) or own_name:
         return False
     # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (

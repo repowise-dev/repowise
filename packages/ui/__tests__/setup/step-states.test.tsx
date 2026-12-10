@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { NextAction } from "@repowise-dev/types/generated/http";
 
 import {
@@ -221,6 +221,55 @@ describe("StepEmpty", () => {
     expect(screen.getByRole("button", { name: "Copy prompt for your agent" })).toBeInTheDocument();
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
     expect(screen.getByText("repowise status")).toBeInTheDocument();
+  });
+
+  it("lists further steps under the first, each with its own prompt, and the footer once", async () => {
+    const sentry: StepRow = { ...open, rule: "plugin_suggested", title: "Connect Sentry", command: "repowise plugins add sentry" };
+    const postgres: StepRow = { ...open, rule: "plugin_suggested", title: "Connect PostgreSQL", payoff: "Each function shows its database time.", command: "repowise plugins add postgres" };
+    render(
+      <StepEmpty
+        step={sentry}
+        prompt={() => "sentry"}
+        mark={<span>S</span>}
+        verifyCommand="repowise sources sync --source sentry"
+        more={[{ step: postgres, prompt: () => "postgres", mark: <span>P</span> }]}
+        labels={{ ...LABELS, previewHeading: "Known now", stepHeading: "What connecting adds", verify: "Check with" }}
+        preview={<p>Figures</p>}
+        footer={<p>One tip</p>}
+      />,
+    );
+    expect(screen.getByRole("region", { name: "What connecting adds" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect Sentry" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" })).toBeInTheDocument();
+    expect(screen.getByText("repowise plugins add postgres")).toBeInTheDocument();
+    expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
+    expect(screen.getAllByText("One tip")).toHaveLength(1);
+    expect(screen.getByText(postgres.payoff)).toBeInTheDocument();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("postgres"));
+  });
+});
+
+describe("a command with a placeholder", () => {
+  const sentry: StepRow = { ...open, rule: "plugin_suggested", title: "Connect Sentry", command: "repowise config set plugins.sentry.org '<value>'" };
+  const labels = { ...LABELS, fillNote: "Replace <value> with your own.", previewHeading: "Known now", stepHeading: "Adds", verify: "Check with" };
+
+  it("waits behind Show command on a card, with the note, so the prompt leads", () => {
+    render(<StepEmpty step={sentry} prompt={() => ""} labels={labels} preview={null} verifyCommand="repowise sources sync --source sentry" />);
+    expect(screen.queryByText(sentry.command!)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
+    expect(screen.getByText("Replace <value> with your own.")).toBeInTheDocument();
+    expect(screen.getByText(sentry.command!)).toBeInTheDocument();
+    expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
+  });
+
+  it("carries the note in the band's revealed command", () => {
+    render(<StepBand step={sentry} prompt={() => ""} labels={labels} dismissed={false} onDismiss={() => {}} onRestore={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
+    expect(screen.getByText("Replace <value> with your own.")).toBeInTheDocument();
   });
 });
 
