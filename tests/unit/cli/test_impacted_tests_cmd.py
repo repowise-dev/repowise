@@ -768,3 +768,38 @@ def test_an_unreadable_index_cannot_evaluate(repo, monkeypatch) -> None:
     assert data["error"] == "index_unreadable"
     assert "repowise update" in data["message"]
     assert "SELECT" not in data["message"]
+
+
+def test_docs_only_change_does_not_report_unknown_files(tmp_path) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "t@t.co")
+    _git(tmp_path, "config", "user.name", "t")
+    _write(
+        tmp_path,
+        {
+            "src/a.py": "A = 1\n",
+            "tests/test_a.py": "from src.a import A\n\ndef test_a():\n    assert A\n",
+            "docs/guide.adoc": "= Guide\n",
+            ".gitignore": ".repowise/\n",
+        },
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "init")
+    asyncio.run(_index(tmp_path, _git(tmp_path, "rev-parse", "HEAD")))
+    _git(tmp_path, "switch", "-qc", "feat")
+    _write(tmp_path, {"docs/guide.adoc": "= Updated Guide\n"})
+    _git(tmp_path, "commit", "-qam", "docs")
+
+    json_result = _run(tmp_path, "main...feat", "--format", "json")
+    assert json_result.exit_code == 0, json_result.output
+    data = json.loads(json_result.stdout)
+    assert data["run_all"] is False
+    assert data["unknown_files"] == []
+
+    list_result = _run(tmp_path, "main...feat", "--format", "list")
+    assert list_result.exit_code == 0, list_result.output
+    assert "run the full suite to be safe" not in _err(list_result)
+
+    table_result = _run(tmp_path, "main...feat", "--format", "table")
+    assert table_result.exit_code == 0, table_result.output
+    assert "run the full suite to be safe" not in table_result.stdout
