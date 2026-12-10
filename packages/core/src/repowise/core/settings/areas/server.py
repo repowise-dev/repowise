@@ -43,7 +43,8 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_UI_PORT",
         "int",
         None,
-        "Port the web UI runs on, so the API accepts its setup writes. repowise serve sets it.",
+        "Port the web UI runs on, so a keyless API accepts browser writes from it. "
+        "repowise serve sets it.",
         internal=True,
     ),
     _e("REPOWISE_NO_OPEN", "bool", False, "Do not open a browser when repowise serve starts."),
@@ -107,7 +108,8 @@ SETTINGS: tuple[Setting, ...] = (
         "list",
         None,
         "Comma-separated web origins allowed to call the API from a browser. Unset "
-        "allows any origin without credentials.",
+        "allows any origin without credentials once an API key is set; a keyless "
+        "server answers only its own UI and the origins listed here.",
     ),
     _e(
         "REPOWISE_CORS_ALLOW_CREDENTIALS",

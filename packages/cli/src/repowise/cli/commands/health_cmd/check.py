@@ -101,6 +101,7 @@ def health_check(
 
     Examples:
 
+    
         repowise health check origin/main...HEAD
         repowise health check --fail-on worsened --fail-at medium
         repowise health check --diff-risk error --diff-risk test-only-branch=off

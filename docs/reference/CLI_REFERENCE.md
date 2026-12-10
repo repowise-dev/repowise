@@ -630,7 +630,7 @@ repowise status --workspace --format json
 - **Workspace:** a **Docs** column (page count) and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and fix command.
 - **Single repo:** an **Update lock** row (JSON `stuck_update_lock`) when a live update has held the lock for more than 30 minutes.
 - **Single repo:** a **Next** block: count worth doing this week (or quarter if quiet) and the first; JSON `next_actions`; `repowise next` lists them.
-- **Single repo:** while no agent has called the index, one line says so with `repowise agents add`; when an agent's config already loads the server, it names the agent to restart and ask about the repo. The suggested-settings line shows once 10 commits have synced since the first index, as the `repowise next` row does (`doctor` too).
+- **Single repo:** while no agent has called the index, one line says so with `repowise agents add`; when an agent's config already loads the server, it names the agent to restart and ask about the repo. Once one has called, the line counts the calls and the first. A **Running system** line follows: `connected`, or the first step `repowise next` lists for it. The suggested-settings line shows once 10 commits have synced since the first index, as the `repowise next` row does (`doctor` too).
 - **JSON `evidence_freshness`:** `reference_commit` (HEAD) and, for `coverage` and `runtime`, `present`, `commit_sha`,
   `ingested_at`, `age_days` and `freshness` (`current`, `stale` or `unknown`); `runtime.runs` counts stored runs. The
   same block `doctor`'s evidence rows read. `null` without a store; `{"error", "fix"}` when the store cannot be read
@@ -677,12 +677,13 @@ repowise next --horizon quarter --all
   shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
   shows it), and `payoff`, the one short line that view's step band says (`null` without a view; `impact`
   keeps the full account).
-- Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
-  with every fact; the running system also needs an evidence run or a synced source stored); a rung once
-  done stays done, `setup.rungs_open` lists the rungs with a step left, and
-  `setup.completed` holds while every rung with a row is done.
-  A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
-  it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
+- Setup completes per rung. A rung is reached once a read with every fact sees no row left or snoozed on it
+  (the running system also needs an evidence run or a synced source stored), and stays reached
+  (`setup.rungs_reached`). JSON `setup.rungs_done` lists the rungs done now: reached, with no step open on them,
+  and the agent rung only once an agent has called. `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is reached.
+  A row on a rung not reached yet (a plugin for the running system, say) offers the agent pass again once, unless
+  it was dismissed; one on a reached rung (coverage once enough files need it) shows without a new offer. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
   recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
   `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
   `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
@@ -2863,6 +2864,11 @@ repowise doctor --workspace --repair
   are stored, the commit each measured, its age, and `current` or `stale` against HEAD; `data` carries the same
   fields. Never a warning: evidence goes stale with every commit. A row with nothing stored or a stale measurement
   names its setup command as the fix (`repowise coverage setup`, `repowise evidence setup`).
+- **Plugins** (`plugin-<id>`, not under `--quick`): one row per first-party plugin the repository gives a reason for
+  (a Sentry SDK, a Postgres driver, a GitHub or GitLab remote) or has installed, with that reason, its state
+  (`connected`, a setting it needs, not installed, no sync yet) and the next command as the fix; `data` carries
+  `state` and `signal`. Only an installed plugin that did not load warns.
+- The table ends on `Next: repowise next`, with the setup steps the last read left.
 - **Index freshness** (`index-freshness`) compares `last_sync_commit` with HEAD, read from the ref files: a warn
   with `repowise update` when HEAD has moved on, or with `repowise update --since <ref>` when the commit is not in
   the repository's history. **Update lock** (`update-lock`) appears only when a live `repowise update` has held

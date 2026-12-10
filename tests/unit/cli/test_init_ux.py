@@ -529,4 +529,5 @@ def test_picker_rows_keep_their_order() -> None:
         "ollama",
         "openrouter",
         "litellm",
+        "minimax",
     )

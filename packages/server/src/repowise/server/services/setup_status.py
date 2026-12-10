@@ -617,6 +617,7 @@ def _model(repo_id: str, repo_path: Path) -> tuple[bool, dict[str, Any]]:
     is still filled in.
     """
     from repowise.core.docs_mode import resolve_docs_mode
+    from repowise.core.providers.llm.subscription import ready_model_providers
     from repowise.server.provider_config import list_provider_status
 
     try:
@@ -631,13 +632,16 @@ def _model(repo_id: str, repo_path: Path) -> tuple[bool, dict[str, Any]]:
     }
     try:
         status = list_provider_status(repo_id=repo_id, repo_path=repo_path)
+        # The setup steps' own sources, not "chat can build it": every keyless
+        # provider (an agent CLI, Ollama) builds, signed in or running or not.
+        ready = ready_model_providers(repo_path, cached=True)
     except (OSError, ValueError):
         # ValueError covers an unparsable config.yaml or .env (RepoConfigError).
         logger.warning("setup: could not read provider settings for %s", repo_path, exc_info=True)
         return False, model
     model["active_provider"] = status["active"]["provider"]
     model["active_model"] = status["active"]["model"]
-    model["configured_providers"] = [p["id"] for p in status["providers"] if p["configured"]]
+    model["configured_providers"] = ready
     return True, model
 
 
