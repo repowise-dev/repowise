@@ -1,8 +1,10 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# Repowise
+# 智能体读的是文件，Repowise 知道你的代码实际怎么运行。
 
-Repowise 在你自己的机器上，把代码、依赖图、git 历史、测试、文档和设计决策做成一份索引。你和编程智能体直接问它，不用每次重新把仓库翻一遍。
+用上 Repowise，编程智能体打开的文件最多少 99%，输入 token 少 53%。它给智能体一份代码索引：谁调用了每个函数、哪些测试覆盖它、当初为什么这样写、它跑得多快、在生产环境哪里出错。开源，在你自己的机器上运行。
+
+<sub>在五个模型和 35 个以上的公开仓库上做过基准测试。</sub>
 
 一个人在笔记本上免费使用。开源版本包含全部引擎能力，商业层是在此之上、面向整个组织的运行方式。协议是 [AGPL-3.0](LICENSE)。不想在本机跑的话，[repowise.dev](https://www.repowise.dev/?src=oss_readme_section) 可以托管，私有仓库也包括在内。
 
@@ -16,7 +18,7 @@ Repowise 在你自己的机器上，把代码、依赖图、git 历史、测试�
 
 没有索引时，智能体每接到一个任务就重新搜索、打开文件、再读一遍。Repowise 把这些答案提前算好：谁调用谁、改下去会碰到哪里、当初为什么这样写。智能体因此少读文件，自己写出的内容也会变短；动手改之前，就能看到这次改动的影响范围。
 
-项目要的是让人和智能体像长期维护这个仓库的人一样理解它。输出变短是这件事的结果。在五个模型上，智能体用了 Repowise 之后打开的文件最多少了 **99%**，输出最多少了 **51%**，速度最多快了 **47%**（Sonnet 4.6，72 个答案中 71 个正确），每个模型都打开了更少的文件。在 `django/django` 的 43 个问题上，配对的智能体循环里，Repowise 把智能体自己的输出减少了 **31.6%**（p&lt;0.0001），工具调用从 7.2 次降到 3.8 次。同一次实验里，这两项都少于其他上下文工具。42 个答案封存的检索任务上，它找对修复所需文件的比例是 **0.876**，下一名是 **0.610**。方法和完整数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+项目要的是让人和智能体像长期维护这个仓库的人一样理解它。输出变短是这件事的结果。在五个模型上，智能体用了 Repowise 之后打开的文件最多少了 **99%**，输出最多少了 **51%**，速度最多快了 **47%**（Sonnet 4.6，72 个答案中 71 个正确），每个模型都打开了更少的文件。在 `django/django` 的 43 个问题上，配对的智能体循环里，Repowise 把智能体自己的输出减少了 **31.6%**（p&lt;0.0001），工具调用从 7.2 次降到 3.8 次。同一次实验里，这两项都少于其他上下文工具。42 个答案封存的检索任务上，它找对修复所需文件的比例是 **0.876**，下一名是 **0.610**。在 CodeScaleBench 针对大型仓库的重度理解任务上，Haiku 4.5 配合 Repowise 少用了 **53%** 的输入 token，成本低 **33%**，准确率不变。方法和完整数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
 图、变更风险、代码健康、测试和死代码都不调用大模型。同一份 diff，答案相同，计算留在你自己的网络里。曾在一台笔记本上一次性索引 1500 万行代码，之后每次提交增量更新。
 
@@ -71,6 +73,23 @@ pip install -i https://mirrors.aliyun.com/pypi/simple/ repowise
 ```
 
 每种智能体的接法，以及用模型写文档的步骤，见 [英文快速开始](docs/start/QUICKSTART.md)。
+
+## 按需求选
+
+- **少花 token。** 智能体问索引，不再一个个打开文件。打开的文件最多少 99%，输入 token 少 53%。[MCP 工具](docs/agent/MCP_TOOLS.md) · [基准测试](docs/BENCHMARKS.md)
+- **看懂不是你写的代码。** 架构地图和调用图、生成的文档、负责人、代码背后的决策、热点和历史。[依赖图](docs/layers/GRAPH.md) · [文档](docs/layers/WIKI.md) · [负责人](docs/layers/OWNERSHIP.md) · [决策](docs/layers/DECISIONS.md) · [缺陷历史](docs/layers/BUG_HISTORY.md)
+- **改得更安全。** 带原因的变更风险分、该跑的测试（97.5% 正确）、回归之后的嫌疑变更（43 个真实回归中 67% 排进前 5），以及 PR 机器人。[变更风险](docs/layers/CHANGE_RISK.md) · [测试](docs/layers/TEST_INTELLIGENCE.md) · [嫌疑变更](docs/layers/CHANGES.md#suspects) · [CI](docs/start/CI.md)
+- **让代码库保持健康。** 能预测缺陷的健康分（同样的审查预算下，找到的后续出缺陷文件是 CodeScene 的 2.3 倍）、热点、死代码和重构计划。根据实测运行和生产错误，修真正慢或真正出错的地方。[代码健康](docs/layers/CODE_HEALTH.md) · [死代码](docs/layers/DEAD_CODE.md) · [重构](docs/layers/REFACTORING.md)
+- **在团队里用。** [工作区](docs/scale/WORKSPACES.md) · [报告](docs/layers/REPORTS.md) · [变更记录](docs/layers/CHANGES.md) · [自托管与企业版](docs/business/COMMERCIAL.md)
+
+## 代码实际怎么运行
+
+Repowise 把一次真实运行测到的东西放到运行它的那个函数上。对不上的行会被跳过并计数，从不猜。
+
+- **速度。** `repowise perf profile -- <command>` 对一次运行做性能剖析，支持 Python、Go、Node、Bun、Java、Rust、C、C++ 和 .NET。实测的热点函数排在优先修复的最前面，`perf measure` 告诉你修改之后是变快、变慢，还是在噪声范围内。在我们自己的代码上，用这种方式找到的修复让 `repowise health` 快了 1.7 倍。
+- **生产错误。** 来自 Sentry、OpenTelemetry 或任何错误追踪工具导出的错误，会落到抛出它的函数上，按错误自己的提交来对应。在一个真实的 FastAPI 应用上，60 个 Sentry 错误分组全部落到了函数上。错误消息、用户和请求数据从不保存。
+
+智能体在 `get_answer`、`get_context` 和 `get_health` 里读到这两类信息。[运行时证据](docs/layers/RUNTIME_EVIDENCE.md) · [生产错误](docs/layers/RUNTIME_EVIDENCE.md#production-errors)
 
 ## 编程智能体
 
