@@ -1,6 +1,6 @@
 {
   "name": "codex",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Gives Codex this repo's dependency graph, git history and recorded decisions, so it reads less and answers from evidence.",
   "author": {
     "name": "Repowise",
