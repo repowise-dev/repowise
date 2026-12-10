@@ -4,6 +4,9 @@ Captures ``dependencies``, ``devDependencies``, ``peerDependencies``, and
 ``optionalDependencies``. A dep pinned by a local protocol (``workspace:``,
 ``link:``, ``file:``) is first-party; named workspace members are dropped
 repo-wide by the extractor.
+
+npm aliases (``"foo": "npm:bar@^1"``) are recorded under the real package
+name (``bar``) so suggestions match the actual package, not the alias.
 """
 
 from __future__ import annotations
@@ -44,10 +47,12 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
             continue
         for raw_name, raw_version in block.items():
             name = str(raw_name).strip()
-            if not name or name in seen or _is_local(raw_version):
+            if not name or _is_local(raw_version):
+                continue
+            name, version = _resolve_alias(name, raw_version)
+            if not name or name in seen:
                 continue
             seen.add(name)
-            version = _normalize_version(raw_version)
             records.append(
                 ExternalSystemRecord(
                     name=name,
@@ -64,10 +69,40 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
 
 
 _LOCAL_PROTOCOLS = ("workspace:", "link:", "file:")
+_ALIAS_PREFIX = "npm:"
 
 
 def _is_local(version: object) -> bool:
     return isinstance(version, str) and version.strip().startswith(_LOCAL_PROTOCOLS)
+
+
+def _resolve_alias(name: str, version: object) -> tuple[str, str | None]:
+    """Return the real package name and version for an npm alias spec.
+
+    ``"foo": "npm:bar@^1.2.3"`` declares the package ``bar``; the alias
+    ``foo`` is only a local binding. Non-alias specs are returned unchanged.
+    """
+    if not isinstance(version, str):
+        return name, _normalize_version(version)
+    spec = version.strip()
+    if not spec.startswith(_ALIAS_PREFIX):
+        return name, _normalize_version(version)
+    target = spec[len(_ALIAS_PREFIX) :].strip()
+    if not target:
+        return name, _normalize_version(version)
+    if target.startswith("@"):
+        # Scoped package: the version separator is the last '@'.
+        at = target.rfind("@")
+        if at > 0:
+            real_name, real_version = target[:at], target[at + 1 :]
+        else:
+            real_name, real_version = target, ""
+    else:
+        real_name, _, real_version = target.partition("@")
+    real_name = real_name.strip()
+    if not real_name:
+        return name, _normalize_version(version)
+    return real_name, _normalize_version(real_version)
 
 
 def _normalize_version(value: object) -> str | None:
