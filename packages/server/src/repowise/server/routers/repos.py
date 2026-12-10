@@ -923,8 +923,12 @@ _CREDENTIAL_FILE_NAMES = frozenset(
 
 
 def _is_credential_file_name(name: str) -> bool:
-    """True for ``.env``, any ``.env.*`` variant, or a known secrets file."""
-    return name in _CREDENTIAL_FILE_NAMES or name.startswith(".env.")
+    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
+
+    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
+    """
+    folded = name.casefold()
+    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
 
 
 @router.get("/{repo_id}/file-content")
@@ -945,7 +949,7 @@ async def get_file_content(
     # Backs up the index membership test below. Only credential directories are
     # named; other dot-paths (e.g. `.github/`) are indexed and readable.
     segments = file_path.replace("\\", "/").split("/")
-    if segments and segments[0] in (".git", ".repowise"):
+    if segments and segments[0].casefold() in (".git", ".repowise"):
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     # Credential-bearing names are refused in any directory, not only at the

@@ -155,6 +155,27 @@ async def test_refuses_credential_files_in_any_directory(
 
 
 @pytest.mark.asyncio
+async def test_refuses_credential_names_in_any_case(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    """``.ENV``, ``ID_RSA`` and ``Secrets.yml`` are the same files on a case-insensitive file system."""
+    repo = await create_test_repo(client, tmp_path)
+    root = Path(repo["local_path"])
+    paths = ("upper/.ENV", "deploy/ID_RSA", "ops/Secrets.yml", "config/.Env.Local")
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("db_password: hunter2\n")
+        await _index_file(app.state.session_factory, repo["id"], path)
+
+    for path in (*paths, ".GIT/config", ".Repowise/config.yaml"):
+        resp = await client.get(
+            f"/api/repos/{repo['id']}/file-content", params={"file_path": path}
+        )
+        assert resp.status_code == 400, path
+        assert "hunter2" not in resp.text
+
+
+@pytest.mark.asyncio
 async def test_serves_similar_but_unrelated_names(
     client: AsyncClient, app, tmp_path: Path
 ) -> None:
