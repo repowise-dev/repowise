@@ -1348,6 +1348,8 @@ def test_reference_stub_markers_are_anchored() -> None:
         "rollup.config.prod.mjs",
         "gulpfile.js",
         "Rakefile",
+        "SConstruct",
+        "system/camerad/SConscript",
         "foo.gemspec",
         "build.cake",
         "build/tasks.cake",

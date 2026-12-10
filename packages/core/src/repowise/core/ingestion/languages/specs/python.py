@@ -15,6 +15,8 @@ SPEC = LanguageSpec(
     # name (fixtures, helpers, task modules) — no filename corroboration.
     test_dir_tokens=("t",),
     extensions=frozenset({".py", ".pyi"}),
+    # SCons build scripts are Python with a fixed name and no extension.
+    special_filenames=frozenset({"SConstruct", "SConscript"}),
     grammar_package="tree_sitter_python",
     scm_file="python.scm",
     heritage_node_types=frozenset({"class_definition"}),
