@@ -7,6 +7,40 @@ is the minimum server version it checks against.
 This file starts at 0.7.0. Earlier releases are described in the repository's
 release history.
 
+## 0.18.0
+
+The panels pick up what repowise 0.64 shows in the browser. The Review panel
+leads with a change's reach, the Code Health headline sets apart what to
+investigate, and the Docs tree folds into its header.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved, and repowise
+0.64.0 fills every view in this release.
+
+### Panels
+
+- The Review panel shows a change's blast radius first, then its score and the
+  tests to run, and a change opened from a link no longer reads as a server
+  with no checkout while the list loads (#6869, #6856, #6839).
+- The Code Health headline counts a measured hotspot with no next step as one
+  to investigate, apart from work to do now, and the Refactoring board leaves
+  it out of the now scope (#6954, #6951).
+- The Architecture map counts files, not graph nodes, and the Knowledge Graph
+  says what it is loading instead of an empty pane (#6852, #6851). Its
+  selection and rendering run on smaller hooks with the same output (#6578,
+  #6580).
+- The Docs tree toggle sits in the Docs header, and side panels collapse on one
+  breakpoint with a labelled way back (#7279, #7267).
+
+### Editor
+
+- The MCP server entry the extension writes says what your agent gets, this
+  repo's dependency graph, git history and recorded decisions (#7248).
+
+### Packaging
+
+- `@vscode/vsce` 4 packages the extension on Node 22, and `css-what` leaves the
+  build tools (#7298).
+
 ## 0.17.0
 
 The panels render the web pages themselves: the Architecture map, Knowledge

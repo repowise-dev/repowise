@@ -110,6 +110,7 @@ Thank you to everyone who built this release with us.
 - **New anonymous telemetry events** (#7250, #7264). `plugin_added`, `source_synced` and `provider_configured`, with fixed labels only.
 - **Answers name measured shares plainly** (#7027). A measured share reads `self with libraries`, since it includes the libraries a function calls.
 - **The `perf profile` header names an inferred class only when it is not `entry_point`** (#7070), and a measured row's `verify` for an entry point prints two runnable commands (#7071).
+- **Plugin and extension:** the Claude Code plugin (0.64.0) steers subagents to the index, closes `/repowise:init` with the setup offer, and its search, status and dead-code commands match the CLI. The Codex plugin (0.12.0) carries the setup offer and plain description, and the VS Code extension (0.18.0) bundles the 0.64 Review, Code Health, map and Docs views (#7099, #7236, #7277, #7256, #7298).
 - Internal restructures move each evidence, perf, graph, security scanner and server reader onto its owner, with no change in output (#6656, #6657, #6658, #6659, #6660, #6961, #6963, #6989, #7127, #6200, #6572, #6578, #6580, #6814, #7302).
 
 ### Fixed
