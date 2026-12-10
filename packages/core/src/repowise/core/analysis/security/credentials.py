@@ -37,7 +37,9 @@ def _is_valid_credential_value(val: str) -> bool:
     v = val.lower().strip()
     if v.startswith("<") or _ANGLE_SLOT.search(v) or v in _CREDENTIAL_EXACT_PLACEHOLDERS:
         return False
-    if len(set(v)) == 1 and not v.isalnum():
+    # No letter or digit (``"{},{},{}"``, ``"**********"``): a format string or
+    # a mask, never a credential.
+    if not any(c.isalnum() for c in v):
         return False
     return not any(p in v for p in _CREDENTIAL_SUBSTRING_PLACEHOLDERS)
 
@@ -100,9 +102,11 @@ def _is_key_name_value(kind: str, value: str) -> bool:
 # Lookup/reference paths (``@group:reference:api``, ``secrets/db/password``):
 # either a leading ``@`` lookup, a leading ``/`` path, or 3+ slash/colon
 # segments with no mid-string ``@`` so embedded ``user:pass@host`` credentials
-# and lowercase dotted/colon-joined passwords stay flagged.
+# and lowercase dotted/colon-joined passwords stay flagged. The ``@`` lookup may
+# end in an uppercase environment name (``@env:AC_PASSWORD``), the same name
+# shape a whole-value ``$NAME`` takes below.
 _REFERENCE_PATH_VALUE = re.compile(
-    r"@[a-z]+(?:[:/.][a-z]+)+"
+    r"@[a-z]+(?:[:/.][a-z]+)*[:/.](?:[a-z_]+|[A-Z_][A-Z0-9_]*)"
     r"|/[a-z]+(?:/[a-z]+)+"
     r"|[a-z]+(?:/[a-z]+){2,}"
     r"|[a-z]+(?::[a-z]+){2,}"

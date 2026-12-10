@@ -1726,6 +1726,11 @@ class TestSecretPrecision:
             ("README.md", '--spring.datasource.password="DB PASSWORD"\n'),
             ("README.md", 'DB_PASSWORD="YOUR DB PASSWORD"\n'),
             ("a.ts", 'const REF_API_KEY = "@group:reference:api";\n'),
+            # An environment lookup read when the tool runs, in either case.
+            ("etc/sign.hcl", 'password = "@env:AC_PASSWORD"\n'),
+            ("etc/sign.hcl", 'password = "@env:ac_password"\n'),
+            # No letter or digit: a format string, not a key.
+            ("app/queries.py", 'next_token = "{},{},{}".format(a, b, c)\n'),
             ("config.py", 'DB_PASSWORD = "secrets/db/password"\n'),
             ("config.py", 'DB_PASSWORD = "/secrets/db/password"\n'),
             # A shell variable, a XAML markup binding, a message sentence.
@@ -1758,6 +1763,9 @@ class TestSecretPrecision:
             ('DB_PASSWORD = "admin:hunter"\n', "hardcoded_password"),
             ('password = "$ecretPass1"\n', "hardcoded_password"),
             ('password = "{Zx9Qw8Rt5Yu3}"\n', "hardcoded_password"),
+            ('password = "@env:Zx9Qw8Rt5Yu"\n', "hardcoded_password"),
+            ('password = "@Zx9Qw8:Rt5Yu"\n', "hardcoded_password"),
+            ('next_token = "{1},{2},{3}"\n', "hardcoded_secret"),
             ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
             ('password = "correct horse battery staple"\n', "hardcoded_password"),
             ('password = "Correct Horse Battery Staple Again"\n', "hardcoded_password"),
