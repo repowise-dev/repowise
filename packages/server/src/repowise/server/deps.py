@@ -235,6 +235,7 @@ _SCOPE_FILTERED_ROUTES = frozenset(
     {
         ("GET", "/api/repos"),
         ("GET", "/api/repos/summary"),
+        ("GET", "/api/code-search"),
         ("POST", "/api/chat/sessions"),
         ("GET", "/api/chat/sessions"),
         ("POST", "/api/chat/sessions/{session_id}/messages"),

@@ -36,6 +36,7 @@ def _create_test_app():
         c4,
         changes,
         code_health,
+        code_search,
         costs,
         coupling,
         dead_code,
@@ -90,6 +91,7 @@ def _create_test_app():
     app.include_router(costs.router)
     app.include_router(pages.router)
     app.include_router(search.router)
+    app.include_router(code_search.router)
     app.include_router(jobs.router)
     app.include_router(symbols.router)
     app.include_router(graph.router)

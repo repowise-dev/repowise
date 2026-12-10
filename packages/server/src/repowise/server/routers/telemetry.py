@@ -21,7 +21,7 @@ router = APIRouter(
 #: The web UI's navigation entries, by the message key each carries in
 #: ``packages/web/src/components/layout/nav-items.ts``, scoped by the nav list
 #: they come from. A test keeps the two in step.
-_GLOBAL_VIEWS = ("dashboard", "settings")
+_GLOBAL_VIEWS = ("dashboard", "codeSearch", "settings")
 _WORKSPACE_VIEWS = (
     "overview",
     "systemMap",
