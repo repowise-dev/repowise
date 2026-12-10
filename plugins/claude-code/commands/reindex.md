@@ -11,7 +11,7 @@ Rebuild the vector store (embeddings) without regenerating documentation.
 This is useful when:
 - You want semantic search on an index built without an embedder key
 - You switched embedding providers
-- The vector store (`.repowise/vectors`) got corrupted, or an old LanceDB store could not be converted
+- The vector store (`.repowise/vectors`) got corrupted, or the index has only a LanceDB store from before 0.63
 
 ## Steps
 

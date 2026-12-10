@@ -1,7 +1,7 @@
 """A semantic index on disk that cannot be opened must not pass for healthy.
 
 A store that would not open (a partial install once, now an unreadable
-manifest or a LanceDB store that cannot be converted) used to be caught and
+manifest or only a LanceDB store from before 0.63) used to be caught and
 served as an empty in-memory store while every response still said
 ``embedder_degraded: false``. Only an index that exists and fails counts: no
 index at all is a keyless repo, not a failure.
@@ -51,8 +51,9 @@ def _index_on_disk(repo: Path) -> None:
 
 
 def _legacy_only(repo: Path) -> None:
-    """A LanceDB table from an earlier version and no converted store yet."""
+    """A LanceDB table from before 0.63 and no ``.repowise/vectors`` store."""
     (repo / ".repowise" / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+    (repo / ".repowise" / "lancedb" / "wiki_pages.vector_dim").write_text("1536")
 
 
 @pytest.fixture
@@ -94,15 +95,18 @@ def test_the_mark_survives_resolving_the_embedder_again(
     assert "not valid JSON" in meta["embedder_warning"]
 
 
-def test_an_unconvertible_lancedb_store_marks_the_embedder_degraded(
-    tmp_path, healthy_openai, broken_store
-):
+def test_a_lone_lancedb_store_marks_the_embedder_degraded(tmp_path, healthy_openai):
+    """Semantic search is off with the reason and the fix; full-text keeps working."""
     _legacy_only(tmp_path)
 
     asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     assert isinstance(_state._vector_store, InMemoryVectorStore)
-    assert "repowise reindex" in build_meta(timing_ms=1.0)["embedder_warning"]
+    meta = build_meta(timing_ms=1.0)
+    assert meta["embedder_degraded"] is True
+    assert "before 0.63" in meta["embedder_warning"]
+    assert "repowise reindex" in meta["embedder_warning"]
+    assert "full-text search still works" in meta["embedder_warning"]
 
 
 def test_a_busy_store_is_not_sent_to_reindex(tmp_path, healthy_openai, monkeypatch):
@@ -151,21 +155,15 @@ def test_the_workspace_registry_reports_an_unopenable_index(tmp_path, broken_sto
 
 @pytest.fixture
 def no_store_open(monkeypatch):
-    """Fails the test if lancedb is imported or the vector store opened."""
-    real_to_thread = asyncio.to_thread
-
-    async def _to_thread(fn, *args, **kwargs):
-        assert args != ("lancedb",), "lancedb imported"
-        return await real_to_thread(fn, *args, **kwargs)
+    """Fails the test if the vector store is opened."""
 
     async def _open(self):
         raise AssertionError("vector store opened")
 
-    monkeypatch.setattr(asyncio, "to_thread", _to_thread)
     monkeypatch.setattr(NumpyVectorStore, "open", _open)
 
 
-def test_a_keyless_server_never_imports_lancedb_or_opens_the_store(
+def test_a_keyless_server_never_opens_the_store(
     tmp_path, no_store_open, monkeypatch
 ):
     """A keyless store is never searched, so its first tool call waits on nothing."""
@@ -177,27 +175,17 @@ def test_a_keyless_server_never_imports_lancedb_or_opens_the_store(
         monkeypatch.setattr(_state, name, None, raising=False)
     monkeypatch.setattr(_server, "_configured_embedder_name", lambda: "mock")
 
-    async def _go():
-        _state._converter_import_ready = asyncio.Event()
-        try:
-            await _server._warm_store_converter([str(tmp_path)])
-            assert _state._converter_import_ready.is_set()
-        finally:
-            _state._converter_import_ready = None
-        await _server._load_vector_stores(str(tmp_path))
-
-    asyncio.run(_go())
+    asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     assert isinstance(_state._vector_store, InMemoryVectorStore)
     assert isinstance(_state._vector_store._embedder, KeylessEmbedder)
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is False
 
 
-def test_a_keyed_embedder_with_no_key_never_imports_lancedb_or_opens_the_store(
+def test_a_keyed_embedder_with_no_key_never_opens_the_store(
     tmp_path, no_store_open, monkeypatch
 ):
-    """With its key missing the configured embedder serves as keyless, so the
-    first tool call does not wait on an import nothing will read."""
+    """With its key missing the configured embedder serves as keyless."""
     from repowise.core.providers.embedding import resolve
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
@@ -209,53 +197,10 @@ def test_a_keyed_embedder_with_no_key_never_imports_lancedb_or_opens_the_store(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(resolve, "_global_key", lambda name: None)
 
-    async def _go():
-        _state._converter_import_ready = asyncio.Event()
-        try:
-            await _server._warm_store_converter([str(tmp_path)])
-            assert _state._converter_import_ready.is_set()
-        finally:
-            _state._converter_import_ready = None
-        await _server._load_vector_stores(str(tmp_path))
-
-    asyncio.run(_go())
+    asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     assert isinstance(_state._vector_store._embedder, KeylessEmbedder)
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is True
-
-
-@pytest.mark.parametrize(
-    ("layout", "expected"), [("legacy", ["lancedb"]), ("converted", []), ("none", [])]
-)
-def test_a_keyed_embedder_warms_lancedb_only_for_a_store_still_to_convert(
-    tmp_path, monkeypatch, layout, expected
-):
-    """The one-time conversion is the only reader of lancedb, so a converted
-    (or absent) store gates no tool call on importing it."""
-    imported: list[str] = []
-
-    async def _to_thread(fn, *args, **kwargs):
-        imported.extend(args)
-
-    monkeypatch.setattr(asyncio, "to_thread", _to_thread)
-    monkeypatch.setattr(_server, "_configured_embedder_name", lambda: "openai")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    if layout in ("legacy", "converted"):
-        _legacy_only(tmp_path)
-    if layout == "converted":
-        _index_on_disk(tmp_path)
-
-    async def _go():
-        _state._converter_import_ready = asyncio.Event()
-        try:
-            await _server._warm_store_converter([str(tmp_path)])
-            assert _state._converter_import_ready.is_set()
-        finally:
-            _state._converter_import_ready = None
-
-    asyncio.run(_go())
-
-    assert imported == expected
 
 
 def test_stdio_loads_numpy_before_the_transport_reads_stdin(monkeypatch):

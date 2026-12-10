@@ -624,8 +624,8 @@ def test_delete_empties_the_repositorys_vector_stores(tmp_path):
 
     asyncio.run(_remove_vector_stores(str(tmp_path)))
 
-    # Emptied under the writer lock, with a manifest left so the removed
-    # LanceDB store can never be converted back.
+    # Emptied under the writer lock, with a manifest left so a LanceDB store
+    # an older process still holds open never reads as needing a reindex.
     assert asyncio.run(store.list_page_ids()) == set()
     assert (tmp_path / ".repowise" / "vectors" / "manifest.json").is_file()
     assert not (tmp_path / ".repowise" / "lancedb").exists()

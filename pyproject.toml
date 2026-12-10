@@ -100,9 +100,6 @@ dependencies = [
     # Windows when MinGW is the compiler on PATH).
     "numpy>=1.26,<3; python_version < '3.13'",
     "numpy>=2.3.3,<3; python_version >= '3.13'",
-    # Read only to convert a LanceDB vector store from an earlier version into
-    # .repowise/vectors (numpy); it pulls in pyarrow. Leaves in 0.64.
-    "lancedb>=0.12,<1",
     # CLI
     "click>=8.1,<9",
     "rich>=13,<14",

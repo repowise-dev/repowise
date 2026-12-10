@@ -2877,8 +2877,9 @@ repowise doctor --workspace --repair
   `.repowise/wiki.db` is free pages (left by deletes; SQLite reuses them but never shrinks the file). It warns with
   the one-line `VACUUM` to run as its fix. Doctor never runs it: a VACUUM rewrites the whole file, needs free disk the
   size of the file, and blocks every other writer, so close MCP sessions, `serve` and any update first.
-- **Vector store** fails when `.repowise/vectors` won't open, naming the error. A `.repowise/lancedb` folder left from an
-  earlier version is reported once its vectors are converted; `--repair` removes it. An open store with no indexable pages
+- **Vector store** fails when `.repowise/vectors` won't open, naming the error. An index whose only vectors are in a
+  `.repowise/lancedb` folder from before 0.63 fails here with `repowise reindex` as the fix. Once `.repowise/vectors`
+  replaced that folder, doctor reports it and `--repair` removes it. An open store with no indexable pages
   reports all missing; `--repair` won't re-embed it with a paid embedder, it prints the count and points to `repowise
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,

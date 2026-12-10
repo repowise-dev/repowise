@@ -119,9 +119,9 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
 
     store_dir = vectors_dir(repo_path)
     _refuse_mock_over_semantic_store(store_dir, embedder_impl)
-    # No conversion of a LanceDB store from an earlier version: this run writes
-    # every row itself, and it is the recovery when that store cannot be read.
-    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
+    # A LanceDB store from before 0.63 is not refused: this run writes every
+    # row itself, and it is the fix for an index that has only that store.
+    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, refuse_legacy=False)
     # An interrupted decision rekey is settled before anything below resets
     # or rewrites the store.
     try:

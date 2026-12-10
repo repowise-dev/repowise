@@ -1069,6 +1069,11 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     from repowise.cli.commands._page_freshness import stale_page_count
 
     stale_pages = run_async(stale_page_count(repo_path)) if has_db else 0
+    from repowise.cli.providers.vector_store import legacy_store_notice
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    # An index whose only vectors are in a LanceDB store from before 0.63.
+    legacy_vectors = legacy_store_notice(vectors_dir(repo_path))
 
     if fmt == "json":
         counts, total_db_tokens = (
@@ -1101,6 +1106,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "page_total": sum(counts.values()),
                 "page_tokens": total_db_tokens,
                 "stale_pages": stale_pages,
+                "legacy_vector_store": legacy_vectors,
                 "health": _query_health(repo_path),
                 "next_actions": _next_actions_summary(_load_actions(repo_path) if has_db else None),
                 # Coverage and runtime evidence: present, commit, age, fresh or stale.
@@ -1128,6 +1134,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
             f"[red]Path mapping broken:[/red] {mapping['reason']}. "
             "Run [bold]repowise init[/bold] to rebuild the repository identity."
         )
+    if legacy_vectors is not None:
+        notices.print(f"[yellow]{legacy_vectors}[/yellow]")
 
     # The page query runs first so the state table can show its totals, but
     # its error is held until the state table is printed: on a wiki.db whose
