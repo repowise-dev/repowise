@@ -201,6 +201,7 @@ def _opencode_model_options(
             notes="uses opencode config",
         )
     ]
+    saved_key = _model_label(saved_model).casefold() if saved_model else None
     for model in sorted(
         catalog,
         key=lambda value: (
@@ -210,16 +211,21 @@ def _opencode_model_options(
         ),
     ):
         leaf = model.rsplit("/", 1)[-1].split(":", 1)[0].casefold()
-        if (
-            leaf.startswith("minimax-")
-            and leaf
-            not in ("minimax-m3.1-flash", "minimax-m3.1-flash-free", "minimax-m3", "minimax-m4")
-            and model != saved_model
-        ):
-            continue
+        option_id = _model_label(model)
+        if leaf.startswith("minimax-"):
+            if option_id.casefold() == saved_key:
+                # The persisted label also retains a native opencode/ routing prefix.
+                option_id = model_label(saved_model, "opencode")
+            elif leaf not in (
+                "minimax-m3.1-flash",
+                "minimax-m3.1-flash-free",
+                "minimax-m3",
+                "minimax-m4",
+            ):
+                continue
         options.append(
             ProviderModelOption(
-                model=_model_label(model),
+                model=option_id,
                 label=model,
                 reasoning_modes=("auto",),
                 recommended=False,

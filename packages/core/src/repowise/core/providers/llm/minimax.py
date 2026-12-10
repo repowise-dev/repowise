@@ -118,17 +118,16 @@ def _minimax_model_options(
 ) -> tuple[ProviderModelOption, ...]:
     # Keep the ordinary catalog current even when discovery fails or returns
     # retired IDs. A configured legacy/custom model remains an explicit choice.
-    models = list(_CURRENT_MODELS)
-    if fallback_model.casefold() not in {model.casefold() for model in models}:
-        models.append(fallback_model)
+    models = {model.casefold(): model for model in _CURRENT_MODELS}
+    models[fallback_model.casefold()] = fallback_model
     fallback = tuple(
         ProviderModelOption(
             model=model,
             label=model,
             reasoning_modes=("auto", *_minimax_supported_reasoning_modes(model)),
-            recommended=model == _DEFAULT_MODEL,
+            recommended=model.casefold() == _DEFAULT_MODEL.casefold(),
         )
-        for model in models
+        for model in models.values()
     )
     try:
         import httpx
@@ -152,7 +151,7 @@ def _minimax_model_options(
         if isinstance(raw, dict) and isinstance(raw.get("id"), str)
     }
     options: list[ProviderModelOption] = []
-    for model_id in models:
+    for model_id in models.values():
         reasoning_modes = ("auto", *_minimax_supported_reasoning_modes(model_id))
         if _supports_effort(model_id):
             notes = "adaptive thinking required; low through max effort"
@@ -167,7 +166,7 @@ def _minimax_model_options(
                 model=model_id,
                 label=model_id,
                 reasoning_modes=reasoning_modes,
-                recommended=model_id == _DEFAULT_MODEL,
+                recommended=model_id.casefold() == _DEFAULT_MODEL.casefold(),
                 source="api" if model_id.casefold() in discovered else "fallback",
                 notes=notes,
             )

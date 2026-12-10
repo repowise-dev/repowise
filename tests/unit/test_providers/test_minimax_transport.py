@@ -171,7 +171,10 @@ async def test_stream_preserves_tools_reasoning_history_and_media(captured_reque
     assert events[0].text == "ok"
 
 
-@pytest.mark.parametrize("saved", ["MiniMax-M3.1-Flash", "MiniMax-M2.7", "custom-model"])
+@pytest.mark.parametrize(
+    "saved",
+    ["MiniMax-M3.1-Flash", "MiniMax-M2.7", "custom-model", "minimax-m4", "minimax-m3.1-flash"],
+)
 @pytest.mark.parametrize("discovery", ["success", "failure", "malformed"])
 def test_catalog_filters_legacy_without_resetting_saved_model(monkeypatch, saved, discovery):
     def get(*args, **kwargs):
@@ -192,11 +195,14 @@ def test_catalog_filters_legacy_without_resetting_saved_model(monkeypatch, saved
     monkeypatch.setattr("httpx.get", get)
     provider = MiniMaxProvider(api_key="test-only", model=saved)
     options = provider.available_model_options()
-    expected = ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
+    expected = [
+        saved if saved.casefold() == model.casefold() else model
+        for model in ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
+    ]
     if saved not in expected:
         expected.append(saved)
     assert [option.model for option in options] == expected
-    assert [option.model for option in options if option.recommended] == ["MiniMax-M3.1-Flash"]
+    assert [option.model for option in options if option.recommended] == [expected[0]]
     assert provider.model_name == saved
 
 
@@ -249,6 +255,25 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
     ]
     saved = opencode._opencode_model_options("opencode", models[0])
     assert f"opencode/{models[0]}" in [o.model for o in saved]
+
+
+@pytest.mark.parametrize(
+    "saved,catalog_id",
+    [
+        ("opencode/minimax/MiniMax-M2.7", "minimax/minimax-m2.7"),
+        ("opencode/MiniMax-M4", "opencode/minimax-m4"),
+        ("opencode/opencode/MiniMax-M4", "opencode/minimax-m4"),
+    ],
+)
+def test_opencode_menu_keeps_saved_minimax_spelling(monkeypatch, saved, catalog_id):
+    from repowise.core.providers.llm import opencode
+
+    monkeypatch.setattr("shutil.which", lambda _cmd: "/fake/opencode")
+    monkeypatch.setattr(opencode, "_load_opencode_model_catalog", lambda _cmd: [catalog_id])
+    provider = get_provider("opencode", model=saved)
+    assert provider.model_name == saved
+    assert provider.build_command("", "auto")[-2:] == ["--model", saved.removeprefix("opencode/")]
+    assert [o.model for o in provider.available_model_options()] == ["opencode/default", saved]
 
 
 @pytest.mark.parametrize("reasoning", ["auto", "high"])
