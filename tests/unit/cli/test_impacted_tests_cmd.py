@@ -221,6 +221,22 @@ def test_a_docs_only_change_prints_no_full_suite_caveat(repo) -> None:
     assert data["selected"]["basis"] == {"README.md": "no-tests-needed"}
 
 
+def test_a_full_run_trigger_keeps_the_full_suite_instruction(repo) -> None:
+    # A lockfile has no coverage, so it lands in the collector's unknown list,
+    # but its selection basis is full-run: the caveat must still say why.
+    _git(repo, "switch", "-qc", "deps", "main")
+    _write(repo, {"uv.lock": "lock\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "deps")
+    for fmt in ("table", "list"):
+        result = _run(repo, "main...deps", "--format", fmt)
+        assert result.exit_code == 0, result.output
+        # The table caveat prints to stdout, the list caveat to stderr.
+        assert "run the full suite" in (result.output + result.stderr)
+    data = json.loads(_run(repo, "main...deps", "--format", "json").stdout)
+    assert data["unknown_files"] == ["uv.lock"]
+
+
 def test_an_unreached_source_file_still_gets_the_caveat(repo) -> None:
     _git(repo, "switch", "-qc", "unreached", "main")
     _write(repo, {"src/b.py": "B = 2\n"})

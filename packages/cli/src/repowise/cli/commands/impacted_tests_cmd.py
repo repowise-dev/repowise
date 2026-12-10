@@ -610,14 +610,22 @@ def _needs_caveat(result: dict) -> list[str]:
 
     The collector puts every changed file nothing vouches for - documentation
     included - into ``unknown``. The selection then decides docs and test-tree
-    files need no test, so the caveat must only name the files whose
-    ``selection.basis`` is still ``unknown``. Without a selection (a config the
-    table or list formats could not read), the raw list stands.
+    files need no test, so the caveat must only name the files it could not
+    settle: those whose ``selection.basis`` is still ``unknown``, plus the
+    full-run triggers (``full-run``, ``test-tree``) - a lockfile with no
+    coverage lands in the unknown list too, and dropping it would drop the
+    run-the-full-suite instruction the table and list formats give. Without a
+    selection (a config the table or list formats could not read), the raw
+    list stands.
     """
     selection = result.get("selection")
     if selection is None:
         return list(result["unknown"])
-    return [path for path in result["unknown"] if selection.basis.get(path) == "unknown"]
+    return [
+        path
+        for path in result["unknown"]
+        if selection.basis.get(path) in ("unknown", "full-run", "test-tree")
+    ]
 
 
 def _print_map_state(result: dict) -> None:
