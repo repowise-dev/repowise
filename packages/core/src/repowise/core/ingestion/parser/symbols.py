@@ -484,7 +484,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             + _attribute_decorators(def_node, language, src)
         ),
         visibility=visibility,  # type: ignore[arg-type]
-        is_async=_is_async_node(def_node, src),
+        is_async=_is_async_node(def_node, src, name),
         language=language,
         parent_name=parent_name,
         is_exported_symbol=is_exported_symbol,
