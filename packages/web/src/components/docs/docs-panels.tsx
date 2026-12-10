@@ -1,13 +1,12 @@
 "use client";
 
-import { forwardRef, useLayoutEffect, useState } from "react";
-import { PanelLeft, PanelLeftClose } from "lucide-react";
-import { useTranslations } from "next-intl";
-import { cn } from "@/lib/utils/cn";
+import { useLayoutEffect, useState } from "react";
+import { TREE_COLUMN } from "@repowise-dev/ui/docs/tree-toggle";
 
-/** Where the pages tree becomes a column beside the reader: lg, the same
- *  breakpoint as the app sidebar's full width and every other side panel. */
-export const TREE_COLUMN = "(min-width: 1024px)";
+/** The pages-tree toggle lives in the shared UI package, so the webview and
+ *  the web read the same control; its labels arrive as props here. */
+export { TREE_COLUMN, TreeToggle } from "@repowise-dev/ui/docs/tree-toggle";
+
 /** Where the reader draws its insights rail (`hidden 2xl:block`). */
 const RAIL_COLUMN = "(min-width: 1536px)";
 
@@ -57,44 +56,3 @@ export function useDocsPanels() {
     setSidebarOpen,
   };
 }
-
-/**
- * The pages-tree toggle, the first control in the docs bar and in the row's
- * own flow: positioned over the bar it landed on the view switch at phone
- * widths. It names the pages ("Pages") wherever the tree is not already a
- * visible column, so a closed tree always has a labelled way back.
- */
-export const TreeToggle = forwardRef<
-  HTMLButtonElement,
-  { open: boolean | null; onToggle: () => void }
->(function TreeToggle({ open, onToggle }, ref) {
-  const t = useTranslations("docs");
-  const label = open === false ? t("explorer.showTree") : t("explorer.hideTree");
-  return (
-    <button
-      ref={ref}
-      type="button"
-      onClick={onToggle}
-      aria-label={label}
-      aria-expanded={open ?? undefined}
-      aria-controls="docs-pages-tree"
-      title={label}
-      className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-        open && "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
-      )}
-    >
-      {open === null ? (
-        <>
-          <PanelLeft className="h-3.5 w-3.5 lg:hidden" />
-          <PanelLeftClose className="hidden h-3.5 w-3.5 lg:block" />
-        </>
-      ) : open ? (
-        <PanelLeftClose className="h-3.5 w-3.5" />
-      ) : (
-        <PanelLeft className="h-3.5 w-3.5" />
-      )}
-      <span className={cn(open !== false && "lg:hidden")}>{t("explorer.pagesToggle")}</span>
-    </button>
-  );
-});
