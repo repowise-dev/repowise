@@ -126,7 +126,9 @@ class SetupModel(BaseModel):
     docs_mode: Literal["none", "deterministic", "llm"]
     active_provider: str | None = None
     active_model: str | None = None
-    #: Providers ``/api/providers`` reports as usable (a key, or none needed).
+    #: Providers that could write here with nothing left to set up: a key or
+    #: local model, else a signed-in agent CLI on a paid plan
+    #: (``subscription.ready_model_providers``, the setup steps' sources).
     configured_providers: list[str] = Field(default_factory=list)
 
 

@@ -498,7 +498,8 @@ def _footer(
                 + " (not gitignored; [bold]--no-editor-setup[/bold] skips them)."
             )
         )
-    if facts.pr_bot_url:
+    # The bot is the team rung, after the setup steps; a server run prints no next step.
+    if facts.pr_bot_url and not server:
         lines.append(
             dim_line(
                 "Review pull requests with this repo's context: add the Repowise PR bot at "
@@ -536,8 +537,8 @@ def print_finish_panel(
     """The finish panel on a terminal; the same rows as plain lines off one.
 
     A server run (no terminal and editor setup off: a stack worker, a CI job)
-    prints no next step or agent question: they are for someone at the
-    machine, and its log has no one reading them there.
+    prints no next step, agent question or PR bot link: they are for someone
+    at the machine, and its log has no one reading them there.
     """
     server = not console.is_terminal and bool(getattr(setup, "editor_setup_disabled", False))
     title, metrics, body, footer = _panel_parts(

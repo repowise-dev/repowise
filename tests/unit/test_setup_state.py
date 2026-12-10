@@ -62,7 +62,7 @@ def test_rungs_done_never_shrink_and_completed_follows_the_last_read(tmp_path: P
         tmp_path, {"open": 2, "offer": "finish_setup", "completed": False, "rungs_done": [4]}
     )
     state = read_setup_state(tmp_path)
-    assert state["rungs_done"] == [1, 2, 3, 4]
+    assert state["rungs_reached"] == [1, 2, 3, 4] == state["rungs_done"]
     assert state["completed"] is False and offered_steps(tmp_path) == 2
     # A block without the agent fact leaves the stored one.
     assert state["agent"] == agent
@@ -139,6 +139,24 @@ def test_suggestions_unlock_from_the_view_else_the_last_answer(tmp_path) -> None
     assert suggestions_unlocked(tmp_path) is True
     locked = {"setup": {"unlocks": {"suggested_settings": False}}}
     assert suggestions_unlocked(tmp_path, locked) is False
+
+
+def test_a_rung_with_a_step_open_is_stored_reached_not_done(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 3, 4, 6, 7]})
+    # Coverage opens rung 4 again (its files crossed the floor); no agent has called.
+    record_setup(
+        tmp_path,
+        {"open": 1, "completed": True, "rungs_reached": [1, 3, 4, 6, 7], "rungs_open": [4],
+         "agent": {"state": "none", "first_call_at": None, "configured": []}},
+    )
+    state = read_setup_state(tmp_path)
+    assert state["rungs_reached"] == [1, 3, 4, 6, 7]
+    assert state["rungs_done"] == [1, 3, 6, 7] and state["rungs_open"] == [4]
+    from repowise.core.analysis.actions.setup import stored_rungs_done
+
+    # The sticky set is what the next read starts from, so the step stays quiet.
+    assert stored_rungs_done(state) == {1, 3, 4, 6, 7}
 
 
 def _fresh(root: Path, **extra) -> None:

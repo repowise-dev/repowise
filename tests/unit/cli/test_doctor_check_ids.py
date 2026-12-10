@@ -50,6 +50,7 @@ PINNED_IDS = {
     "mcp-responds",
     "omission-store",
     "oversize-sources",
+    "plugin-*",
     "post-commit-hook",
     "provider-config",
     "providers",

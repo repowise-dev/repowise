@@ -334,6 +334,28 @@ async def test_a_token_saved_only_in_the_repo_env_yields_the_sync_row(indexed, m
     assert forge.state == "not_synced"
 
 
+def test_ready_providers_are_the_setup_steps_sources_not_every_keyless_provider(
+    monkeypatch,
+) -> None:
+    """Installed agent CLIs and Ollama build without a key, but none of them is ready
+    until signed in on a plan (or a key or local model is set): the Setup page's
+    "ready on this machine" agrees with `repowise next`."""
+    from repowise.core.index_scope import FreeRoute
+    from repowise.core.providers.llm import resolve, subscription
+
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: ["claude_cli", "mock"])
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: None)
+    assert subscription.ready_model_providers(None) == []
+
+    plan = FreeRoute(provider="claude_cli", cli_name="Claude Code")
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: plan)
+    assert subscription.ready_model_providers(None) == ["claude_cli"]
+
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: ["anthropic", "ollama"])
+    assert subscription.ready_model_providers(None) == ["anthropic", "ollama"]
+    assert subscription.keyed_model_source(None) == ("anthropic", "Uses your Anthropic key")
+
+
 def test_the_first_call_is_timed_before_the_ledger_records_it() -> None:
     from repowise.core.analysis.actions.setup import SetupFacts, agent_fact
 
