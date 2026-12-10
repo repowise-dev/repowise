@@ -5,7 +5,8 @@ from __future__ import annotations
 import posixpath
 import re
 
-from ..models import CallSite, Symbol
+from ..heritage_resolver import inherited_declaration
+from ..models import CallSite, Import, Symbol
 from ..return_types import declared_return_type
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
 from ..type_names import bare_type_name, strip_type_arguments, type_qualifier
@@ -50,6 +51,14 @@ def _self_bounded(header: str, parameter: str, owner: str) -> bool:
     """Is *parameter* declared in *header* as ``parameter extends owner<...>``?"""
     bound = rf"[<,]\s*{re.escape(parameter)}\s+extends\s+{re.escape(owner)}\s*<"
     return re.search(bound, header) is not None
+
+
+def java_on_demand_package(imp: Import) -> str | None:
+    """The package of a Java on-demand import (``import a.b.*`` gives ``a.b``), or None.
+
+    A static one (``import static a.b.C.*``) gives None.
+    """
+    return imp.module_path.removesuffix(".*") if imp.imported_names == ["*"] else None
 
 
 class JavaTypeVisibility:
@@ -153,7 +162,7 @@ class JavaTypeVisibility:
         parsed, package = self._parsed_files.get(file_path), index.package_for_file(type_file)
         if not wildcard or parsed is None or not package:
             return False
-        return any(imp.module_path == f"{package}.*" for imp in parsed.imports)
+        return any(java_on_demand_package(imp) == package for imp in parsed.imports)
 
     def _read_java_type(self, file_path: str, scope_id: str, spelled: str) -> str:
         """*spelled* as Java reads it in *scope_id*: a member type's id, else its bare name.
@@ -250,16 +259,14 @@ class JavaTypeVisibility:
         own = f"{type_id}::{name}"
         if self._accessible_type(own, from_file):
             return own
-        for owner in self._superclass_chain(type_id):
+
+        def declared(owner: str) -> str | None:
             member = f"{owner}::{name}"
-            if self._inherited_member_type(member, from_file):
-                return member
-        hits = {
-            f"{ancestor}::{name}"
-            for ancestor in self._ancestors_of(type_id)
-            if self._inherited_member_type(f"{ancestor}::{name}", from_file)
-        }
-        return next(iter(hits)) if len(hits) == 1 else None
+            return member if self._inherited_member_type(member, from_file) else None
+
+        return inherited_declaration(
+            self._superclass_chain(type_id), self._ancestors_of(type_id), declared
+        )
 
     def _inherited_member_type(self, member_id: str, from_file: str) -> bool:
         """Whether *member_id* is a type a subclass written in *from_file* inherits.
@@ -298,20 +305,20 @@ class JavaTypeVisibility:
             return found[1]
         if name in self._externally_bound_names(file_path):
             return None
-        top_level = [
-            path
-            for path, identity, _ in self._declared_types_named(name)
-            if identity[0] == make_symbol_id(path, name)
-        ]
         for wildcard in (False, True):
-            ids = {
-                make_symbol_id(path, name)
-                for path in top_level
-                if self._visible_java_type(file_path, name, path, wildcard=wildcard)
-            }
+            ids = self._top_level_types_seen(file_path, name, wildcard=wildcard)
             if ids:
                 return next(iter(ids)) if len(ids) == 1 else None
         return None
+
+    def _top_level_types_seen(self, file_path: str, name: str, *, wildcard: bool) -> set[str]:
+        """The ids of the top-level types of the repository named *name* that *file_path* sees."""
+        return {
+            make_symbol_id(path, name)
+            for path, identity, _ in self._declared_types_named(name)
+            if identity[0] == make_symbol_id(path, name)
+            and self._visible_java_type(file_path, name, path, wildcard=wildcard)
+        }
 
     def _java_member_target(
         self, file_path: str, call: CallSite, caller_id: str, type_id: str

@@ -378,6 +378,10 @@
           "argument_count": 1
         },
         "start_byte": 374,
+        "name_at": [
+          21,
+          14
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -396,6 +400,10 @@
         "argument_count": 1,
         "receiver_call": null,
         "start_byte": 614,
+        "name_at": [
+          36,
+          11
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -418,6 +426,10 @@
           "argument_count": 1
         },
         "start_byte": 644,
+        "name_at": [
+          36,
+          41
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -436,6 +448,10 @@
         "argument_count": 1,
         "receiver_call": null,
         "start_byte": 664,
+        "name_at": [
+          37,
+          6
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -454,6 +470,10 @@
         "argument_count": 0,
         "receiver_call": null,
         "start_byte": 753,
+        "name_at": [
+          43,
+          11
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -472,6 +492,10 @@
         "argument_count": 1,
         "receiver_call": null,
         "start_byte": 858,
+        "name_at": [
+          46,
+          21
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -490,6 +514,10 @@
         "argument_count": 0,
         "receiver_call": null,
         "start_byte": 914,
+        "name_at": [
+          48,
+          6
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -508,6 +536,10 @@
         "argument_count": 1,
         "receiver_call": null,
         "start_byte": 1277,
+        "name_at": [
+          71,
+          10
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -526,6 +558,10 @@
         "argument_count": 0,
         "receiver_call": null,
         "start_byte": 1343,
+        "name_at": [
+          73,
+          33
+        ],
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,

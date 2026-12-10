@@ -76,7 +76,10 @@ _KTS_BARE_CORE_PLUGIN_RE = re.compile(
 _GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
-_ROOT_PROJECT_NAME_RE = re.compile(r'rootProject\s*\.\s*name\s*=\s*"([^"]+)"')
+# ``rootProject.name = 'x'``, ``= ("x")`` or ``rootProject.setName('x')``.
+_ROOT_PROJECT_NAME_RE = re.compile(
+    r"""rootProject\s*\.\s*(?:name\s*=\s*\(?|setName\s*\()\s*(["'])([^"'\n]+)\1"""
+)
 # A quoted fully-qualified class name: lowercase package segments, then a
 # capitalised type (``'org.elasticsearch.system.indices.SystemIndicesQA'``).
 _QUOTED_FQN_RE = re.compile(r"""['"]((?:[a-z_]\w*\.)+[A-Z]\w*)['"]""")
@@ -128,6 +131,7 @@ class JvmGradleIndex:
 
     # Custom project-dir overrides from settings.gradle
     _project_dir_overrides: dict[str, str] = field(default_factory=dict)
+    root_project_name: str | None = None
 
     def lookup_class(self, fqn: str) -> list[str]:
         """Match ``com.example.Foo`` to files declaring ``package com.example``
@@ -154,12 +158,21 @@ class JvmGradleIndex:
 
 def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
     """Return (module_names, project_dir_overrides) from settings.gradle(.kts)."""
+    modules, overrides, _ = _read_settings(settings_file)
+    return modules, overrides
+
+
+def _read_settings(settings_file: Path) -> tuple[list[str], dict[str, str], str | None]:
+    """:func:`parse_settings`, and the ``rootProject.name`` the script declares or None.
+
+    A script that declares no name gives None, not the directory name Gradle would use.
+    """
     if not settings_file.is_file():
-        return [], {}
+        return [], {}, None
     try:
         text = settings_file.read_text(encoding="utf-8", errors="ignore")
     except Exception:
-        return [], {}
+        return [], {}, None
 
     # Drop comments first: a comment between two items would otherwise end
     # the list, and a commented-out include would still register.
@@ -188,7 +201,8 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
         mod = match.group(1).lstrip(":")
         overrides[mod] = match.group(2)
 
-    return result, overrides
+    root_name = _ROOT_PROJECT_NAME_RE.search(include_text)
+    return result, overrides, root_name.group(2) if root_name else None
 
 
 def included_builds(settings_text: str) -> list[str]:
@@ -702,9 +716,10 @@ def build_jvm_gradle_index(
     modules: list[str] = []
     project_dir_overrides: dict[str, str] = {}
     for sp in settings_paths:
-        mods, ovr = parse_settings(sp)
+        mods, ovr, root_name = _read_settings(sp)
         modules.extend(mods)
         project_dir_overrides.update(ovr)
+        index.root_project_name = index.root_project_name or root_name
 
     if not modules and (
         (repo_path / "build.gradle").is_file() or (repo_path / "build.gradle.kts").is_file()

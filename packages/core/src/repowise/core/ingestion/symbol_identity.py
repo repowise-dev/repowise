@@ -165,6 +165,15 @@ def outer_scope(scope: str) -> str:
     return scope.rpartition("::")[0]
 
 
+def scope_names(symbol_id: str) -> list[str]:
+    """The scopes that hold a symbol, outermost first, as its id names them.
+
+    ``A.java::Api::once::Runnable::run`` gives ``["Api", "once", "Runnable"]``.
+    """
+    scope = local_symbol_id(outer_scope(symbol_id))
+    return [id_segment_name(segment) for segment in scope.split(SYMBOL_SEP)] if scope else []
+
+
 def overload_sets(symbol_ids: Iterable[str]) -> dict[str, list[str]]:
     """``{base id: member ids}`` for every id that carries a discriminator."""
     sets: dict[str, list[str]] = defaultdict(list)
@@ -391,7 +400,7 @@ def symbol_discriminator(symbol: Symbol) -> str | None:
     return None if discriminator is None else discriminator(symbol)
 
 
-_CALLABLE_KINDS = frozenset({"function", "method"})
+CALLABLE_KINDS = frozenset({"function", "method"})
 
 
 def _first_definition_keeps_node(existing: dict[str, Any] | None, sym: Symbol) -> bool:
@@ -406,7 +415,7 @@ def _first_definition_keeps_node(existing: dict[str, Any] | None, sym: Symbol) -
         return False
     if not has_overload_identity(sym.language):
         return False
-    return not (sym.kind in _CALLABLE_KINDS and existing.get("kind") not in _CALLABLE_KINDS)
+    return not (sym.kind in CALLABLE_KINDS and existing.get("kind") not in CALLABLE_KINDS)
 
 
 def takes_shared_id(existing: dict[str, Any] | None, sym: Symbol) -> bool:
@@ -781,7 +790,7 @@ def _split_generic_types(symbols: list[Symbol]) -> None:
     """
     types: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
-        if symbol.type_parameter_count is not None and symbol.kind not in _CALLABLE_KINDS:
+        if symbol.type_parameter_count is not None and symbol.kind not in CALLABLE_KINDS:
             types[symbol.id].append(symbol)
     for siblings in types.values():
         if len({s.type_parameter_count for s in siblings}) < 2:
@@ -827,6 +836,7 @@ __all__ = [
     "overload_signature",
     "pair_overloads",
     "parameter_type_arity",
+    "scope_names",
     "split_python_property_mutators",
     "split_symbol_id",
     "symbol_discriminator",

@@ -6,7 +6,6 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
@@ -15,6 +14,7 @@ import structlog
 from ...cancellation import check_cancelled
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
+from ..heritage_resolver import heritage_parents
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from ..models import REGISTRATION_HINT, CallSite, ParsedFile
 from ..resolution_containment import Failure, resolve_contained
@@ -649,24 +649,6 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
-    def _heritage_parents(self) -> dict[str, set[str]]:
-        """``{type symbol id: parent type symbol ids}`` from the built graph.
-
-        Symbol ids, not type names: a name-keyed map unions the parents of
-        every same-named class in the repo and reaches ancestors that are not
-        this class's.
-        """
-        parents: dict[str, set[str]] = defaultdict(set)
-        for child, parent, data in self._graph.edges(data=True):
-            if data.get("edge_type") not in ("extends", "implements"):
-                continue
-            if (
-                self._graph.nodes[child].get("node_type") == "symbol"
-                and self._graph.nodes[parent].get("node_type") == "symbol"
-            ):
-                parents[child].add(parent)
-        return parents
-
     def _resolve_calls(
         self,
         import_targets: dict[str, set[str]],
@@ -695,7 +677,7 @@ class ResolveMixin:
             import_targets,
             repo_path=str(self._repo_path) if self._repo_path else None,
             import_maps=self._shared_import_maps(),
-            heritage_parents=self._heritage_parents(),
+            heritage_parents=heritage_parents(self._graph),
             partial_fragments=self._partial_fragments,
             csharp_project_usings=self._csharp_project_usings,
             cpp_index=cpp_index,

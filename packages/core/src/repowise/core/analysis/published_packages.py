@@ -24,8 +24,9 @@ What counts as published, per ecosystem:
   ``publish = false``.
 - Java/Kotlin: a Maven module whose pom, or an enclosing pom, deploys
   (``distributionManagement``, a release-signing or central-publishing plugin,
-  an OSS release parent); a Gradle module that applies a publishing plugin.
-  A war, a Spring Boot or an ``application`` module is an app.
+  an OSS release parent), or that a caller names in ``jvm_published(depended=...)``;
+  a Gradle module that applies a publishing plugin. A war, a Spring Boot or an
+  ``application`` module is an app.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
 - TypeScript/JavaScript: a ``package.json`` that is not ``private`` and
@@ -41,7 +42,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePosixPath
@@ -77,6 +78,10 @@ class BuildFacts:
             if rel is not None:
                 out["" if rel == "." else rel] = frozenset(filenames)
         return out
+
+    @cached_property
+    def paths(self) -> frozenset[str]:
+        return frozenset(f"{d}/{n}" if d else n for d, names in self.tree.items() for n in names)
 
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
@@ -318,11 +323,10 @@ _MAVEN_DEPLOYS = (
 )
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
+_MAVEN_BOOT_RE = re.compile(r"spring-boot-maven-plugin")
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(
-    r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<"
-)
-_MAVEN_NON_LIBRARY_PACKAGING = frozenset({"pom", "war", "ear"})
+_MAVEN_SKIPS_DEPLOY_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
+_MAVEN_STANDALONE_PACKAGING = frozenset({"war", "ear"})
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
 _GRADLE_APPS = frozenset({"application", "org.springframework.boot", "com.android.application"})
 
@@ -334,20 +338,40 @@ class _Build:
     app: bool
 
 
-def _pom(text: str) -> _Build:
+def _pom_text(text: str) -> tuple[str, str]:
+    """The pom *text* without its comments, and the part without its ``<parent>``."""
     text = _POM_COMMENT_RE.sub("", text)
+    return text, _POM_PARENT_RE.sub("", text, count=1)
+
+
+def _pom(text: str) -> _Build:
+    text, own = _pom_text(text)
     parent = _POM_PARENT_RE.search(text)
     parent_artifact = _POM_ARTIFACT_RE.search(parent.group(1)) if parent else None
-    own = _POM_PARENT_RE.sub("", text, count=1)
     artifact = _POM_ARTIFACT_RE.search(own)
-    packaging = _POM_PACKAGING_RE.search(own)
+    found = _POM_PACKAGING_RE.search(own)
+    packaging = found.group(1).lower() if found else "jar"
     release_parent = parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
-        app=(packaging.group(1).lower() if packaging else "jar") in _MAVEN_NON_LIBRARY_PACKAGING
-        or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        app=packaging == "pom"
+        or _stands_alone(packaging, own)
+        or _MAVEN_SKIPS_DEPLOY_RE.search(own) is not None,
     )
+
+
+def maven_stands_alone(packaging: str, pom_text: str) -> bool:
+    """Whether a Maven module is a war, an ear, or a module of another packaging than ``pom``
+    that names the Spring Boot plugin outside the comments and the ``<parent>`` of its pom."""
+    return _stands_alone(packaging.lower(), _pom_text(pom_text)[1])
+
+
+def _stands_alone(packaging: str, own: str) -> bool:
+    """:func:`maven_stands_alone` of a lower case packaging and the own part of a pom."""
+    if packaging in _MAVEN_STANDALONE_PACKAGING:
+        return True
+    return packaging != "pom" and _MAVEN_BOOT_RE.search(own) is not None
 
 
 def _gradle(facts: BuildFacts, rel_dir: str) -> _Build:
@@ -362,26 +386,36 @@ def _gradle(facts: BuildFacts, rel_dir: str) -> _Build:
     )
 
 
-def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
+def _publishing(
+    builds: Mapping[str, _Build], depended: Collection[str] = frozenset()
+) -> dict[str, str | None]:
     """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys."""
+    (a parent pom, a root ``subprojects`` block), deploys, or it is in *depended*."""
     return {
         d: build.name
-        if not build.app and any(builds[k].deploys for k in _self_and_parents(d) if k in builds)
+        if not build.app
+        and (d in depended or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
         else None
         for d, build in builds.items()
     }
 
 
-def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
-    """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
+def jvm_published(
+    facts: BuildFacts, depended: Collection[str] = frozenset()
+) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its artifact when it publishes.
+
+    *depended* holds the Maven module dirs that a pom of another repository depends on,
+    and the modules of this repository that those need. The dead-code scan of one repository
+    passes none.
+    """
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
     gradle = {
         d: _gradle(facts, d)
         for d, names in facts.tree.items()
         if d not in poms and names & {"build.gradle", "build.gradle.kts"}
     }
-    return {**_publishing(gradle), **_publishing(poms)}
+    return {**_publishing(gradle), **_publishing(poms, depended)}
 
 
 # --- Python -----------------------------------------------------------------
@@ -590,10 +624,15 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
 }
 
 
+def project_of(path: str, roots: Mapping[str, Any]) -> str | None:
+    """The innermost of the project dirs *roots* that encloses *path*, or None."""
+    return _innermost(path, roots)
+
+
 def package_of(path: str, roots: Mapping[str, str | None]) -> str | None:
     """The package of the innermost project enclosing *path*, if it ships one.
 
     *path* itself is looked up first, so a reader can mark one file private.
     """
-    key = _innermost(path, roots)
+    key = project_of(path, roots)
     return None if key is None else roots[key]

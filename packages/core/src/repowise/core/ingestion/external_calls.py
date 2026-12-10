@@ -25,6 +25,8 @@ EXTERNAL_CALL_ECOSYSTEMS: dict[str, str] = {
     "python": "pypi",
     "javascript": "npm",
     "typescript": "npm",
+    "java": "maven",
+    "kotlin": "maven",
 }
 
 ExternalBinding = Literal["named", "module", "default"]
@@ -44,12 +46,18 @@ class ExternalCallSite:
     package: str
     #: ``external:<module>``, the import target's graph node id.
     external_node: str
-    #: The name as the caller's file writes it (``np``).
+    #: The name as the caller's file writes it (``np``); in Java and Kotlin, the import name
+    #: of the receiver's type.
     local_name: str
     #: The dotted path inside ``module`` that is called (``linalg.norm``); empty
     #: when the module object itself is called (CommonJS ``express()``).
     symbol_path: str
     binding: ExternalBinding
+    #: The number of arguments the call passes, None where not known.
+    argument_count: int | None = None
+    #: Where the called name sits, 1-based line and byte column, None where not known.
+    name_line: int | None = None
+    name_column: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -61,7 +69,12 @@ class ExternalCallSite:
 
 def package_root(ecosystem: str, module: str) -> str:
     """The package an import specifier belongs to: ``os`` for ``os.path``,
-    ``@scope/pkg`` for ``@scope/pkg/sub``, ``lodash`` for ``lodash/merge``."""
+    ``@scope/pkg`` for ``@scope/pkg/sub``, ``lodash`` for ``lodash/merge``.
+
+    Empty for ``maven``: a Java or Kotlin import does not mark where its package ends.
+    """
+    if ecosystem == "maven":
+        return ""
     if ecosystem == "pypi":
         return module.split(".", 1)[0]
     parts = module.split("/")

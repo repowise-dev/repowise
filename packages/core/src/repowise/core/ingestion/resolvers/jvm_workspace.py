@@ -158,6 +158,29 @@ _JAVA_LANG_TYPES = frozenset({
 })
 
 
+#: Every public type of ``java.lang`` as JDK 25 declares it, and ``Compiler`` and
+#: ``StringTemplate`` of earlier releases. A name a later release adds is missing.
+JAVA_LANG_TYPES = _JAVA_LANG_TYPES | frozenset({
+    "AbstractMethodError", "Appendable", "ArrayIndexOutOfBoundsException",
+    "ArrayStoreException", "AssertionError", "BootstrapMethodError", "CharSequence",
+    "ClassCircularityError", "ClassFormatError", "ClassLoader", "ClassValue", "Compiler",
+    "EnumConstantNotPresentException", "ExceptionInInitializerError", "IO",
+    "IllegalAccessError", "IllegalAccessException", "IllegalCallerException",
+    "IllegalMonitorStateException", "IllegalThreadStateException",
+    "IncompatibleClassChangeError", "InheritableThreadLocal", "InstantiationError",
+    "InstantiationException", "InternalError", "LayerInstantiationException", "LinkageError",
+    "MatchException", "Module", "ModuleLayer", "NegativeArraySizeException",
+    "NoClassDefFoundError", "NoSuchFieldError", "NoSuchFieldException", "NoSuchMethodError",
+    "NoSuchMethodException", "NumberFormatException", "OutOfMemoryError", "Package",
+    "ProcessHandle", "Readable", "ReflectiveOperationException", "RuntimePermission",
+    "ScopedValue", "SecurityManager", "StableValue", "StackOverflowError", "StackTraceElement",
+    "StackWalker", "StrictMath", "StringTemplate", "ThreadDeath", "ThreadGroup", "ThreadLocal",
+    "TypeNotPresentException", "UnknownError", "UnsatisfiedLinkError",
+    "UnsupportedClassVersionError", "VerifyError", "VirtualMachineError",
+    "WrongThreadException",
+})
+
+
 @dataclass(frozen=True)
 class JvmPackage:
     """A single JVM package — a directory of ``.java`` + ``.kt`` sibling files."""
@@ -283,6 +306,15 @@ class JvmWorkspaceIndex:
         return bool(len(parts) == 1 and parts[0] in _JAVA_LANG_TYPES)
 
 
+def kotlin_file_class(path: str) -> str:
+    """The class name Kotlin gives the top-level functions of *path*.
+
+    ``utils.kt`` gives ``UtilsKt``. A ``@file:JvmName`` annotation is not read.
+    """
+    stem = PurePosixPath(path).stem
+    return f"{stem[:1].upper()}{stem[1:]}Kt"
+
+
 def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     """Return (package_fqn, top_level_names) from already-read text.
 
@@ -406,8 +438,8 @@ def _scan_jpms_exports(
             continue
         if "/src/test/" in rel or rel.startswith("src/test/") or "/test/" in rel:
             continue
-        if "/src/" in rel:
-            mod_dir = rel.split("/src/", 1)[0]
+        if "/src/" in f"/{rel}":
+            mod_dir = f"/{rel}".split("/src/", 1)[0].lstrip("/")
         else:
             mod_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
         try:
