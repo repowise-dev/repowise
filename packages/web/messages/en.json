@@ -566,11 +566,11 @@
       "indexed": "Indexed {date}",
       "notIndexed": "Not indexed yet",
       "snapshots": "{count, plural, one {# snapshot} other {# snapshots}}",
-      "performanceNoticeLead": "New: each measured function names its next step.",
+      "performanceNoticeLead": "New: production errors land on the function that raised them.",
       "coChangeNoticeTitle": "Scores also changed in this release.",
       "coChangeNoticeMore": "What changed",
       "coChangeNoticeLess": "Hide",
-      "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
+      "coChangeNoticeBody": "Most scores hold. Production scores can rise where files are now read as vendored, generated or tooling code, or where F# functions measure shorter. They can dip slightly where a COBOL handler's body nests one level deeper, or where a Python comprehension does I/O for each item, which now counts as I/O in a loop. Your next update re-scores once.",
       "tabs": {
         "findings": "Findings",
         "deadCode": "Dead code",
