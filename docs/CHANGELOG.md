@@ -30,11 +30,11 @@ Agents get a rename preview in `get_context`, new clones in `get_change_risk`, a
 
 In the 8 days since 0.63.0:
 
-- **405 pull requests** merged, from **73 contributors**, **42 of them first-time contributors**
-- **1,656 files** changed, **+168,131 / -14,795** lines
-- **235 fixes, 115 features, 24 performance changes**, 15 refactors and 9 documentation changes
-- **689 test files** touched, **266** of them new
-- **104 issues** closed
+- **406 pull requests** merged, from **74 contributors**, **43 of them first-time contributors**
+- **1,660 files** changed, **+168,346 / -14,832** lines
+- **236 fixes, 115 features, 24 performance changes**, 15 refactors and 9 documentation changes
+- **690 test files** touched, **267** of them new
+- **105 issues** closed
 
 Thank you to everyone who built this release with us.
 
@@ -139,6 +139,7 @@ Thank you to everyone who built this release with us.
 
 #### Call graph and ingestion
 
+- **`.repowiseIgnore` applies everywhere the index looks** (#7262). A path a root `.repowiseIgnore` excludes stays out of git history, hotspots and churn, query-time results, health and `get_change_risk`'s fix history, through one shared reader, as it already did for the file walk.
 - **C# and VB.NET calls bind as the compiler does** (#7192, #6655, #6717, #6678, #7285). A namespace `using` no longer imports an arbitrary file, `new X { .. }` and `new Outer.Inner()` get a call edge, `Type.Member()` reaches a static member of an extension block, VB.NET `New X()` is a construction, and VB.NET delegate fields and Pascal event properties are callable.
 - **Python calls resolve through classes and the MRO** (#6995, #6996, #6986, #6985, #7018, #6199). `cls.m()` in a classmethod and inherited calls follow the C3 MRO, `Class.method()` resolves through package re-exports, a constructor's callers include who constructs its class, methods named like builtins are calls, built-in method names no longer bind to a repo method, and `False`, `0` or an aliased `TYPE_CHECKING` guard is read.
 - **Kotlin and Java calls keep their types** (#7241, #7191, #4865). A Kotlin extension keeps its receiver in its signature, a Kotlin lambda whose first parameter is named like a modifier is read, and a Java call through a field path is typed one hop at a time.
