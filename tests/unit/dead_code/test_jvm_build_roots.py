@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -464,3 +466,31 @@ def test_a_route_builder_base_without_a_camel_import_is_not_a_root(tmp_path: Pat
     }
     report = _container_report(tmp_path, files)
     assert "HomeGrown" in _named(report, DeadCodeKind.UNUSED_EXPORT)
+
+
+@pytest.mark.parametrize("provider", ["org.reflections", "other.library"])
+def test_reflections_registration_respects_type_identity(tmp_path: Path, provider: str):
+    files = {
+        "demo/AutoListener.java": "package demo;\npublic @interface AutoListener {}",
+        "other/AutoListener.java": "package other;\npublic @interface AutoListener {}",
+        "registered/JoinListener.java": (
+            "package registered;\nimport demo.AutoListener;\n@AutoListener public class JoinListener {}"
+        ),
+        "other/UnusedListener.java": "package other;\n@AutoListener public class UnusedListener {}",
+        "demo/Command.java": "package demo;\npublic interface Command {}",
+        "impl/Base.java": "package impl;\nimport demo.Command;\npublic class Base implements Command {}",
+        "plugin/Teleport.java": "package plugin;\nimport impl.Base;\npublic class Teleport extends Base {}",
+        "demo/Loader.java": (
+            f"package demo;\nimport {provider}.Reflections;\npublic class Loader {{\n"
+            "public static void main(String[] args) { Reflections r = new Reflections();\n"
+            "r.getTypesAnnotatedWith(AutoListener.class); r.getSubTypesOf(Command.class); } }"
+        ),
+    }
+    report = _container_report(tmp_path, files)
+    unreachable = _named(report, DeadCodeKind.UNREACHABLE_FILE)
+    assert "UnusedListener.java" in unreachable
+    if provider == "other.library":
+        assert {"JoinListener.java", "Teleport.java"} <= unreachable
+    else:
+        assert not {"JoinListener.java", "Teleport.java"} & unreachable
+        assert not {"JoinListener", "Teleport"} & _named(report, DeadCodeKind.UNUSED_EXPORT)
