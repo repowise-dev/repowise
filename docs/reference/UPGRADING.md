@@ -61,6 +61,26 @@ Under Codex and Cursor, which cannot prompt on a rewritten command, a rewrite
 that would ask passes through unchanged. See
 [DISTILL.md](../agent/DISTILL.md#permissions).
 
+### 0.64.0: lancedb and pyarrow leave the install
+
+The default install drops `lancedb` and `pyarrow` (and the packages only
+they needed). Repowise 0.63 converted every LanceDB vector store it opened into
+`.repowise/vectors/`, so an index that 0.63 ever updated, served or searched
+needs nothing.
+
+**Who runs `repowise reindex`:** an index last opened by 0.62 or earlier with a
+real embedder. Its vectors are still only in `.repowise/lancedb/`, which this
+release does not read. `update`, `status`, `doctor` and the MCP tools say so
+once, with the fix:
+
+```bash
+repowise reindex           # embedding calls only, no LLM
+repowise doctor --repair   # then removes the old .repowise/lancedb folder
+```
+
+Until then semantic search is off and full-text search keeps working. A keyless
+index needs nothing.
+
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 
 **Your first `update` does the rest once, on its own.** It re-scores health (analyzer 46 to 47, performance model 4 to 5, Fix first 3 to 4), refreshes the parse cache (parser schema 14 to 15), walks git history once to recompute ownership (git history 5 to 6), rescans security (scanner 7 to 8), rebuilds the graph once to record calls into third-party packages, and re-extracts contracts and routes (contracts 17 to 18). That first update took 21 s, 44 s and 102 s on repositories of 265, 567 and 2,997 files; a long git history adds to it. Database migrations 0141 to 0156 apply automatically. Nothing needs re-indexing: the store format is unchanged.

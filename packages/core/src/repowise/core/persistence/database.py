@@ -188,8 +188,8 @@ REPOWISE_DIRNAME = ".repowise"
 STATE_FILENAME = "state.json"
 #: Repo-local vector store directory (see ``vector_store.numpy_store``).
 VECTORS_DIRNAME = "vectors"
-#: Where an earlier version kept its LanceDB store. Read once, to convert it;
-#: lancedb leaves the dependencies in 0.64.
+#: Where repowise before 0.63 kept its LanceDB store. Never read: an index with
+#: only this store is told to run ``repowise reindex``, and doctor removes it.
 LANCEDB_DIRNAME = "lancedb"
 #: Sealed copies of the MCP server's per-index caches, one file per repo and cache.
 MCP_CACHE_DIRNAME = "mcp_cache"

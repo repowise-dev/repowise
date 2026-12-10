@@ -8,8 +8,7 @@ InMemoryVectorStore
 
 NumpyVectorStore
     The local store: float32 matrices in ``.repowise/vectors``, exact cosine
-    search with numpy. Converts a LanceDB store from an earlier version once,
-    on first open.
+    search with numpy.
 
 PgVectorStore
     Stores embeddings in the ``wiki_pages.embedding`` pgvector column.

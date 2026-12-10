@@ -126,7 +126,7 @@ def _vector_dims(repo_path: Path) -> tuple[int | None, int | None]:
     working index and gains nothing.
 
     The pin is checked before the store. The stored width is a read of the
-    store's manifest (no numpy, no lancedb), and ``assess_store`` runs on every
+    store's manifest (no numpy), and ``assess_store`` runs on every
     ``update`` including the no-op path a post-commit hook fires on, so keyless
     repos resolve the mock here and skip even that. A repo that does pin a real
     embedder builds it, which imports that provider's module. The order is

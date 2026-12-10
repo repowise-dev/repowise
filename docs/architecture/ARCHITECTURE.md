@@ -202,13 +202,14 @@ float32 matrix, its page metadata and its snippets. Search is an exact cosine sc
   width keeps the existing rows and marks the store mixed, so no model reuses a vector
   another one wrote; `repowise reindex` replaces it with a clean store.
 
-A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
-The first command that opens the store converts it into `.repowise/vectors/` once,
-with no embedding or API calls, and checks the row count and a sample of top-10
-results against the source before committing. The old directory is left untouched;
-`repowise doctor` lists it and `repowise doctor --repair` removes it. lancedb stays installed in this
-release for that conversion. When a store cannot be converted, `repowise reindex`
-rebuilds it from the SQL pages.
+A repository indexed before 0.63 kept its vectors in a LanceDB store in
+`.repowise/lancedb/`. Repowise 0.63 converted that store into `.repowise/vectors/`
+on first open. lancedb is not installed, so a store that 0.63 never opened is not
+read: semantic search reports it as off, with one message naming the fix,
+`repowise reindex`, which rebuilds the vectors from the SQL pages with embedding
+calls only. Full-text search keeps working meanwhile. Once `.repowise/vectors/`
+exists, `repowise doctor` lists the old directory and `repowise doctor --repair`
+removes it.
 
 **pgvector (not used yet)**
 On PostgreSQL, the Alembic migration adds an `embedding vector(1536)` column to the

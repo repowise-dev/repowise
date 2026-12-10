@@ -93,8 +93,8 @@ CARRIED_DIRS: tuple[str, ...] = (
     EPISODES_DIRNAME,
     DOCUMENT_CACHE_DIRNAME,
     VECTORS_DIRNAME,
-    # Carried until a store from an earlier version has been converted on the
-    # other side: without it, an index restored before conversion has no vectors.
+    # A store from before 0.63: carried so an index restored with only that
+    # store still says to run ``repowise reindex`` rather than going keyless.
     LANCEDB_DIRNAME,
     MCP_CACHE_DIRNAME,
 )
