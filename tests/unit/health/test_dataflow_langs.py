@@ -3467,11 +3467,11 @@ def test_cpp_condition_declaration_records_use_of_initializer() -> None:
     dialect = CppDefUseDialect()
 
     if_sdu = dialect.statement_def_use(if_stmt, lmap, head_only=True)
-    assert any(d.var == "v" for d in if_sdu.defs)
+    assert any(d.name == "v" for d in if_sdu.defs)
     assert any(u.name == "settings" for u in if_sdu.uses)
 
     while_sdu = dialect.statement_def_use(while_stmt, lmap, head_only=True)
-    assert any(d.var == "w" for d in while_sdu.defs)
+    assert any(d.name == "w" for d in while_sdu.defs)
     assert any(u.name == "helper" for u in while_sdu.uses)
 
 
