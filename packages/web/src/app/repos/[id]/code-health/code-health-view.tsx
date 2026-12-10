@@ -386,7 +386,7 @@ export function CodeHealthView() {
           release's version so a reader who dismissed an earlier one sees it. */}
       <ReleaseNotice
         id="health-scoring"
-        version="0.63.0"
+        version="0.64.0"
         title={
           <Link href={`/repos/${repoId}/production`} className="hover:underline">
             {t("performanceNoticeLead")}

@@ -566,11 +566,11 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "performanceNoticeLead": "新功能：每个实测函数都会给出下一步。",
+      "performanceNoticeLead": "新功能：生产环境错误会落在抛出它的函数上。",
       "coChangeNoticeTitle": "本次发布中分数也有所变化。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
+      "coChangeNoticeBody": "大多数分数保持不变。若文件现在被识别为第三方（vendored）、生成或工具代码，或 F# 函数测得更短，生产代码分数可能升高。若 COBOL 处理程序的主体多嵌套一层，或 Python 推导式对每一项执行 I/O（现在计为循环中的 I/O），分数可能略有下降。下一次更新会重新评分一次。",
       "tabs": {
         "findings": "发现",
         "deadCode": "死代码",

@@ -12,9 +12,14 @@ Check if Repowise is set up for this project and report its health.
 
 2. Run: `repowise status`
 
-3. The command outputs two tables:
-   - **Sync State**: last sync commit, total pages, provider, model, total tokens
+3. The command outputs two tables, then MCP tool latency and a health line:
+   - **Sync State**: last sync commit, total and stale pages, provider, model, total tokens, storage, git coverage
    - **Pages by Type**: breakdown by page type (file_page, module_page, etc.) with counts
+
+   From a workspace root it prints one row per repo instead. Pass `--no-workspace`
+   for this repo's tables, or `--format json` for a machine-readable report.
+   Follow any next step it prints (`repowise update` for stale pages or results
+   from an older analyzer).
 
 4. Present the results to the user in a readable summary.
 
