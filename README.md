@@ -358,8 +358,6 @@ One comment, kept current. A clean PR gets a short "safe to merge", and the
 **Repowise review** check can gate the merge. Checks are free on public repos. AI
 review runs on Pro or Teams at about 15 cents a reviewed PR, with no seat fee.
 
-<img src=".github/assets/pr-bot/pr-page-blast-map-dark.png" alt="The dark Repowise per-PR analysis page showing change risk, repository health, changed contracts, outside callers, newly added findings, and a blast-radius treemap of the repository" width="100%" />
-
 <sub>A real review on a real PR: [repowise-dev/repowise#5127](https://github.com/repowise-dev/repowise/pull/5127) ·
 [its analysis page →](https://repowise.dev/pr/repowise-dev/repowise/5127) ·
 [see the PR bot →](https://www.repowise.dev/bot?src=oss_readme_bot) ·
