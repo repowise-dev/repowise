@@ -19,8 +19,9 @@ async def health_exclude_spec(
 ) -> Any:
     """The exclude patterns every health surface narrows its files by.
 
-    The repository's settings and ``exclude_patterns`` only. Not the gitignore
-    stack: ingestion keeps a file git tracks even when an ignore rule matches
+    The repository's settings, ``exclude_patterns`` and root ``.repowiseIgnore``
+    (the user's own exclusion, which the traverser always applies). Not the
+    gitignore stack: ingestion keeps a file git tracks even when an ignore rule matches
     it, so a stored row under such a rule is a real file of the repository.
     ``repo_path`` is where to read the config when the caller serves a
     checkout other than the stored ``local_path``.
@@ -50,14 +51,13 @@ async def health_exclude_spec(
     raw = values.get("exclude_patterns")
     if not isinstance(raw, list):
         raw = []
-    ignore_lines: list[str] = []
-    ignore_file = Path(repo_path or repo.local_path) / ".repowiseIgnore"
-    try:
-        if ignore_file.is_file():
-            ignore_lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError:
-        ignore_lines = []
-    patterns = list(dict.fromkeys([*(v for v in raw if isinstance(v, str)), *ignore_lines]))
+    from repowise.core.ingestion.traverser import repowise_ignore_lines
+
+    root = repo_path or repo.local_path
+    ignore_lines = repowise_ignore_lines(Path(root)) if root else []
+    # The ignore file first, so its "!" lines cannot re-include a file the
+    # config excludes: the traverser keeps the two apart the same way.
+    patterns = list(dict.fromkeys([*ignore_lines, *(v for v in raw if isinstance(v, str))]))
 
     if not patterns:
         return None

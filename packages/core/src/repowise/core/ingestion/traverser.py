@@ -484,12 +484,7 @@ class FileTraverser:
         self._blocked_patterns = _BLOCKED_FILENAME_SPEC
         patterns = extra_exclude_patterns or []
         self._extra_exclude = _compile_gitignore(patterns)
-        root_ignore_lines: list[str] = []
-        root_ignore_file = self.repo_root / extra_ignore_filename
-        if root_ignore_file.exists():
-            root_ignore_lines = root_ignore_file.read_text(
-                encoding="utf-8", errors="ignore"
-            ).splitlines()
+        root_ignore_lines = repowise_ignore_lines(self.repo_root, extra_ignore_filename)
         self._reincluded_patterns: tuple[re.Pattern[str], ...] = _compile_reincluded_patterns(
             (*root_ignore_lines, *patterns)
         )
@@ -2161,9 +2156,7 @@ def _resolve_root_reincluded_patterns(
     """Compile root negation patterns from ignore file and exclude patterns."""
     lines: list[str] | tuple[str, ...] = ()
     if repo_root is not None:
-        root_ignore = repo_root / extra_ignore_filename
-        if root_ignore.exists():
-            lines = root_ignore.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = repowise_ignore_lines(repo_root, extra_ignore_filename)
     return _compile_reincluded_patterns((*lines, *(extra_exclude_patterns or ())))
 
 
@@ -2396,10 +2389,19 @@ def load_gitignore_spec(repo_root: Path) -> pathspec.PathSpec:
     return _compile_gitignore(lines)
 
 
+def repowise_ignore_lines(root: Path, filename: str = REPOWISE_IGNORE_FILENAME) -> list[str]:
+    """The lines of the ignore file *filename* at *root*; [] when absent or unreadable.
+
+    The one reader of a root ``.repowiseIgnore``: the traverser, the git
+    indexer, query-time exclusion and the health reads all take its rules from
+    here, so a file the walk skips never comes back through another surface.
+    """
+    try:
+        return (root / filename).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+
+
 def load_extra_ignore_spec(repo_root: Path, filename: str) -> pathspec.PathSpec:
     """The ignore file *filename* at *repo_root* as a spec; empty when absent."""
-    ignore_file = repo_root / filename
-    lines: list[str] = []
-    if ignore_file.exists():
-        lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-    return _compile_gitignore(lines)
+    return _compile_gitignore(repowise_ignore_lines(repo_root, filename))

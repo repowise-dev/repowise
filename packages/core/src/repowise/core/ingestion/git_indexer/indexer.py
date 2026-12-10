@@ -315,16 +315,13 @@ class GitIndexer:
 
         import pathspec
 
+        from ..traverser import repowise_ignore_lines
+
         self._exclude_patterns = exclude_patterns
-        ignore_lines: list[str] = []
-        ignore_file = self.repo_path / ".repowiseIgnore"
-        try:
-            if ignore_file.is_file():
-                ignore_lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except OSError:
-            ignore_lines = []
+        # The root .repowiseIgnore with the config patterns: the traverser
+        # skips both, so git rows (hotspots, churn) must not mint them back.
         self._exclude = pathspec.PathSpec.from_lines(
-            "gitwildmatch", [*ignore_lines, *(exclude_patterns or ())]
+            "gitwildmatch", [*repowise_ignore_lines(self.repo_path), *(exclude_patterns or ())]
         )
 
     async def index_repo(

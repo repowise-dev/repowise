@@ -54,3 +54,42 @@ async def test_read_prior_fixes_filters_repowise_ignore_paths(tmp_path: Path) ->
     ctx = SimpleNamespace(path=tmp_path, session_factory=object())
     impact = await _read_prior_fixes(ctx, {".pnp.cjs": {1, 2}})
     assert impact.status == "unsupported"
+
+
+@pytest.mark.asyncio
+async def test_git_index_writes_no_row_for_a_repowise_ignored_file(tmp_path: Path) -> None:
+    """End to end: an ignored tracked file gets no git_metadata row, so no hotspot."""
+    import git as gitpython
+
+    r = gitpython.Repo.init(tmp_path)
+    with r.config_writer() as cw:
+        cw.set_value("user", "name", "Alice")
+        cw.set_value("user", "email", "alice@example.com")
+    (tmp_path / "src").mkdir()
+    names = [".pnp.cjs", "src/app.js", ".repowiseIgnore"]
+    (tmp_path / ".pnp.cjs").write_text("module.exports = {};\n", encoding="utf-8")
+    (tmp_path / "src" / "app.js").write_text("export const a = 1;\n", encoding="utf-8")
+    (tmp_path / ".repowiseIgnore").write_text(".pnp.cjs\n", encoding="utf-8")
+    r.index.add(names)
+    r.index.commit("init")
+    (tmp_path / ".pnp.cjs").write_text("module.exports = {a: 1};\n", encoding="utf-8")
+    r.index.add([".pnp.cjs"])
+    r.index.commit("regenerate pnp")
+    r.close()
+
+    _, meta = await GitIndexer(tmp_path).index_repo("repo")
+
+    paths = {m["file_path"] for m in meta}
+    assert "src/app.js" in paths
+    assert ".pnp.cjs" not in paths
+
+
+def test_repowise_ignore_bang_line_cannot_reinclude_a_config_exclusion(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "exclude_patterns:\n  - generated/\n", encoding="utf-8"
+    )
+    (tmp_path / ".repowiseIgnore").write_text("!generated/keep.js\n", encoding="utf-8")
+
+    spec = build_exclude_spec(tmp_path)
+    assert is_excluded("generated/keep.js", spec) is True
