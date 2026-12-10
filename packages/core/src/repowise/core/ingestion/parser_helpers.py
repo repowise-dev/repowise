@@ -214,20 +214,23 @@ def _bound_function_value(node: Node, name: str | None, src: str) -> Node | None
     return None
 
 
+def _dart_function_body(node: Node) -> Node | None:
+    """Dart: the ``function_body`` after a signature (or its ``method_signature``)."""
+    if node.type != "function_signature":
+        return None
+    parent = node.parent
+    anchor = parent if parent is not None and parent.type == "method_signature" else node
+    body = anchor.next_named_sibling
+    return body if body is not None and body.type == "function_body" else None
+
+
 def _is_async_node(node: Node, src: str, name: str | None = None) -> bool:
     if node.type == "async_function_definition" or _has_async_keyword(node):
         return True
-    value = _bound_function_value(node, name, src)
-    if value is not None:
-        return _has_async_keyword(value)
-    # Dart: ``Future<T> f() async {}`` puts the keyword on the body, a sibling
-    # of the signature (of its ``method_signature`` wrapper for a method).
-    if node.type == "function_signature":
-        parent = node.parent
-        anchor = parent if parent is not None and parent.type == "method_signature" else node
-        body = anchor.next_named_sibling
-        return body is not None and body.type == "function_body" and _has_async_keyword(body)
-    return False
+    # TS/JS bindings carry ``async`` on the bound function; Dart's
+    # ``Future<T> f() async {}`` carries it on the body after the signature.
+    carrier = _bound_function_value(node, name, src) or _dart_function_body(node)
+    return carrier is not None and _has_async_keyword(carrier)
 
 
 _CALLABLE_KINDS: frozenset[str] = frozenset({"function", "method"})
