@@ -40,6 +40,7 @@ from . import (
     godot,
     gtest,
     harmonyos,
+    home_assistant,
     hono,
     jakarta,
     js_conventions,
@@ -86,6 +87,7 @@ _HANDLERS: list[FrameworkHandler] = [
     *fastapi.HANDLERS,
     *flask.HANDLERS,
     *python_job_roots.HANDLERS,  # Celery autodiscover and Airflow DAG modules
+    *home_assistant.HANDLERS,  # Home Assistant platform modules and config flows
     *aspnet.HANDLERS,  # ASP.NET edges, then the any-C# extension-method scan
     *dotnet_discovery.HANDLERS,  # types a .NET framework finds by assembly scan
     *dotnet_roots.HANDLERS,
