@@ -115,6 +115,22 @@ async def test_a_failed_read_is_omitted_with_a_reason(setup_mcp, monkeypatch):
     assert result["key_modules"]
 
 
+@pytest.mark.asyncio
+async def test_a_stale_server_says_restart_rather_than_blaming_the_index(setup_mcp, monkeypatch):
+    from repowise.core.persistence.crud.analysis import actions as mod
+    from repowise.server.mcp_server import get_overview
+
+    async def stale(session, repo_id, **_cut):
+        raise ImportError("cannot import name 'x'", name="repowise.core.analysis.actions.model")
+
+    monkeypatch.setattr(mod, "load_actions_view", stale)
+    result = await get_overview()
+
+    reason = result["next_actions_reason"]
+    assert "restarting the server" in reason
+    assert "from this index" not in reason
+
+
 def test_compact_view_keeps_three_rows_and_names_unavailable_stores():
     rows = [
         {"id": f"act_{i}", "tier": "plan", "title": f"T{i}", "impact": "i", "done_when": "d",

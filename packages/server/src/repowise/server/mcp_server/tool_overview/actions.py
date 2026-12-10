@@ -196,6 +196,15 @@ async def _build_next_actions(
         return compact_actions_view(view, full=full), None
     except Exception as exc:
         logger.warning("get_overview: next actions unavailable: %s", exc)
+        from repowise.server.mcp_server._failure_shield import (
+            is_stale_server_error,
+            stale_server_notice,
+        )
+
+        # Old modules in memory beside new ones on disk: a restart fixes it,
+        # the index does not.
+        if is_stale_server_error(exc, rescan=False):
+            return {}, f"Next actions could not be read: {stale_server_notice(exc)}"
         return {}, f"Next actions could not be read from this index ({type(exc).__name__})."
 
 
