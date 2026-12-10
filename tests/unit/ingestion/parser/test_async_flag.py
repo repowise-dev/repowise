@@ -100,6 +100,22 @@ export const typedConst: Handler = async (req) => req;
     }
 
 
+@pytest.mark.parametrize("path", ["app.ts", "app.tsx"])
+def test_ts_wrapped_async_values(parser: ASTParser, path: str) -> None:
+    source = """\
+const paren = (async () => { await x(); });
+const cast = (async function () {}) as Handler;
+const checked = (async () => 1) satisfies Handler;
+const syncParen = (() => 1);
+"""
+    assert _flags(parser, path, "typescript", source) == {
+        "paren": True,
+        "cast": True,
+        "checked": True,
+        "syncParen": False,
+    }
+
+
 def test_rust_async_fn(parser: ASTParser) -> None:
     source = """\
 pub async fn top() {}

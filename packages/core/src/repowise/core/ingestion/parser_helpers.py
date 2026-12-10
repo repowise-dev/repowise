@@ -176,6 +176,10 @@ _ASYNC_MODIFIER_WRAPPERS: frozenset[str] = frozenset(
 _TS_JS_FUNCTION_VALUES: frozenset[str] = frozenset(
     {"arrow_function", "function_expression", "function"}
 )
+# Wrappers around a bound function whose first named child is the function.
+_TS_JS_VALUE_WRAPPERS: frozenset[str] = frozenset(
+    {"parenthesized_expression", "as_expression", "satisfies_expression"}
+)
 
 
 def _has_async_keyword(node: Node) -> bool:
@@ -209,6 +213,9 @@ def _bound_function_value(node: Node, name: str | None, src: str) -> Node | None
         value = node.child_by_field_name("value")
     elif node.type == "assignment_expression":
         value = node.child_by_field_name("right")
+    # ``(async () => {})``, ``(async function () {}) as Handler``.
+    while value is not None and value.type in _TS_JS_VALUE_WRAPPERS and value.named_children:
+        value = value.named_children[0]
     if value is not None and value.type in _TS_JS_FUNCTION_VALUES:
         return value
     return None
