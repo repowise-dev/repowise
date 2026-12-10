@@ -313,15 +313,14 @@ class GitIndexer:
         # Read once: which forge's merge messages name a commit's PR or MR.
         self.forge = detect_forge(self.repo_path)
 
-        import pathspec
-
-        from ..traverser import repowise_ignore_lines
+        from ..traverser import _compile_gitignore, repowise_ignore_lines
 
         self._exclude_patterns = exclude_patterns
         # The root .repowiseIgnore with the config patterns: the traverser
         # skips both, so git rows (hotspots, churn) must not mint them back.
-        self._exclude = pathspec.PathSpec.from_lines(
-            "gitwildmatch", [*repowise_ignore_lines(self.repo_path), *(exclude_patterns or ())]
+        # Compiled as the traverser does, skipping a line pathspec rejects.
+        self._exclude = _compile_gitignore(
+            [*repowise_ignore_lines(self.repo_path), *(exclude_patterns or ())]
         )
 
     async def index_repo(

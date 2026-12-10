@@ -70,9 +70,7 @@ def _rules_stamp(root: Path) -> tuple[tuple[int, int], ...]:
 @lru_cache(maxsize=64)
 def _compile_spec(root_key: str, _stamp: tuple[int, ...]) -> Any:
     """Compile and cache one repo's spec. Keyed by root + rule-file mtimes."""
-    import pathspec
-
-    from repowise.core.ingestion.traverser import repowise_ignore_lines
+    from repowise.core.ingestion.traverser import _compile_gitignore, repowise_ignore_lines
     from repowise.core.repo_config import load_repo_config
 
     root = Path(root_key)
@@ -84,7 +82,7 @@ def _compile_spec(root_key: str, _stamp: tuple[int, ...]) -> Any:
     patterns.extend(load_repo_config(root).get("exclude_patterns") or [])
     if not patterns:
         return None
-    spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
+    spec = _compile_gitignore(patterns)
     # Per-path decision memo, carried on the spec so it lives exactly as long as
     # the compiled spec does. ``match_file`` is a regex sweep over every pattern;
     # a repo-wide read filters the same few thousand paths over and over, both

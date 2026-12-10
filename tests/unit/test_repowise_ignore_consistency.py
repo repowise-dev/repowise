@@ -134,3 +134,19 @@ def test_repowise_ignore_bang_line_cannot_reinclude_a_config_exclusion(tmp_path:
 
     spec = build_exclude_spec(tmp_path)
     assert is_excluded("generated/keep.js", spec) is True
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_repowise_ignore_line_is_skipped_everywhere(tmp_path: Path) -> None:
+    """A line pathspec rejects (trailing backslash) is skipped, as the traverser skips it."""
+    (tmp_path / ".repowiseIgnore").write_text("bad\\\n.pnp.cjs\n", encoding="utf-8")
+
+    assert GitIndexer(tmp_path)._exclude.match_file(".pnp.cjs") is True
+    assert is_excluded(".pnp.cjs", build_exclude_spec(tmp_path)) is True
+
+    class _FakeSession:
+        async def get(self, _model, _repo_id):
+            return SimpleNamespace(local_path=str(tmp_path), settings_json="{}")
+
+    spec = await health_exclude_spec(_FakeSession(), "repo-1", repo_path=tmp_path)
+    assert spec.match_file(".pnp.cjs") is True

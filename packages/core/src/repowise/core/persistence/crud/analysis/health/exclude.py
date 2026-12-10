@@ -51,7 +51,7 @@ async def health_exclude_spec(
     raw = values.get("exclude_patterns")
     if not isinstance(raw, list):
         raw = []
-    from repowise.core.ingestion.traverser import repowise_ignore_lines
+    from repowise.core.ingestion.traverser import _compile_gitignore, repowise_ignore_lines
 
     root = repo_path or repo.local_path
     ignore_lines = repowise_ignore_lines(Path(root)) if root else []
@@ -62,9 +62,7 @@ async def health_exclude_spec(
     if not patterns:
         return None
 
-    import pathspec
-
-    return pathspec.PathSpec.from_lines("gitwildmatch", patterns)
+    return _compile_gitignore(patterns)
 
 
 def _filter_excluded_paths(rows: list[Any], spec: Any) -> list[Any]:
