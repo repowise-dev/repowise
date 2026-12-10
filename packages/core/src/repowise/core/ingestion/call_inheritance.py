@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
+from .heritage_resolver import inherited_declaration, superclass_chain
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
@@ -288,45 +289,25 @@ class InheritanceMixin:
 
         With *class_chain_first*, Java's rule: the nearest declaration up the
         single superclass chain overrides the rest, so it answers before the
-        uniqueness check over every ancestor.
+        uniqueness check over every ancestor (:func:`.inherited_declaration`).
         """
-        if class_chain_first:
-            nearest = self._superclass_chain_method(class_id, method_name)
-            if nearest is not None:
-                return None if nearest == caller_id else nearest
-        hits = set()
-        for ancestor in self._ancestors_of(class_id):
-            sym_id = self._declares(ancestor, method_name)
-            if sym_id is not None and sym_id != caller_id:
-                hits.add(sym_id)
-        return next(iter(hits)) if len(hits) == 1 else None
-
-    def _superclass_chain_method(self, class_id: str, method_name: str) -> str | None:
-        """The nearest declaration of *method_name* up the single superclass chain."""
-        for node in self._superclass_chain(class_id):
-            sym_id = self._declares(node, method_name)
-            if sym_id is not None:
-                return sym_id
-        return None
+        return inherited_declaration(
+            self._superclass_chain(class_id) if class_chain_first else (),
+            self._ancestors_of(class_id),
+            lambda ancestor: self._declares(ancestor, method_name),
+            caller=caller_id,
+        )
 
     def _superclass_chain(self, class_id: str) -> Iterator[str]:
-        """*class_id*'s superclasses, nearest first.
+        """*class_id*'s superclasses, nearest first (:func:`.superclass_chain`).
 
-        The walk stops where a type has no class parent, more than one, or
-        one already seen. A C++ ``struct`` is a class.
+        A C++ ``struct`` is a class.
         """
-        node, seen = class_id, {class_id}
-        while True:
-            parents = [
-                p
-                for p in self._followed_parents(node)
-                if _is_class(self._symbols_by_id.get(p))
-            ]
-            if len(parents) != 1 or parents[0] in seen:
-                return
-            seen.add(parents[0])
-            node = parents[0]
-            yield node
+        return superclass_chain(
+            class_id,
+            self._followed_parents,
+            lambda parent: _is_class(self._symbols_by_id.get(parent)),
+        )
 
     def _declares(self, class_id: str, method_name: str) -> str | None:
         """The symbol a type node declares under *method_name*, or None.

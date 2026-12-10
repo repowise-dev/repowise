@@ -243,9 +243,50 @@ eligible; unrelated nested example or fixture POMs are not treated as producers.
 
 This does **not** execute Maven, read user settings, download artifacts, resolve
 plugins/transitive dependencies/imported BOMs, or infer generated sources. A Maven
-package edge is also not a published symbol-level code API or a runnable Maven
-target recommendation; those capabilities are reported separately and remain
+package edge is also not a runnable Maven target recommendation, which remains
 unsupported.
+
+### Code contracts of JVM modules
+
+A Maven or Gradle module that deploys publishes its public Java and Kotlin types
+as `code` contracts. A Maven module deploys when its pom, or a pom above it,
+declares `distributionManagement`, a release plugin or a release parent (read by
+the parent's `artifactId` only). A Gradle module deploys when its build script,
+or one above it, names `maven-publish`; a convention plugin is not read. An
+application (a war, Spring Boot or `application` module) and a test file give no
+contract.
+
+The files of a module are those its build unit owns: a parent's directory holds
+its modules, a directory with a build file the build does not list belongs to no
+module, and where `module-info.java` exports packages only those count. Only a
+repository with a JVM build file within three directories of its root is read. A
+Maven module is named by its `groupId:artifactId`, a Gradle module by its project
+path after `rootProject.name` (`shop:client`). A module no build lists gets no
+name and is counted in `code_unnamed_module`, one that deploys with no Java or
+Kotlin source in `code_module_without_sources`, and one that does not deploy in
+`code_unpublished_manifest`.
+
+A symbol is exported by its full name (`com.acme.lib.Order.Builder.build`) when it and
+every type around it are public; a member of an anonymous or local class is not.
+Providers are functions, methods and types. Overloads share one contract.
+
+An import consumes the exports on its path and under it, in the module that has its
+package and declares the first name after it. Where several modules declare that name,
+it joins those the importing module depends on in the workspace poms, or all of them
+where it depends on none or is built by Gradle. Counted: `code_wildcard_imports`
+(consumes nothing), `code_unresolved_imports` (no export, such as a constant).
+
+A Java or Kotlin call into a published package consumes the member it calls. An
+inherited method is the export of the supertype that declares it, and nothing where
+that type is not exported. In other ecosystems a call consumes the export its path
+names; a call into a submodule, a subpath or a default export names none. Counted:
+`code_unresolved_calls` (no export reached), `code_call_sites_unknown` (a repository
+whose calls are not all recorded, such as one with a Vue or C# file that imports the
+package: unknown, never "not called"). `meta.overloads` names the overloads the number
+of arguments selects; argument types are not read.
+
+The dead-code `public_api` flag has its own publish rule. Only the removal of a Java
+or Kotlin symbol is reported, not a changed parameter.
 
 ## OpenAPI comparison boundary
 

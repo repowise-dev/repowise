@@ -78,6 +78,10 @@ class BuildFacts:
                 out["" if rel == "." else rel] = frozenset(filenames)
         return out
 
+    @cached_property
+    def paths(self) -> frozenset[str]:
+        return frozenset(f"{d}/{n}" if d else n for d, names in self.tree.items() for n in names)
+
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
         if self.repo_root is None:
@@ -590,10 +594,15 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
 }
 
 
+def project_of(path: str, roots: Mapping[str, Any]) -> str | None:
+    """The innermost of the project dirs *roots* that encloses *path*, or None."""
+    return _innermost(path, roots)
+
+
 def package_of(path: str, roots: Mapping[str, str | None]) -> str | None:
     """The package of the innermost project enclosing *path*, if it ships one.
 
     *path* itself is looked up first, so a reader can mark one file private.
     """
-    key = _innermost(path, roots)
+    key = project_of(path, roots)
     return None if key is None else roots[key]
