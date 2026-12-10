@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "repowise"
 version = "0.63.0"
-description = "This repo's dependency graph, git history and recorded decisions for your AI coding agent over MCP, so it reads less and answers from evidence. Plus dead code and code health."
+description = "Open source index for coding agents. Up to 99% fewer files opened, plus the callers, tests, history, performance and production errors behind every function."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
