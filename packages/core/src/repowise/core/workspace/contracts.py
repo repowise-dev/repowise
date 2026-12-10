@@ -103,7 +103,19 @@ CONTRACTS_FILENAME = "contracts.json"
 # group taken from ``Use``, and drops the routes of a Go register function only
 # another copy's callers name. ``routes_fingerprint`` includes this version, so
 # stored HTTP routes and ``contracts.json`` refresh with it.
-CONTRACTS_VERSION = 18
+# Version 19 stores Django REST framework routes under their include prefix
+# (#7014), Django generic and verb-decorated views per verb (#7039), unprefixed
+# Django roots (#7077) and URLconf-imported function routes (#7061); reads
+# Flask class-based views per verb (#6932), Flask-RESTX namespaces and FastAPI
+# router subclasses (#6990), ASP.NET base-class routes (#7005) and named-argument
+# templates (#6652); Express path-less mounts and chained routers (#7047) and
+# route latency joined to the handler (#7037); drops a route parameter's inline
+# regex (#6813) and adds the slash to routes starting with "http" (#6807); reads
+# axios factory clients (#6476) and nested wrapper calls (#6466), and skips a C#
+# wrapper call with no URL (#7008); links qualified data consumers to a unique
+# bare table (#6793), reads a WITH name as no table (#6552) and refuses a JS
+# local a loop or catch binds again (#6556).
+CONTRACTS_VERSION = 19
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
