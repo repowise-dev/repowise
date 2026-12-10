@@ -165,7 +165,7 @@ def _read_change(repo_path, revspec: str | None, staged: bool, fmt: str, explain
     """``(change set, selection config or None)``, or :class:`CannotEvaluateError`."""
     from repowise.core.ci.base import in_ci
 
-    config = _selection_config(repo_path) if explain or fmt in ("json", "args", "list") else None
+    config = _selection_config(repo_path) if explain or fmt in ("table", "json", "args", "list") else None
     root = str(repo_root(str(repo_path)))
     if revspec is None and not staged and in_ci():
         # In CI the change to test is the pull request's, not the staged index.
@@ -433,11 +433,13 @@ def _unknown_files(result: dict) -> list[str]:
     """Filter ``result["unknown"]`` by the selection's per-file basis so files
     classified as ``no-tests-needed`` (e.g. docs) do not trigger full-suite warnings.
     """
+    from repowise.core.analysis.test_selection import NO_TESTS_NEEDED
+
     unknown = result["unknown"]
     selection = result.get("selection")
     if selection is None:
         return unknown
-    return [path for path in unknown if selection.basis.get(path, "unknown") == "unknown"]
+    return [path for path in unknown if selection.basis.get(path) != NO_TESTS_NEEDED]
 
 
 def _print_map_state(result: dict) -> None:
