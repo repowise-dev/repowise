@@ -12,6 +12,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import networkx as nx
@@ -27,6 +28,13 @@ _SRC_DIRS = [
     str(Path(__file__).resolve().parents[3] / "packages" / pkg / "src")
     for pkg in ("cli", "core", "server")
 ]
+
+
+def test_graph_and_embedding_extras_on_all_supported_pythons() -> None:
+    with (Path(__file__).resolve().parents[3] / "pyproject.toml").open("rb") as project:
+        extras = tomllib.load(project)["project"]["optional-dependencies"]
+    assert extras["graph-extra"] == ["graspologic-native>=1.3.1,<2"]
+    assert extras["local-embed"] == ["fastembed>=0.7,<1"]
 
 
 def _graphs() -> list[nx.Graph]:
@@ -51,6 +59,67 @@ def test_partition_matches_the_graspologic_wrapper(graph: nx.Graph) -> None:
     partition_module = pytest.importorskip("graspologic.partition")
     expected = partition_module.leiden(graph, random_seed=42)
     assert leiden_partition(graph, seed=42) == expected
+
+
+def _communities(partition: dict) -> list[list]:
+    groups: dict[int, list] = {}
+    for node, community in partition.items():
+        groups.setdefault(community, []).append(node)
+    return sorted(sorted(nodes) for nodes in groups.values())
+
+
+@needs_native
+def test_les_miserables_partition() -> None:
+    partition = leiden_partition(_graphs()[1], seed=42)
+    assert _communities(partition) == [
+        [
+            "Anzelma", "Babet", "Boulatruelle", "Brujon", "Claquesous", "Eponine",
+            "Gueulemer", "MmeThenardier", "Montparnasse", "Thenardier",
+        ],
+        [
+            "Bahorel", "Bossuet", "Child1", "Child2", "Combeferre", "Courfeyrac",
+            "Enjolras", "Feuilly", "Gavroche", "Grantaire", "Joly", "Jondrette",
+            "Mabeuf", "MmeBurgon", "MmeHucheloup", "MotherPlutarch", "Prouvaire",
+        ],
+        [
+            "Bamatabois", "Brevet", "Champmathieu", "Chenildieu", "Cochepaille",
+            "Judge",
+        ],
+        [
+            "BaronessT", "Cosette", "Fauchelevent", "Gervais", "Gillenormand",
+            "Gribier", "Isabeau", "Javert", "Labarre", "LtGillenormand", "Magnon",
+            "Marius", "MlleGillenormand", "MlleVaubois", "MmeDeR", "MmePontmercy",
+            "MotherInnocent", "Pontmercy", "Scaufflaire", "Toussaint", "Valjean",
+            "Woman1", "Woman2",
+        ],
+        [
+            "Blacheville", "Dahlia", "Fameuil", "Fantine", "Favourite", "Listolier",
+            "Marguerite", "Perpetue", "Simplice", "Tholomyes", "Zephine",
+        ],
+        [
+            "Champtercier", "Count", "CountessDeLo", "Cravatte", "Geborand",
+            "MlleBaptistine", "MmeMagloire", "Myriel", "Napoleon", "OldMan",
+        ],
+    ]
+
+
+@needs_native
+def test_partly_weighted_karate_partition() -> None:
+    partition = leiden_partition(_graphs()[2], seed=42)
+    assert _communities(partition) == [
+        [
+            0, 1, 2, 3, 7, 8, 9, 11, 12, 13, 17, 19, 21, 30,
+        ],
+        [
+            4, 5, 6, 10, 16,
+        ],
+        [
+            14, 15, 18, 20, 22, 23, 26, 27, 28, 29, 32, 33,
+        ],
+        [
+            24, 25, 31,
+        ],
+    ]
 
 
 def test_directed_graphs_are_rejected() -> None:

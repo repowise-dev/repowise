@@ -22,7 +22,6 @@ Custom embedder registration:
 from __future__ import annotations
 
 import importlib
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -110,9 +109,7 @@ _MISSING_PACKAGE = {
     "ollama": "httpx",
     "openrouter": "openai",  # openrouter uses the openai package
     "edenai": "openai",  # edenai uses the openai package
-    # The extra stops at Python 3.12 (see local-embed in pyproject.toml).
-    # There fastembed installs on its own.
-    "fastembed": "repowise[local-embed]" if sys.version_info < (3, 13) else "fastembed",
+    "fastembed": "repowise[local-embed]",
 }
 
 
