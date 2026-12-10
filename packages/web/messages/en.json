@@ -70,7 +70,9 @@
       "noResults": "No results found.",
       "hintNavigate": "↑↓ navigate",
       "hintSelect": "↵ select",
-      "hintClose": "esc close"
+      "hintClose": "esc close",
+      "codeSearchGroup": "Code search",
+      "codeSearchWithQuery": "Search the code of every repository for “{query}”"
     },
     "feedback": {
       "title": "Help us improve Repowise",
@@ -160,7 +162,8 @@
     "groupCodeQuality": "Code quality",
     "tests": "Tests",
     "security": "Security",
-    "setup": "Setup"
+    "setup": "Setup",
+    "codeSearch": "Code search"
   },
   "breadcrumb": {
     "review": "Review",
@@ -3714,5 +3717,36 @@
       "team": "Team",
       "depth": "Tune"
     }
+  },
+  "codeSearch": {
+    "title": "Code search",
+    "description": "Find a word, an identifier, a regular expression or a file name in the code of every indexed repository.",
+    "queryLabel": "Search query",
+    "placeholderContent": "Search code… e.g. refund_order",
+    "placeholderPath": "Search file names… e.g. docker-compose",
+    "caseSensitive": "Match case",
+    "wholeWord": "Match whole word",
+    "regex": "Use regular expression",
+    "modeLabel": "Search in",
+    "modeContent": "File contents",
+    "modePath": "File names",
+    "globLabel": "Limit to paths",
+    "globPlaceholder": "Paths: *.py, src/**",
+    "reposLabel": "Repositories",
+    "allRepos": "All repositories",
+    "emptyTitle": "Search the code",
+    "emptyDescription": "Type at least two characters to search {count, plural, =0 {the indexed repositories} one {the indexed repository} other {all # indexed repositories}}. Only files tracked by git are read; secrets files never are.",
+    "summaryContent": "{matches} matching lines in {files} files across {repos, plural, one {# repository} other {# repositories}} ({ms} ms)",
+    "summaryPath": "{files} files across {repos, plural, one {# repository} other {# repositories}} ({ms} ms)",
+    "truncated": "results capped, narrow the search to see the rest",
+    "searching": "Searching…",
+    "noResults": "No matches",
+    "filesCount": "{count, plural, one {# file} other {# files}}",
+    "moreMatches": "More matches in this file",
+    "notIndexed": "Not in the index, so it has no file page",
+    "notIndexedBadge": "not indexed",
+    "repoErrors": "Could not search: {repos}",
+    "repoNotice": "{repo}: {notice}",
+    "errorGeneric": "The search failed."
   }
 }

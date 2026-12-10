@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Command } from "cmdk";
 import useSWR from "swr";
-import { Search, LayoutDashboard, Settings, BookOpen, FileCode, Layers, Link2, GitMerge, MessageSquare } from "lucide-react";
+import { Search, LayoutDashboard, Settings, BookOpen, FileCode, Layers, Link2, GitMerge, MessageSquare, TextSearch } from "lucide-react";
 import { useSearch } from "@/lib/hooks/use-search";
 import { FilePath } from "@repowise-dev/ui/shared/file-path";
 import { commandPaletteShortcutIsClaimed } from "@repowise-dev/ui/lib/command-palette-scope";
@@ -158,6 +158,9 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
             </Command.Group>
           )}
 
+          {/* Code search — grep across every indexed repository */}
+          <CodeSearchGroup query={query} navigate={navigate} />
+
           {/* Per-repo page navigation */}
           {activeRepo && repoPages.length > 0 && (
             <Command.Group heading={t("goTo", { repo: activeRepo.name })} className="px-2 pb-1">
@@ -190,6 +193,14 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
             >
               <LayoutDashboard className="h-4 w-4" />
               {tn("dashboard")}
+            </Command.Item>
+            <Command.Item
+              value="code search grep"
+              onSelect={() => navigate("/search")}
+              className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-[var(--color-text-secondary)] cursor-pointer hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] data-[selected=true]:bg-[var(--color-bg-elevated)] data-[selected=true]:text-[var(--color-text-primary)]"
+            >
+              <TextSearch className="h-4 w-4" />
+              {tn("codeSearch")}
             </Command.Item>
             <Command.Item
               value="settings"
@@ -306,5 +317,24 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
         </div>
       </div>
     </Command.Dialog>
+  );
+}
+
+/** "Search the code for …": a jump to /search with the palette's query. */
+function CodeSearchGroup({ query, navigate }: { query: string; navigate: (href: string) => void }) {
+  const t = useTranslations("shell.commandPalette");
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return null;
+  return (
+    <Command.Group heading={t("codeSearchGroup")} className="px-2 pb-1">
+      <Command.Item
+        value={`code-search ${query}`}
+        onSelect={() => navigate(`/search?q=${encodeURIComponent(trimmed)}`)}
+        className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-[var(--color-text-secondary)] cursor-pointer hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] data-[selected=true]:bg-[var(--color-bg-elevated)] data-[selected=true]:text-[var(--color-text-primary)]"
+      >
+        <TextSearch className="h-4 w-4 text-[var(--color-accent-primary)]" />
+        <span className="truncate">{t("codeSearchWithQuery", { query: trimmed })}</span>
+      </Command.Item>
+    </Command.Group>
   );
 }
