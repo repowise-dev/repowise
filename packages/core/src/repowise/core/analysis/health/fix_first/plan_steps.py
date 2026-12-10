@@ -57,11 +57,16 @@ def _span(plan: Any) -> tuple[int | None, int | None]:
 
 
 def _refactor_step(
-    order: int, step: Mapping[str, Any], plan: Any, command: str | None = None
+    order: int,
+    step: Mapping[str, Any],
+    plan: Any,
+    command: str | None = None,
+    *,
+    shared_name: bool = False,
 ) -> FixStep:
     kind = step.get("refactoring_type") or ""
     path = step.get("file_path") or ""
-    sym = text.short_symbol(step.get("target_symbol")) or text.basename(path)
+    sym = _step_symbol(step, path, shared_name=shared_name)
     body = _plan_body(plan)
     phrase = _STEP_TEXT.get(kind)
     line_text = (
@@ -71,6 +76,14 @@ def _refactor_step(
     mechanical = (step.get("applicability") or {}).get("classification") == "mechanical"
     line = _span(plan)[0] or step.get("line_start")
     return FixStep(order, line_text, path, line, mechanical, **code, command=command)
+
+
+def _step_symbol(step: Mapping[str, Any], path: str, *, shared_name: bool) -> str:
+    """The symbol a step edits, with its start line when *shared_name*:
+    another step of the item edits a different method of this name."""
+    sym = text.short_symbol(step.get("target_symbol")) or text.basename(path)
+    line = step.get("line_start")
+    return f"{sym} (line {line})" if shared_name and line else sym
 
 
 def _first_four(names: list[str]) -> str:
