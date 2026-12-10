@@ -27,7 +27,12 @@ from repowise.core.workspace.config import (
     ensure_workspace_data_dir,
 )
 from repowise.core.workspace.contract_schema import ContractSchema
-from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
+from repowise.core.workspace.origins import (
+    EXTRACTION_LAYER_KEY,
+    LAYER_REGEX,
+    LinkStrategy,
+    legacy_strategy,
+)
 from repowise.core.workspace.signature_schema import attach_signature_schemas
 
 if TYPE_CHECKING:
@@ -992,7 +997,6 @@ async def _extract_one_repo(
     """
     from .extractors import assign_service, detect_service_boundaries, merge_openapi_providers
     from .extractors.base import iter_source_files
-    from .extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_REGEX
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface

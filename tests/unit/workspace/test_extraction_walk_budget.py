@@ -252,7 +252,7 @@ async def test_every_contract_records_its_extraction_layer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from repowise.core.workspace.extractors.from_index import (
+    from repowise.core.workspace.origins import (
         EXTRACTION_LAYER_KEY,
         LAYER_REGEX,
     )
@@ -270,7 +270,7 @@ async def test_grpc_dialect_provenance_survives_the_layer_stamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A gRPC contract keeps its own ``meta["source"]`` and gains a layer."""
-    from repowise.core.workspace.extractors.from_index import (
+    from repowise.core.workspace.origins import (
         EXTRACTION_LAYER_KEY,
         LAYER_REGEX,
     )
