@@ -137,19 +137,22 @@ async def _read_prior_fixes(
     session_factory = getattr(ctx, "session_factory", None)
     if session_factory is None:
         return unsupported_prior_fixes("this repository has no index to read a fix record from")
-    repo_path = getattr(ctx, "path", None)
-    if repo_path is not None:
-        from repowise.core.exclusion import build_exclude_spec, is_excluded
-
-        spec = build_exclude_spec(repo_path)
-        if spec is not None:
-            changed = {p: lines for p, lines in changed.items() if not is_excluded(p, spec)}
     if not changed:
         return unsupported_prior_fixes("no changed lines were counted for this change")
+
+    from repowise.core.persistence.crud.analysis.health.exclude import health_exclude_spec
 
     try:
         async with get_session(session_factory) as session:
             repo_id = (await _pkg._get_repo(session)).id
+            # The health scope (config excludes and .repowiseIgnore), not the
+            # gitignore stack: ingestion keeps a tracked file a .gitignore
+            # rule matches, so its fix history is real.
+            spec = await health_exclude_spec(session, repo_id, getattr(ctx, "path", None))
+            if spec is not None:
+                changed = {p: lines for p, lines in changed.items() if not spec.match_file(p)}
+            if not changed:
+                return unsupported_prior_fixes("no changed lines were counted for this change")
             res = await session.execute(
                 select(FixEvent).where(
                     FixEvent.repository_id == repo_id,

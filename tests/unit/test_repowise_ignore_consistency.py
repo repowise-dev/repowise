@@ -48,12 +48,53 @@ def test_git_indexer_excludes_repowise_ignore_paths(tmp_path: Path) -> None:
     assert indexer._exclude.match_file("src/main.py") is False
 
 
+async def _prior_fix_ctx(tmp_path: Path, paths: list[str]) -> SimpleNamespace:
+    """A context over a real wiki.db with one code fix on each of *paths*."""
+    import json
+    from datetime import UTC, datetime
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from repowise.core.persistence.database import init_db
+    from repowise.core.persistence.models import FixEvent, Repository, _new_uuid
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Repository(id="repo1", name="repo", local_path=str(tmp_path)))
+        for i, path in enumerate(paths):
+            session.add(
+                FixEvent(
+                    id=_new_uuid(),
+                    repository_id="repo1",
+                    fix_sha=f"{i:040x}",
+                    file_path=path,
+                    shape_kind="code_fix",
+                    old_ranges_json=json.dumps([[1, 5]]),
+                    committed_at=datetime.now(UTC).replace(tzinfo=None),
+                )
+            )
+        await session.commit()
+    return SimpleNamespace(path=str(tmp_path), session_factory=factory)
+
+
 @pytest.mark.asyncio
 async def test_read_prior_fixes_filters_repowise_ignore_paths(tmp_path: Path) -> None:
     (tmp_path / ".repowiseIgnore").write_text(".pnp.cjs\n", encoding="utf-8")
-    ctx = SimpleNamespace(path=tmp_path, session_factory=object())
+    ctx = await _prior_fix_ctx(tmp_path, [".pnp.cjs"])
     impact = await _read_prior_fixes(ctx, {".pnp.cjs": {1, 2}})
     assert impact.status == "unsupported"
+
+
+@pytest.mark.asyncio
+async def test_read_prior_fixes_keeps_a_tracked_gitignored_file(tmp_path: Path) -> None:
+    """A .gitignore rule does not drop a tracked file's fix history; ingestion keeps it."""
+    (tmp_path / ".gitignore").write_text("build/\n", encoding="utf-8")
+    ctx = await _prior_fix_ctx(tmp_path, ["build/gen.py"])
+    impact = await _read_prior_fixes(ctx, {"build/gen.py": {1, 2}})
+    assert impact.status != "unsupported"
+    assert impact.total_fixes == 1
 
 
 @pytest.mark.asyncio
