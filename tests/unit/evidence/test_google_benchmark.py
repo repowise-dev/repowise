@@ -215,6 +215,27 @@ def test_a_benchmark_that_did_not_run_is_counted_not_stored_as_zero() -> None:
     assert doc.skipped == {"failed": 1, "skipped": 1}
 
 
+def test_a_benchmark_with_some_timed_repetitions_is_stored_not_skipped() -> None:
+    # One repetition hit ``SkipWithError`` and the next ran: the benchmark has a
+    # timing, so it is stored and not also counted as one that did not run.
+    timed = {
+        "name": "BM_Flaky",
+        "run_type": "iteration",
+        "repetitions": 2,
+        "threads": 1,
+        "iterations": 1000,
+        "real_time": 42.0,
+        "cpu_time": 41.0,
+        "time_unit": "ns",
+    }
+    errored = {**timed, "error_occurred": True, "error_message": "timeout", "real_time": 0.0}
+    payload = {**PLAIN, "benchmarks": [*PLAIN["benchmarks"], errored, timed]}
+    doc = _parse(payload)
+    by_name = {e["name"]: e for e in doc.entries}
+    assert by_name["BM_Flaky"]["median"] == 42.0
+    assert not doc.skipped
+
+
 def test_a_file_without_a_benchmarks_list_is_refused() -> None:
     with pytest.raises(EvidenceFormatError):
         _convert({"context": {"num_cpus": 8}})

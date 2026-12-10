@@ -65,8 +65,11 @@ def to_v1(data: bytes) -> dict[str, Any]:
         "tool": {"name": "google-benchmark"},
         "benchmarks": list(entries.values()),
     }
-    if not_run:
-        out["skipped"] = {reason: len(names) for reason, names in not_run.items()}
+    # A benchmark with some timed repetitions is stored, so it is not also
+    # counted as one that did not run.
+    skipped = {reason: len(names - entries.keys()) for reason, names in not_run.items()}
+    if skipped := {reason: count for reason, count in skipped.items() if count}:
+        out["skipped"] = skipped
     return out
 
 
