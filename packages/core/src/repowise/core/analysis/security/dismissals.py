@@ -20,8 +20,11 @@ Rules a dismissal must follow (:meth:`Dismissal.problems`, :meth:`Dismissal.bloc
   finding at a time.
 * A high finding needs a note.
 * ``revoked`` is for a secret rotated at its provider.
-* An agent's entry (``proposed_by``) is a proposal: listed, never applied,
-  until a person confirms it.
+* An entry written by ``repowise security dismiss`` under a coding agent
+  (``proposed_by``) is a proposal: listed, never applied, until a person
+  confirms it. That is defence in depth only. Who typed a line in a text file
+  cannot be known here, so the control is the review of the file's diff
+  (CODEOWNERS on it for a second reviewer).
 
 The file is generated: reading it back and writing it again gives the same
 bytes, so a dismissal is a one-entry diff. Comments are not kept.

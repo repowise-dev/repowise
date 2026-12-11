@@ -210,8 +210,9 @@ scheduled CI job, and `repowise security dismissals prune` removes them.
 
 Run by a coding agent, `dismiss` writes a proposal (`proposed_by: agent:<name>`)
 that silences nothing until a person runs
-`repowise security dismissals confirm <id>`. To require a second reviewer for
-every dismissal, add the file to `CODEOWNERS`.
+`repowise security dismissals confirm <id>`. The file is plain text in the
+repository, so the review of its diff is what approves a dismissal. To require
+a second reviewer for every dismissal, add the file to `CODEOWNERS`.
 
 ### A repository's `.gitleaks.toml`
 
