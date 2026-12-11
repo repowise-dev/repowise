@@ -12,6 +12,7 @@ configs through this module.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from functools import lru_cache
 
@@ -198,3 +199,36 @@ def _string_end(text: bytes, start: int) -> int:
             return i
         i += 1
     return len(text)
+
+
+def jest_root_dirs(text: bytes, config: str) -> list[str]:
+    """Literal ``rootDir`` directory in *text*, resolved against *config*'s directory.
+
+    Returns a single-element list only when *text* specifies exactly one distinct
+    valid literal ``rootDir``. Computed expressions (such as
+    ``path.join(__dirname, 'packages', 'app')``) and multi-project configs with
+    multiple distinct ``rootDir`` values return ``[]`` so callers keep the
+    package-directory fallback.
+    """
+    config_dir = posixpath.dirname(config)
+    roots: list[str] = []
+    for span in value_spans(text, ("rootDir",)):
+        val = span.strip()
+        if not (val[:1] in _QUOTES and _string_end(val, 0) == len(val) - 1):
+            continue
+        literals = string_literals(val)
+        if len(literals) != 1:
+            continue
+        literal = literals[0]
+        if not literal or literal.startswith("/") or "<rootDir>" in literal or "\n" in literal:
+            continue
+        joined = posixpath.normpath(posixpath.join(config_dir, literal))
+        if joined == ".":
+            resolved = ""
+        elif joined == ".." or joined.startswith("../"):
+            continue
+        else:
+            resolved = joined
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots if len(roots) == 1 else []
