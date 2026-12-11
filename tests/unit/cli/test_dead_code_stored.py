@@ -190,6 +190,14 @@ def test_safe_only_says_why_it_is_empty(indexed_repo, monkeypatch):
     assert "none deletion-ready" not in _md(indexed_repo)
 
 
+def test_untracked_text_scratch_file_is_not_noted_as_unindexed_changes(indexed_repo, monkeypatch):
+    """An untracked .txt scratch file is not a change the index is missing."""
+    monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
+    (indexed_repo / "err.txt").write_text("traceback\n", encoding="utf-8")
+    out = _md(indexed_repo)
+    assert "working tree has changes the index does not include" not in out
+    assert "stored_symbol" in out
+
 def test_safe_only_rereads_a_stored_safe_flag_through_the_gate(indexed_repo, monkeypatch):
     # Stored safe, but a runtime-loaded config path: the read surfaces'
     # gate downgrades it, so --safe-only hides it and explains why.
