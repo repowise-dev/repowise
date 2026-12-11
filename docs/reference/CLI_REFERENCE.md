@@ -946,7 +946,8 @@ repowise security check origin/main...HEAD --format github --baseline .security-
 - **CI-ready:** git only (no index, database, API key); stores nothing. Keeps findings on changed lines of touched files
   at head; checks secrets per commit (added then deleted still fails). Snippets masked.
 - **REVSPEC:** `origin/main...HEAD` (pull-request view), `base..head`, or a commit; else base from CI pull-request variables (GitHub, GitLab, Jenkins, Bitbucket) or the remote default branch.
-- Custom secrets: [`security.patterns`](CONFIG.md#the-security-block). Use `fetch-depth: 0`. Scoping, GitHub Actions SARIF recipe: [In CI](../layers/SECURITY.md#in-ci-repowise-security-check).
+- Custom secrets: [`security.patterns`](CONFIG.md#the-security-block). Turn a built-in kind off with
+  [`security.ignore_kinds`](CONFIG.md#the-security-block) (listed as suppressed, never failing). Use `fetch-depth: 0`. Scoping, GitHub Actions SARIF recipe: [In CI](../layers/SECURITY.md#in-ci-repowise-security-check).
 
 <details><summary>Silencing a finding</summary>
 
@@ -954,13 +955,14 @@ A `repowise-security-ignore` comment silences its own line only (exact, case-sen
 
 - Bare: every kind; `: kind, kind`: those (`custom:<name>` for custom patterns); free text: nothing.
 - A secret from an earlier commit stays silenced only if that commit has the marker (squash or rotate).
-- Silenced: never fail or enter `--write-baseline`. JSON: `gate.suppressed` (no matched text), `gate.suppressed_count`;
-  SARIF: `inSource`; table, markdown, `github`: counted; GitLab: omitted, count logged.
+- Silenced: never fail or enter `--write-baseline`. JSON: `gate.suppressed` (no matched text, `source` is
+  `marker` or `ignore_kinds`, with a `reason`), `gate.suppressed_count`; SARIF: `inSource` (`external` for `security.ignore_kinds`); table,
+  markdown, `github`: counted; GitLab: omitted, count logged.
 
 </details>
 
 **Exit codes.** `0` passed; `1` failed; `2` not evaluable: no git repository, unknown revision, shallow clone missing
-the merge-base or a change commit, unreadable baseline, invalid `security.patterns`, internal error, REVSPEC with
+the merge-base or a change commit, unreadable baseline, invalid `security.patterns` or `security.ignore_kinds`, internal error, REVSPEC with
 `--staged`.
 
 ---

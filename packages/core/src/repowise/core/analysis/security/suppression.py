@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from .masking import mask_comments_and_strings, mask_dialect
 from .paths import _PROSE_EXTENSIONS
+from .patterns import RULE_KINDS
 
 # The inline markers other secret scanners honour, in a comment on the
 # finding's line: detect-secrets, gitleaks, TruffleHog, Bandit and gosec
@@ -72,3 +75,42 @@ def marker_silences(line: str, kind: str) -> bool:
     if not match.group(1):
         return True
     return kind in {k.strip() for k in match.group(1).split(",")}
+
+
+def ignored_kinds(config: Mapping[str, Any]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """``security.ignore_kinds`` from a loaded repo config: the kinds, and every error found.
+
+    A turned-off kind still runs: its findings are listed as suppressed, with
+    the reason, so a report shows what the switch hides.
+    """
+    block = config.get("security")
+    raw = block.get("ignore_kinds") if isinstance(block, dict) else None
+    if raw is None:
+        return frozenset(), ()
+    if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
+        return frozenset(), ("security.ignore_kinds must be a list of kind names.",)
+    unknown = sorted(set(raw) - RULE_KINDS)
+    if unknown:
+        return frozenset(), (
+            f"security.ignore_kinds: unknown kind {', '.join(unknown)}; "
+            f"valid kinds are {', '.join(sorted(RULE_KINDS))}.",
+        )
+    return frozenset(raw), ()
+
+
+def repo_ignored_kinds(repo_root: str | None) -> frozenset[str]:
+    """``security.ignore_kinds`` from *repo_root*'s config, for the stored scan.
+
+    A missing, unreadable or invalid config turns nothing off here: the gate is
+    where a bad entry is reported, and the stored scan keeps every finding.
+    """
+    if not repo_root:
+        return frozenset()
+    from repowise.core.repo_config import RepoConfigError, load_repo_config
+
+    try:
+        config = load_repo_config(repo_root)
+    except (RepoConfigError, OSError):
+        return frozenset()
+    kinds, errors = ignored_kinds(config)
+    return frozenset() if errors else kinds
