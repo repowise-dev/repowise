@@ -12,7 +12,7 @@ import contextlib
 import math
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -433,21 +433,162 @@ def _stamp_git_history(
         new_state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
 
 
+_GIT_COVERAGE_KEYS = (
+    "files_with_history",
+    "files_measured",
+    "files_indexed",
+    "retained_commits",
+    "global_commits",
+)
+
+
+def _has_git_history_coverage(coverage: Any) -> bool:
+    """Whether *coverage* records a completed git pass over files or commits."""
+    return isinstance(coverage, Mapping) and any(
+        isinstance(v, int) and not isinstance(v, bool) and v > 0
+        for v in (coverage.get(k) for k in _GIT_COVERAGE_KEYS)
+    )
+
+
+def _sqlite_db_missing(db_url: str) -> bool:
+    """Whether *db_url* points at a file-backed SQLite database not yet on disk."""
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(db_url)
+    if parsed.get_backend_name() != "sqlite":
+        return False
+    db_file = parsed.database
+    if not db_file or db_file == ":memory:" or db_file.startswith("file:"):
+        return False
+    return not Path(db_file).exists()
+
+
+async def _has_full_text_rows(repo_path: Any) -> bool | None:
+    """Whether full-text search holds a live row for *repo_path*, or None unread."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_repository_by_path,
+        get_session,
+    )
+    from repowise.core.persistence.search import PageFtsState, page_fts_state
+
+    try:
+        db_url = get_db_url_for_repo(repo_path)
+        if _sqlite_db_missing(db_url):
+            return None
+    except (OSError, SQLAlchemyError, ValueError) as exc:
+        log.debug("full_text_scope_check_failed", error=str(exc))
+        return None
+    engine = create_engine(db_url)
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
+            repo_id = repo.id
+        if engine.dialect.name == "sqlite" and await page_fts_state(engine) != PageFtsState.PRESENT:
+            return None
+        sql = (
+            "SELECT 1 FROM page_fts f JOIN wiki_pages p ON p.id = f.page_id "
+            "WHERE p.repository_id = :repo_id AND p.freshness_status != 'tombstone' LIMIT 1"
+            if engine.dialect.name == "sqlite"
+            else "SELECT 1 FROM wiki_pages "
+            "WHERE repository_id = :repo_id AND freshness_status != 'tombstone' LIMIT 1"
+        )
+        async with engine.connect() as conn:
+            return (await conn.execute(text(sql), {"repo_id": repo_id})).scalar() is not None
+    except (OSError, SQLAlchemyError) as exc:
+        log.debug("full_text_scope_check_failed", error=str(exc))
+        return None
+    finally:
+        await engine.dispose()
+
+
+def _has_fast_signals(scope: Mapping[str, Any]) -> bool:
+    """Whether *scope* already carries markers exclusive to a fast (index-only) run."""
+    return (
+        scope["run_mode"] == "fast"
+        or scope["git_tier"] == "essential"
+        or "generation" in scope["analysis"]["skipped"]
+        or scope["upgrade"]["next_stage"] == "git_backfill"
+    )
+
+
+def _infer_legacy_run_mode(new_state: Mapping[str, Any], scope: Mapping[str, Any]) -> str:
+    """Infer ``run_mode`` for a legacy state without promoting fast/index-only indexes."""
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    if _has_fast_signals(scope):
+        return "fast"
+    if scope["content_provenance"] == "none":
+        return "unknown"
+    has_docs = resolve_docs_mode(new_state) in ("deterministic", "llm") or scope[
+        "content_provenance"
+    ] in ("template", "model", "mixed")
+    return "standard" if has_docs else "unknown"
+
+
+def _should_backfill_git_tier(
+    scope: Mapping[str, Any], run_mode: str, coverage: Any, failed_steps: list[str]
+) -> bool:
+    """Whether missing ``git_tier`` can be filled as ``full`` from this run's coverage."""
+    return (
+        scope["git_tier"] == "unknown"
+        and run_mode == "standard"
+        and "Git persist" not in failed_steps
+        and _has_git_history_coverage(coverage)
+    )
+
+
+def _backfill_legacy_scope(
+    repo_path: Any,
+    new_state: dict,
+    scope: Mapping[str, Any],
+    coverage: Any,
+    failed_steps: list[str],
+) -> dict[str, Any]:
+    """Fill missing pre-0.51 scope fields from evidence this update holds."""
+    updates: dict[str, Any] = {}
+    run_mode = scope["run_mode"]
+    if run_mode == "unknown":
+        run_mode = _infer_legacy_run_mode(new_state, scope)
+        if run_mode != "unknown":
+            new_state["run_mode"] = run_mode
+            updates["run_mode"] = run_mode
+    if _should_backfill_git_tier(scope, run_mode, coverage, failed_steps):
+        new_state["git_tier"] = "full"
+        updates["git_tier"] = "full"
+    if scope["search"]["full_text"] == "unknown":
+        has_fts = run_async(_has_full_text_rows(repo_path))
+        if has_fts is not None:
+            updates["search"] = {"full_text": "available" if has_fts else "unavailable"}
+    return updates
+
+
 def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> None:
     """Stamp the index scope, counting this run's failed steps as unavailable."""
     from repowise.core.index_scope import resolve_index_scope, stamp_index_scope
 
-    scope = resolve_index_scope(new_state, load_config(repo_path))
+    config = load_config(repo_path)
+    scope = resolve_index_scope(new_state, config)
+    coverage = new_state.get("git_history_coverage")
+    updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
     unavailable = set(scope["analysis"]["unavailable"])
     unavailable.update(str(step) for step in failed_steps)
     stamp_index_scope(
         new_state,
-        load_config(repo_path),
-        git_history_coverage=new_state.get("git_history_coverage"),
+        config,
+        git_history_coverage=coverage,
         analysis={
             "unavailable": sorted(unavailable),
             "skipped": scope["analysis"]["skipped"],
         },
+        **updates,
     )
 
 

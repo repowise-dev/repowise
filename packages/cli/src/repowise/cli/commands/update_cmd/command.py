@@ -58,7 +58,6 @@ from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_BACKFILL_REWALK,
     GIT_HISTORY_ISSUE_LINKS_REWALK,
-    GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
     git_history_stale,
 )
@@ -90,6 +89,8 @@ from .persistence import (
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
+    _stamp_git_history,
+    _stamp_scope,
     accept_landed_decisions,
     heal_commit_offsets,
     health_analyzer_changed,
@@ -2397,7 +2398,10 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         with timed(run.timings, "security_rescan"):
             rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
+    if run.full_git_summaries:
+        _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
     # Saved before the editor files quote it.
+    _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
@@ -2637,16 +2641,6 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
     state["phase_timings"] = run.timings.totals
-    if run.full_git_summaries:
-        coverage = getattr(run.full_git_summaries[0], "history_coverage", None)
-        if coverage is not None:
-            state["git_history_coverage"] = coverage.to_dict()
-        else:
-            state.pop("git_history_coverage", None)
-        # Every row was rewritten under the current rules, unless they never
-        # reached the store; then the next update walks again.
-        if "Git persist" not in docs.failed_steps:
-            state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
     save_state(repo_path, state)
     _advance_content_baseline(run, clean=not docs.failed_steps)
 
