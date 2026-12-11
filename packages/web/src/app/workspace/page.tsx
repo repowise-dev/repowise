@@ -24,10 +24,12 @@ import {
   lowestHealthStat,
   lowestRepoHealth,
 } from "@repowise-dev/ui/workspace/workspace-overview";
+import { orderRepositories } from "@/lib/repo-order";
+import { getRepoOrder } from "@/lib/repo-order.server";
 import { getWorkspace, getWorkspaceCoChanges } from "@/lib/api/workspace";
 import { getWorkspaceActions } from "@/lib/api/actions";
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { workspaceDocFreshness } from "./doc-freshness";
 import { WorkspaceWelcomeMoment, type WorkspaceWelcomeFacts } from "@/components/welcome/workspace-welcome";
@@ -119,7 +121,12 @@ export default async function WorkspaceDashboardPage() {
   const docs = workspaceDocFreshness(repos);
   const docFreshness = docs.pct;
 
-  const rows = repos.slice().sort(byAttention).map(toRow);
+  const rows = orderRepositories(
+    repos.slice().sort(byAttention).map(toRow),
+    await getRepoOrder(),
+    (repo) => repo.name,
+    await getLocale(),
+  );
   const lowest = lowestRepoHealth(rows);
   // The file pair that shared the most work sessions: its count is a floor on
   // how often the two repositories changed together (summing pairs would count

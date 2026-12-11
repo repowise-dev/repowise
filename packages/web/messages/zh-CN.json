@@ -1209,6 +1209,10 @@
     "display": {
       "title": "显示",
       "description": "这个浏览器显示什么、怎么显示。改动会随改随存到这个浏览器，不会改变索引。",
+      "repoOrderLabel": "仓库排序",
+      "repoOrderHint": "选择此浏览器中仓库列表的排序方式。",
+      "repoOrderDefault": "默认",
+      "repoOrderAlphabetical": "按字母排序（A–Z）",
       "weekendLabel": "周末日",
       "weekendHint": "决定编码节奏热力图中“周末”时段所占的比例。",
       "timeZoneLabel": "时区",

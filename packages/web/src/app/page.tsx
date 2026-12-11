@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { LayoutGrid } from "lucide-react";
 import type { RepoSummaryRow } from "@repowise-dev/types/repos";
 import { PageShell } from "@repowise-dev/ui/shared";
@@ -12,6 +12,8 @@ import { OverviewSection, RepoRows, type RepoRow } from "@repowise-dev/ui/overvi
 // server page for a component that has no state.
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
+import { orderRepositories } from "@/lib/repo-order";
+import { getRepoOrder } from "@/lib/repo-order.server";
 import { getReposSummary } from "@/lib/api/repos";
 import { listJobs } from "@/lib/api/jobs";
 import { getWorkspace } from "@/lib/api/workspace";
@@ -171,7 +173,12 @@ export default async function DashboardPage() {
         description={t("repositoriesDescription")}
       >
         <RepoRows
-          repos={repos.slice().sort(byAttention).map(toRow)}
+          repos={orderRepositories(
+            repos.slice().sort(byAttention).map(toRow),
+            await getRepoOrder(),
+            (repo) => repo.name,
+            await getLocale(),
+          )}
           LinkComponent={Link}
           actionsFor={(repo) => <DeleteRepoButton repoId={repo.id} repoName={repo.name} />}
         />

@@ -1395,6 +1395,10 @@
     "display": {
       "title": "Display",
       "description": "What this browser shows and how. Changes save in this browser as you make them and never touch the index.",
+      "repoOrderLabel": "Repository order",
+      "repoOrderHint": "Choose how this browser orders repository lists.",
+      "repoOrderDefault": "Default",
+      "repoOrderAlphabetical": "Alphabetical (A–Z)",
       "weekendLabel": "Weekend days",
       "weekendHint": "Drives the “on weekends” share on the coding-rhythm heatmap.",
       "timeZoneLabel": "Time zone",
