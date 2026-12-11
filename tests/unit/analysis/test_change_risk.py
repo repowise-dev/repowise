@@ -269,6 +269,20 @@ def test_untracked_python_file_makes_the_tree_dirty(git_repo: Path) -> None:
     assert working_tree_is_dirty(str(git_repo))
 
 
+def test_untracked_python_directory_makes_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked directory holding a .py file is a code change."""
+    (git_repo / "newpkg").mkdir()
+    (git_repo / "newpkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo))
+
+
+def test_untracked_text_only_directory_does_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked directory holding only a .txt file is not a code change."""
+    (git_repo / "notes").mkdir()
+    (git_repo / "notes" / "scratch.txt").write_text("traceback\n", encoding="utf-8")
+    assert not working_tree_is_dirty(str(git_repo))
+
+
 def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> None:
     """init's editor files hold only repowise's entry; that is not a code change."""
     (git_repo / ".vscode").mkdir()
