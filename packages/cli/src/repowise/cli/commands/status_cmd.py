@@ -842,8 +842,6 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
 
         file_count, symbol_count = _query_repo_counts(abs_path)
         page_count = _query_page_count(abs_path)
-        db_path = repowise_dir / "wiki.db"
-        has_db = db_path.exists() or db_configured()
         stale_pages = run_async(stale_page_count(abs_path))
         is_stale, current_head, behind = check_repo_staleness(
             abs_path, entry.last_commit_at_index
