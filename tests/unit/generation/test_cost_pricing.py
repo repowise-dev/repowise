@@ -18,6 +18,19 @@ from repowise.core.generation.cost_tracker import (
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 
 
+def test_minimax_standard_rates_cover_direct_and_routed_ids() -> None:
+    for model, input_price, output_price in (
+        ("minimax-m4", 0.80, 3.10),
+        ("minimax/MiniMax-M4", 0.80, 3.10),
+        ("MINIMAX-M3", 0.30, 1.20),
+        ("MiniMax-M3.1-Flash", 0.15, 0.60),
+        ("MiniMax-M2.7", 0.30, 1.20),
+        ("minimax/minimax-m3.1-flash:free", 0.0, 0.0),
+    ):
+        assert get_model_pricing(model) == {"input": input_price, "output": output_price}
+        assert lookup_cost(model) == (input_price / 1000, output_price / 1000)
+
+
 def test_nano_models_priced_at_nano_rate_not_fallback() -> None:
     # Each generation is priced from its own published rate; what matters is
     # that neither lands on the Sonnet-tier fallback.

@@ -210,6 +210,20 @@ def test_list_provider_status_surfaces_custom_model(clean_env, tmp_path):
     assert openai["configured"] is True  # key seen via repo .env
 
 
+def test_minimax_m4_is_selectable_with_only_the_repo_key(clean_env, tmp_path):
+    repo = _make_repo(
+        tmp_path / "repo",
+        config="provider: minimax\nmodel: MiniMax-M4\n",
+        env="MINIMAX_API_KEY=fixture\nMINIMAX_BASE_URL=https://api.minimaxi.com/v1\n",
+    )
+    status = pc.list_provider_status(repo_id="r1", repo_path=str(repo))
+    assert status["active"]["provider"] == "minimax"
+    assert status["active"]["model"] == "MiniMax-M4"
+    catalog_entry = next(p for p in status["providers"] if p["id"] == "minimax")
+    assert "MiniMax-M4" in catalog_entry["models"]
+    assert catalog_entry["configured"]
+
+
 def test_repo_env_key_enables_autodetect(clean_env, tmp_path):
     # No provider in config — only a key in the repo .env. Auto-detect should
     # still find it (without the server holding the key in its own environ).

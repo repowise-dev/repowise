@@ -30,6 +30,7 @@ class TestListProviders:
         assert "copilot_cli" in providers
         assert "mock" in providers
         assert "kimi" in providers
+        assert "minimax" in providers
 
     def test_returns_sorted_list(self) -> None:
         providers = list_providers()
@@ -119,4 +120,4 @@ class TestCustomProviderRegistration:
 
     def test_builtin_count(self) -> None:
         """Sanity check: we have exactly 14 built-in providers."""
-        assert len(_BUILTIN_PROVIDERS) == 14
+        assert len(_BUILTIN_PROVIDERS) == 15

@@ -61,6 +61,12 @@ _COST_TABLE_EXACT: dict[str, tuple[float, float]] = {
     "deepseek-v4-pro": (0.00055, 0.00219),  # $0.55 / $2.19 per MTok
     "deepseek-chat": (0.00027, 0.00110),
     "deepseek-reasoner": (0.00055, 0.00219),
+    # MiniMax global pricing. M3 uses the ordinary tier (up to 512k input).
+    "minimax-m3.1-flash": (0.00015, 0.00060),
+    "minimax-m3.1-flash:free": (0.0, 0.0),
+    "minimax-m4": (0.00080, 0.00310),
+    "minimax-m3": (0.00030, 0.00120),
+    "minimax-m2.7": (0.00030, 0.00120),
     # Kimi / Moonshot — https://platform.kimi.ai/docs/pricing/chat-k26
     "kimi-for-coding": (0.0006, 0.0024),  # $0.60 / $2.40 per MTok
     "kimi-k2.5": (0.0006, 0.0024),

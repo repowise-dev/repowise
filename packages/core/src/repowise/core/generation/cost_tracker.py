@@ -91,7 +91,14 @@ _PRICING: dict[str, dict[str, float]] = {
     "kimi-k2.6": {"input": 0.95, "output": 4.00},
     # Mistral — https://mistral.ai/pricing
     "mistral-large-latest": {"input": 0.5, "output": 1.5},
+    # M3 rates double above 512k input; this flat estimator uses the ordinary tier.
+    "MiniMax-M3.1-Flash": {"input": 0.15, "output": 0.60},
+    "minimax/minimax-m3.1-flash:free": {"input": 0.0, "output": 0.0},
+    "MiniMax-M4": {"input": 0.80, "output": 3.10},
+    "MiniMax-M3": {"input": 0.30, "output": 1.20},
+    "MiniMax-M2.7": {"input": 0.30, "output": 1.20},
 }
+_PRICING_CASEFOLD = {model.casefold(): price for model, price in _PRICING.items()}
 
 _FALLBACK_PRICING: dict[str, float] = {"input": 3.0, "output": 15.0}
 
@@ -214,11 +221,11 @@ def resolve_model_pricing(model: str) -> dict[str, float] | None:
     """
     if is_local_model(model):
         return {"input": 0.0, "output": 0.0}
-    if model in _PRICING:
-        return _PRICING[model]
+    if (price := _PRICING_CASEFOLD.get(model.casefold())) is not None:
+        return price
     leaf = _routed_model_leaf(model)
-    if leaf in _PRICING:
-        return _PRICING[leaf]
+    if (price := _PRICING_CASEFOLD.get(leaf.casefold())) is not None:
+        return price
     return _family_pricing(model) or _family_pricing(leaf)
 
 

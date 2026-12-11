@@ -1306,6 +1306,20 @@ export KIMI_BASE_URL="https://api.moonshot.ai/v1"
 repowise init --provider kimi --model kimi-k2.6
 ```
 
+### MiniMax
+
+Set `MINIMAX_API_KEY` and run `repowise init --provider minimax --model MiniMax-M4`.
+The global endpoint is `https://api.minimax.io/v1`. For a China-region key, set
+`MINIMAX_BASE_URL=https://api.minimaxi.com/v1`.
+
+The default MiniMax-M3.1-Flash and MiniMax-M4 both require adaptive thinking.
+Use `auto` for the API default, or select `low`, `medium`, `high`, `xhigh`,
+or `max` effort. MiniMax-M3 additionally accepts `off` and `none`.
+Global estimates per million input/output tokens are $0.15/$0.60 for Flash,
+$0.80/$3.10 for M4 and $0.30/$1.20 for M3. M3 rates double beyond 512k input.
+The estimator uses its ordinary tier and does not account for cache discounts.
+
+
 ### Ollama (local, no API key)
 
 ```bash
@@ -1396,7 +1410,7 @@ model and base URL the same way; first match wins:
 2. `provider`, `model`, and `<provider>: {base_url: ...}` in `.repowise/config.yaml`
 3. the global default saved from the web UI (`~/.repowise/provider_config.json`)
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
-5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
+5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY` → `MINIMAX_API_KEY`
 
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
@@ -1435,7 +1449,7 @@ openai: {base_url: http://localhost:1234/v1}
 <!-- BEGIN GENERATED settings:provider-endpoints (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. |
+| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `minimax`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. |
 <!-- END GENERATED settings:provider-endpoints -->
 
 ## Embeddings (for semantic search)
@@ -1525,6 +1539,7 @@ carries on. Plugins never see them from the file either.
 | `OPENROUTER_API_KEY` | OpenRouter |
 | `DEEPSEEK_API_KEY` | DeepSeek |
 | `KIMI_API_KEY` | Kimi |
+| `MINIMAX_API_KEY` | MiniMax |
 | `LITELLM_API_KEY` | LiteLLM proxy key |
 | `LITELLM_API_BASE` | LiteLLM proxy base URL |
 
@@ -1532,7 +1547,7 @@ carries on. Plugins never see them from the file either.
 
 | Variable | Description |
 |----------|-------------|
-| `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL`, `DEEPSEEK_BASE_URL`, `KIMI_BASE_URL`, `LITELLM_BASE_URL` | Override that provider's API base URL |
+| `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL`, `DEEPSEEK_BASE_URL`, `KIMI_BASE_URL`, `MINIMAX_BASE_URL`, `LITELLM_BASE_URL` | Override that provider's API base URL |
 | `OPENAI_BASE_URL` | Override the OpenAI base URL (vLLM/SGLang, 9router, other compatible endpoints) |
 | `OLLAMA_BASE_URL` | Ollama server (default `http://localhost:11434`) |
 | `OLLAMA_NUM_PARALLEL` | Ollama requests sent at once (default 1) |

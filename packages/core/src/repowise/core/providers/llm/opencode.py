@@ -176,6 +176,7 @@ def _load_opencode_model_catalog(opencode_cmd: str) -> list[str] | None:
 
 def _opencode_model_options(
     opencode_cmd: str,
+    saved_model: str | None = None,
 ) -> tuple[ProviderModelOption, ...]:
     catalog = _load_opencode_model_catalog(opencode_cmd)
     if catalog is None:
@@ -200,10 +201,31 @@ def _opencode_model_options(
             notes="uses opencode config",
         )
     ]
-    for model in sorted(catalog):
+    saved_key = _model_label(saved_model).casefold() if saved_model else None
+    for model in sorted(
+        catalog,
+        key=lambda value: (
+            value.rsplit("/", 1)[0],
+            0 if "minimax-m3.1-flash" in value.casefold() else 1,
+            value,
+        ),
+    ):
+        leaf = model.rsplit("/", 1)[-1].split(":", 1)[0].casefold()
+        option_id = _model_label(model)
+        if leaf.startswith("minimax-"):
+            if option_id.casefold() == saved_key:
+                # The persisted label also retains a native opencode/ routing prefix.
+                option_id = model_label(saved_model, "opencode")
+            elif leaf not in (
+                "minimax-m3.1-flash",
+                "minimax-m3.1-flash-free",
+                "minimax-m3",
+                "minimax-m4",
+            ):
+                continue
         options.append(
             ProviderModelOption(
-                model=_model_label(model),
+                model=option_id,
                 label=model,
                 reasoning_modes=("auto",),
                 recommended=False,
@@ -239,7 +261,7 @@ class OpenCodeProvider(AgentCliProvider):
         return _EXEC_TIMEOUT_SECONDS  # a module global, so tests can patch it
 
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
-        return _opencode_model_options(self._executable)
+        return _opencode_model_options(self._executable, self._model)
 
     @contextlib.contextmanager
     def working_dir(self) -> Iterator[str]:
