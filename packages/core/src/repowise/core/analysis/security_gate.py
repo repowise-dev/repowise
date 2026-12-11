@@ -25,16 +25,17 @@ kinds, or only the ``: kind, kind`` it lists). A silenced or turned-off finding
 never fails the gate or enters a baseline, but every output still counts and
 lists it, with the reason.
 A path the repo's ``.gitleaks.toml`` allowlists has no secret findings at all
-(:mod:`~.secret_allowlist`).
+(:mod:`~.secret_allowlist`). ``.repowise/security-dismissals.yaml`` dismisses
+findings with a reason, an author and an expiry (:mod:`~.security.dismissals`);
+the caller applies it to :class:`ChangeScan` with :func:`apply_dismissal_file`.
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
 import string
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -48,31 +49,25 @@ from .change_risk.features import GIT_TIMEOUT_SECONDS, _git, revspec_head, split
 from .changed_lines import DIFF_ARGS, parse_unified_diff, split_commit_patches
 from .git_cat_file import cat_file_batch
 from .secret_allowlist import secret_path_allowlist
+from .security.dismissals import BY_DISMISSAL, Dismissal, apply_dismissals, justification
+from .security.fingerprint import KEY_SHAPE_KINDS as _KEY_SHAPE_KINDS  # noqa: F401
+from .security.fingerprint import fingerprint_of as fingerprint_of
+from .security.fingerprint import row_fingerprint
 from .security.patterns import RULE_KINDS as RULE_KINDS
 from .security.suppression import ignored_kinds as ignored_kinds
 from .security_scan import (
     SECRET_KINDS,
     _allowlisted_lines,
-    marker_silences,
     masked_snippet,
     scan_source,
     shown_snippet,
     source_lines,
+    span_silenced,
 )
 
 #: Severities from least to most severe; ``--fail-on`` names the lowest that fails.
 SEVERITIES = ("low", "med", "high")
 _RANK = {s: i for i, s in enumerate(SEVERITIES)}
-
-#: Secret kinds matched by the value's own vendor format rather than a variable
-#: name; see :func:`fingerprint_of`. A remote URL password can be as weak as
-#: any other, so it stays out.
-_KEY_SHAPE_KINDS = SECRET_KINDS - {
-    "hardcoded_password",
-    "hardcoded_secret",
-    "git_url_credentials",
-}
-
 
 class ShallowHistoryError(ValueError):
     """The change reaches past a shallow clone's cut; its history cannot be read."""
@@ -94,8 +89,6 @@ BASELINE_BASIS = (
 SARIF_TOOL_NAME = "repowise-security"
 SARIF_FINGERPRINT_KEY = "repowiseSecurity/v1"
 
-_FINGERPRINT_NAMESPACE = "repowise.security.fingerprint.v1"
-_FIELD_SEP = "\x1f"
 #: Bytes read to decide a blob is binary, as git itself does.
 _BINARY_SNIFF = 8000
 
@@ -328,25 +321,6 @@ def _class_end(regex: str, start: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-def fingerprint_of(file_path: str, kind: str, snippet: str, material: str = "") -> str:
-    """The line-independent key a baseline holds, over the *masked* snippet.
-
-    *material* is the matched text itself, passed only for the vendor key
-    shapes (:data:`_KEY_SHAPE_KINDS`): those mask to the vendor's fixed prefix
-    (``AKIA****``), so without it a different key on an identical line would
-    inherit an accepted key's fingerprint. They are high-entropy by format, so a
-    one-way hash of them cannot be walked back. The keyword kinds keep the
-    masked-only key, because a short password could be guessed from its hash.
-    Custom kinds do too: a repository's own pattern can be as weak as a password.
-
-    Consequence accepted: two identical matched lines in one file share a
-    fingerprint, and so do two keyword or custom secrets whose visible prefix and
-    line agree.
-    """
-    parts = (_FINGERPRINT_NAMESPACE, file_path, kind, snippet, material)
-    return hashlib.sha256(_FIELD_SEP.join(parts).encode("utf-8")).hexdigest()[:32]
-
-
 @dataclass(frozen=True)
 class ChangeScan:
     """The findings a change adds and how much of it was read."""
@@ -409,11 +383,13 @@ _SUPPRESSED = "_suppressed"
 #: ``source``: a ``repowise-security-ignore`` marker on the line, or the kind
 #: named in ``security.ignore_kinds``.
 BY_MARKER, BY_CONFIG = "marker", "ignore_kinds"
-_REASONS = {BY_MARKER: "repowise-security-ignore on the line", BY_CONFIG: "turned off in config"}
+_REASONS = {BY_MARKER: "repowise-security-ignore on the finding", BY_CONFIG: "turned off in config"}
 #: What JSON lists for a silenced finding: where and what, never the matched text.
 _SUPPRESSED_FIELDS = (
     "file_path", "line_number", "kind", "severity", "fingerprint", "commit", "source", "reason",
 )  # fmt: skip
+#: Listed too when a row has it: who dismissed it, when and until when.
+_SUPPRESSED_EXTRA_FIELDS = ("dismissal",)
 
 
 def _scoped(
@@ -455,8 +431,8 @@ def _scoped(
     ], long_lines
 
 
-#: ``(line, kind, severity, snippet shown, fingerprint)``
-_Entry = tuple[int, str, str, str, str]
+#: ``(line, kind, severity, snippet shown, fingerprint, last line of its span)``
+_Entry = tuple[int, str, str, str, str, int]
 
 
 @dataclass
@@ -493,18 +469,15 @@ def _builtin_entry(
     """A registry finding as an entry, or ``None`` when it is out of scope."""
     if secrets_only and f["kind"] not in SECRET_KINDS:
         return None
-    span = range(f["line"], f.get("end_line", f["line"]) + 1)
-    if lines.isdisjoint(span):
+    end = f.get("end_line", f["line"])
+    if lines.isdisjoint(range(f["line"], end + 1)):
         return None
-    material = ""
-    if f["kind"] in _KEY_SHAPE_KINDS:
-        material = "\n".join(text.lines[span.start - 1 : span.stop - 1])
     snippet = f["snippet"]
-    fingerprint = fingerprint_of(text.path, f["kind"], snippet, material)
+    fingerprint = row_fingerprint(text.path, f, text.lines)
     # Only a snippet cut from the line itself; a whole-line PEM mask stays.
     if text.matched(f["line"]) and snippet == masked_snippet(text.line(f["line"])):
         snippet = text.masked(f["line"])
-    return f["line"], f["kind"], f["severity"], snippet, fingerprint
+    return f["line"], f["kind"], f["severity"], snippet, fingerprint, end
 
 
 def _custom_entries(text: _Text, lines: set[int]) -> tuple[list[_Entry], set[tuple[str, str]]]:
@@ -520,13 +493,13 @@ def _custom_entries(text: _Text, lines: set[int]) -> tuple[list[_Entry], set[tup
         snippet = text.masked(lineno)
         for pattern in text.matched(lineno):
             fingerprint = fingerprint_of(text.path, pattern.kind, snippet)
-            entries.append((lineno, pattern.kind, pattern.severity, snippet, fingerprint))
+            entries.append((lineno, pattern.kind, pattern.severity, snippet, fingerprint, lineno))
     return entries, long_lines
 
 
 def _row(text: _Text, entry: _Entry, ignore_kinds: frozenset[str] = frozenset()) -> dict:
-    """*entry* as a gate row, flagged when the config or a marker on its line silences it."""
-    lineno, kind, severity, snippet, fingerprint = entry
+    """*entry* as a gate row, flagged when the config or a marker on or above its span silences it."""
+    lineno, kind, severity, snippet, fingerprint, end = entry
     row = {
         "file_path": text.path,
         "line_number": lineno,
@@ -538,7 +511,7 @@ def _row(text: _Text, entry: _Entry, ignore_kinds: frozenset[str] = frozenset())
     }
     if kind in ignore_kinds:
         row[_SUPPRESSED] = BY_CONFIG
-    elif marker_silences(text.line(lineno), kind):
+    elif span_silenced(text.lines, lineno, end, kind):
         row[_SUPPRESSED] = BY_MARKER
     return row
 
@@ -740,6 +713,61 @@ def _merge(head: list[dict], history: list[dict]) -> tuple[list[dict], list[dict
     return findings, suppressed
 
 
+def apply_dismissal_file(
+    scan: ChangeScan, dismissals: Sequence[Dismissal]
+) -> tuple[ChangeScan, list[dict]]:
+    """*scan* with dismissed findings moved to ``suppressed``, and the rows whose dismissal lapsed.
+
+    Runs after inline markers and before the baseline: a dismissed finding
+    never fails the gate or enters a baseline, and every output lists it with
+    its reason. A lapsed row (expired, or a rule the entry breaks) stays a
+    finding and says why in its message.
+    """
+    if not dismissals:
+        return scan, []
+    applied = apply_dismissals(scan.findings, dismissals)
+    return (
+        replace(
+            scan, findings=applied.kept, suppressed=[*scan.suppressed, *applied.dismissed]
+        ),
+        applied.lapsed,
+    )
+
+
+def tree_findings(
+    root: str, prefix: str, *, patterns: Sequence[CustomPattern] = ()
+) -> list[dict]:
+    """Findings in the tracked files of *root*'s working tree whose fingerprint starts with *prefix*.
+
+    As gate rows over every line, for naming a finding by the short id
+    ``security check`` prints. Inline markers and ``.gitleaks.toml`` apply as
+    in the gate. Ceiling: it reads every tracked file, which takes seconds on a
+    large repository; a lookup in the index would be the faster path.
+    """
+    listed = _git(["ls-files", "-z", "--cached"], root).split("\0")
+    allowlisted = secret_path_allowlist(root)
+    rows: list[dict] = []
+    for path in sorted(p for p in listed if p):
+        try:
+            text = _text(Path(root, path).read_bytes())
+        except OSError:
+            continue
+        if text is None:
+            continue
+        everything = set(range(1, text.count("\n") + 2))
+        scoped, _ = _scoped(
+            path,
+            text,
+            everything,
+            secrets_only=False,
+            patterns=patterns,
+            path_allowlisted=allowlisted(path),
+            repo_root=root,
+        )
+        rows += [r for r in _split(scoped)[0] if r["fingerprint"].startswith(prefix)]
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Verdict and baseline
 # ---------------------------------------------------------------------------
@@ -769,8 +797,14 @@ class GateResult:
             "below_threshold_count": self.below_threshold,
             "suppressed_count": len(self.suppressed),
             "failing": [dict(f) for f in self.failing],
-            "suppressed": [{k: f.get(k) for k in _SUPPRESSED_FIELDS} for f in self.suppressed],
+            "suppressed": [_suppressed_entry(f) for f in self.suppressed],
         }
+
+
+def _suppressed_entry(f: Mapping[str, Any]) -> dict:
+    entry = {k: f.get(k) for k in _SUPPRESSED_FIELDS}
+    entry.update({k: f[k] for k in _SUPPRESSED_EXTRA_FIELDS if k in f})
+    return entry
 
 
 def evaluate(
@@ -872,6 +906,8 @@ def _message(finding: Mapping[str, Any]) -> str:
             f" Committed in {finding['commit'][:7]} inside this change and not on a "
             "changed line at its head; it stays in the git history. Rotate it."
         )
+    if finding.get("dismissal_lapsed"):
+        text += f" {str(finding['dismissal_lapsed']).capitalize()}."
     return text
 
 
@@ -899,11 +935,7 @@ def render_markdown(
         notes.append(f"{len(gate.baselined)} accepted by the baseline")
     if gate.below_threshold:
         notes.append(f"{gate.below_threshold} below the threshold")
-    turned_off = sum(f.get("source") == BY_CONFIG for f in gate.suppressed)
-    if inline := len(gate.suppressed) - turned_off:
-        notes.append(f"{plural(inline, 'finding')} suppressed inline")
-    if turned_off:
-        notes.append(f"{plural(turned_off, 'finding')} of a kind turned off in config")
+    notes += _suppressed_notes(gate.suppressed)
     if long_lines_skipped:
         notes.append(
             f"{plural(long_lines_skipped, 'line')} over {MAX_CUSTOM_LINE_LENGTH} "
@@ -932,17 +964,61 @@ def render_markdown(
                 "longer on a changed line at its head. Deleting it does not remove it "
                 "from the history: rotate it.",
             ]
+    if lapsed := [f for f in gate.failing if f.get("dismissal_lapsed")]:
+        lines += ["", *(f"- {cell(location(f))}: {cell(f['dismissal_lapsed'])}" for f in lapsed)]
     if gate.suppressed:
-        items = [
-            f"{cell(location(f))} {cell(f['kind'])} ({cell(f['severity'])})"
-            + (", turned off in config" if f.get("source") == BY_CONFIG else "")
-            for f in _order(gate.suppressed)
-        ]
-        title = "Suppressed (repowise-security-ignore or security.ignore_kinds)"
-        lines += ["", *details(title, items)]
+        items = [_suppressed_item(f) for f in _order(gate.suppressed)]
+        lines += ["", *details(_suppressed_title(gate.suppressed), items)]
 
     lines += ["", f"_{DETECTION_BASIS}_"]
     return "\n".join(lines) + "\n"
+
+
+def _by_source(suppressed: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """How many *suppressed* rows each source silenced; a row with none counts as a marker's."""
+    counts = {BY_MARKER: 0, BY_CONFIG: 0, BY_DISMISSAL: 0}
+    for f in suppressed:
+        source = f.get("source") or BY_MARKER
+        counts[source] = counts.get(source, 0) + 1
+    return counts
+
+
+def _suppressed_notes(suppressed: Sequence[Mapping[str, Any]]) -> list[str]:
+    counts = _by_source(suppressed)
+    notes = []
+    if counts[BY_MARKER]:
+        notes.append(f"{plural(counts[BY_MARKER], 'finding')} suppressed inline")
+    if counts[BY_CONFIG]:
+        notes.append(f"{plural(counts[BY_CONFIG], 'finding')} of a kind turned off in config")
+    if counts[BY_DISMISSAL]:
+        notes.append(f"{counts[BY_DISMISSAL]} dismissed (.repowise/security-dismissals.yaml)")
+    return notes
+
+
+_SOURCE_TITLES = {
+    BY_MARKER: "repowise-security-ignore",
+    BY_CONFIG: "security.ignore_kinds",
+    BY_DISMISSAL: ".repowise/security-dismissals.yaml",
+}
+
+
+def _suppressed_title(suppressed: Sequence[Mapping[str, Any]]) -> str:
+    sources = [_SOURCE_TITLES[s] for s, n in _by_source(suppressed).items() if n]
+    return f"Suppressed ({' or '.join(sources)})"
+
+
+def _suppressed_item(f: Mapping[str, Any]) -> str:
+    item = f"{cell(location(f))} {cell(f['kind'])} ({cell(f['severity'])})"
+    if f.get("source") == BY_CONFIG:
+        item += ", turned off in config"
+    elif f.get("source") == BY_DISMISSAL:
+        item += f", dismissed {cell(dismissal_text(f))}"
+    return item
+
+
+def dismissal_text(row: Mapping[str, Any]) -> str:
+    """``reason: note (by, at, expires)`` for a row a dismissal silenced."""
+    return justification(row["dismissal"])
 
 
 def github_annotations(findings: Sequence[Mapping[str, Any]], gate: GateResult) -> list[str]:
@@ -1065,12 +1141,7 @@ def render_sarif(
         _sarif_result(f, fail_on, suppression="external" if f["fingerprint"] in accepted else None)
         for f in _order(findings)
     ]
-    results += [
-        _sarif_result(
-            f, fail_on, suppression="external" if f.get("source") == BY_CONFIG else "inSource"
-        )
-        for f in _order(extras.suppressed)
-    ]
+    results += [_sarif_suppressed(f, fail_on) for f in _order(extras.suppressed)]
     skipped = extras.long_lines_skipped
     properties = {"longLinesSkipped": skipped} if skipped else None
     return sarif.run(
@@ -1078,7 +1149,25 @@ def render_sarif(
     )
 
 
-def _sarif_result(f: Mapping[str, Any], fail_on: str, *, suppression: str | None) -> dict:
+def _sarif_suppressed(f: Mapping[str, Any], fail_on: str) -> dict:
+    """A silenced finding: ``inSource`` for a marker, ``external`` for the config or a dismissal.
+
+    A dismissal's suppression carries its reason, note, author and expiry.
+    """
+    if f.get("source") == BY_DISMISSAL:
+        return _sarif_result(f, fail_on, suppression="external", justification=dismissal_text(f))
+    if f.get("source") == BY_CONFIG:
+        return _sarif_result(f, fail_on, suppression="external")
+    return _sarif_result(f, fail_on, suppression="inSource")
+
+
+def _sarif_result(
+    f: Mapping[str, Any],
+    fail_on: str,
+    *,
+    suppression: str | None,
+    justification: str | None = None,
+) -> dict:
     properties: dict[str, Any] = {"severity": f["severity"], "snippet": f["snippet"]}
     if f["commit"]:
         properties["commit"] = f["commit"]
@@ -1093,6 +1182,7 @@ def _sarif_result(f: Mapping[str, Any], fail_on: str, *, suppression: str | None
         properties,
         suppressed=suppression is not None,
         suppression_kind=suppression or "external",
+        justification=justification,
     )
 
 

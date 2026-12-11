@@ -951,19 +951,59 @@ repowise security check origin/main...HEAD --format github --baseline .security-
 
 <details><summary>Silencing a finding</summary>
 
-A `repowise-security-ignore` comment silences its own line only (exact, case-sensitive; no next-line or whole-file form).
+A `repowise-security-ignore` comment silences a finding from any line it spans, or from a line after it that only closes
+the statement (`)`, `});`). `repowise-security-ignore-next-line` silences the line below. Exact and case-sensitive, with no
+whole-file form.
 
 - Bare: every kind; `: kind, kind`: those (`custom:<name>` for custom patterns); free text: nothing.
 - A secret from an earlier commit stays silenced only if that commit has the marker (squash or rotate).
 - Silenced: never fail or enter `--write-baseline`. JSON: `gate.suppressed` (no matched text, `source` is
   `marker` or `ignore_kinds`, with a `reason`), `gate.suppressed_count`; SARIF: `inSource` (`external` for `security.ignore_kinds`); table,
   markdown, `github`: counted; GitLab: omitted, count logged.
+- Dismissed in `.repowise/security-dismissals.yaml` ([`security dismiss`](#repowise-security-dismiss-id)): the same,
+  plus `source: dismissal`, `reason` and `dismissal` (`id`, `note`, `by`, `at`, `expires`) in JSON, and an `external`
+  SARIF suppression whose `justification` carries them. An expired entry stops applying, and the finding's message
+  says so.
 
 </details>
 
 **Exit codes.** `0` passed; `1` failed; `2` not evaluable: no git repository, unknown revision, shallow clone missing
-the merge-base or a change commit, unreadable baseline, invalid `security.patterns` or `security.ignore_kinds`, internal error, REVSPEC with
-`--staged`.
+the merge-base or a change commit, unreadable baseline, invalid `security.patterns`, `security.ignore_kinds` or
+`.repowise/security-dismissals.yaml`, internal error, REVSPEC with `--staged`.
+
+#### `repowise security dismiss [ID]`
+
+Dismiss a finding in `.repowise/security-dismissals.yaml`, with a reason, a note, your git identity, today's date and
+an expiry. Commit the file with the change.
+
+```bash
+repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
+repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+```
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `ID` | The id `security check` prints (a unique prefix of the fingerprint). | |
+| `--reason` | `false_positive`, `test_fixture`, `accepted_risk`, `revoked`. | required |
+| `--note` | Why, at most 500 characters. Required for a high finding. | |
+| `--expires` | `YYYY-MM-DD` or a number of days (`90d`). Required for `accepted_risk`, at most a year out. | none |
+| `--paths`, `--kinds` | Instead of ID: these kinds under these globs (repeatable). Not for provider keys or `*`. | |
+| `--kind`, `--file` | With a full fingerprint: a secret only in the change's history, gone from the working tree. | |
+| `--path` | Path inside the repository. | cwd |
+
+- A provider key format can only be `false_positive` or `revoked`. `revoked` is for secrets. `test_fixture` on a
+  production path prints a warning.
+- Under a coding agent the entry is a proposal (`proposed_by: agent:<name>`) and silences nothing until confirmed.
+- Refusals exit 1 and write nothing.
+
+#### `repowise security dismissals`
+
+| Subcommand | What it does |
+|------|--------------|
+| (none), `list` | Every entry: id, scope, reason, by, at, expires, state (`active`, `expired`, `proposed`). `--format json`. |
+| `check` | Exit 1 when an entry has expired, 2 when the file is invalid. For a scheduled CI job. `--format json`. |
+| `prune` | Remove expired entries. |
+| `confirm ID` | Confirm an agent's proposal, signed with your git identity. Refused under a coding agent (exit 3). |
 
 ---
 

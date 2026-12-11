@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .masking import mask_comments_and_strings, mask_dialect
@@ -57,24 +57,48 @@ def _allowlisted_lines(file_path: str, source: str) -> set[int]:
 
 
 IGNORE_TOKEN = "repowise-security-ignore"
-_IGNORE_RE = re.compile(
-    rf"{IGNORE_TOKEN}(?![\w-])"
-    r"(?:[ \t]*:[ \t]*([\w:-]+(?:[ \t]*,[ \t]*[\w:-]+)*))?"
-    # A colon no kind list follows is a malformed scope, which silences nothing.
-    r"(?P<stray>[ \t]*:)?"
-)
+#: The same marker for the line below it, for a spot where a trailing comment
+#: cannot go (inside a multi-line string or template).
+NEXT_LINE_TOKEN = f"{IGNORE_TOKEN}-next-line"
+# The kind list, then a colon no kind list follows: a malformed scope, which
+# silences nothing.
+_SCOPE = r"(?:[ \t]*:[ \t]*([\w:-]+(?:[ \t]*,[ \t]*[\w:-]+)*))?(?P<stray>[ \t]*:)?"
+_IGNORE_RE = re.compile(rf"{IGNORE_TOKEN}(?![\w-])" + _SCOPE)
+_IGNORE_NEXT_RE = re.compile(rf"{NEXT_LINE_TOKEN}(?![\w-])" + _SCOPE)
+# A line that only closes the statement above it (``)``, ``});``), where a
+# formatter leaves a trailing comment once it splits a call over lines.
+_CLOSING_LINE = re.compile(r"[ \t]*[)\]}]+[ \t]*[;,]?[ \t]*(?:(?:#|//|/\*|--).*)?")
 
 
-def marker_silences(line: str, kind: str) -> bool:
-    """Whether a marker on *line* silences *kind*: the bare token all kinds, ``: a, b`` those."""
-    if IGNORE_TOKEN not in line:
-        return False
-    match = _IGNORE_RE.search(line)
+def _silences(pattern: re.Pattern[str], line: str, kind: str) -> bool:
+    match = pattern.search(line)
     if match is None or match.group("stray"):
         return False
     if not match.group(1):
         return True
     return kind in {k.strip() for k in match.group(1).split(",")}
+
+
+def marker_silences(line: str, kind: str) -> bool:
+    """Whether a marker on *line* silences *kind*: the bare token all kinds, ``: a, b`` those."""
+    return IGNORE_TOKEN in line and _silences(_IGNORE_RE, line, kind)
+
+
+def span_silenced(lines: Sequence[str], line: int, end_line: int, kind: str) -> bool:
+    """Whether a marker silences *kind* for a finding on lines *line* to *end_line* (1-based).
+
+    The marker counts on any line of the finding's span and on the lines
+    right after it that only close the statement, since a formatter can move
+    a trailing comment to the statement's last line. The next-line marker
+    counts on the line just above the span.
+    """
+    above = lines[line - 2] if 1 < line <= len(lines) + 1 else ""
+    if NEXT_LINE_TOKEN in above and _silences(_IGNORE_NEXT_RE, above, kind):
+        return True
+    last = min(max(end_line, line), len(lines))
+    while last < len(lines) and _CLOSING_LINE.fullmatch(lines[last]):
+        last += 1
+    return any(marker_silences(lines[n - 1], kind) for n in range(max(line, 1), last + 1))
 
 
 def ignored_kinds(config: Mapping[str, Any]) -> tuple[frozenset[str], tuple[str, ...]]:
