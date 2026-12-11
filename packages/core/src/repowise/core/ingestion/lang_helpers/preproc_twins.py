@@ -143,7 +143,7 @@ class _BuildArm:
         self._lines: list[bytes] | None = None
         self._original = original
         self._facts_for = facts_for
-        self._chooser: ArmChooser | None | bool = False
+        self._chooser: ArmChooser | bool | None = False
 
     def pick(self, twins: list[Symbol]) -> int | None:
         if not all(self._is_define(s.start_line) for s in twins):
