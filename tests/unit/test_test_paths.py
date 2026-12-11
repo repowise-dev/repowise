@@ -257,6 +257,8 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # storybook stories and config, cypress support and fixtures (#4613)
     ("src/Button.stories.tsx", None, "support"),
     ("src/Button.story.tsx", None, "support"),
+    ("tests/checkout.story.test.ts", None, "test"),
+    ("src/Button.stories.test.tsx", None, "test"),
     (".storybook/preview.ts", None, "support"),
     ("cypress/support/commands.ts", None, "support"),
     ("cypress/fixtures/user.json", None, "support"),

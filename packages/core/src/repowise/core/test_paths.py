@@ -441,7 +441,7 @@ def _is_support_name(filename: str) -> bool:
     lowered = filename.lower()
     if (
         PurePosixPath(lowered).stem in rules.support_stems
-        or any(infix in lowered for infix in _SUPPORT_INFIXES)
+        or (any(infix in lowered for infix in _SUPPORT_INFIXES) and not is_test_name(filename))
         or _is_support_compound(filename)
     ):
         return True
