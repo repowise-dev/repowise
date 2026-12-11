@@ -295,6 +295,9 @@ def security_check(
     still counted and listed. ``security.patterns`` in .repowise/config.yaml
     adds secret shapes of your own, and ``security.ignore_kinds`` turns
     built-in kinds off: their findings are listed as suppressed and never fail.
+    A finding dismissed in .repowise/security-dismissals.yaml
+    (``repowise security dismiss``) is listed with its reason, author and
+    expiry and never fails; an expired dismissal no longer applies.
 
     Examples:
 
@@ -370,6 +373,7 @@ def _check(opts: _CheckOptions) -> None:
         scan = _scan_change(
             root, changed, label, patterns=patterns, staged=opts.staged, ignore_kinds=ignore_kinds
         )
+        scan = _apply_dismissals(root, scan, fmt)
         if opts.write_baseline_path is not None:
             _record_baseline(opts.write_baseline_path, scan, fmt, also_keep=accepted or [])
             return
@@ -416,6 +420,28 @@ def _security_config(root: Path) -> tuple[tuple[CustomPattern, ...], frozenset[s
     if errors or kind_errors:
         raise CannotEvaluateError("config_invalid", " ".join([*errors, *kind_errors]))
     return patterns, ignore_kinds
+
+
+def _apply_dismissals(root: Path, scan: ChangeScan, fmt: str) -> ChangeScan:
+    """*scan* with ``.repowise/security-dismissals.yaml`` applied; an invalid file stops the check."""
+    from repowise.core.analysis.security.dismissals import (
+        DismissalsError,
+        load_dismissals,
+        today_utc,
+    )
+    from repowise.core.analysis.security_gate import apply_dismissal_file
+
+    try:
+        dismissals, _ = load_dismissals(root)
+    except (DismissalsError, OSError) as exc:
+        raise CannotEvaluateError("dismissals_invalid", str(exc)) from exc
+    today = today_utc()
+    if expired := sum(not d.proposal and d.expired(today) for d in dismissals):
+        ci_notices(fmt).print(
+            f"[yellow]{expired} dismissal(s) in .repowise/security-dismissals.yaml expired and "
+            "no longer apply; `repowise security dismissals check` lists them.[/yellow]"
+        )
+    return apply_dismissal_file(scan, dismissals)[0]
 
 
 def _scan_change(
@@ -524,9 +550,7 @@ def _emit_gitlab(v: _Verdict) -> None:
     emit_json(render_gitlab(v.scan.findings, fail_on=v.gate.fail_on, accepted=v.accepted))
     # Code Quality has no suppression field or run properties: counts go to the job log.
     if v.gate.suppressed:
-        ci_notices("gitlab").print(
-            f"{_suppressed_label(v.gate)}, left out of the report."
-        )
+        ci_notices("gitlab").print(f"{_suppressed_label(v.gate)}, left out of the report.")
     if v.scan.long_lines_skipped:
         ci_notices("gitlab").print(_long_lines_note(v.scan.long_lines_skipped))
 
@@ -588,7 +612,7 @@ def _print_findings(v: _Verdict) -> None:
     if not rows:
         return
     table = Table(show_edge=False, pad_edge=False)
-    for column in ("Severity", "Kind", "Where", "Matched (secrets hidden)"):
+    for column in ("Severity", "Kind", "Where", "Matched (secrets hidden)", "Id"):
         table.add_column(column)
     for f in rows:
         colour = _SEVERITY_COLOUR[f["severity"]]
@@ -597,33 +621,52 @@ def _print_findings(v: _Verdict) -> None:
             escape(f["kind"]),
             escape(location(f)),
             escape(f["snippet"]),
+            f["fingerprint"][:8],
         )
     console.print(table)
+    for f in rows:
+        if f.get("dismissal_lapsed"):
+            console.print(f"[yellow]{escape(location(f))}: {escape(f['dismissal_lapsed'])}[/yellow]")
+    console.print(
+        '[dim]To dismiss one: repowise security dismiss <id> --reason <reason> --note "..."[/dim]'
+    )
 
 
 def _print_suppressed(gate: GateResult) -> None:
-    from repowise.core.analysis.security_gate import BY_CONFIG, location
+    from repowise.core.analysis.security_gate import (
+        BY_CONFIG,
+        BY_DISMISSAL,
+        dismissal_text,
+        location,
+    )
 
     if not gate.suppressed:
         return
     console.print(f"[dim]{escape(_suppressed_label(gate))}:[/dim]")
     for f in gate.suppressed:
-        why = ", turned off in config" if f.get("source") == BY_CONFIG else ""
+        why = ""
+        if f.get("source") == BY_CONFIG:
+            why = ", turned off in config"
+        elif f.get("source") == BY_DISMISSAL:
+            why = f", dismissed {dismissal_text(f)}"
         console.print(
-            f"[dim]  {escape(location(f))} {escape(f['kind'])} ({f['severity']}){why}[/dim]"
+            f"[dim]  {escape(location(f))} {escape(f['kind'])} ({f['severity']}){escape(why)}[/dim]"
         )
 
 
 def _suppressed_label(gate: GateResult) -> str:
     """How many findings were silenced, and by what."""
-    from repowise.core.analysis.security_gate import BY_CONFIG
+    from repowise.core.analysis.security_gate import BY_CONFIG, BY_DISMISSAL
 
     turned_off = sum(f.get("source") == BY_CONFIG for f in gate.suppressed)
+    dismissed = sum(f.get("source") == BY_DISMISSAL for f in gate.suppressed)
     parts = []
-    if inline := len(gate.suppressed) - turned_off:
+    if inline := len(gate.suppressed) - turned_off - dismissed:
         parts.append(f"{inline} finding(s) suppressed inline (repowise-security-ignore)")
     if turned_off:
         parts.append(f"{turned_off} finding(s) of a kind turned off in config (security.ignore_kinds)")
+    if dismissed:
+        parts.append(f"{dismissed} finding(s) dismissed (.repowise/security-dismissals.yaml)")
     return " and ".join(parts)
 
 
@@ -660,3 +703,13 @@ def _long_lines_note(n: int) -> str:
         f"{n} line(s) over {MAX_CUSTOM_LINE_LENGTH} characters not matched "
         "against custom patterns."
     )
+
+
+def _register_dismissals() -> None:
+    from repowise.cli.commands.security_dismiss_cmd import security_dismiss, security_dismissals
+
+    security_command.add_command(security_dismiss)
+    security_command.add_command(security_dismissals)
+
+
+_register_dismissals()

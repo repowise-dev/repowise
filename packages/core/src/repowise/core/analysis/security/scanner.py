@@ -22,6 +22,7 @@ from .credentials import (
     _snippet,
     _value_span,
 )
+from .dismissals import read_dismissals, today_utc, undismissed_findings
 from .masking import mask_comments_and_strings, mask_dialect, source_lines
 from .paths import (
     _PROSE_EXTENSIONS,
@@ -52,7 +53,7 @@ from .refinements import (
     _match_untagged_template,
     _weak_hash_is_an_id,
 )
-from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences, repo_ignored_kinds
+from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -332,6 +333,19 @@ def _repo_root(file_info: Any) -> str | None:
     return str(absolute.parents[len(rel.parts) - 1])
 
 
+def _unsilenced(path: str, findings: list[dict], lines: list[str], dismissals: list) -> list[dict]:
+    """*findings* no marker on their span and no active dismissal silences."""
+    findings = [
+        f
+        for f in findings
+        if not (
+            0 < f["line"] <= len(lines)
+            and span_silenced(lines, f["line"], f.get("end_line", f["line"]), f["kind"])
+        )
+    ]
+    return undismissed_findings(path, findings, lines, dismissals, today_utc())
+
+
 def scan_source_map(
     parsed_files: Iterable[Any],
     source_map: Mapping[str, bytes | str],
@@ -341,12 +355,15 @@ def scan_source_map(
     A path missing from *source_map* still gets the symbol-name scan. Secret
     findings drop in a path the repository's own secret-scanner config
     allowlists; the root it is read from is the one the parsed files sit under.
-    A kind ``security.ignore_kinds`` turns off drops too, as a marker's does.
+    A kind ``security.ignore_kinds`` turns off drops too, and so does a finding
+    a ``repowise-security-ignore`` marker or an active entry of
+    ``.repowise/security-dismissals.yaml`` silences.
     """
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
     allowlisted: Callable[[str], bool] | None = None
     ignored: frozenset[str] = frozenset()
+    dismissals: list = []
     root: str | None = None
     for pf in parsed_files:
         path = pf.file_info.path
@@ -354,6 +371,11 @@ def scan_source_map(
             root = _repo_root(pf.file_info)
             allowlisted = secret_path_allowlist(root)
             ignored = repo_ignored_kinds(root)
+            # Ceiling: applied when a file is scanned. A new entry reaches a
+            # file's stored findings on its next scan (an edit, a full index or
+            # a scanner bump); a dismissals digest in state.json could trigger
+            # a full rescan the way SECURITY_SCANNER_VERSION does.
+            dismissals = read_dismissals(root)
         raw = source_map.get(path, b"")
         if isinstance(raw, (bytes, bytearray)):
             source_text = raw.decode("utf-8", errors="replace")
@@ -365,15 +387,10 @@ def scan_source_map(
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
         if findings and ignored:
             findings = [f for f in findings if f["kind"] not in ignored]
-        if findings and IGNORE_TOKEN in source_text:
+        if findings and (dismissals or IGNORE_TOKEN in source_text):
             # The gate keeps a silenced finding to report it as suppressed; the
             # stored scan is what the dashboard and agents read, so it drops it.
-            lines = source_lines(source_text)
-            findings = [
-                f
-                for f in findings
-                if not (0 < f["line"] <= len(lines) and marker_silences(lines[f["line"] - 1], f["kind"]))
-            ]
+            findings = _unsilenced(path, findings, source_lines(source_text), dismissals)
         if findings:
             findings_by_file[path] = findings
     return findings_by_file, scanned_paths

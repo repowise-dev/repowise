@@ -52,6 +52,14 @@ shifts. Vendor shapes also key on a one-way hash of the matched text, so a new k
 on an identical line is a new finding. Keyword kinds carry no hash, because a
 short password could be guessed back from its hash.
 
+The same key names a finding in `.repowise/security-dismissals.yaml`, in the
+stored scan and in the history scan, so a dismissal made from `security check`
+output matches everywhere. A dismissal survives code moving within its file. It
+stops matching when the flagged line's visible text changes, when a vendor key's
+value changes, or when the file is renamed, and each of those is a finding to
+look at again. One matcher applies dismissals on every surface, and it reads
+expiry on each run.
+
 ## Precision checks
 
 The five JS/TS kinds are hand-checked on a 17-repository, 1,109-file corpus, with

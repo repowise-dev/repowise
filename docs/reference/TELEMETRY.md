@@ -149,7 +149,7 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `alias_exists` | A repo in the workspace already has that alias. |
 | `no_default_repo` | The workspace names no default repo and no --repo was given. |
 | `decision_not_found` | No decision has the id named. |
-| `ambiguous_id` | The id prefix matches more than one decision. |
+| `ambiguous_id` | The id prefix matches more than one decision, finding or dismissal. |
 | `already_accepted` | The decision is already in force. |
 | `acceptance_refused` | The decision lacks what acceptance requires. |
 | `supersede_refused` | The successor named cannot replace the decision. |
@@ -177,6 +177,9 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `base_not_found` | The base revision does not exist. |
 | `baseline_unreadable` | The stored baseline could not be read. |
 | `baseline_unwritable` | The baseline could not be written. |
+| `dismissals_invalid` | security-dismissals.yaml does not parse or holds an invalid entry. |
+| `dismissal_refused` | The dismissal breaks a rule: its reason, note or expiry. |
+| `agent_cannot_confirm` | Confirming a dismissal is a person's call, so an agent cannot do it. |
 | `diff_failed` | git could not produce the diff. |
 | `git_failed` | A git command failed. |
 | `internal_error` | The evaluation failed unexpectedly. |

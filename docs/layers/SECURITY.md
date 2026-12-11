@@ -152,9 +152,12 @@ languages, that is all it means.
 
 ### Silencing one finding: `repowise-security-ignore`
 
-Put `repowise-security-ignore` on the finding's own line in any comment
-syntax. `repowise-security-ignore: aws_access_key` silences only the kinds it
-lists. There is no next-line or whole-file form. A silenced finding never fails
+Put `repowise-security-ignore` on any line of the finding in any comment
+syntax, or on the line that closes its statement (`)  # repowise-security-ignore`
+after a call a formatter split over lines). `repowise-security-ignore: aws_access_key`
+silences only the kinds it lists. Where a trailing comment cannot go, such as
+inside a multi-line string, put `repowise-security-ignore-next-line` on the
+line above. There is no whole-file form. A silenced finding never fails
 the gate and is still reported there as suppressed. The scan that indexing
 stores leaves it out, so it does not reach the dashboard, `get_risk` or REST.
 Exact rules are in the [CLI reference](../reference/CLI_REFERENCE.md#repowise-security-check-revspec).
@@ -165,6 +168,51 @@ line above), `gitleaks:allow`, `trufflehog:ignore`, `nosec` and
 `noqa: S105`/`S106`/`S107`. These silence secret findings everywhere, the
 stored scan included, and do not count as suppressed in the gate
 ([details](../architecture/security.md#other-scanners-markers-and-gitleakstoml)).
+
+### Dismissing a finding with a reason: `repowise security dismiss`
+
+A dismissal records why a finding is acceptable, who said so, when, and until
+when. It lives in `.repowise/security-dismissals.yaml`, committed with the code,
+so every dismissal shows up in the pull request diff and in git history.
+
+```bash
+repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
+repowise security dismiss 3f9c0b1e --reason revoked --note "Rotated at the provider on 2026-12-10."
+repowise security dismiss --paths "examples/**" --kinds sql_fstring \
+  --reason accepted_risk --note "Sample apps, not shipped." --expires 180d
+```
+
+The id is the one `security check` prints next to each finding. Four reasons:
+
+| Reason | Use it when | Rules |
+|---|---|---|
+| `false_positive` | It is not a real issue | Allowed for every kind |
+| `test_fixture` | It is deliberate in a test, sample or fixture that never ships | Not for a provider key |
+| `accepted_risk` | It is real and accepted for now | Needs `--expires`, at most a year out. Not for a provider key |
+| `revoked` | The secret was rotated at its provider and stays only in git history | Secrets only |
+
+A high finding needs a `--note`. A provider key format (AWS, GitHub, Slack,
+Google, Stripe, GitLab, Azure DevOps) is dismissed one finding at a time, as
+`false_positive` or `revoked`. `--paths` with `--kinds` dismisses those kinds
+under a glob, for a sample folder.
+
+A dismissed finding never fails the gate or enters a baseline. Every format
+lists it with its reason, note, author and expiry, and SARIF marks it an
+`external` suppression with that justification. The stored scan leaves it out
+from the file's next scan, so the dashboard and `get_risk` reach a clear state.
+
+Expiry is read every run. From the day after `expires`, the entry stops
+applying, the finding fails again with a line saying which dismissal expired,
+and `security check` prints how many entries expired.
+`repowise security dismissals check` exits 1 on any expired entry, for a
+scheduled CI job, and `repowise security dismissals prune` removes them.
+`repowise security dismissals` lists every entry with its state.
+
+Run by a coding agent, `dismiss` writes a proposal (`proposed_by: agent:<name>`)
+that silences nothing until a person runs
+`repowise security dismissals confirm <id>`. The file is plain text in the
+repository, so the review of its diff is what approves a dismissal. To require
+a second reviewer for every dismissal, add the file to `CODEOWNERS`.
 
 ### A repository's `.gitleaks.toml`
 
@@ -307,6 +355,17 @@ result as a place to look.
 | `--staged` | off | Check staged changes; takes no revspec |
 | `--path DIR` | cwd | A path inside the repository |
 | `--format` | `table` | `table`, `json`, `markdown`, `github`, `sarif`, `gitlab` |
+
+### `repowise security dismiss [ID]` and `repowise security dismissals`
+
+| Command | What it does |
+|---|---|
+| `dismiss ID --reason R [--note N] [--expires DATE\|90d]` | Dismiss one finding in `.repowise/security-dismissals.yaml` |
+| `dismiss --paths GLOB --kinds KIND --reason R ...` | Dismiss kinds under a path glob |
+| `dismissals` / `dismissals list` | List every entry with its state: `active`, `expired`, `proposed` |
+| `dismissals check` | Exit 1 on an expired entry, 2 on an invalid file |
+| `dismissals prune` | Remove expired entries |
+| `dismissals confirm ID` | Confirm an agent's proposal, signed with your git identity |
 
 Full entries: [`repowise security`](../reference/CLI_REFERENCE.md#repowise-security).
 MCP schema: [`get_risk`](../agent/MCP_TOOLS.md#get_risk).
