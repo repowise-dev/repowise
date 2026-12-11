@@ -224,9 +224,19 @@ def plan_sources(
     """Every source on every fetching seam, loading plugins first, configured or not.
 
     With *root*, a source that has a ``not_applicable(root)`` method is asked
-    whether it has anything to read in that repository.
+    whether it has anything to read in that repository, and with no *environ*
+    its settings resolve from what a command run there sees
+    (:func:`~repowise.core.repo_env.repo_environ`: the process environment over
+    its ``.repowise/.env``), so every caller answers as the CLI does. With
+    neither, the process environment. Raises
+    :class:`~repowise.core.repo_config.RepoConfigError` for an unreadable ``.env``.
     """
     from repowise.core.settings.plugins import source_values
+
+    if environ is None and root is not None:
+        from repowise.core.repo_env import repo_environ
+
+        environ = repo_environ(root)
 
     planned = []
     for seam in fetching_seams():
@@ -560,7 +570,8 @@ def record_result(
 def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Configured sources that have never stored a sync into the index at *root*, by name.
 
-    *environ* is what the sources' settings resolve from (``os.environ`` when ``None``).
+    *environ* is what the sources' settings resolve from; ``None`` reads what a
+    command run in *root* sees, its ``.repowise/.env`` included (:func:`plan_sources`).
     """
     return sources_by_sync(root, environ)[0]
 
@@ -568,13 +579,21 @@ def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tu
 def sources_by_sync(
     root: Path, environ: Mapping[str, str] | None = None
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Configured sources at *root* by name: ``(never synced, stored a sync)``."""
+    """Configured sources at *root* by name: ``(never synced, stored a sync)``.
+
+    A name stored a sync once every configured source of that name did (each
+    seam keeps its own ledger): Sentry's issue pass can store an empty batch
+    without reaching Sentry, so one stored seam says nothing about the rest.
+    """
     from repowise.core.repo_config import load_repo_config
 
     config = load_repo_config(root)
-    planned = [p for p in plan_sources(config, environ, root=root) if p.configured]
-    stored = [bool(ledger_entry(root, p).get("last_stored_at")) for p in planned]
+    stored: dict[str, bool] = {}
+    for p in plan_sources(config, environ, root=root):
+        if p.configured:
+            done = bool(ledger_entry(root, p).get("last_stored_at"))
+            stored[p.name] = stored.get(p.name, True) and done
     return (
-        tuple(p.name for p, s in zip(planned, stored, strict=True) if not s),
-        tuple(p.name for p, s in zip(planned, stored, strict=True) if s),
+        tuple(name for name, done in stored.items() if not done),
+        tuple(name for name, done in stored.items() if done),
     )

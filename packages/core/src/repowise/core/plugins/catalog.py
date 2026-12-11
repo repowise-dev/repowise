@@ -32,6 +32,8 @@ __all__ = [
     "catalog_rows",
     "entry",
     "load_signals",
+    "missing_settings",
+    "row_steps",
 ]
 
 _DOCS = "https://docs.repowise.dev"
@@ -60,8 +62,15 @@ class CatalogEntry:
     #: Its brand mark, a simple-icons slug a surface renders from icons it ships.
     #: Never an image URL: nothing is fetched to draw it.
     mark: str
-    #: Setting keys asked for before install: every required one, and any a setup step asks.
+    #: Setting keys asked for before install: the ones the plugin requires (no default),
+    #: so the steps read the same before and after the install.
     settings: tuple[str, ...] = ()
+    #: The web view its payoff lands on (a telemetry view id): Production for what the
+    #: running system reports, Commits for issue history, which marks commits as fixes.
+    view: str = "repo.production"
+    #: The payoff in one short line, said where :attr:`view` shows it (a setup row's
+    #: ``payoff``); empty: the plugin rule's line.
+    payoff: str = ""
     #: Its rung on the setup ladder.
     rung: int = 5
 
@@ -77,6 +86,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each production error names the function it was raised in, the route it broke "
             "and the tests that cover it."
         ),
+        payoff="Connect Sentry to see each production error at the function it hit.",
         kinds=("error_event", "issue_link"),
         signal="error_reporter:sentry",
         verify="repowise sources sync --source sentry",
@@ -86,7 +96,6 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "REPOWISE_PLUGIN_SENTRY_TOKEN",
             "plugins.sentry.org",
             "plugins.sentry.projects",
-            "plugins.sentry.runtime_root",
         ),
     ),
     # Built in: the Collector's file exporter writes OTLP/JSON that
@@ -99,6 +108,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each production error your services report names the function it was raised in "
             "and the route it broke."
         ),
+        payoff="Store your traces to see each production error at the function it hit.",
         kinds=("error_event",),
         signal="error_reporter:opentelemetry",
         verify="repowise evidence add traces.json",
@@ -113,6 +123,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each function shows the database time it costs in production, and a query run "
             "once per item in a loop is named as N+1."
         ),
+        payoff="Connect Postgres to see the database time each function costs.",
         kinds=("statement_stats",),
         signal="postgres_driver",
         verify="repowise sources sync --source postgres",
@@ -131,12 +142,14 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "A commit tied to a Linear bug counts as a fix in prior defects, change risk and "
             "health, even when its message never says fix."
         ),
+        payoff="Connect Linear so commits tied to a bug count as fixes in change risk.",
         kinds=("issue_link",),
         signal=None,
         verify="repowise sources sync --source linear",
         docs=_PLUGINS_DOCS,
         mark="linear",
         settings=("REPOWISE_PLUGIN_LINEAR_TOKEN",),
+        view="repo.commits",
     ),
     CatalogEntry(
         id="forge",
@@ -146,12 +159,14 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "A commit linked to a bug or incident issue counts as a fix in prior defects, "
             "change risk and health."
         ),
+        payoff="Connect issues so commits tied to a bug count as fixes in change risk.",
         kinds=("issue_link",),
         signal="forge_remote",
         verify="repowise sources sync --source forge",
         docs=f"{_DOCS}/plugins#github-and-gitlab-issues-built-in",
         mark="github",
         settings=("REPOWISE_PLUGIN_FORGE_TOKEN",),
+        view="repo.commits",
     ),
 )
 
@@ -273,9 +288,9 @@ def catalog_rows(
     """One row per catalog entry: suggested ones (a signal in *signals*) first,
     then catalog order.
 
-    *environ* is what plugin settings resolve from: a command passes
-    ``repo_environ(root)`` so ``.repowise/.env`` counts, and None reads the
-    process environment, as :func:`~repowise.core.source_sync.plan_sources` does.
+    *environ* is what plugin settings resolve from; None reads what a command
+    run in *root* sees, ``.repowise/.env`` included, as
+    :func:`~repowise.core.source_sync.plan_sources` does.
     *errors_stored* says the index holds an ``error_event`` run: OpenTelemetry
     has no source of its own, so it reads as synced once any production error
     run is stored. Raises
@@ -320,7 +335,10 @@ def _row(
             missing=tuple(result["missing"]),
             next_command=result["next_command"],
         )
-    if any(ledger_entry(root, p).get("last_stored_at") for p in planned):
+    # Every source of its name, as `sources_by_sync` counts them: Sentry's issue
+    # pass can store an empty batch without reaching Sentry, so one stored seam
+    # says nothing about the connection.
+    if all(ledger_entry(root, p).get("last_stored_at") for p in planned):
         return CatalogRow(item, "synced", signal)
     return CatalogRow(item, "not_synced", signal, next_command=sync_command(item.id))
 
@@ -340,9 +358,60 @@ def _unregistered(item: CatalogEntry, signal: Signal | None, *, stored: bool) ->
     return CatalogRow(item, "not_installed", signal, next_command=_install_command(item))
 
 
-def _install_command(item: CatalogEntry) -> str:
-    """The line that installs *item*'s package where this repowise runs, by install method."""
-    from repowise.core.extras import plan_packages
+def missing_settings(row: CatalogRow) -> list[dict[str, Any]]:
+    """The settings *row* still needs, each ``{"key", "fix", "secret"}``: before
+    install the keys the catalog says the plugin asks for, after it the plugin's
+    own answer. ``secret`` marks one read from the environment alone, keyed by
+    its variable, which only the person has."""
+    from repowise.core.settings.plugins import set_secret_command
+    from repowise.core.settings.views import set_command
 
-    package = item.package or item.id
-    return plan_packages(package, (package,)).command
+    if row.state == "not_installed":
+        fixes = [
+            {
+                "key": k,
+                "fix": set_command(k, "<value>")
+                if k.startswith("plugins.")
+                else set_secret_command(k),
+            }
+            for k in row.entry.settings
+        ]
+    else:
+        fixes = [{"key": m["key"], "fix": m["fix"]} for m in row.missing]
+    return [{**m, "secret": not m["key"].startswith("plugins.")} for m in fixes]
+
+
+def row_steps(row: CatalogRow) -> list[dict[str, Any]]:
+    """The steps *row* has left, in order, each ``{"purpose", "command", "secret"}``:
+    install, the settings (a secret, which only the person can give, after the
+    rest), then the first sync. Empty once synced or where it does not apply."""
+    item = row.entry
+    if row.state in ("synced", "not_applicable"):
+        return []
+    if row.state == "not_loaded":
+        return [_step("Why the installed plugin did not load", row.next_command)]
+    steps = []
+    if row.state == "not_installed":
+        steps.append(_step(f"Install {item.package} where repowise runs", row.next_command))
+    for m in sorted(missing_settings(row), key=lambda m: m["secret"]):
+        purpose = (
+            f"Only the person has {m['key']}, so they run this in their own terminal"
+            if m["secret"]
+            else f"Set {m['key']}, asking the person for its value once"
+        )
+        steps.append(_step(purpose, m["fix"], secret=m["secret"]))
+    steps.append(_step("The first sync, which says what it stored", item.verify))
+    return steps
+
+
+def _step(purpose: str, command: str | None, *, secret: bool = False) -> dict[str, Any]:
+    return {"purpose": purpose, "command": command, "secret": secret}
+
+
+def _install_command(item: CatalogEntry) -> str:
+    """The command that installs *item*'s package where this repowise runs.
+
+    ``repowise plugins add`` picks the installer by how repowise was installed,
+    asks before running it, and ends with the steps still left.
+    """
+    return f"repowise plugins add {item.id}"

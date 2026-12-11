@@ -143,14 +143,20 @@ def maybe_generate_agents_md(
         override=agents_md,
     ):
         return None
+    from repowise.cli.editor_files import file_bytes
+
+    target = repo_path / "AGENTS.md"
+    before = file_bytes(target)
     try:
         with owl_status(console_obj, f"  Generating AGENTS.md{glyph('ellipsis')}"):
             run_async(_write_agents_md_async(repo_path))
-        console_obj.print(f"  [{OK}]{glyph('ok')}[/] AGENTS.md updated")
+        # Said only when the file changed: a sync that brings nothing new stays quiet.
+        if file_bytes(target) != before:
+            console_obj.print(f"  [{OK}]{glyph('ok')}[/] AGENTS.md updated")
     except Exception as exc:
         console_obj.print(f"  [{WARN}]AGENTS.md skipped: {exc}[/]")
         return None
-    return repo_path / "AGENTS.md"
+    return target
 
 
 async def _write_agents_md_async(repo_path: Path) -> None:

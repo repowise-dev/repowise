@@ -86,6 +86,7 @@ from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
+    _ladder_step,
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
@@ -2740,6 +2741,7 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
         tokens=docs.cost_tracker.session_tokens,
         elapsed=elapsed,
         degraded=run.degraded,
+        ladder_step=_ladder_step(run.repo_path),
     )
     _render_update_report(
         docs.generated_pages, run.affected, docs.new_decision_markers, elapsed, detail=opts.verbose

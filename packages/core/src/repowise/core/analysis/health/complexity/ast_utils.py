@@ -57,6 +57,17 @@ _MAX_CALLEE_PATH = 100
 _PLAIN_PATH = re.compile(r"[\w$#]+(?:\.[\w$#]+)*")
 
 
+VALID_PATTERN_TYPES = {
+    "long_identifier",
+    "repeat_pattern",
+    "typed_pattern",
+    "identifier_pattern",
+    "paren_pattern",
+    "tuple_pattern",
+    "list_pattern",
+    "array_pattern",
+}
+
 def is_comment(node: Node) -> bool:
     return "comment" in node.type
 
@@ -813,6 +824,50 @@ def _receiver_parameter(params: Node) -> Node | None:
         return first
     return None
 
+def _get_first_child_of_type(node, node_type_name):
+    """First direct child of *node* with this type, or None."""
+    for child in node.children:
+        if child.type == node_type_name:
+            return child
+    return None
+
+
+def _count_patterns(nodes) -> int:
+    """Number of real parameter patterns in *nodes* (skips commas, parens, etc.)."""
+    return sum(1 for child in nodes if child.type in VALID_PATTERN_TYPES)
+
+
+def _count_fsharp_let(function_declaration_node):
+    """Curried `let` function: one parameter per child of argument_patterns.
+
+    Returns None when no argument_patterns node is found, so the caller falls
+    through to the old behavior.
+    """
+    args = _get_first_child_of_type(function_declaration_node, "argument_patterns")
+    if args is None:
+        return None
+    return _count_patterns(args.children)
+
+
+def _count_fsharp_tupled_member(paren_node) -> int:
+    """Member with one bracketed group: one parameter per tuple element."""
+    repeat_node = _get_first_child_of_type(paren_node, "repeat_pattern")
+    if _count_patterns(paren_node.children) == 1 and repeat_node is not None:
+        # comma-separated elements live inside a repeat_pattern
+        return _count_patterns(repeat_node.children)
+    return _count_patterns(paren_node.children)
+
+
+def _count_fsharp_member(member_decl) -> int:
+    """Member method: tupled (one bracketed group) or curried (several patterns)."""
+    params = member_decl.children
+    paren_node = _get_first_child_of_type(member_decl, "paren_pattern")
+
+    if _count_patterns(params) == 1 and paren_node is not None:
+        return _count_fsharp_tupled_member(paren_node)
+
+    return _count_patterns(params)
+
 
 def _count_parameters(fn_node: Node) -> int:
     """Best-effort parameter-list size for *fn_node*.
@@ -821,7 +876,23 @@ def _count_parameters(fn_node: Node) -> int:
     Python's ``*args`` / ``**kwargs``.
     Returns 0 when no parameter list is found (apart from Swift's flat list).
     """
-    params = _parameter_list(fn_node)
+
+    if fn_node.type == "function_or_value_defn":
+        left = _get_first_child_of_type(fn_node, "function_declaration_left")
+        if left is not None:
+            count = _count_fsharp_let(left)
+            if count is not None:
+                return count
+
+    # F# member method (the walker only extracts methods, not properties)
+    elif fn_node.type == "member_defn":
+        member_decl = _get_first_child_of_type(fn_node, "method_or_prop_defn")
+        if member_decl is not None:
+            return _count_fsharp_member(member_decl)
+
+
+    params = _parameter_list(fn_node)   # AST for languages like F# does not have that node "parameter_list"
+
     if params is None and fn_node.type == "method_definition":
         # An Objective-C method has no list node either: each argument is a
         # ``method_parameter`` after a selector keyword, and the keywords

@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from .rules._text import plural
+from .setup import LADDER_RUNGS
 
 
 def work(horizon: dict[str, Any]) -> int:
@@ -19,13 +20,22 @@ def work(horizon: dict[str, Any]) -> int:
 
 
 def setup_steps(horizon: dict[str, Any]) -> int:
-    """The ``improve_signal`` rows: setup steps, counted apart from the work."""
-    return int(horizon.get("by_tier", {}).get("improve_signal", 0))
+    """The ladder rungs the horizon's ``improve_signal`` rows stand on.
+
+    The setup count is rungs, not rows (``setup.ladder_left``); this is its
+    reading from the rows alone, for a view built without the setup facts.
+    """
+    return len(
+        {
+            a.get("rung")
+            for a in horizon.get("actions") or ()
+            if a.get("tier") == "improve_signal" and a.get("rung") in LADDER_RUNGS
+        }
+    )
 
 
-def _setup_part(horizon: dict[str, Any], *, after_work: bool) -> str:
-    """The setup steps after the work count, so a list that shows them never reads as a mismatch."""
-    steps = setup_steps(horizon)
+def _setup_part(steps: int, *, after_work: bool) -> str:
+    """The setup steps after the work count: rungs with a step left, as every surface counts them."""
     if not steps:
         return ""
     if after_work:
@@ -33,7 +43,9 @@ def _setup_part(horizon: dict[str, Any], *, after_work: bool) -> str:
     return f" {plural(steps, 'setup step')} to finish."
 
 
-def _sentence(horizons: dict[str, Any], name: str, anchor: datetime | None) -> str:
+def _sentence(
+    horizons: dict[str, Any], name: str, anchor: datetime | None, steps: int | None
+) -> str:
     # The window is named because "this week" is the repository's last week of
     # commits, which is not always the calendar's.
     if name == "week":
@@ -42,7 +54,8 @@ def _sentence(horizons: dict[str, Any], name: str, anchor: datetime | None) -> s
     else:
         window = "this quarter"
     total = work(horizons[name])
-    setup = _setup_part(horizons[name], after_work=total > 0)
+    left = setup_steps(horizons[name]) if steps is None else steps
+    setup = _setup_part(left, after_work=total > 0)
     if total == 0:
         other = work(horizons["quarter" if name == "week" else "week"])
         if other == 0:
@@ -57,6 +70,12 @@ def _sentence(horizons: dict[str, Any], name: str, anchor: datetime | None) -> s
     return f"{plural(total, 'thing')} worth doing {window}{now_part}{setup}."
 
 
-def summarize(horizons: dict[str, Any], anchor: datetime | None) -> dict[str, str]:
-    """``{horizon: sentence}`` over the ranked horizons ``compose_actions`` built."""
-    return {name: _sentence(horizons, name, anchor) for name in horizons}
+def summarize(
+    horizons: dict[str, Any], anchor: datetime | None, steps: int | None = None
+) -> dict[str, str]:
+    """``{horizon: sentence}`` over the ranked horizons ``compose_actions`` built.
+
+    *steps* is the setup count (the view's ``setup.open``) when the setup
+    facts were read; without it the rows' rungs are counted.
+    """
+    return {name: _sentence(horizons, name, anchor, steps) for name in horizons}

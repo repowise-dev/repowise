@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from repowise.cli import providers
-from repowise.core.providers.embedding.base import MockEmbedder
+from repowise.core.providers.embedding.base import KeylessEmbedder, MockEmbedder
 from repowise.core.upgrade import UpgradeActionKind, UpgradeTier, assess
 from repowise.core.upgrade.version import STORE_FORMAT_VERSION
 
@@ -1171,17 +1171,48 @@ async def test_switching_to_a_real_embedder_still_proposes_the_re_embed(
     assert _vector_dims(tmp_path) == (None, None)
 
 
-def test_an_unconverted_lancedb_store_answers_from_its_record(
+def test_a_lone_lancedb_store_answers_from_its_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Before the first open converts it, the old store's recorded width is the answer."""
+    """A store from before 0.63 is never read: its recorded width is the answer."""
     (_legacy_dir(tmp_path) / "wiki_pages.lance").mkdir(parents=True)
     (_legacy_dir(tmp_path) / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
     _forbid_lancedb(monkeypatch)
 
     assert providers.existing_vector_dim(_store_dir(tmp_path)) == 1536
-    # A mock over it is refused before any conversion runs.
+    # No store is handed back over it: it needs a reindex.
     assert providers.build_vector_store(tmp_path, MockEmbedder()) is None
+
+
+def test_a_lone_lancedb_store_says_to_reindex_once_per_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """update/init get no store over it, and one notice naming the fix, however often they ask."""
+    from repowise.cli import helpers
+    from repowise.cli.providers.vector_store import store_holds_vectors
+
+    (_legacy_dir(tmp_path) / "wiki_pages.lance").mkdir(parents=True)
+    (_legacy_dir(tmp_path) / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
+    printed: list[str] = []
+    monkeypatch.setattr(helpers.err_console, "print", lambda msg, **_kw: printed.append(msg))
+
+    for _ in range(3):
+        assert providers.build_vector_store(tmp_path, _WideEmbedder(), summaries=True) is None
+    assert len(printed) == 1
+    assert "before 0.63" in printed[0] and "repowise reindex" in printed[0]
+    assert "Full-text search still works" in printed[0]
+    assert store_holds_vectors(_store_dir(tmp_path)) is False
+
+
+def test_a_keyless_lancedb_store_needs_no_reindex(tmp_path: Path) -> None:
+    """Mock-width vectors carried no signal, so there is nothing to rebuild or say."""
+    from repowise.cli.providers.vector_store import legacy_store_notice
+
+    (_legacy_dir(tmp_path) / "wiki_pages.lance").mkdir(parents=True)
+    (_legacy_dir(tmp_path) / "wiki_pages.vector_dim").write_text("8", encoding="ascii")
+
+    assert legacy_store_notice(_store_dir(tmp_path)) is None
+    assert providers.build_vector_store(tmp_path, KeylessEmbedder()) is None
 
 
 def test_an_old_store_without_a_record_is_unknown(

@@ -215,7 +215,10 @@ def generate_mcp_config(repo_path: Path | None, *, command: str | None = None) -
             "repowise": {
                 "command": command or repo_shared_repowise_command(),
                 "args": args,
-                "description": "repowise: codebase intelligence — docs, graph, git signals, dead code, decisions",
+                "description": (
+                    "repowise: this repo's dependency graph, git history and recorded "
+                    "decisions, so your agent reads less and answers from evidence"
+                ),
             }
         }
     }

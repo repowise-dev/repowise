@@ -27,20 +27,29 @@ describe("overviewAskSuggestions", () => {
       overviewAskSuggestions(
         summary({ hotspot: "a.py", worst: "b.py", decision: "Use SQLite", snapshots: 2 }),
         t,
+        "shop",
       ),
     ).toEqual(["ask.hotspotOwners:a.py", "ask.worstFile:b.py", "ask.decision:Use SQLite", "ask.trend"]);
   });
 
-  it("skips a worst file that is also the hotspot and tops up with generic openers", () => {
-    expect(overviewAskSuggestions(summary({ hotspot: "a.py", worst: "a.py" }), t)).toEqual([
+  it("skips a worst file that is also the hotspot and tops up with openers about the repo", () => {
+    expect(overviewAskSuggestions(summary({ hotspot: "a.py", worst: "a.py" }), t, "shop")).toEqual([
       "ask.hotspotOwners:a.py",
-      "ask.suggestion1",
-      "ask.suggestion2",
+      "ask.tour:shop",
+      "ask.risky:shop",
+    ]);
+  });
+
+  it("asks only about the repo itself when the index has nothing to name", () => {
+    expect(overviewAskSuggestions(summary({}), t, "shop")).toEqual([
+      "ask.tour:shop",
+      "ask.risky:shop",
+      "ask.unused:shop",
     ]);
   });
 
   it("clips a long decision title", () => {
-    const [q] = overviewAskSuggestions(summary({ decision: "x".repeat(80) }), t);
+    const [q] = overviewAskSuggestions(summary({ decision: "x".repeat(80) }), t, "shop");
     expect(q!.length).toBeLessThan(80);
     expect(q!.endsWith("…")).toBe(true);
   });

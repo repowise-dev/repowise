@@ -156,11 +156,35 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     color = _COLORS.get(r["state"], "red")
     # A message is a sentence of its own; the line adds its one period.
     what = _what(r).rstrip(". ")
-    head = f"{r['seam']} [bold]{escape(r['source'])}[/bold]: [{color}]{escape(what)}[/{color}]"
+    seams = r.get("seams")
+    name = f"[bold]{escape(r['source'])}[/bold]"
+    label = f"{name} ({escape(' and '.join(seams))})" if seams else f"{r['seam']} {name}"
+    head = f"{label}: [{color}]{escape(what)}[/{color}]"
     command = r.get("next_command")
     if not command or (in_update and command == "repowise update"):
         return f"{head}."
     return f"{head}. Next: [cyan]{escape(command)}[/cyan]"
+
+
+def _merged(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*results* with the seams of one source that ended the same way on one line.
+
+    A plugin on two seams (Sentry's errors and issues) missing one token says so once.
+    """
+    out: list[dict[str, Any]] = []
+    seen: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for r in results:
+        if r["state"] == "stored":
+            out.append(r)  # each seam's tally is its own
+            continue
+        key = (r["source"], r["state"], r.get("message"), r.get("next_command"))
+        if key in seen:
+            first = seen[key]
+            first["seams"] = [*first.get("seams", [first["seam"]]), r["seam"]]
+            continue
+        seen[key] = dict(r)
+        out.append(seen[key])
+    return out
 
 
 def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
@@ -180,6 +204,27 @@ def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
         return planned
     planned = [p for p in planned if p.name == only]
     if not planned:
+        _refuse_unknown_source(repo_path, only, fmt)
+    return planned
+
+
+#: What a refusal of a catalog id says, by the catalog row's state.
+_CATALOG_REFUSALS = {
+    "not_installed": "No source named {id} is registered. Install the {title} plugin: {next}",
+    "not_loaded": "No source named {id} is registered. {package} is installed but did not load: "
+    "`repowise plugins` says why.",
+}
+
+
+def _refuse_unknown_source(repo_path: Path, only: str, fmt: str) -> None:
+    """Refuse *only*; a catalog id's refusal names the command that adds it."""
+    from repowise.cli.ui import repo_environ
+    from repowise.core.plugins.catalog import catalog_rows, entry
+
+    item = entry(only)
+    rows = catalog_rows(repo_path, signals={}, environ=repo_environ(repo_path)) if item else []
+    row = next((r for r in rows if r.entry is item), None)
+    if row is None or row.next_command in (None, f"repowise sources sync --source {only}"):
         emit_refusal(
             "unknown_source",
             f"No source named {only} is registered.",
@@ -187,7 +232,16 @@ def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
             remedy="`repowise plugins` lists each source under its seam.",
             next_command="repowise plugins",
         )
-    return planned
+        return
+    template = _CATALOG_REFUSALS.get(row.state, "{title} has no source to sync here. Next: {next}")
+    emit_refusal(
+        "unknown_source",
+        template.format(id=only, title=item.title, package=item.package, next=row.next_command),
+        fmt,
+        remedy=item.unlocks,
+        next_command=row.next_command,
+        plugin=item.id,
+    )
 
 
 def _say_none_installed(repo_path: Path, fmt: str) -> None:
@@ -229,12 +283,21 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
             next_command="repowise init",
         )
         return
-    if fmt == "json":
-        emit_json({"repo": str(repo_path), "sources": results})
-    else:
-        for r in results:
+    from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+    from repowise.cli.platform.telemetry import record_source_synced
+
+    for r in results:
+        record_source_synced(r["source"], r["state"])
+    if fmt != "json":
+        for r in _merged(results):
             console.print(_line(r))
     _refresh_agent_files(repo_path, results, notice_console(fmt))
+    # The next rung, once this sync's lines and any agent-file refresh are out.
+    pointer = next_pointer(repo_path)
+    if fmt == "json":
+        emit_json({"repo": str(repo_path), "sources": results, "next": pointer})
+    elif line := pointer_line(pointer):
+        console.print(line)
     if only is not None and any(r["state"] not in _FINE for r in results):
         raise click.exceptions.Exit(1)
 

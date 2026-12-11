@@ -20,8 +20,14 @@ _MEMO_MAX = 200_000
 
 
 def _gitignore_files(root: Path) -> tuple[Path, ...]:
-    """The gitignore-stack files unioned into the spec."""
-    return (root / ".gitignore", root / ".git" / "info" / "exclude")
+    """The gitignore-stack and .repowiseIgnore files unioned into the spec."""
+    from repowise.core.ingestion.traverser import REPOWISE_IGNORE_FILENAME
+
+    return (
+        root / ".gitignore",
+        root / ".git" / "info" / "exclude",
+        root / REPOWISE_IGNORE_FILENAME,
+    )
 
 
 def _rule_files(root: Path) -> tuple[Path, ...]:
@@ -64,23 +70,19 @@ def _rules_stamp(root: Path) -> tuple[tuple[int, int], ...]:
 @lru_cache(maxsize=64)
 def _compile_spec(root_key: str, _stamp: tuple[int, ...]) -> Any:
     """Compile and cache one repo's spec. Keyed by root + rule-file mtimes."""
-    import pathspec
-
+    from repowise.core.ingestion.traverser import _compile_gitignore, repowise_ignore_lines
     from repowise.core.repo_config import load_repo_config
 
     root = Path(root_key)
-    patterns = list(load_repo_config(root).get("exclude_patterns") or [])
+    patterns: list[str] = []
     for ignore_file in _gitignore_files(root):
-        try:
-            if ignore_file.exists():
-                patterns.extend(
-                    ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-                )
-        except OSError:
-            continue
+        patterns.extend(repowise_ignore_lines(ignore_file.parent, ignore_file.name))
+    # Config last, so an ignore file's "!" line cannot re-include a file the
+    # config excludes: the traverser applies the two separately.
+    patterns.extend(load_repo_config(root).get("exclude_patterns") or [])
     if not patterns:
         return None
-    spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
+    spec = _compile_gitignore(patterns)
     # Per-path decision memo, carried on the spec so it lives exactly as long as
     # the compiled spec does. ``match_file`` is a regex sweep over every pattern;
     # a repo-wide read filters the same few thousand paths over and over, both
@@ -93,7 +95,8 @@ def build_exclude_spec(repo_path: Path | str) -> Any:
     """Compile the repo's exclusion rules into a PathSpec, or ``None``.
 
     Unions ``.repowise/config.yaml`` ``exclude_patterns`` with the repo's
-    gitignore stack (``.gitignore`` + ``.git/info/exclude``). Indexes built
+    gitignore stack (``.gitignore`` + ``.git/info/exclude``) and the root
+    ``.repowiseIgnore``. Indexes built
     before the traverser honoured ``info/exclude`` still contain rows for
     local-only scratch dirs; filtering them at query time keeps those paths
     out of generated output without forcing a reindex.

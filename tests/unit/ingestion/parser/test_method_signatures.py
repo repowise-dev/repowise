@@ -93,3 +93,34 @@ def test_generic_function_signature_keeps_type_parameters(
     result = parser.parse_file(_make_file_info(path, language), source)
     function = next(symbol for symbol in result.symbols if symbol.name == name)
     assert function.signature == expected
+
+
+_KOTLIN_EXTENSIONS = b"""class Song
+fun String?.artworkAt(size: Int): String = ""
+fun Song.artworkAt(size: Int): String = ""
+fun <T> List<T>.second(): T = this[1]
+fun f(x: Int): Int = x
+fun <T : Comparable<T>> larger(a: T, b: T): T = a
+"""
+
+
+@pytest.mark.parametrize(
+    ("receiver", "name", "expected"),
+    [
+        ("String?", "artworkAt", "function String?.artworkAt(size: Int) -> String"),
+        ("Song", "artworkAt", "function Song.artworkAt(size: Int) -> String"),
+        ("List", "second", "function <T> List<T>.second() -> T"),
+        (None, "f", "function f(x: Int) -> Int"),
+        (None, "larger", "function larger(a: T, b: T) -> T"),
+    ],
+)
+def test_kotlin_extension_signature_keeps_its_receiver(
+    parser: ASTParser, receiver: str | None, name: str, expected: str
+) -> None:
+    result = parser.parse_file(_make_file_info("player.kt", "kotlin"), _KOTLIN_EXTENSIONS)
+    function = next(
+        symbol
+        for symbol in result.symbols
+        if symbol.name == name and symbol.written_receiver == receiver
+    )
+    assert function.signature == expected

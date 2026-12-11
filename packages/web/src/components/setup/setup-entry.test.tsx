@@ -41,28 +41,28 @@ afterEach(() => {
 });
 
 describe("Setup entry", () => {
-  it("counts the essentials while one is open and links to the repo's Setup", async () => {
-    renderEntry(setupFixture());
-    const link = await screen.findByRole("link", { name: "Setup , 2 of 3 essentials done" });
+  it("counts the served ladder's rungs done while one is open, and links to the repo's Setup", async () => {
+    renderEntry(setupFixture({ setup: stepsFixture([], { rungs_done: [1, 3, 4, 5] }) }));
+    const link = await screen.findByRole("link", { name: "Setup , 4 of 5 setup steps done" });
     expect(link.getAttribute("href")).toBe("/repos/r1/settings/setup");
-    expect(link.textContent).toContain("2/3");
+    expect(link.textContent).toContain("4/5");
   });
 
-  it("stays once the essentials are done, with a quiet done state", async () => {
+  it("stays once every rung is done, with a quiet done state", async () => {
+    renderEntry(doneFixture({ setup: stepsFixture([], { rungs_done: [1, 2, 3, 4, 5, 6, 7] }) }));
+    expect(await screen.findByRole("link", { name: "Setup , Set up" })).toBeTruthy();
+  });
+
+  it("counts a rung a new step opens again as not done", async () => {
+    const steps = [stepFixture("coverage_stale")];
+    renderEntry(doneFixture({ setup: stepsFixture(steps, { rungs_done: [1, 2, 3, 4, 5], rungs_open: [4] }) }));
+    expect(await screen.findByRole("link", { name: "Setup , 4 of 5 setup steps done" })).toBeTruthy();
+  });
+
+  it("shows no count while the setup steps could not be read", async () => {
     renderEntry(doneFixture());
-    expect(await screen.findByRole("link", { name: "Setup , Set up" })).toBeTruthy();
-  });
-
-  it("shows the finish-setup steps repowise next offers, labelled apart from the essentials", async () => {
-    const steps = ["coverage_stale", "evidence_found", "settings_suggested"].map((r) => stepFixture(r));
-    renderEntry(doneFixture({ setup: stepsFixture(steps, { offer: "finish_setup" }) }));
-    const link = await screen.findByRole("link", { name: /Essentials done\. 3 more steps to finish/ });
-    expect(link.textContent).toContain("3 more");
-  });
-
-  it("reads done once the pass is dismissed or no longer offered", async () => {
-    renderEntry(doneFixture({ setup: stepsFixture([stepFixture("coverage_stale")], { offer: null, dismissed: true }) }));
-    expect(await screen.findByRole("link", { name: "Setup , Set up" })).toBeTruthy();
+    await waitFor(() => expect(mocks.getRepoSetup).toHaveBeenCalled());
+    expect(screen.getByRole("link", { name: "Setup" })).toBeTruthy();
   });
 
   it("links to the workspace Setup and reads nothing with no indexed repo active", async () => {

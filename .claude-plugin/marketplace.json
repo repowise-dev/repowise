@@ -6,15 +6,15 @@
     "url": "https://repowise.dev"
   },
   "metadata": {
-    "description": "The codebase intelligence layer for AI coding agents: graph, git, docs, decisions, and a defect-validated code-health score, exposed to Claude Code through ten task-shaped MCP tools (eleven in a workspace).",
+    "description": "This repo's dependency graph, git history and recorded decisions for your coding agent, so it reads less and answers from evidence. Docs and a defect-validated code-health score too, through ten task-shaped MCP tools (eleven in a workspace).",
     "homepage": "https://repowise.dev"
   },
   "plugins": [
     {
       "name": "repowise",
       "source": "./plugins/claude-code",
-      "description": "Codebase intelligence for Claude Code. Indexes your repo into five layers (Graph, Git, Docs, Decisions, Code Health) and gives Claude deep understanding of architecture, ownership, hotspots, decisions, and defect risk — fewer greps, fewer file reads, lower cost per query.",
-      "version": "0.63.0",
+      "description": "Gives Claude Code this repo's dependency graph, git history and recorded decisions, so it reads less and answers from evidence. Five layers (Graph, Git, Docs, Decisions, Code Health) cover architecture, ownership, hotspots and defect risk, with fewer greps, fewer file reads and lower cost per query.",
+      "version": "0.64.0",
       "category": "productivity",
       "keywords": [
         "codebase",

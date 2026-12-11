@@ -525,10 +525,19 @@ async def test_settings_resolve_from_the_served_checkouts_own_env(setup_mcp, mon
     )
     monkeypatch.delenv("REPOWISE_PLUGIN_SENTRY_TOKEN", raising=False)
     _declare(monkeypatch, ("sentry", "api/pyproject.toml"))
-    calls = _rows(monkeypatch, "not_synced", "repowise sources sync --source sentry")
+    from repowise.core import repo_env
+
+    seen: list = []
+    real = repo_env.repo_environ
+
+    def spy(root):
+        seen.append(real(root))
+        return seen[-1]
+
+    # The catalog resolves plugin settings through the one repo env reader.
+    monkeypatch.setattr(repo_env, "repo_environ", spy)
     await get_health(include=["errors"])
-    [(_, environ)] = calls
-    assert environ["REPOWISE_PLUGIN_SENTRY_TOKEN"] == "from-this-checkout"
+    assert seen and seen[-1]["REPOWISE_PLUGIN_SENTRY_TOKEN"] == "from-this-checkout"
 
 
 @pytest.mark.asyncio

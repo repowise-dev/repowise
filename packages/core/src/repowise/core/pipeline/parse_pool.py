@@ -45,8 +45,8 @@ __all__ = [
 # Force ``spawn`` for the parse pool instead of the POSIX default ``fork``.
 # A workspace init generates docs for one repo before ingesting the next, and
 # forking after a native runtime with its own threads is live is what hung
-# multi-repo inits at "Parsing files" (issue #678; it was LanceDB's then, and
-# lancedb is still imported once to convert an old vector store). ``spawn``
+# multi-repo inits at "Parsing files" (issue #678; it was LanceDB's then).
+# ``spawn``
 # starts clean workers that inherit no such runtime; it is already the default
 # on Windows/macOS.
 MP_SPAWN = multiprocessing.get_context("spawn")

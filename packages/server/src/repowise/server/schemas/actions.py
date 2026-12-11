@@ -71,6 +71,16 @@ class NextAction(BaseModel):
         description="The web view a setup step's payoff shows on (e.g. repo.tests); "
         "None when no one view shows it.",
     )
+    plugin: str | None = Field(
+        default=None,
+        description="The plugin catalog entry a setup step connects, by id (sentry, postgres, "
+        "forge); None for any other step.",
+    )
+    payoff: str | None = Field(
+        default=None,
+        description="One short line on what a setup step gives, for the band on its view; "
+        "impact keeps the full account. None off the ladder.",
+    )
 
 
 class ActionHorizon(BaseModel):
@@ -128,16 +138,21 @@ class ActionsSetup(BaseModel):
     dismissed: bool
     completed: bool = Field(
         False,
-        description="Every rung with a step left is done: the pass is offered again "
-        "only when a step appears on a rung not done yet.",
+        description="Every rung with a step left is reached: the pass is offered again "
+        "only when a step appears on a rung not reached yet.",
     )
     rungs_done: list[int] = Field(
         default_factory=list,
-        description="Setup ladder rungs done so far; a rung once done stays done.",
+        description="Setup ladder rungs done now: reached, with no step open on them, and "
+        "the agent rung only once an agent has called.",
     )
     rungs_open: list[int] = Field(
         default_factory=list,
         description="Setup ladder rungs with a step left, shown or snoozed.",
+    )
+    rungs_reached: list[int] = Field(
+        default_factory=list,
+        description="Rungs done at some read; a step that appears later on one shows quietly.",
     )
     agent: SetupAgentFact | None = None
     agent_calls: int | None = Field(description="Calls to this index from every agent.")
@@ -216,14 +231,19 @@ class WorkspaceSetupRepo(BaseModel):
     first_call_at: str | None = None
     #: The post-commit sync hook; ``None`` when it could not be read.
     sync: bool | None = None
-    #: ``on`` = stored, ``found`` = a file on disk not yet read, ``none``.
-    coverage: Literal["on", "found", "none"] | None = None
-    evidence: Literal["on", "found", "none"] | None = None
+    #: ``on`` = stored, ``stale`` = stored but no longer counts (measured at
+    #: another commit, or long ago), ``found`` = a file on disk not yet read, ``none``.
+    coverage: Literal["on", "stale", "found", "none"] | None = None
+    evidence: Literal["on", "stale", "found", "none"] | None = None
     #: Setup steps left: the member's visible improve_signal actions.
     open: int = 0
     offer: Literal["finish_setup"] | None = None
     #: Index current, an agent call landed, and sync on.
     essentials_done: bool = False
+    #: The member's setup ladder rungs done, and those with a step left
+    #: (its Setup payload's ``rungs_done`` / ``rungs_open``).
+    rungs_done: list[int] = Field(default_factory=list)
+    rungs_open: list[int] = Field(default_factory=list)
 
 
 class WorkspaceSetupResponse(BaseModel):

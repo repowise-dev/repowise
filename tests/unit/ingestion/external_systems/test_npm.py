@@ -141,3 +141,27 @@ def test_discovery_skips_manifests_git_ignores(tmp_path):
     _write(tmp_path, "local-stash/demo/package.json", {"dependencies": {"remotion": "^4"}})
     names = {r.name for r in extract_external_systems(tmp_path)}
     assert names == {"react"}
+
+
+def test_alias_records_the_registry_package_and_classifies_by_it(tmp_path):
+    manifest = _write(
+        tmp_path,
+        "package.json",
+        {
+            "dependencies": {
+                "db": "npm:pg@^8.11.0",
+                "errors": "npm:@sentry/node@^8.0.0",
+                "latest": "npm:pg",
+                "react": "^18.0.0",
+            }
+        },
+    )
+    by_name = {r.name: r for r in npm.parse(manifest, tmp_path)}
+
+    # The manifest key stays the name: code imports the alias.
+    assert by_name["db"].package == "pg"
+    assert by_name["db"].io_kind == "db"
+    assert by_name["errors"].package == "@sentry/node"
+    assert by_name["errors"].category == "service"
+    assert by_name["latest"].package == "pg"
+    assert by_name["react"].package is None

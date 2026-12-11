@@ -566,11 +566,11 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "performanceNoticeLead": "新功能：每个实测函数都会给出下一步。",
+      "performanceNoticeLead": "新功能：生产环境错误会落在抛出它的函数上。",
       "coChangeNoticeTitle": "本次发布中分数也有所变化。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
+      "coChangeNoticeBody": "大多数分数保持不变。若文件现在被识别为第三方（vendored）、生成或工具代码，或 F# 函数测得更短，生产代码分数可能升高。若 COBOL 处理程序的主体多嵌套一层，或 Python 推导式对每一项执行 I/O（现在计为循环中的 I/O），分数可能略有下降。下一次更新会重新评分一次。",
       "tabs": {
         "findings": "发现",
         "deadCode": "死代码",
@@ -663,7 +663,17 @@
     },
     "production": {
       "title": "生产环境",
-      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。"
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。",
+      "moment": {
+        "knowsHeading": "Repowise 现在已知的内容",
+        "addsHeading": "接入之后能看到什么",
+        "verify": "验证命令",
+        "found": "发现 {what}。",
+        "symbols": "个符号已在图谱中，分布于 {files, number} 个文件，每个都标出了调用方。",
+        "commits": "次提交已从历史中读取，其中 {fixes, number} 次是修复，因此每次改动都有负责人和风险。",
+        "causes": "个性能问题仅凭代码结构在生产代码中找到。接入真实运行后，会按实测耗时排序。",
+        "entryPoints": "个入口点可作为真实运行剖析的起点。"
+      }
     },
     "refactoring": {
       "title": "重构",
@@ -982,7 +992,7 @@
     },
     "tests": {
       "title": "测试",
-      "description": "你的测试覆盖了哪些代码：已导入覆盖率报告时为实测结果，否则根据依赖图推断。",
+      "description": "你的测试覆盖了哪些代码。",
       "promptAction": "复制提示词",
       "cleanTitle": "{files} 个已测量文件中没有未测试的热点",
       "cleanBody": "所有频繁变更或被大量代码依赖的文件都有测试覆盖。",
@@ -1307,7 +1317,7 @@
       },
       "plugins": {
         "title": "插件",
-        "description": "插件为 repowise 补充 git 之外的数据，比如问题跟踪器。这里列出每个插件的状态、设置和剩下要做的配置，以及每个数据源上次同步的情况。"
+        "description": "连接 git 之外的数据后，回答会指出代码背后的生产错误、慢查询和缺陷修复。这个仓库已经在用的放在最前面。"
       },
       "all": {
         "title": "全部设置",
@@ -1418,18 +1428,53 @@
       "syncNow": "立即同步",
       "syncNowAria": "立即同步 {source}",
       "syncFailed": "同步没有启动。",
-      "emptyTitle": "尚未安装插件",
-      "emptyBody": "插件为 repowise 补充 git 之外的信息：问题跟踪器提供缺陷和决策，还有生产环境证据、团队目录和新的输出。",
+      "suggestedTitle": "为此仓库推荐",
+      "availableTitle": "可以连接的插件",
+      "moreTitle": "更多插件",
+      "connectedTitle": "已连接",
+      "catalogStates": {
+        "not_installed": "未安装",
+        "not_loaded": "已安装，但未能加载",
+        "needs_settings": "还需要一项设置",
+        "not_applicable": "这里没有可读取的内容",
+        "not_synced": "可以进行首次同步",
+        "synced": "已连接"
+      },
+      "reason": "发现了 {evidence}",
+      "copyPrompt": "复制给智能体的提示词",
+      "copyPromptFor": "复制给智能体的提示词，用于连接 {title}",
+      "copied": "已复制",
+      "copyFailed": "无法复制",
+      "setupGuide": "设置指南",
+      "secretNote": "它的密钥特意在你的终端里设置，这样密钥值不会经过此页面或你的智能体。",
+      "verifyWith": "然后检查是否生效",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
+      "buildTitle": "编写你自己的插件",
+      "buildBody": "插件为 repowise 补充 git 之外的信息，比如其他问题跟踪器、生产环境数据或团队目录。",
       "guide": "阅读插件指南",
-      "emptyBuild": "开始编写你自己的插件：",
-      "hostedIntegrations": "托管版 repowise.dev 提供现成的集成。"
+      "buildStart": "用这个命令开始",
+      "hostedIntegrations": "在 repowise.dev 上，这些插件只需在卡片上连接，并会自动保持同步，你的机器上不需要任何令牌，团队还能使用更多集成。"
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "代码仓库已添加，索引已开始",
       "toastAdded": "代码仓库已添加",
-      "trigger": "添加代码仓库"
+      "trigger": "添加代码仓库",
+      "title": "添加代码仓库",
+      "lede": "索引在这台机器上运行，不需要 API 密钥。之后连接你的智能体，它就能根据这张地图回答问题，不必一个个文件地读。",
+      "name": "名称",
+      "localPath": "本地路径",
+      "localPathHint": "本地 git 检出目录的绝对路径。",
+      "remoteUrl": "远程 URL",
+      "optional": "（可选）",
+      "branch": "默认分支",
+      "docStyle": "文档风格",
+      "cancel": "取消",
+      "submit": "继续",
+      "submitting": "正在添加…"
     },
     "delete": {
       "button": "删除代码仓库",
@@ -1453,7 +1498,8 @@
       "description": "一次点击即可构建代码索引、健康信号与文档。整个过程都能实时查看。",
       "starting": "正在启动…",
       "action": "为该仓库建立索引",
-      "takeTour": "开始导览"
+      "ready": "现在你的智能体可以直接问代码在哪里、一次改动会影响什么，不必一个个文件地读。",
+      "connectAgent": "下一步，连接你的智能体"
     },
     "coordinator": {
       "status": "状态",
@@ -1534,6 +1580,7 @@
       "emptyBody": "还没有页面。为这个仓库建立索引会根据代码生成文档。若想让模型写出原理和缘由，请添加 API 密钥、登录 Claude Code、Codex 或 OpenCode，或运行本地模型。",
       "hideTree": "隐藏页面树",
       "showTree": "显示页面树",
+      "pagesToggle": "页面",
       "askQuestion": "结合源码解释「{title}」，并列出它所依赖的文件。",
       "askLabel": "就 {title} 提问",
       "askPlaceholder": "就本页提问",
@@ -1546,10 +1593,7 @@
         "readerLevel": "阅读深度"
       },
       "modelAsk": "添加模型，为这些页面写出原理和原因。",
-      "modelReady": "已有可用的模型。{source}。",
-      "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。",
-      "copyPrompt": "复制提示词",
-      "copied": "已复制"
+      "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。"
     },
     "tree": {
       "searchPlaceholder": "搜索文档...",
@@ -2364,9 +2408,9 @@
   "overview": {
     "ask": {
       "placeholder": "问问某段代码如何工作、在哪里，或改动会影响什么",
-      "suggestion1": "认证是怎么工作的？",
-      "suggestion2": "重试逻辑在哪里？",
-      "suggestion3": "这个模块为什么这样组织？",
+      "tour": "{repo} 是做什么的？我应该从哪里开始读？",
+      "risky": "{repo} 里哪些文件改动风险最高？为什么？",
+      "unused": "{repo} 里有哪些代码已经没有任何地方调用？",
       "label": "就这个代码库提问",
       "submit": "提问",
       "hotspotOwners": "谁最熟悉 {path}？它为什么改动这么频繁？",
@@ -2545,7 +2589,8 @@
       "agentWaitingAction": "代理设置",
       "syncTitle": "让此索引保持最新",
       "syncBody": "安装同步钩子，让索引、这些数字和最近 7 天的变化在每次提交后更新。",
-      "syncAction": "开启同步"
+      "syncAction": "开启同步",
+      "progress": "已完成 {done}/{total} 项设置步骤"
     },
     "snapshot": {
       "label": "代码库现状",
@@ -3222,7 +3267,7 @@
   "setup": {
     "title": "设置向导",
     "doneTitle": "已全部设置好",
-    "progress": "已完成 {done}/3 项必备设置。每一行也列出了对应的终端命令。",
+    "progress": "已完成 {done}/{total} 项设置步骤。每一行也列出了对应的终端命令。",
     "doneLede": "{agent} 在{when}首次调用了索引。每次提交后索引都会更新。",
     "yourAgent": "你的智能体",
     "askOne": "问它：",
@@ -3234,11 +3279,8 @@
     "writesOff": "此服务器使用了 API 密钥或不在本机上，因此无法从浏览器修改设置。请复制命令或提示词，在终端中运行。",
     "writesOffShort": "此服务器不允许从浏览器修改设置。请在终端中运行命令。",
     "writeFailed": "操作未成功",
-    "attention": "需要处理",
-    "essentials": "必备",
-    "optional": "可选",
     "tour": "查看导览",
-    "copyPrompt": "复制提示词",
+    "copyPrompt": "复制给智能体的提示词",
     "promptDescription": "把它交给你的编程智能体。其中写明了要运行的命令以及如何检查结果。",
     "copied": "已复制",
     "copyFailed": "无法复制",
@@ -3260,8 +3302,8 @@
     },
     "hosted": {
       "eyebrow": "托管版 repowise",
-      "title": "以上这些，都可以替你和团队运行",
-      "lede": "需要时随时看看。",
+      "title": "团队",
+      "lede": "在 repowise.dev 上，每次推送都会更新索引、审查拉取请求，并为团队提供同一个仪表盘。",
       "items": {
         "push": "每次推送都会索引",
         "reviews": "拉取请求审查",
@@ -3273,14 +3315,13 @@
       "hide": "在此电脑上隐藏"
     },
     "pill": {
-      "essentials": "已完成 {done}/{total} 项必备设置",
-      "moreLong": "必备设置已完成。还有 {count} 项可完成，即 repowise next --prompt setup 列出的步骤",
+      "ladder": "已完成 {done}/{total} 项设置步骤",
       "done": "已设置"
     },
     "settings": {
       "openSetup": "打开设置向导",
       "openSetupFor": "打开 {repo} 的设置向导",
-      "globalLead": "设置向导按仓库区分：每个仓库的索引、编程智能体以及同步。",
+      "globalLead": "设置向导按仓库区分。每个仓库都走同样的步骤，从映射代码到连接运行中的系统。",
       "noRepos": "添加一个仓库后即可设置。",
       "telemetryTitle": "匿名使用遥测",
       "telemetryDescription": "匿名使用统计从不包含代码、路径或名称，能看出修复最该用在哪里。本页面不会改变任何设置。请在本机终端中查看或关闭它。",
@@ -3312,10 +3353,11 @@
         "detailCalledAnon": "有智能体在{when}首次调用。",
         "detailWaiting": "{agents} 已注册。重启它，然后就这个仓库问它一个问题。首次调用后此项即完成。",
         "detailWaitingOther": "{agents} 已注册，首次调用后此项即完成。{other} 已安装，但尚未连接。",
-        "detailInstalled": "已安装 {agent}。连接时会写入它的 MCP 配置。",
+        "detailInstalled": "已安装 {agent}。连接后，它会在修改前读取这份索引，了解谁调用了某个函数、一次改动有什么风险。",
         "detailNone": "此电脑上没有找到编程智能体。安装一个后，在这里连接即可。",
         "coreTools": "{agents} 默认列出 repowise 核心工具。可在设置的智能体与编辑器中开启更多。",
-        "detailNoCalls": "{agent} 已注册，但还没有访问此索引。如果它打开的是其他文件夹，请在其中打开 {repo}，或在那个文件夹中运行 repowise init。"
+        "detailNoCalls": "{agent} 已注册，但还没有访问此索引。如果它打开的是其他文件夹，请在其中打开 {repo}，或在那个文件夹中运行 repowise init。",
+        "detailCalledSome": "已有智能体调用过这份索引。"
       },
       "sync": {
         "title": "保持索引同步",
@@ -3343,7 +3385,8 @@
         "statusOff": "未找到",
         "detailOn": "覆盖率已于{when}保存。",
         "detailFound": "找到 {path}，{age, plural, =0 {今天生成} other {已有 # 天}}。",
-        "detailNone": "没有找到覆盖率报告。运行带覆盖率的测试，然后添加生成的报告。"
+        "detailNone": "没有找到覆盖率报告。运行带覆盖率的测试，然后添加生成的报告。",
+        "statusStale": "需要刷新"
       },
       "rewrite": {
         "title": "更简短的命令输出",
@@ -3378,25 +3421,31 @@
         "detail": "此处无法读取。请在终端运行 {command} 进行检查。"
       },
       "evidence": {
-        "title": "性能证据",
+        "title": "运行中的系统",
         "statusFound": "已找到",
         "statusOn": "已开启",
         "statusOff": "未接入",
-        "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，Repowise 会按实测时间排序慢路径，而不只看代码形态。",
-        "detailOn": "已存储运行时证据，慢路径按实测时间排序。",
-        "detailNone": "尚未存储真实运行的性能剖析。有了它，慢路径会按实测时间排序，速度相关的回答也会以它为先。"
+        "statusStale": "需要刷新",
+        "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，慢路径会按实测时间排序，而不只看代码形态。",
+        "detailOn": "已存储生产数据，错误、慢路由和慢查询会按代码实际运行时的表现排序。",
+        "detailNone": "还没有来自运行中系统的数据。接入后，错误、慢路由和慢查询会显示在引发它们的代码旁边。",
+        "detailStale": "已存储运行数据，但它们是在另一个提交上测得的，因此没有据此排序。刷新后，错误、慢路由和慢查询会重新排序。"
       },
       "depth": {
         "statusSuggested": "建议"
+      },
+      "plugin": {
+        "status": "为此仓库推荐",
+        "found": "发现 {found}。",
+        "secret": "{key} 特意在你的终端里设置，这样它的值不会经过浏览器或你的智能体。"
       }
     },
     "changeIn": "在{group}中更改",
-    "depth": "根据你的使用建议",
     "hero": {
       "eyebrow": "{agent} 于{when}发起了首次调用",
       "eyebrowNoCall": "你的智能体已调用此索引",
       "title": "让你的智能体完成设置",
-      "body": "它会开启此仓库缺少的功能，添加它找到的覆盖率报告和基准测试结果，最多只问你一个问题。",
+      "body": "它会开启此仓库缺少的设置，添加找到的覆盖率报告，接入它能连上的运行中系统的错误、慢路由和慢查询，最多只问你一个问题。",
       "copy": "复制给智能体的提示词",
       "copied": "已复制。粘贴到你的智能体中。",
       "copyFailed": "无法复制。请选中预览手动复制。",
@@ -3410,7 +3459,7 @@
     "workspace": {
       "title": "设置向导",
       "description": "此工作区中每个仓库的设置情况。",
-      "progress": "{total} 个仓库中有 {done} 个已完成全部必要设置。",
+      "progress": "{total} 个仓库中有 {done} 个已完成全部设置步骤。",
       "loading": "正在读取每个仓库的设置",
       "loadFailedLabel": "无法加载设置",
       "loadFailed": "无法读取工作区设置。请确认服务器正在运行，然后重试。",
@@ -3428,7 +3477,8 @@
         "agent": "智能体",
         "sync": "同步",
         "coverage": "覆盖率",
-        "evidence": "证据"
+        "evidence": "证据",
+        "steps": "步骤"
       },
       "cell": {
         "upToDate": "最新",
@@ -3442,8 +3492,40 @@
         "off": "已关闭",
         "found": "已找到",
         "none": "未找到",
-        "na": "不适用"
+        "na": "不适用",
+        "stale": "需要刷新"
       }
+    },
+    "step": {
+      "copyPrompt": "复制给智能体的提示词",
+      "copied": "已复制",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
+      "dismiss": "隐藏此步骤",
+      "refresh": "刷新",
+      "hidden": {
+        "tests": "覆盖率步骤已隐藏，点击显示",
+        "docs": "文档步骤已隐藏，点击显示",
+        "production": "生产环境步骤已隐藏，点击显示",
+        "commits": "问题历史步骤已隐藏，点击显示"
+      },
+      "hosted": {
+        "docs": "或使用 repowise.dev，已含模型",
+        "plugins": "或使用 repowise.dev，在卡片上连接，这里无需任何令牌"
+      }
+    },
+    "maintenance": "索引维护",
+    "rungDone": "已完成",
+    "allPlugins": "查看全部插件",
+    "rung": {
+      "map": "映射代码",
+      "agent": "连接你的智能体",
+      "answers": "成文的回答",
+      "coverage": "测试覆盖率",
+      "running_system": "连接运行中的系统",
+      "team": "团队",
+      "depth": "调优"
     }
   }
 }

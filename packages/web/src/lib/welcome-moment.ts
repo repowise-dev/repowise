@@ -6,11 +6,12 @@
  * existing user who upgrades never gets it on their own; they hear about the
  * new setup through What's new and can take the tour from Setup. It shares
  * the release moment's session guard, so at most one of them interrupts a
- * session. `?tour=1` opens it on demand past every guard.
+ * session. `?tour=1` (or `?tour=agent`) opens it on demand past every guard.
  */
 
 import type { HealthBand } from "@repowise-dev/types/health";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
+import { tourStart } from "./tour";
 
 export type WelcomeOpen = "none" | "auto" | "tour";
 
@@ -28,7 +29,7 @@ export interface WelcomeOpenInput {
 
 /** Whether the welcome opens now, and how. */
 export function decideWelcome(input: WelcomeOpenInput): WelcomeOpen {
-  if (new URLSearchParams(input.search).get("tour") === "1") return "tour";
+  if (tourStart(input.search)) return "tour";
   if (input.fileCount <= 0 || input.seen !== false) return "none";
   if (!input.newBrowser || input.sessionTaken) return "none";
   return "auto";

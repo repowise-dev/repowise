@@ -38,17 +38,22 @@ ActionRule = Literal[
     # is the order ``repowise next``, Do next, the Setup page and the agent's
     # setup pass list them in. The map (sync), written answers, coverage (a
     # found report ahead of "add a report"), the running system, then depth.
+    # On the running system, runs already on disk or stored lead, then the
+    # plugins (error tracker, database, issue tracker, as the catalog lists
+    # them) and their sources, and the generic "profile a real run" last.
     # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
     "docs_model_ready",
     "provider_missing",
+    "provider_none",
     "coverage_found",
     "coverage_missing",
     "coverage_stale",
     "evidence_found",
-    "runtime_missing",
     "runtime_stale",
+    "plugin_suggested",
     "sources_unsynced",
+    "runtime_missing",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",
@@ -68,6 +73,18 @@ RUNGS: dict[str, int] = {
     "depth": 7,
 }
 
+#: Each rung in plain words, by key: the headings ``repowise next`` groups
+#: setup rows under, in the words the web Setup page uses for them.
+RUNG_LABELS: dict[str, str] = {
+    "map": "Map the code",
+    "agent": "Connect your agent",
+    "answers": "Written answers",
+    "coverage": "Test coverage",
+    "running_system": "Connect the running system",
+    "team": "Team",
+    "depth": "Tune",
+}
+
 #: The rung each ``improve_signal`` rule's rows belong to. Setup completes per
 #: rung (``.repowise/setup.json`` ``rungs_done``), so a row on a rung not done
 #: yet offers the finish-setup pass again.
@@ -75,12 +92,14 @@ RULE_RUNG: dict[str, int] = {
     "sync_hook_missing": RUNGS["map"],
     "docs_model_ready": RUNGS["answers"],
     "provider_missing": RUNGS["answers"],
+    "provider_none": RUNGS["answers"],
     "coverage_found": RUNGS["coverage"],
     "coverage_missing": RUNGS["coverage"],
     "coverage_stale": RUNGS["coverage"],
     "evidence_found": RUNGS["running_system"],
     "runtime_missing": RUNGS["running_system"],
     "runtime_stale": RUNGS["running_system"],
+    "plugin_suggested": RUNGS["running_system"],
     "sources_unsynced": RUNGS["running_system"],
     "settings_suggested": RUNGS["depth"],
     "always_load_suggested": RUNGS["depth"],
@@ -95,17 +114,41 @@ RULE_VIEW: dict[str, str | None] = {
     "sync_hook_missing": None,
     "docs_model_ready": "repo.docs",
     "provider_missing": "repo.chat",
+    "provider_none": "repo.chat",
     "coverage_found": "repo.tests",
     "coverage_missing": "repo.tests",
     "coverage_stale": "repo.tests",
     "evidence_found": "repo.production",
     "runtime_missing": "repo.production",
     "runtime_stale": "repo.production",
+    # A plugin row's own entry overrides both (``engine._landing``): issue
+    # history lands on Commits.
+    "plugin_suggested": "repo.production",
     "sources_unsynced": "repo.production",
     "settings_suggested": "repo.settings",
     "always_load_suggested": None,
     "distill_suggested": None,
     "decisions_unchecked": "repo.decisions",
+}
+
+#: One short line per rule with a view: what the person gets, said on that
+#: page's step band. The row's ``impact`` keeps the full account (and any cost
+#: or ask-first warning) for Setup, ``repowise next`` and the agent's prompt.
+#: Every rule with a view has one (a test holds it).
+RULE_PAYOFF: dict[str, str] = {
+    "docs_model_ready": "Add a model to write how and why into every page.",
+    "provider_missing": "Set a provider to get written answers, not only code.",
+    "provider_none": "Set up a model to get answers that explain how and why.",
+    "coverage_found": "Add the report on disk to see what is tested, not guessed.",
+    "coverage_missing": "Add a coverage report to see what is tested, not guessed.",
+    "coverage_stale": "Refresh the coverage report so changed files read as measured.",
+    "evidence_found": "Add the runs on disk to rank code by measured time.",
+    "runtime_missing": "Connect a real run to rank code by measured time.",
+    "runtime_stale": "Refresh the runtime evidence so times match this commit.",
+    "plugin_suggested": "Connect your production tool to see its data beside the code.",
+    "sources_unsynced": "Sync your sources to see production data beside the code.",
+    "settings_suggested": "Apply the settings suggested for how this repository is used.",
+    "decisions_unchecked": "Check the decisions found in history so agents follow them.",
 }
 
 Horizon = Literal["week", "quarter"]
@@ -280,6 +323,9 @@ class Action:
     details: tuple[ActionDetail, ...] = ()
     details_total: int = 0
     commands: tuple[ActionCommand, ...] = ()
+    #: The plugin catalog entry a setup step connects (``plugins.catalog``), by id;
+    #: None for any other step.
+    plugin: str | None = None
 
     @property
     def effective_value(self) -> int:
@@ -327,6 +373,7 @@ class Action:
             "details": [d.as_dict() for d in self.details[:DETAILS_CAP]],
             "details_total": max(self.details_total, len(self.details)),
             "commands": [c.as_dict() for c in self.commands],
+            "plugin": self.plugin,
         }
 
 

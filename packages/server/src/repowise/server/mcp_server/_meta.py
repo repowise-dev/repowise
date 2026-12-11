@@ -129,6 +129,34 @@ def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | No
     return getattr(repository, "local_path", None) or (str(ctx_path) if ctx_path else None)
 
 
+def member_path(root: str | Path | None) -> str | None:
+    """The workspace-relative directory of the member served at *root*, when
+    it is not the default repo; ``None`` otherwise.
+
+    Run from the workspace root, a command printed for that member must name
+    it (``next_call.for_member``), or it acts on the default repo. Single-repo
+    servers, the default member and a checkout outside the workspace get
+    ``None``, so their replies do not grow.
+    """
+    from repowise.server.mcp_server import _state
+
+    registry = _state._registry
+    if registry is None or not root:
+        return None
+    target = Path(root).resolve()
+    for entry in registry.ws_config.repos:
+        if (registry.workspace_root / entry.path).resolve() == target:
+            return None if entry.alias == registry.get_default_alias() else entry.path
+    return None
+
+
+def member_command(command: str, root: str | Path | None) -> str:
+    """*command* for the checkout at *root*, as it is run from the workspace root."""
+    from repowise.core.analysis.next_call import for_member
+
+    return for_member(command, member_path(root))
+
+
 def _no_source() -> bool:
     from repowise.server.mcp_server import _state
 

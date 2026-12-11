@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from repowise.core.analysis.actions.model import NEXT_ACTIONS_HEAD
+from repowise.core.analysis.actions.setup import LADDER_RUNGS
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,49 @@ def _compact(action: dict[str, Any], *, full: bool) -> dict[str, Any]:
     # so other rows cost what they did.
     if action.get("command") and (full or action.get("tier") == "improve_signal"):
         row["command"] = action["command"]
+    # The catalog plugin a suggested-plugin row is about, so the agent can
+    # name it to the person. Set on those rows only, so others cost nothing.
+    if action.get("plugin"):
+        row["plugin"] = action["plugin"]
     return row
+
+
+def _is_setup(action: dict[str, Any]) -> bool:
+    return action.get("tier") == "improve_signal"
+
+
+def _head(actions: list[dict[str, Any]], *, full: bool) -> list[dict[str, Any]]:
+    """The rows a horizon shows: the first ``_PER_HORIZON`` as ranked, setup spread by rung.
+
+    Setup rows rank last, in ladder order, so a plain cut spends the setup
+    slots on the lowest rungs and a running-system row (a plugin) never
+    reached the agent. The default keeps the same number of rows but gives its
+    setup slots to the first row of each open rung before a second row of
+    any one, lowest rung first; work rows keep their place. ``full`` lists
+    every setup row after the head (``include=["actions"]``).
+    """
+    top = actions[:_PER_HORIZON]
+    if full:
+        return top + [a for a in actions[_PER_HORIZON:] if _is_setup(a)]
+    slots = sum(map(_is_setup, top))
+    if not slots:
+        return top
+    kept = {id(a) for a in top if not _is_setup(a)} | _spread(actions, slots)
+    return [a for a in actions if id(a) in kept]
+
+
+def _spread(actions: list[dict[str, Any]], slots: int) -> set[int]:
+    """The ids of the *slots* setup rows to show: each ladder rung's first, then the rest."""
+    setup = [a for a in actions if _is_setup(a)]
+    seen: set[int] = set()
+    firsts: list[dict[str, Any]] = []
+    for a in setup:
+        rung = a.get("rung")
+        if rung in LADDER_RUNGS and rung not in seen:
+            seen.add(rung)
+            firsts.append(a)
+    led = {id(a) for a in firsts}
+    return {id(a) for a in [*firsts, *(a for a in setup if id(a) not in led)][:slots]}
 
 
 def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any]:
@@ -83,6 +126,19 @@ def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any
     return {**view, "horizons": horizons}
 
 
+def _horizon_block(horizon: dict[str, Any], *, full: bool, lead: bool) -> dict[str, Any]:
+    """One horizon's total, and its rows when it leads or with ``full``."""
+    row: dict[str, Any] = {"total": horizon.get("total", 0)}
+    if full:
+        row["by_tier"] = horizon.get("by_tier", {})
+    if full or lead:
+        # Every setup row with include=["actions"], in the lead horizon only:
+        # the other one repeats the same steps.
+        head = _head(horizon.get("actions", []), full=full and lead)
+        row["actions"] = [_compact(a, full=full) for a in head]
+    return row
+
+
 def compact_actions_view(view: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
     """The head of each horizon plus its totals, from a ``load_actions_view`` result.
 
@@ -94,14 +150,7 @@ def compact_actions_view(view: dict[str, Any], *, full: bool = True) -> dict[str
     block: dict[str, Any] = {"anchor": view.get("anchor")} if full else {}
     lead = next((n for n, h in horizons.items() if h.get("actions")), None)
     for name, horizon in horizons.items():
-        row: dict[str, Any] = {"total": horizon.get("total", 0)}
-        if full:
-            row["by_tier"] = horizon.get("by_tier", {})
-        if full or name == lead:
-            row["actions"] = [
-                _compact(a, full=full) for a in horizon.get("actions", [])[:_PER_HORIZON]
-            ]
-        block[name] = row
+        block[name] = _horizon_block(horizon, full=full, lead=name == lead)
     # ``unavailable`` stays the sorted name list older readers expect;
     # ``unavailable_reasons`` says why each one is missing.
     setup = view.get("setup") or {}
@@ -129,20 +178,33 @@ async def _build_next_actions(
     the overview still uses.
     """
     # Imported here so ``compact_actions_view`` stays free of persistence.
+    from repowise.core.analysis.next_call import view_for_member
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
     from repowise.server.mcp_server._helpers import _cross_repo_cut
+    from repowise.server.mcp_server._meta import member_path, served_root
 
     try:
         async with session.begin_nested():
             setup = await setup_facts(session, repository)
             view = await load_actions_view(
-                session, repository.id, setup=setup, **_cross_repo_cut(alias)
+                session, repository.id, setup=setup, keep_setup=full, **_cross_repo_cut(alias)
             )
             hidden = await measured_hotspot_ids(session, repository.id, without_step=True)
-        return compact_actions_view(without_evidence(view, hidden), full=full), None
+        # A workspace member other than the default names itself in each command.
+        view = view_for_member(without_evidence(view, hidden), member_path(served_root(repository)))
+        return compact_actions_view(view, full=full), None
     except Exception as exc:
         logger.warning("get_overview: next actions unavailable: %s", exc)
+        from repowise.server.mcp_server._failure_shield import (
+            is_stale_server_error,
+            stale_server_notice,
+        )
+
+        # Old modules in memory beside new ones on disk: a restart fixes it,
+        # the index does not.
+        if is_stale_server_error(exc, rescan=False):
+            return {}, f"Next actions could not be read: {stale_server_notice(exc)}"
         return {}, f"Next actions could not be read from this index ({type(exc).__name__})."
 
 

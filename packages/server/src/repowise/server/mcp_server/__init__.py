@@ -638,7 +638,6 @@ _STATE_NAMES = frozenset(
         "_repo_path",
         "_served_repo_id",
         "_vector_store_ready",
-        "_converter_import_ready",
         "_registry",
         "_workspace_root",
         "_cross_repo_enricher",

@@ -9,6 +9,8 @@ import {
 import { GenerationProgressWrapper } from "@/components/jobs/generation-progress-wrapper";
 import { type useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
 import { useTranslations } from "next-intl";
+import { useSWRConfig } from "swr";
+import { setupKey } from "@/components/setup/use-setup";
 
 /** The progress dialog of a `useBulkGenerate` run: open while its job is
  *  watched, retry reopens the confirm. */
@@ -21,6 +23,7 @@ export function BulkGenerateProgress({
   onGenerated?: () => void;
 }) {
   const t = useTranslations("docs");
+  const { mutate } = useSWRConfig();
   return (
     <Dialog
       open={flow.jobId != null}
@@ -38,6 +41,8 @@ export function BulkGenerateProgress({
             jobId={flow.jobId}
             onDone={(outcome) => {
               flow.settle(outcome);
+              // Written docs close the answers step: Setup and its page bands re-read.
+              void mutate(setupKey(flow.repoId));
               onGenerated?.();
             }}
             onRetry={() => {

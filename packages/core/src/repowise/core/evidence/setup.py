@@ -56,6 +56,13 @@ UPDATE_COMMAND = "repowise update"
 ERROR_TRACKERS = {"sentry": "Sentry", "opentelemetry": "OpenTelemetry"}
 #: The secret the ``repowise-sentry`` plugin reads its token from.
 SENTRY_TOKEN_ENV = "REPOWISE_PLUGIN_SENTRY_TOKEN"
+#: Where the plugin sends that token: a destination, read from the process environment only.
+SENTRY_BASE_URL_ENV = "REPOWISE_PLUGIN_SENTRY_BASE_URL"
+#: For an organization not on sentry.io, in every Sentry offer.
+SENTRY_BASE_URL_NOTE = (
+    f"On the EU region or a self-hosted Sentry, also set {SENTRY_BASE_URL_ENV} (https://de.sentry.io "
+    "or the instance's URL) in the environment that runs repowise, never in .repowise/.env."
+)
 #: What the OpenTelemetry Collector adds to write what ``evidence add`` reads.
 OTEL_COLLECTOR_SNIPPET = """exporters:
   file:
@@ -65,19 +72,21 @@ service:
     traces: {exporters: [file]}"""
 _SENTRY_PURPOSE = (
     "Connect production errors from Sentry, so each error group names the function it was "
-    "raised in. Ask the person once for the Sentry organization and project slugs (<org>, "
-    "<project>) and to create a Sentry internal-integration token (scopes org:read, "
-    "project:read, event:read) and save it themselves with "
-    f"`{set_secret_command(SENTRY_TOKEN_ENV)}` in their terminal, so later syncs have it. "
-    "Never pipe it in yourself. Never ask for the token in the chat and never "
-    "make one up; once it is saved, run the sync without setting it. Replace <path> with the "
-    "directory the deployed app's code lives in (a container's /app; leave that step out when "
-    "the app runs from this checkout). A group names a function only when its sample's "
+    "raised in. Ask the person once for the Sentry organization and project slugs, for the "
+    "steps that set plugins.sentry.org and plugins.sentry.projects, and to create a Sentry "
+    "internal-integration token (scopes org:read, project:read, event:read) and save it "
+    f"themselves with `{set_secret_command(SENTRY_TOKEN_ENV)}` in their terminal, so later "
+    "syncs have it. Never pipe it in yourself. Never ask for the token in the chat and never "
+    "make one up; once it is saved, run the sync without setting it. For "
+    "plugins.sentry.runtime_root, use the directory the deployed app's code lives in (a "
+    "container's /app; leave that step out when the app runs from this checkout). A group "
+    "names a function only when its sample's "
     "release is the deployed commit's full SHA: check that the code or its deploy sets the "
     "SDK's release to it (release= in the SDK's init, or SENTRY_RELEASE=<sha> where it "
     "deploys), and tell the person when it does not. With no token, store any event's JSON "
     "(the event page's JSON link) instead: "
-    "repowise evidence add event.json --workload <service> --runtime-root <path>."
+    "repowise evidence add event.json --workload <service> --runtime-root <path>. "
+    + SENTRY_BASE_URL_NOTE
 )
 #: Appended to the OpenTelemetry offer's purpose: the commit each sample is placed at.
 _OTEL_RELEASE = (
@@ -563,24 +572,20 @@ def errors_reporter(reporters: Iterable[tuple[str, str]]) -> tuple[str, list[str
 def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, Any] | None:
     """How to connect the error tracker the code reports to, as a call; None with none.
 
-    Sentry: install ``repowise-sentry``, name the organization and project, then
-    sync with the token in the environment. OpenTelemetry: the Collector's
-    ``file`` exporter, then ``evidence add`` on what it wrote.
+    Sentry: the steps its catalog row has left (``repowise plugins add sentry``,
+    the organization and project, then sync with the token the person saved). OpenTelemetry: the Collector's ``file`` exporter, then
+    ``evidence add`` on what it wrote.
     """
     chosen = errors_reporter(reporters)
     if chosen is None:
         return None
     source, declared = chosen
     if source == "sentry":
-        steps = [
-            _step(root, "", "pip install repowise-sentry"),
-            _step(root, "", "repowise config set plugins.sentry.org <org>"),
-            _step(root, "", "repowise config set plugins.sentry.projects <project>"),
-            _step(root, "", "repowise config set plugins.sentry.runtime_root <path>"),
-            # No `env`: the person saves the token in .repowise/.env, which the
-            # plugin reads; a placeholder set here would win over it.
-            _step(root, "", "repowise sources sync --source sentry"),
-        ]
+        # No secret step: the person saves the token in .repowise/.env, which
+        # the plugin reads, and a placeholder set here would win over it.
+        # Synced, yet no error is stored: the sync is the step that stores one.
+        steps = [_step(root, "", s["command"]) for s in _sentry_steps(root) if not s["secret"]]
+        steps = steps or [_step(root, "", "repowise sources sync --source sentry")]
         return {
             "source": source,
             "declared_in": declared,
@@ -600,6 +605,21 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
             )
         ],
     }
+
+
+def _sentry_steps(root: Path) -> list[dict[str, Any]]:
+    """The steps Sentry's catalog row has left here; every step when the
+    repository's config cannot be read to tell."""
+    from ..plugins.catalog import CatalogRow, _install_command, catalog_rows, entry, row_steps
+    from ..repo_config import RepoConfigError
+
+    try:
+        row = next(r for r in catalog_rows(root, signals={}) if r.entry.id == "sentry")
+    except RepoConfigError:
+        item = entry("sentry")
+        assert item is not None
+        row = CatalogRow(item, "not_installed", next_command=_install_command(item))
+    return row_steps(row)
 
 
 def _errors_block(errors: dict[str, Any], *, called: bool) -> dict[str, Any]:

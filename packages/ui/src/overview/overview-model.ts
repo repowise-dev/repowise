@@ -125,7 +125,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   ownershipSole: (files, total) =>
     `of ${formatNumber(total)} files ${plural(files, "has", "have")} a single author`,
   architectureModules: (modules, entryPoints) =>
-    `${plural(modules, "module", "modules")}, ${formatNumber(entryPoints)} entry points`,
+    `${plural(modules, "module", "modules")}, ${formatNumber(entryPoints)} ${plural(entryPoints, "entry point", "entry points")}`,
   decisionsEmpty: "No decisions recorded yet",
   decisionsInForce: (toReview) => `in force, ${formatNumber(toReview)} to review`,
   refactoringEmpty: "No refactoring analysis yet",
@@ -151,7 +151,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   exploreDocs: (pages, modules) => `${formatNumber(pages)} pages across ${formatNumber(modules)} modules`,
   exploreFiles: (files) => `${formatNumber(files)} files with per-file docs, health and history`,
   exploreArchitecture: (entryPoints) =>
-    `Dependency graph, layers, and ${formatNumber(entryPoints)} entry points`,
+    `Dependency graph, layers, and ${formatNumber(entryPoints)} ${plural(entryPoints, "entry point", "entry points")}`,
   exploreCodeHealth: (findings) =>
     `Per-file scores, ${formatNumber(findings)} open findings, coverage and refactoring targets`,
   exploreChat: "Ask this codebase a question and get an answer with its sources.",

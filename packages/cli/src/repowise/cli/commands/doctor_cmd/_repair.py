@@ -285,7 +285,7 @@ def _remove_retired_settings(ctx: CheckContext) -> None:
 
 
 def _remove_legacy_vector_store(legacy: _DoctorPath) -> None:
-    """Delete a converted LanceDB store. An older repowise holding it open keeps it."""
+    """Delete a replaced LanceDB store. An older repowise holding it open keeps it."""
     import shutil
 
     try:

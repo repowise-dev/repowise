@@ -262,18 +262,19 @@ def _vector_store_readable(store_dir: _DoctorPath) -> bool:
     from repowise.core.providers.embedding.base import MockEmbedder
 
     try:
-        NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False)._refresh()
+        NumpyVectorStore(store_dir, MockEmbedder(), refuse_legacy=False)._refresh()
     except Exception:
         return False
     return True
 
 
 def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
-    """The LanceDB store an earlier version wrote, once its vectors were converted.
+    """The LanceDB store from before 0.63, once ``.repowise/vectors`` replaced it.
 
-    Conversion leaves it in place, so a downgrade still finds it. Nothing
-    reads it again, so doctor offers to delete it, and deletes it only under
-    ``--repair``. ``None`` while it is still the only copy.
+    Converted by 0.63 or rebuilt by ``reindex``, it is never read again, so
+    doctor offers to delete it, and deletes it only under ``--repair``.
+    ``None`` while it is still the only copy: the vector store row then says
+    to run ``repowise reindex``.
     """
     from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
@@ -282,19 +283,19 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not legacy.is_dir():
         return None
     manifest = read_vector_manifest(ctx.repowise_dir / VECTORS_DIRNAME)
-    if not manifest or not manifest.get("converted_from"):
+    if not manifest:
         return None
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
-        # The converted copy is damaged: the old store may be the only good one.
+        # The new store is damaged: keep the old one until a reindex replaces it.
         return None
     size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",
         True,
-        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) was converted to "
-        f".repowise/{VECTORS_DIRNAME} and is no longer read; `repowise doctor --repair` "
-        "deletes it",
+        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) is from before 0.63 "
+        f"and no longer read (.repowise/{VECTORS_DIRNAME} replaced it). "
+        "`repowise doctor --repair` deletes it",
         check_id="legacy-vector-store",
         warn=True,
         fix="repowise doctor --repair",

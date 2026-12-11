@@ -229,7 +229,7 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `id`, `name`, `command`), `onboarding` (the step the finish panel leads with: `stage`, `rung`, `title`, `impact`, `command`, the fields `repowise next --format json` serves as `onboarding`; past the onboarding steps it is stage `explore`, rung null, command `repowise next`; null when the run ended before the panel), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
   `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
   long-running commands).
 
@@ -630,6 +630,7 @@ repowise status --workspace --format json
 - **Workspace:** a **Docs** column (page count) and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and fix command.
 - **Single repo:** an **Update lock** row (JSON `stuck_update_lock`) when a live update has held the lock for more than 30 minutes.
 - **Single repo:** a **Next** block: count worth doing this week (or quarter if quiet) and the first; JSON `next_actions`; `repowise next` lists them.
+- **Single repo:** while no agent has called the index, one line says so with `repowise agents add`; when an agent's config already loads the server, it names the agent to restart and ask about the repo. Once one has called, the line counts the calls and the first. A **Running system** line follows: `connected`, or the first step `repowise next` lists for it. The suggested-settings line shows once 10 commits have synced since the first index, as the `repowise next` row does (`doctor` too).
 - **JSON `evidence_freshness`:** `reference_commit` (HEAD) and, for `coverage` and `runtime`, `present`, `commit_sha`,
   `ingested_at`, `age_days` and `freshness` (`current`, `stale` or `unknown`); `runtime.runs` counts stored runs. The
   same block `doctor`'s evidence rows read. `null` without a store; `{"error", "fix"}` when the store cannot be read
@@ -648,11 +649,12 @@ repowise next --horizon quarter --all
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--horizon` | `week` or `quarter` (90 days). | week, or quarter if the week holds no work |
-| `--all` | Up to 20 rows instead of 5. | off |
+| `--all` | Up to 20 rows instead of 5, every setup row listed. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--prompt setup` | Print the one prompt that hands every setup step to your agent. | |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root, the workspace form: the indexed members whose last setup answer has steps left, one after another (with `--repo`, that member; named in full when run from elsewhere). | |
 | `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
+| `--undismiss setup` | Offer the setup pass here again after `--dismiss setup`. | |
 | `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
@@ -663,7 +665,9 @@ repowise next --horizon quarter --all
   **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
 - Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass),
   the setup ladder's: 1 the map (sync), 2 your agent (the onboarding step, no row), 3 written answers (docs with
-  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code), 4 coverage, 5 the
+  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code; with none of those
+  and no provider set, one row offers answers that explain how and why: `repowise config set provider <provider>`,
+  listed by `repowise config explain provider`), 4 coverage, 5 the
   running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load,
   distill, decisions). The decisions row counts as done once
   `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
@@ -671,22 +675,45 @@ repowise next --horizon quarter --all
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
   `impact`, `command`; `null` once past it), and each row its `rung` and `view`, the web view its payoff
   shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
-  shows it).
-- Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
-  with every fact; the running system also needs an evidence run or a synced source stored); a rung once
-  done stays done, `setup.rungs_open` lists the rungs with a step left, and
-  `setup.completed` holds while every rung with a row is done.
-  A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
-  it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
+  shows it), and `payoff`, the one short line that view's step band says (`null` without a view; `impact`
+  keeps the full account).
+- Setup completes per rung. A rung is reached once a read with every fact sees no row left or snoozed on it
+  (the running system also needs an evidence run or a synced source stored), and stays reached
+  (`setup.rungs_reached`). JSON `setup.rungs_done` lists the rungs done now: reached, with no step open on them,
+  and the agent rung only once an agent has called. `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is reached.
+  A row on a rung not reached yet (a plugin for the running system, say) offers the agent pass again once, unless
+  it was dismissed; one on a reached rung (coverage once enough files need it) shows without a new offer. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
   recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
   `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
   `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
+- The setup count is rungs, not rows: `setup.open`, the list's "N setup steps to finish", the SessionStart line
+  and `get_overview` all count the ladder rungs 1-5 with a step left (the agent rung until an agent has called),
+  as the web Setup page counts them. Team and depth are not counted.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
+  Setup rows sit under their rung in plain words (Map the code, Written answers, Test coverage, Connect the running
+  system, Tune). The default list keeps the top 5 rows as ranked and adds the first row of every other rung with a
+  step left, so a running-system step never hides behind other work. Depth rows fold into one line
+  (`N ways to tune it: repowise next --all`) and never lead the list; `--all` lists them.
+- `--prompt setup` hands the agent the `--format json` loop: while no agent has called it connects one first
+  (`repowise agents add`, or the server in `.repowise/mcp.json` added to the client's MCP config, then a restart),
+  it builds the pages from code first when that step
+  is open and no model is set up (no spend), then works the setup rows in order. It asks you once before anything that spends,
+  sends code to a model or installs a plugin, fills a `<value>` only with what you give it, and hands you each
+  `repowise config set-secret` command to run in your own terminal, never asking for the token in chat.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
   holds an entry point, benchmark or test suite to profile and no run is stored (or the newest run is that stale).
   Each row's command is the setup that prints the exact run and ingest lines: `repowise coverage setup` or
   `repowise evidence setup`, with the `--format json` form under `commands` for an agent.
+- On the running system rung, one row per first-party plugin this repository gives a reason for and has not
+  connected (`plugin_suggested`): Sentry or OpenTelemetry when production code reports errors to it, Postgres for a
+  driver or PostgREST calls, GitHub or GitLab issues for a forge remote, in that order. Each row names the evidence
+  ("sentry-sdk in requirements.txt") and what connecting gives, and its command is the first step left: install
+  the plugin where repowise runs, each missing setting (you save a secret yourself with `repowise config set-secret`), then the
+  first sync. Every remaining step is under `commands`, and JSON carries the catalog id as `plugin`. Settings
+  resolve as `repowise sources sync` reads them, `.repowise/.env` included. An error tracker's row leaves once a
+  production error run is stored; a source a plugin row covers is not listed again as unsynced.
 - An index predating a store names it and suggests `repowise update`. Under five commits, history-ranked rows are dropped and JSON sets `context.history_too_short`.
 
 ---
@@ -1302,6 +1329,10 @@ repowise coverage add .coverage                  # per-test map
 - `PATH`: report path or quoted glob, relative to cwd, as in `check --report`; read as `PATH=PREFIX` (like `path_prefix`
   in `coverage.paths`) only when it matches nothing. No match exits 2. Success syncs the opt-in hook
   `hooks.coverage_reingest`.
+- `add` ends with one `Next: <title>: <command>` line: the step `repowise next` leads with (connect your agent,
+  the docs), else `repowise next` for the list. `evidence add` and `sources sync` end the same way, and their
+  JSON carries it as `next` (`title`, `impact`, `command`; `command` is null when the step is to restart a
+  configured agent and ask it, which the line then says; `evidence add` carries it only on a stored run).
 - Over half unmapped: stores nothing, exits `1`, suggests a `coverage.strip_prefix` or `coverage.path_prefix`. `init` /
   `update` keep nothing from it, so their re-read clears an `--allow-partial` fragment.
 - Formats: LCOV, Cobertura, Clover, JaCoCo XML, Go coverprofile (`go test -coverprofile`), DelphiCodeCoverage XML, Salesforce Apex JSON. With no path, discovers
@@ -1494,7 +1525,7 @@ writes nothing.
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job: `linux-ci`, `macos-local`, `windows-local`; `production` for a production file |
-| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json` or a format a plugin registers. | detected from the content |
+| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json` or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled. Required when the profiler's output does not say (collapsed stacks, py-spy). | the profile's own: pyinstrument and cProfile `wall`, pprof `cpu`, `.cpuprofile` `wall` |
 | `--allow-partial` | Store the run even when over half its entries do not map; flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset (wins over the file's), or `now` (used when the file records none). | the time the file records: pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, a v1 window's end; else unknown |
@@ -1628,7 +1659,7 @@ command reports what it stored, or why it did not, then the next command to run.
 
 ```bash
 repowise sources sync                          # every configured source
-repowise sources sync --source postgres-statements --format json
+repowise sources sync --source postgres --format json
 ```
 
 | Flag | What it does | Default |
@@ -1639,7 +1670,8 @@ repowise sources sync --source postgres-statements --format json
 
 - JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
   `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
-  that sets it).
+  that sets it). Text output says a source on two seams that ended the same way (Sentry's errors and issues
+  missing one token) on one line. Top level `next` (`title`, `impact`, `command`) is where setup goes next, as the closing `Next:` line says.
 - `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
   `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
   `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.
@@ -2752,6 +2784,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet; `json`: with target, scope, repo, docs URL. | `table` |
 
+- `add` (local) ends the way `init` does: `Restart <agents>` for each agent whose config it wrote or changed (an instruction file alone needs none), then the first question to ask. JSON carries the same as init's summary: `restart_hosts` (`id`, `name`) and `first_prompt` (null when no agent is wired).
 - `refresh` only repoints wired agents (after an upgrade or repo move), never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry, writing nothing, for hosts like Cline, Zed, Gemini CLI.
 
@@ -2831,6 +2864,11 @@ repowise doctor --workspace --repair
   are stored, the commit each measured, its age, and `current` or `stale` against HEAD; `data` carries the same
   fields. Never a warning: evidence goes stale with every commit. A row with nothing stored or a stale measurement
   names its setup command as the fix (`repowise coverage setup`, `repowise evidence setup`).
+- **Plugins** (`plugin-<id>`, not under `--quick`): one row per first-party plugin the repository gives a reason for
+  (a Sentry SDK, a Postgres driver, a GitHub or GitLab remote) or has installed, with that reason, its state
+  (`connected`, a setting it needs, not installed, no sync yet) and the next command as the fix; `data` carries
+  `state` and `signal`. Only an installed plugin that did not load warns.
+- The table ends on `Next: repowise next`, with the setup steps the last read left.
 - **Index freshness** (`index-freshness`) compares `last_sync_commit` with HEAD, read from the ref files: a warn
   with `repowise update` when HEAD has moved on, or with `repowise update --since <ref>` when the commit is not in
   the repository's history. **Update lock** (`update-lock`) appears only when a live `repowise update` has held
@@ -2839,8 +2877,9 @@ repowise doctor --workspace --repair
   `.repowise/wiki.db` is free pages (left by deletes; SQLite reuses them but never shrinks the file). It warns with
   the one-line `VACUUM` to run as its fix. Doctor never runs it: a VACUUM rewrites the whole file, needs free disk the
   size of the file, and blocks every other writer, so close MCP sessions, `serve` and any update first.
-- **Vector store** fails when `.repowise/vectors` won't open, naming the error. A `.repowise/lancedb` folder left from an
-  earlier version is reported once its vectors are converted; `--repair` removes it. An open store with no indexable pages
+- **Vector store** fails when `.repowise/vectors` won't open, naming the error. An index whose only vectors are in a
+  `.repowise/lancedb` folder from before 0.63 fails here with `repowise reindex` as the fix. Once `.repowise/vectors`
+  replaced that folder, doctor reports it and `--repair` removes it. An open store with no indexable pages
   reports all missing; `--repair` won't re-embed it with a paid embedder, it prints the count and points to `repowise
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,
@@ -2849,6 +2888,7 @@ repowise doctor --workspace --repair
   with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
   virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
   rewrite-hook and hook-script rows give the same fix.
+- **Agent calls** (`agent-calls`): whether an agent has called this index. A `warn` until one has: with no agent configured its fix is `repowise agents add`; when an agent's config loads the server and it has not called, the detail names it to restart and ask one question. `data` is the agent fact `setup.json` keeps (`state` `called`, `configured` or `none`, `first_call_at`, `configured`).
 - **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
   can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
   is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
@@ -2895,20 +2935,32 @@ repowise telemetry disable               # or: enable
 
 ### `repowise plugins`
 
-List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, seams registered,
-implementation per seam. Plugin commands load only for an unknown command name or a command listing. Each plugin
+List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, then the catalog
+below. `--seams` adds what each plugin registered, the implementation per seam and the document extractors; the
+default text ends with one line counting the seams, and `--format json` always holds them. Plugin commands load only for an unknown command name or a command listing. Each plugin
 also says whether it is configured and, for each required setting it declares that has no value, the command that
 sets it (`configured` and `missing` in JSON). The JSON also lists each plugin's declared `settings` (set or not, never
-the value), its `next_command` and `version`, and every fetching source under `sources` with its `last_sync`.
+the value), its `next_command`, `version` and package `description`, and every fetching source under `sources` with
+its `last_sync`. A source that never synced and whose catalog row names the same next step is listed once, in the
+catalog.
+
+An Available section follows: each plugin in the catalog of first-party plugins and built-in sources (Sentry,
+OpenTelemetry, Postgres, Linear, GitHub or GitLab issues), the ones this repository gives a reason for first with that
+reason ("sentry-sdk in requirements.txt", "remote on github.com"), what connecting it gives, how far it got and the
+next command. The JSON carries it as `available` (fields in the
+[plugin reference](PLUGINS_REFERENCE.md#check-it-loaded)). Reasons come from the index, so a folder with none
+suggests nothing.
 
 ```bash
 repowise plugins --format json
+repowise plugins add <id> [--yes] [--format json]   # install a catalog plugin where repowise runs
 repowise plugins check [--format json]   # each plugin's implementations against their seam contracts
 repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write a starter plugin package
 ```
 
 | Flag | What it does | Default |
 |------|--------------|---------|
+| `--seams` | Also list each plugin's registrations, the implementation per seam and the document extractors. | off |
 | `--format` | `table` or `json`. | `table` |
 
 `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It
@@ -2921,6 +2973,42 @@ steps to finish, install, verify and configure it. `AGENTS.md` holds the seam's 
 defines it, and for a source it ends with `repowise update` and the command that shows the result. The command ends
 with the next three commands to run; `--format json` lists the files written and those commands. An unknown seam is
 refused with the supported list.
+
+#### `repowise plugins add <id>`
+
+Installs a catalog plugin into the environment repowise runs from, then lists what is left to connect it.
+
+```bash
+repowise plugins add sentry          # asks first, in a terminal
+repowise plugins add sentry --yes    # installs without asking
+repowise plugins add sentry --format json   # the plan only: method and command, nothing installed
+```
+
+- The installer follows how repowise was installed. A virtualenv, conda, pipx or a writable system Python:
+  `<python> -m pip install repowise-<id>` with repowise's own interpreter (`uv pip install --python <python>` when
+  the environment has no pip, `pipx inject` when a pipx venv has neither), so `pipx upgrade` keeps it. uv tool:
+  `uv pip install --python <python> repowise-<id>`, added in place, plus the `uv tool install ... --with
+  repowise-<id>` line that keeps it across `uv tool upgrade`. That line is rebuilt from the tool's own receipt with
+  every `--with` and every plugin added in place before, since it replaces the tool's list.
+- Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
+  and no uv), it prints the command for a person to run and exits 3. In a source checkout that holds
+  `plugins/repowise-<id>`, the command installs that copy (`-e <path>`), since the checkout may need a release not
+  on PyPI yet. When the checkout's own version is older than the plugin's repowise pin (before a release), that copy
+  goes in with `--no-deps` after a first command that installs the plugin's other dependencies (`first_command` in
+  JSON); `--format json` prints
+  `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.
+- `--format json` without `--yes` prints `{"status": "plan", "plugin", "package", "method", "command",
+  "next_command"}` (plus `keep_command` for a uv tool) and installs nothing. Text output with no terminal prints the
+  same plan.
+- After installing, it checks the plugin's `repowise.plugins` entry point is there, then prints the settings still
+  missing (each with its command, `repowise config set-secret VAR` for a token), the verify command
+  (`repowise sources sync --source <id>`) and "Restart your agent's MCP server so it loads the plugin." The JSON is
+  `{"status": "installed", "plugin", "package", "version", "unlocks", "state", "missing", "next_command",
+  "verify", "docs", "restart_mcp": true, "method", "command"}`.
+- An installed plugin answers `already_installed` with the same steps. A source built into repowise (`forge`,
+  `opentelemetry`) answers `built_in`: nothing to install, its steps and docs link. An id outside the catalog is
+  refused as `unknown_plugin` with the catalog ids, and a failed install as `install_failed` with the installer's
+  last lines; both exit 1. `repowise-<id>` is taken as `<id>`.
 
 ### `repowise attribution`
 
@@ -2958,7 +3046,7 @@ repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token wit
 | `list` | Settings by area, with their values and where each came from. `--area` keeps one area (`account`, `attribution`, `decisions`, `distill`, `editor`, `events`, `evidence`, `generation`, `health`, `hooks`, `indexing`, `mcp`, `performance`, `providers`, `report`, `server`); `--changed` keeps settings not at their default; `--suggested` keeps settings worth changing in this repository, with why and the command; `--all` adds debug and test settings. |
 | `explain KEY` | What one setting does, what it accepts, and how to change it. |
 | `get KEY` | One setting's value and where it came from. |
-| `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). |
+| `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). A value that is a whole `<...>` placeholder copied from a printed command (`<value>`) is refused as `invalid_value`. |
 | `reset KEY` | Put one setting back to its default. |
 | `set-secret VAR` | Save a plugin secret or a provider API key in the repository's git-ignored `.repowise/.env` (below). |
 | `hints on\|off` | The repowise.dev tip (below). |
@@ -2975,8 +3063,11 @@ repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN             # a hidden p
 gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or piped in on stdin
 ```
 
-- The value comes from a hidden prompt when stdin is a terminal, else from stdin (surrounding whitespace dropped).
-  It is never an argument, so it stays out of shell history, and it is never printed, logged or put in JSON.
+- The value comes from a hidden prompt when stdin is a console, else from stdin (surrounding whitespace dropped).
+  `--stdin` reads stdin and never prompts. It is never an argument, so it stays out of shell history, and it is
+  never printed, logged or put in JSON. On Windows `NUL` counts as no console, so `< NUL` never opens a prompt.
+- `--format json` never prompts and reads stdin only with `--stdin`: without it the answer is `needs_human` at once
+  (exit 3), so an agent whose stdin is a pipe left open never waits.
 - `VAR` is a plugin secret (`secret=True`, such as `REPOWISE_PLUGIN_SENTRY_TOKEN`) or an LLM or embedding provider
   API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). A destination setting such as
   `REPOWISE_PLUGIN_FORGE_API_URL` is refused (`env_only`) with its `export` line, since only the process environment
@@ -2984,12 +3075,15 @@ gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or pi
 - The file is written through the same writer `repowise init` uses for provider keys, so `.repowise/.gitignore`
   covers it before the value is on disk. An existing line for `VAR` is replaced in place.
 - When `VAR` is also set in the environment, the output says so, since that value wins over the file.
-- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins"}`. With no value
-  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+- On success it prints the command that checks the value works: its plugin's sync for a catalog plugin token
+  (`repowise sources sync --source sentry`), `repowise doctor` for a provider key, else `repowise plugins`. It names
+  the repository when `--path` was given.
+- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins",
+  "verify_command"}`. With no value (nothing on stdin and no terminal) it exits 3, and `--format json` prints
   `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
   short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
-  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back) as `not_a_variable_name`,
-  and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back, or a dotted setting key such
+  as `plugins.sentry.org`, which names `repowise config set <key>` instead) as `not_a_variable_name`, and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
   `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
 
 An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.

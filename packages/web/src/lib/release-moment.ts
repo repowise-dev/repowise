@@ -15,6 +15,7 @@
  */
 
 import type { ChangelogHighlight } from "@/lib/api/meta";
+import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
 const NEW_SURFACES_KEY = "repowise:new-surfaces";
@@ -291,9 +292,9 @@ export function decideMoment(
 ): { moment: UpgradeMoment; preview: boolean } {
   const replay = previewMoment(search);
   if (replay) return { moment: replay, preview: true };
-  // `?tour=1` opens the welcome on this load: one dialog at a time, and the
+  // A tour link opens the welcome on this load: one dialog at a time, and the
   // upgrade (left unstored) waits for the next session.
-  if (sessionMomentTaken() || new URLSearchParams(search).get("tour") === "1") {
+  if (sessionMomentTaken() || tourStart(search)) {
     return { moment: "none", preview: false };
   }
   const moment = takeUpgradeMoment(version, highlights.length > 0);

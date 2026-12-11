@@ -28,11 +28,10 @@ from repowise.core.ingestion.models import FileInfo, Symbol
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.from_index import (
-    EXTRACTION_LAYER_KEY,
-    LAYER_INDEX,
     extract_http_providers,
     symbols_for_content,
 )
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 from ._repo_index import make_repo_index

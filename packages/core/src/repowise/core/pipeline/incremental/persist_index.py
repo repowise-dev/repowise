@@ -690,11 +690,8 @@ def _vectors_dir(ctx: IncrementalPersist) -> Path:
 
 
 def _vector_store_present(ctx: IncrementalPersist) -> bool:
-    """A store on disk, or a LanceDB one from an earlier version the open converts."""
-    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
-
-    store_dir = _vectors_dir(ctx)
-    return store_dir.exists() or legacy_store_present(store_dir)
+    """A store on disk. A LanceDB one from before 0.63 has nothing to delete."""
+    return _vectors_dir(ctx).exists()
 
 
 def _needs_vector_store(ctx: IncrementalPersist) -> bool:

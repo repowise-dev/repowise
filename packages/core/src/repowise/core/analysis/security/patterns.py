@@ -15,7 +15,10 @@ import re
 # 8 (0.63): sample passwords and a committed keystore's password rate low
 # (#6244); a dotted key name is not a secret; in tests, docs and samples a
 # heuristic secret rates low and a provider key format keeps its severity.
-SECURITY_SCANNER_VERSION = 8
+#
+# 9 (0.64): a config key name is no hard-coded credential (#4470), and a public
+# client Google key and a named test key file rate low (#7183).
+SECURITY_SCANNER_VERSION = 9
 
 
 def security_scanner_changed(state: dict) -> bool:

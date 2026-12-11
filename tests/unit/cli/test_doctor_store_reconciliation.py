@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from repowise.cli.commands.doctor_cmd import repo_checks
 from repowise.cli.commands.doctor_cmd._checks import stores
 
@@ -333,10 +335,11 @@ def test_coordinator_drift_counts_decisions_with_live_vector_store(
 
 
 
-def test_a_converted_lancedb_store_is_offered_for_removal_only_under_repair(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("converted", [True, False])
+def test_a_replaced_lancedb_store_is_offered_for_removal_only_under_repair(
+    tmp_path: Path, monkeypatch, converted: bool
 ) -> None:
-    """The old LanceDB directory is reported once converted, and only --repair deletes it."""
+    """Once .repowise/vectors replaced it (0.63's converter or a reindex), only --repair deletes it."""
     import json
 
     repo_path = asyncio.run(_build_repo(tmp_path))
@@ -344,10 +347,11 @@ def test_a_converted_lancedb_store_is_offered_for_removal_only_under_repair(
     legacy = repowise_dir / "lancedb"
     (legacy / "wiki_pages.lance").mkdir(parents=True)
     (legacy / "wiki_pages.lance" / "data.bin").write_bytes(b"x" * 2048)
-    manifest_path = repowise_dir / "vectors" / "manifest.json"
-    manifest = json.loads(manifest_path.read_text("utf-8"))
-    manifest["converted_from"] = "lancedb"
-    manifest_path.write_text(json.dumps(manifest), "utf-8")
+    if converted:
+        manifest_path = repowise_dir / "vectors" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        manifest["converted_from"] = "lancedb"
+        manifest_path.write_text(json.dumps(manifest), "utf-8")
     monkeypatch.setattr(repo_checks.console, "print", lambda *a, **k: None)
 
     _ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
@@ -362,17 +366,32 @@ def test_a_converted_lancedb_store_is_offered_for_removal_only_under_repair(
     assert "legacy-vector-store" not in {c.id for c in repo_checks.collect_repo_checks(repo_path)}
 
 
-def test_an_unconverted_lancedb_store_is_not_offered_for_removal(tmp_path: Path) -> None:
-    """Before conversion the old store is the only copy, so doctor never offers it."""
-    repo_path = asyncio.run(_build_repo(tmp_path))
-    (repo_path / ".repowise" / "lancedb").mkdir()
+def test_a_lone_lancedb_store_says_to_reindex_and_is_kept(tmp_path: Path, monkeypatch) -> None:
+    """With no .repowise/vectors, the vector store row names the fix, once, and --repair keeps it."""
+    import shutil
 
-    ids = {c.id for c in repo_checks.collect_repo_checks(repo_path)}
-    assert "legacy-vector-store" not in ids
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    repowise_dir = repo_path / ".repowise"
+    shutil.rmtree(repowise_dir / "vectors")
+    legacy = repowise_dir / "lancedb"
+    (legacy / "wiki_pages.lance").mkdir(parents=True)
+    (legacy / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
+    monkeypatch.setattr(repo_checks.console, "print", lambda *a, **k: None)
+
+    _ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    by_id = {c.id: c for c in checks}
+    assert "legacy-vector-store" not in by_id
+    row = by_id["vector-store"]
+    assert row.ok is False
+    assert "before 0.63" in row.detail and "repowise reindex" in row.detail
+    assert sum("before 0.63" in c.detail for c in checks) == 1
+
+    repo_checks._run_repo_checks(repo_path, repair=True)
+    assert legacy.is_dir()
 
 
 def test_a_damaged_converted_store_keeps_the_lancedb_copy(tmp_path: Path) -> None:
-    """When the converted store does not load, the old one may be the only good copy."""
+    """When the new store does not load, the old one is kept until a reindex."""
     import json
 
     repo_path = asyncio.run(_build_repo(tmp_path))

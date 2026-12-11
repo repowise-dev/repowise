@@ -613,3 +613,17 @@ def test_base_url_is_set_per_provider_and_the_family_is_refused(repo):
     assert _config(repo) == {}
     refused = _json(repo, "set", "<provider>.base_url", "http://x")
     assert refused["error"] == "invalid_value" and "openai" in refused["message"]
+
+
+@pytest.mark.parametrize("value", ["<value>", " <your org> "])
+def test_set_refuses_an_unfilled_placeholder(repo, value):
+    # A printed command's blank pasted as is would be stored verbatim.
+    key = next(
+        s.key
+        for s in all_settings()
+        if s.type == "str" and not s.choices and s.scope != "env" and s.members is None
+    )
+    out = _json(repo, "set", key, value)
+    assert out["_exit"] == 1 and out["error"] == "invalid_value"
+    assert "placeholder" in out["message"]
+    assert _config(repo) == {}

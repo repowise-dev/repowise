@@ -5,6 +5,10 @@ slash commands under the `/repowise:` namespace. Install the plugin with
 `/plugin install repowise@repowise` (see the plugin README), then run
 `/repowise:init` to index the repo.
 
+This agent plugin adds commands to Claude Code. The Python plugins that
+connect repowise to Sentry, Postgres, Linear or your own systems are a
+different kind, covered in [Plugins](../reference/PLUGINS.md).
+
 ## How they work
 
 - Each command is a Markdown instruction file in

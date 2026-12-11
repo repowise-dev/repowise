@@ -224,7 +224,7 @@ export default async function OverviewPage({ params }: Props) {
         // The ask box sits above the work list, with the "Your change" line after it.
         ask: (
           <>
-            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />
+            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
             <ReviewNudgeHost repoId={id} />
           </>
         ),

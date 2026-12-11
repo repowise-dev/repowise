@@ -12,7 +12,7 @@ from repowise.core.persistence.database import VECTORS_DIRNAME
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, StoreDrift, open_store
-from .evidence import evidence_rows
+from .evidence import evidence_rows, plugin_rows
 from .index_data import index_data_check
 
 _REPAIR = "repowise doctor --repair"
@@ -192,10 +192,10 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
 
 
 def _store_present(store_dir: _DoctorPath) -> bool:
-    """A vector store on disk, or a LanceDB one from an earlier version to convert."""
-    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+    """A vector store on disk, or a LanceDB one from before 0.63 that needs a reindex."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_needs_reindex
 
-    return store_dir.exists() or legacy_store_present(store_dir)
+    return store_dir.exists() or legacy_store_needs_reindex(store_dir)
 
 
 async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
@@ -473,7 +473,7 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
     """Checks 8-10, in order. Fills ``ctx.drift`` and the drift highlight.
 
     The index-data and evidence rows run under ``--quick`` too: stamp reads,
-    row counts and two keyed reads.
+    row counts and two keyed reads. The plugin rows do not.
     """
     checks: list[DoctorCheck] = []
     if ctx.db_ok and ctx.state_ok:
@@ -481,6 +481,9 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
         checks.extend(evidence_rows(ctx))
     if ctx.quick:
         return checks
+    if ctx.db_ok and ctx.state_ok:
+        # Not under --quick: Setup reads the quick rows and lists plugins on its own rung.
+        checks.extend(plugin_rows(ctx))
     if ctx.db_ok and ctx.page_count > 0:
         checks.extend(_consistency_rows(ctx))
     if ctx.db_ok:

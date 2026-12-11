@@ -117,6 +117,7 @@
     "./zoom/*": "./src/zoom/*.tsx",
     "./settings": "./src/settings/index.ts",
     "./settings/*": "./src/settings/*.tsx",
+    "./setup/*": "./src/setup/*.tsx",
     "./shared": "./src/shared/index.ts",
     "./shared/entity": "./src/shared/entity/index.ts",
     "./shared/responsive-table": "./src/shared/responsive-table/index.ts",

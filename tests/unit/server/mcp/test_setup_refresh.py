@@ -504,3 +504,28 @@ async def test_an_answer_that_did_not_land_counts_as_a_failure(indexed, monkeypa
     await _settle()
     assert not _setup_refresh._settled
     assert _setup_refresh._attempts[str(root)] == 1
+
+
+async def test_a_session_that_ends_before_the_refresh_still_offers_the_next_one(
+    indexed, monkeypatch
+) -> None:
+    """A one-shot session can end before the background read lands."""
+    from repowise.server.mcp_server import _server
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    _as_agent_call(monkeypatch)
+    agent = {"state": "none", "first_call_at": None, "configured": []}
+    write_setup_state(root, open=3, offer=None, rungs_open=[1, 4], agent=agent)
+
+    async def cut_short(_root: str) -> None:
+        _setup_refresh._running.discard(_root)
+
+    monkeypatch.setattr(_setup_refresh, "_refresh", cut_short)
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+
+    state = read_setup_state(root)
+    assert state["agent"]["state"] == "called" and state["agent"]["first_call_at"]
+    assert state["offer"] == FINISH_SETUP_OFFER
+    assert _server._setup_extra(str(root)) == [MCP_SETUP_LINE]

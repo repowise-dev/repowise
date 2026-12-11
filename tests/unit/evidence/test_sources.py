@@ -368,6 +368,8 @@ def test_a_source_batch_stores_what_uploading_its_entries_as_a_file_stores(
     ]
     assert all(p["stored"] for p in outcome.stored)
     for got, want in zip(outcome.stored, uploaded, strict=True):
+        # The CLI adds where setup goes next (`next`); the stored record is the same.
+        want = {k: v for k, v in want.items() if k != "next"}
         assert {**got, "run_id": None} == {**want, "run_id": None}
     tables = _tables(root)
     assert all(
@@ -906,6 +908,7 @@ def test_a_statement_batch_names_the_issuing_function_an_upload_names(
     outcome = _fetch(root, double, _request())
 
     assert outcome.status == "ok"
+    uploaded.pop("next")  # where setup goes next, which only the CLI adds
     assert {**outcome.stored[0], "run_id": None} == {**uploaded, "run_id": None}
     issuers = _issuers(root)
     assert issuers == _issuers(upload)

@@ -92,9 +92,11 @@ class BaseEditorFileGenerator(ABC):
     def write(self, repo_path: Path, data: EditorFileData) -> Path:
         """Write the file to *repo_path*, preserving user content outside markers.
 
-        Returns the path of the written file.
+        Returns the path of the file. One that already holds exactly this
+        content is left untouched, so a refresh with nothing new writes nothing.
         """
         target = repo_path / self.filename
+        existing: str | None = None
         marker_start = self.MARKER_START_FMT.format(tag=self.marker_tag)
         marker_end = self.MARKER_END_FMT.format(tag=self.marker_tag)
 
@@ -119,7 +121,8 @@ class BaseEditorFileGenerator(ABC):
                 sep = eol if existing.endswith(("\n", "\r")) else eol + eol
                 content = existing + sep + wrapped + eol
 
-        atomic_write_text(target, content, newline="")
+        if content != existing:
+            atomic_write_text(target, content, newline="")
         return target
 
     def render_full(self, repo_path: Path, data: EditorFileData) -> str:

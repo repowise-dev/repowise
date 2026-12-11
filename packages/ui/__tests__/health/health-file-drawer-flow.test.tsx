@@ -15,7 +15,7 @@ import {
   openSection,
 } from "./drawer-test-utils.js";
 import { ScoreBreakdown } from "../../src/health/score-breakdown.js";
-import { fileVerdict } from "../../src/health/plain-language.js";
+import { FIXED_CLAUSE, fileVerdict } from "../../src/health/plain-language.js";
 
 const five = () => [
   finding({ id: "a", biomarker_type: "nested_complexity", function_name: "one", health_impact: 0.5 }),
@@ -427,6 +427,48 @@ describe("fileVerdict", () => {
     const v = fileVerdict({ score: 3.2, top: [], historyOnly: false });
     expect(v.healthy).toBe(false);
     expect(v.text).not.toMatch(/Nothing needs fixing/);
+  });
+
+  const gap = { biomarker_type: "coverage_gap", function_name: null };
+  const gradient = { biomarker_type: "coverage_gradient", function_name: null };
+
+  it("names untested code once when a file has both coverage findings", () => {
+    const v = fileVerdict({ score: 6.83, top: [gradient, gap], historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested.");
+  });
+
+  it("gives the second place to another problem, not a second coverage finding", () => {
+    const dup = { biomarker_type: "dry_violation", function_name: null };
+    const v = fileVerdict({ score: 6.83, top: [gradient, gap, dup], historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested and it repeats code found elsewhere.");
+  });
+
+  it("does not add a missing test file to a coverage gradient", () => {
+    const v = fileVerdict({ score: 6.83, top: [gradient], hasTestFile: false, historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested.");
+  });
+
+  it("names Apex and COBOL findings as their own problems, not as complex functions", () => {
+    const apex = { biomarker_type: "apex_soql_injection", function_name: "query" };
+    const cobol = { biomarker_type: "cobol_unstructured_flow", function_name: "MAIN" };
+    expect(fileVerdict({ score: 6.83, top: [brain, apex], historyOnly: false }).text).toBe(
+      "Needs attention: one function is too complex and it has Apex security or test risks.",
+    );
+    expect(fileVerdict({ score: 6.83, top: [apex, cobol], historyOnly: false }).text).toBe(
+      "Needs attention: it has Apex security or test risks and it jumps out of structured flow.",
+    );
+  });
+
+  it("gives each kind of problem its own clause", () => {
+    // Two kinds with one clause would read "X and X". Kinds that mean the same
+    // thing are folded together before the clause is chosen, so none is listed here twice.
+    const byClause = new Map<string, string[]>();
+    for (const [kind, words] of Object.entries(FIXED_CLAUSE)) {
+      byClause.set(words, [...(byClause.get(words) ?? []), kind]);
+    }
+    const shared = [...byClause.values()].filter((kinds) => kinds.length > 1);
+    expect(shared).toEqual([]);
+    expect(Object.values(FIXED_CLAUSE)).not.toContain("one function is too complex");
   });
 });
 

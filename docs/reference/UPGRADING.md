@@ -33,6 +33,10 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 
 ## Behaviour changes worth knowing about
 
+### 0.64.0: one refresh on update
+
+**Your first `update` does the rest once, on its own.** It re-scores health (analyzer 47 to 48, Fix first 4 to 5), so production scores can rise where files now read as vendored, generated or tooling code and dip slightly where a COBOL handler's body nests one level deeper or a Python comprehension does I/O for each item. It rescans security (scanner 8 to 9), re-extracts contracts and routes (contracts 18 to 19), re-parses each file once (parser schema 15 to 16), rebuilds stored statement sites and re-answers cached `get_answer` replies once. Database migrations 0157 to 0163 apply automatically. An index 0.63 opened needs no re-indexing, and the store format is unchanged.
+
 ### 0.64.0: rewritten commands follow your Claude Code permission rules
 
 **Rewrites are no longer approved silently.** The command-rewrite hook used to
@@ -43,9 +47,12 @@ your allow rules cover is rewritten and allowed. With no rule, a read-only
 command (git status/log/diff, searches, listings, logs, file reads) is rewritten
 and allowed, and the rest (tests, lints, builds, installs, infra plans) are
 rewritten and ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
+A rewrite never prompts more than your permission mode: in `auto` and `dontAsk`
+a command that would ask passes through unchanged, and in `bypassPermissions`
+it is rewritten and allowed.
 
-**What you may notice:** tests and builds now prompt unless you allow them in
-Claude Code. To keep them distilled without a prompt, add rules such as these to
+**What you may notice:** in the default mode, tests and builds now prompt unless
+you allow them in Claude Code. To keep them distilled without a prompt, add rules such as these to
 `~/.claude/settings.json`:
 
 ```jsonc
@@ -57,6 +64,63 @@ Claude Code. To keep them distilled without a prompt, add rules such as these to
 Under Codex and Cursor, which cannot prompt on a rewritten command, a rewrite
 that would ask passes through unchanged. See
 [DISTILL.md](../agent/DISTILL.md#permissions).
+
+### 0.64.0: lancedb and pyarrow leave the install
+
+The default install drops `lancedb` and `pyarrow` (and the packages only
+they needed). Repowise 0.63 converted every LanceDB vector store it opened into
+`.repowise/vectors/`, so an index that 0.63 ever updated, served or searched
+needs nothing.
+
+**Who runs `repowise reindex`:** an index last opened by 0.62 or earlier with a
+real embedder. Its vectors are still only in `.repowise/lancedb/`, which this
+release does not read. `update`, `status`, `doctor` and the MCP tools say so
+once, with the fix:
+
+```bash
+repowise reindex           # embedding calls only, no LLM
+repowise doctor --repair   # then removes the old .repowise/lancedb folder
+```
+
+Until then semantic search is off and full-text search keeps working. A keyless
+index needs nothing.
+
+### 0.64.0: smaller behaviour changes
+
+- **`perf measure` verdicts.** A verdict reads `faster`, `slower` or `noise`
+  instead of `improved`, `regressed` or `inconclusive`, with the same exit
+  codes. A baseline saved before 0.64 is refused with "save it again", so run
+  `repowise perf measure --save` once more.
+- **A keyless `repowise serve` answers browsers only from its own UI.** Without
+  `REPOWISE_API_KEY`, a browser request from any other page gets `403`. The CLI,
+  the VS Code extension and scripts are served as before. List other browser
+  origins in `REPOWISE_CORS_ORIGINS`.
+- **Where the forge token goes.** `plugins.forge.api_url` is replaced by the
+  `REPOWISE_PLUGIN_FORGE_API_URL` environment variable, and a self-managed
+  GitHub or GitLab host needs `REPOWISE_FORGE_HOSTS=<host>=<forge>` in your
+  environment before the `forge` source sends it a token. A repository's own
+  `.repowise/config.yaml` or `.repowise/.env` never sets either.
+- **`.repowise/.env` no longer sets proxy, TLS or process variables.**
+  `HTTPS_PROXY` and every other `*_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `PATH`, `GIT_*`, `PYTHON*` and the like come only from your
+  shell environment. repowise prints one line naming any it skipped. Move them
+  to your shell profile.
+- **The index follows a pull, merge or rebase.** `repowise hook install` writes
+  `post-merge` and `post-rewrite` hooks beside `post-commit`. Your next
+  `repowise update` adds them to a repository set up earlier.
+- **A commit graph in `.git`.** When `repowise init` blames enough files, it
+  keeps blame's changed-path commit graph in `.git/objects/info/commit-graphs`
+  and later runs extend it, which also speeds up your own `git log -- <path>`. Set
+  `commit_graph: false` in `.repowise/config.yaml` to keep `.git` untouched.
+- **`update` and `evidence add` never create agent files.** They keep an
+  existing repowise section current. `repowise init` and `update --agents`
+  still create them.
+- **Source cursors leave `state.json`.** Each source keeps its cursor in
+  `.repowise/sources/<id>.json`. The old entry is read until that source's
+  first sync, so nothing syncs twice.
+- **`get_dead_code` replies are leaner.** `summary.call_resolution_note` and
+  `unresolved_call_sites` are gone, and `summary.call_resolution_basis` lists a
+  language only when 10% or more of its call edges are guesses.
 
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 

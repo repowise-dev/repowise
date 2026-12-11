@@ -160,6 +160,23 @@ def test_an_unknown_source_is_refused(installed, root) -> None:
     assert (out["error"], out["next_command"]) == ("unknown_source", "repowise plugins")
 
 
+def test_a_catalog_plugin_not_installed_is_refused_with_the_command_that_adds_it(
+    installed, root
+) -> None:
+    code, out = _sync(root, "--source", "sentry")
+    assert code == 1
+    assert (out["error"], out["next_command"], out["plugin"]) == (
+        "unknown_source",
+        "repowise plugins add sentry",
+        "sentry",
+    )
+    assert out["message"] == (
+        "No source named sentry is registered. "
+        "Install the Sentry plugin: repowise plugins add sentry"
+    )
+    assert out["remedy"].startswith("Each production error names the function")
+
+
 def test_with_no_source_installed_sync_says_so(no_plugins, root) -> None:
     assert _sync(root) == (
         0,
@@ -171,6 +188,28 @@ def test_text_output_ends_with_the_next_command(installed, root, monkeypatch) ->
     _configure(root, monkeypatch)
     out = CliRunner().invoke(cli, ["sources", "sync", "--path", str(root)])
     assert "stored 2 runs. Next: repowise evidence status" in " ".join(out.output.split())
+    # Then one pointer to the next rung: here, no agent has called the index yet.
+    assert out.output.strip().splitlines()[-1] == (
+        "Next: Connect your coding agent: repowise agents add"
+    )
+    _code, payload = _sync(root)
+    assert payload["next"]["title"] == "Connect your coding agent"
+    assert payload["next"]["command"] == "repowise agents add"
+
+
+def test_each_synced_source_records_one_event_with_closed_labels(
+    installed, root, monkeypatch
+) -> None:
+    from repowise.cli.platform import telemetry
+
+    seen: list = []
+    monkeypatch.setattr(telemetry, "record", seen.append)
+    _configure(root, monkeypatch)
+    _sync(root)
+    # Not a first-party source: its name never leaves.
+    assert [e.properties() for e in seen if e.name == "source_synced"] == [
+        {"source": "other", "status": "stored"}
+    ]
 
 
 def test_update_with_no_configured_source_reads_and_writes_nothing(
@@ -654,12 +693,13 @@ def _member(name: str, tmp_path: Path, factory: pytest.TempPathFactory, token: s
 def test_each_workspace_member_syncs_with_its_own_env_token(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
-    from repowise.cli.ui import env_persistence, load_dotenv
+    from repowise.cli.ui import load_dotenv
+    from repowise.core import repo_env
 
     # Set, then unset, so the test's end restores whatever load_dotenv adds.
     monkeypatch.setenv(TOKEN.env.name, "unset")
     monkeypatch.delenv(TOKEN.env.name)
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     primary = _member("primary", tmp_path, tmp_path_factory, "tok-primary")
     other = _member("other", tmp_path, tmp_path_factory, "tok-other")
     bare = _member("bare", tmp_path, tmp_path_factory, None)
@@ -676,9 +716,9 @@ def test_each_workspace_member_syncs_with_its_own_env_token(
 def test_an_exported_token_still_wins_over_a_member_env(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
-    from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     monkeypatch.setenv(TOKEN.env.name, "tok-exported")
     member = _member("member", tmp_path, tmp_path_factory, "tok-file")
     sources_cmd.sync_after_update(member)
@@ -689,12 +729,13 @@ def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
     from repowise.cli.commands.plugins_cmd import plugins_report
-    from repowise.cli.ui import env_persistence, repo_environ
+    from repowise.cli.ui import repo_environ
+    from repowise.core import repo_env
 
     monkeypatch.setenv(TOKEN.env.name, "unset")
     monkeypatch.delenv(TOKEN.env.name)
     monkeypatch.delenv("REPOWISE_PLUGINS", raising=False)
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     member = _member("member", tmp_path, tmp_path_factory, "tok-file")
     with (member / ".repowise" / ".env").open("a", encoding="utf-8") as f:
         f.write("REPOWISE_PLUGINS=evil_module\n")
@@ -705,9 +746,10 @@ def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
 
 
 def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monkeypatch) -> None:
-    from repowise.cli.ui import env_persistence, repo_environ
+    from repowise.cli.ui import repo_environ
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     monkeypatch.delenv("REPOWISE_TEST_DUP", raising=False)
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(
@@ -733,3 +775,31 @@ def test_cursor_for_is_the_rule_ledger_cursor_applies(installed) -> None:
         expected = ledger_cursor(entry, planned)
         assert cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned) == expected
     assert [ledger_cursor(e, planned) for e in cases] == ["7", None, None, None, None, None]
+
+
+def test_one_source_on_two_seams_missing_one_setting_says_so_once() -> None:
+    missing = {
+        "source": "sentry",
+        "state": "not_configured",
+        "message": "needs REPOWISE_PLUGIN_SENTRY_TOKEN",
+        "next_command": "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN",
+    }
+    results = [
+        _result(seam="evidence-source", **missing),
+        _result(seam="issue-source", **missing),
+        _result(source="forge", seam="issue-source", state="stored"),
+        _result(source="forge", seam="issue-source", state="stored"),
+    ]
+    merged = sources_cmd._merged(results)
+    assert [(r["source"], r.get("seams")) for r in merged] == [
+        ("sentry", ["evidence-source", "issue-source"]),
+        ("forge", None),
+        ("forge", None),
+    ]
+    assert "seams" not in results[0]  # the JSON rows stay one per seam
+    line = sources_cmd._line(merged[0])
+    assert line.count("Next:") == 1
+    assert line.startswith("[bold]sentry[/bold] (evidence-source and issue-source): ")
+    # Ended differently: each seam keeps its own line.
+    refused = _result(source="sentry", seam="evidence-source", state="refused", message="401")
+    assert len(sources_cmd._merged([refused, _result(seam="issue-source", **missing)])) == 2

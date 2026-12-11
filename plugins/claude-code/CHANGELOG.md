@@ -2,6 +2,20 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
+## 0.64.0
+
+### Added
+- A `SubagentStart` hook steers each Claude Code subagent to repowise, once per subagent (#7099).
+- `/repowise:init` closes by offering the rest of setup once, through `repowise next --prompt setup`, and runs `repowise next --dismiss setup` when you decline (#7236, #7277).
+- The code-health skill covers `get_health(include=["errors"])`, the production error groups with the function each was raised in, and `"suspects"` for the changes to read (#7141).
+
+### Changed
+- The rewrite hook follows your Claude Code rules and permission mode. A read-only command is rewritten and allowed, a command your rules allow is rewritten and allowed, and anything else asks in the default mode (#7219, #7225, #7281).
+- The plugin description says what Claude gets, this repo's dependency graph, git history and recorded decisions (#7256).
+- The settings skill lists the evidence, performance, plugins and report areas (#7236).
+- `/repowise:reindex` names reindexing as the fix for an index whose only vectors are in a LanceDB store from before 0.63 (#7294).
+- `/repowise:search` lists the `concept`, `path` and `hybrid` modes, `--format json`, `--full` and the workspace flags. `/repowise:status` covers the workspace table, `--no-workspace` and `--format json`. `/repowise:dead-code` says what to do when the last index run did not finish the dead-code pass.
+
 ## 0.63.0
 
 ### Changed

@@ -100,7 +100,7 @@ from .typeorm_queries import read_typeorm_sites
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 12
+STATEMENT_SITES_VERSION = 13
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -1116,9 +1116,23 @@ def _schema_of(call: ast.Call) -> str | None:
     return ((_string(owner.args[0]) if owner.args else None) or "?").lower()
 
 
+def _imports_postgrest(mod: _Module) -> bool:
+    """Whether *mod* imports a PostgREST client (``supabase``, ``postgrest``)."""
+    for node in ast.walk(mod.tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            names = [node.module or ""]
+        else:
+            continue
+        if any(name.split(".")[0] in ("supabase", "postgrest") for name in names):
+            return True
+    return False
+
+
 def _postgrest_table_site(
     repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call
-) -> tuple[StatementSite, _Value | None]:
+) -> tuple[StatementSite, _Value | None] | None:
     methods, top = _chain(mod, call)
     chains = [methods]
     closed = bool(methods) and methods[-1][0] == "execute"
@@ -1135,6 +1149,11 @@ def _postgrest_table_site(
         for name, link in links:
             chain.read(name, link, first=i == 0)
     chain.required.update(handed or ())
+    # ``urls.table(database, name)`` is any object's ``table`` method. A PostgREST
+    # builder shows a verb in its chain, or its file imports the client (a
+    # helper that returns ``client.table("x")`` for its callers to finish).
+    if chain.verb is None and not _imports_postgrest(mod):
+        return None
     if chain.conflicting:
         chain.verb, chain.columns, chain.closed = None, None, False
     site = StatementSite(
@@ -1739,7 +1758,10 @@ def _scan_call(
         site, value, params = _rpc_site(repo, mod, fn, node)
         _place(sites, templates, site, value, _param_of(fn, mod, params), fn)
     elif attr in ("table", "from_") and node.args:
-        site, value = _postgrest_table_site(repo, mod, fn, node)
+        read = _postgrest_table_site(repo, mod, fn, node)
+        if read is None:
+            return
+        site, value = read
         written = next(
             (
                 link.args[0]

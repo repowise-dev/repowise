@@ -133,7 +133,10 @@ Git submodules are skipped by default; `--include-submodules` indexes them.
 | Best for | One machine, one user | A shared server, the web UI and MCP for a team |
 | Setup | Nothing: `.repowise/` in the repo | PostgreSQL with the `pgvector` extension available |
 
-For PostgreSQL:
+For PostgreSQL, the `repowise[postgres]` extra keeps the index itself in
+PostgreSQL. It is not the `repowise-postgres` plugin (`repowise plugins add
+postgres`), which reads your production database's statement statistics
+([Postgres](../reference/PLUGINS.md#postgres)).
 
 ```bash
 pip install "repowise[postgres]"
