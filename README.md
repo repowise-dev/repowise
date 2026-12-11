@@ -387,6 +387,13 @@ Fix**, with the exact symbols that move, ranked so a fix
 on a central file comes before the same fix on a leaf. Each plan has a copy-to-agent
 button.
 
+Static findings say what looks slow. Give Repowise a profile, a benchmark run or your
+Postgres query stats and it ties measured time to the exact function and names the next
+step. Across 30 profiles in 5 languages, **43 of 43** of the next steps it gave were
+right. Start with `repowise perf profile -- <cmd>`, and `repowise perf measure` tells
+you whether a change made it faster. An unchanged command reads as noise 20 times out
+of 20.
+
 ```bash
 repowise next                          # what to fix first, ranked by impact and effort
 repowise health --refactoring-targets  # concrete plans
