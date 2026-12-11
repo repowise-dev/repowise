@@ -7,6 +7,7 @@ from repowise.core.ingestion.return_types import (
     go_first_result,
     normalize_return_type,
     signature_parameter_count,
+    signature_parameters,
 )
 
 
@@ -75,3 +76,43 @@ def test_normalize_return_type_keeps_the_declared_wrapper(
 )
 def test_go_first_result(raw: str, expected: str) -> None:
     assert go_first_result(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("signature", "parameters", "returns"),
+    [
+        # A bound inside the type-parameter list holds ``(`` and `` -> ``.
+        ("fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> Vec<u8>", ["f: F", " x: i32"], "Vec<u8>"),
+        (
+            "fn nested<F: Fn(Box<dyn Fn(u8) -> u8>) -> i32, T>(f: F, x: T) -> T",
+            ["f: F", " x: T"],
+            "T",
+        ),
+        (
+            "function cb<T extends (x: number) => string>(f: T, y: number) -> string",
+            ["f: T", " y: number"],
+            "string",
+        ),
+        ("function G[T interface{ M(a int) int }](a T, b int) -> T", ["a T", " b int"], "T"),
+        ("fn pick<T: Clone>(xs: &[T]) -> T", ["xs: &[T]"], "T"),
+    ],
+)
+def test_type_parameter_bounds_do_not_open_the_parameter_list(
+    signature: str, parameters: list[str], returns: str
+) -> None:
+    assert signature_parameters(signature) == parameters
+    assert declared_return_type(signature) == returns
+
+
+@pytest.mark.parametrize(
+    ("signature", "expected"),
+    [
+        # No parameter list: the ``<...>`` is the return type's, not a type-parameter list.
+        ("names -> List<String>", "List<String>"),
+        ("items -> Future<List<int>>", "Future<List<int>>"),
+    ],
+)
+def test_declared_return_type_of_a_getter_without_a_parameter_list(
+    signature: str, expected: str
+) -> None:
+    assert declared_return_type(signature) == expected

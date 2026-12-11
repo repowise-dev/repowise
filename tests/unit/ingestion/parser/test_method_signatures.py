@@ -47,6 +47,54 @@ def test_method_signature_uses_language_syntax(
     assert method.signature == expected
 
 
+@pytest.mark.parametrize(
+    ("path", "language", "source", "name", "expected"),
+    [
+        (
+            "score.go",
+            "go",
+            b"package score\nfunc Score[Q any, I any](query Entity[Q], index Entity[I]) float64 { return 0 }",
+            "Score",
+            "function Score[Q any, I any](query Entity[Q], index Entity[I]) -> float64",
+        ),
+        (
+            "plain.go",
+            "go",
+            b"package score\nfunc Plain(a int) int { return a }",
+            "Plain",
+            "function Plain(a int) -> int",
+        ),
+        (
+            "util.ts",
+            "typescript",
+            b"export function first<T>(xs: T[]): T { return xs[0]; }",
+            "first",
+            "function first<T>(xs: T[]) -> T",
+        ),
+        (
+            "pick.rs",
+            "rust",
+            b"pub fn pick<T: Clone>(xs: &[T]) -> T { xs[0].clone() }",
+            "pick",
+            "fn pick<T: Clone>(xs: &[T]) -> T",
+        ),
+        (
+            "plain.rs",
+            "rust",
+            b"pub fn plain(a: i32) -> i32 { a }",
+            "plain",
+            "fn plain(a: i32) -> i32",
+        ),
+    ],
+)
+def test_generic_function_signature_keeps_type_parameters(
+    parser: ASTParser, path: str, language: str, source: bytes, name: str, expected: str
+) -> None:
+    result = parser.parse_file(_make_file_info(path, language), source)
+    function = next(symbol for symbol in result.symbols if symbol.name == name)
+    assert function.signature == expected
+
+
 _KOTLIN_EXTENSIONS = b"""class Song
 fun String?.artworkAt(size: Int): String = ""
 fun Song.artworkAt(size: Int): String = ""
