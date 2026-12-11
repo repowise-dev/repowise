@@ -256,17 +256,20 @@ def test_repowise_state_alone_does_not_make_the_tree_dirty(git_repo: Path) -> No
     (git_repo / "new.py").write_text("x = 1\n", encoding="utf-8")
     assert working_tree_is_dirty(str(git_repo))
 
+
 def test_untracked_text_scratch_file_does_not_make_the_tree_dirty(git_repo: Path) -> None:
     """An untracked .txt scratch file is not a code change."""
     (git_repo / "err.txt").write_text("traceback\n", encoding="utf-8")
     assert not working_tree_is_dirty(str(git_repo))
+
 
 def test_untracked_python_file_makes_the_tree_dirty(git_repo: Path) -> None:
     """An untracked .py file is a code change."""
     (git_repo / "new.py").write_text("x = 1\n", encoding="utf-8")
     assert working_tree_is_dirty(str(git_repo))
 
-                                         def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> None:
+
+def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> None:
     """init's editor files hold only repowise's entry; that is not a code change."""
     (git_repo / ".vscode").mkdir()
     mcp = git_repo / ".vscode" / "mcp.json"
