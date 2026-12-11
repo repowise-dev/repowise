@@ -263,3 +263,124 @@ class TestRegistryWiring:
         parsed = ASTParser().parse_file(info, b'<script type="module" src="/src/main.ts"></script>')
         assert parsed.symbols == []
         assert [i.module_path for i in parsed.imports] == ["/src/main.ts"]
+
+
+class TestEjsViews:
+    def test_ejs_maps_to_html(self) -> None:
+        assert EXTENSION_TO_LANGUAGE[".ejs"] == "html"
+
+    def test_an_ejs_ref_is_read_and_a_templated_src_is_not(self) -> None:
+        source = (
+            "<% if (user) { %>\n"
+            '<script src="libs/chart/plugin.js"></script>\n'
+            '<script src="<%= asset("app.js") %>"></script>\n'
+            "<% } %>\n<%- include('partials/footer') %>\n"
+        )
+        assert _modules(source) == ["libs/chart/plugin.js"]
+
+    def test_an_ejs_view_resolves_like_a_page(self) -> None:
+        assert _resolve(
+            "../libs/chart/plugin.js", "views/layout.ejs", {"libs/chart/plugin.js"}
+        ) == ("libs/chart/plugin.js")
+
+
+def _mounted(module: str, importer: str, sources: dict[str, str], assets: set[str]) -> str | None:
+    paths = set(sources) | assets
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map={},
+        graph=nx.DiGraph(),
+        source_map={k: v.encode() for k, v in sources.items()},
+    )
+    return resolve_import(module, importer, "html", ctx)
+
+
+_AIOHTTP_APP = (
+    "from pathlib import Path\nfrom aiohttp import web\n\n"
+    'PUBLIC = Path(__file__).parent.parent / "web" / "public"\n'
+    'app = web.Application()\napp.router.add_static("/setup/", PUBLIC)\n'
+)
+_PAGE = "web/pages/index.html"
+_ASSETS = {"web/public/overview.js", _PAGE}
+
+
+class TestStaticMounts:
+    def test_an_aiohttp_mount_through_a_module_level_path(self) -> None:
+        sources = {"server/app.py": _AIOHTTP_APP}
+        assert _mounted("/setup/overview.js", _PAGE, sources, _ASSETS) == "web/public/overview.js"
+
+    def test_a_url_no_mount_serves_has_no_edge(self) -> None:
+        sources = {"server/app.py": _AIOHTTP_APP}
+        assert _mounted("/other/overview.js", _PAGE, sources, _ASSETS) is None
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            "app.use('/setup', express.static('public'));\n",
+            'app.use("/setup", express.static(path.join(__dirname, "public")));\n',
+            "app.use(`/setup/`, express.static(path.resolve(__dirname, 'public'), { maxAge: 0 }));\n",
+            "app.use('/setup', express.static(__dirname + '/public'));\n",
+        ],
+    )
+    def test_an_express_mount(self, server: str) -> None:
+        sources = {"web/server.js": "const express = require('express');\n" + server}
+        assert _mounted("/setup/overview.js", _PAGE, sources, _ASSETS) == "web/public/overview.js"
+
+    def test_an_express_mount_at_the_root(self) -> None:
+        sources = {"web/server.js": "app.use(express.static(path.join(__dirname, 'public')));\n"}
+        assert _mounted("/js/app.js", _PAGE, sources, {"web/public/js/app.js", "js/app.js"}) == (
+            "web/public/js/app.js"
+        )
+
+    def test_a_starlette_mount(self) -> None:
+        sources = {
+            "api/main.py": 'app.mount("/assets", StaticFiles(directory="static"), name="static")\n',
+        }
+        assert _mounted(
+            "/assets/app.css", "api/templates/base.html", sources, {"api/static/app.css"}
+        ) == ("api/static/app.css")
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            "app.use('/setup', express.static(config.publicDir));\n",
+            "app.use('/setup', express.static(process.env.PUBLIC));\n",
+            "app.use('/setup', express.static('missing'));\n",
+        ],
+    )
+    def test_a_mount_whose_folder_is_not_a_literal_or_holds_nothing_is_skipped(
+        self, server: str
+    ) -> None:
+        sources = {"web/server.js": server}
+        # two files end in overview.js, so only a mount could pick one
+        assets = {"web/public/overview.js", "lib/overview.js", _PAGE}
+        assert _mounted("/setup/overview.js", _PAGE, sources, assets) is None
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            'PUBLIC = Path(__file__).parent.parent / "web"\napp.router.add_static("/setup/", PUBLIC / "public")\n',
+            'app.router.add_static("/setup/", Path(__file__).parent.parent / "web" / sub)\n',
+            'app.mount("/setup", StaticFiles(directory="web" + "/public"))\n',
+        ],
+    )
+    def test_a_python_folder_with_more_after_it_is_skipped(self, server: str) -> None:
+        sources = {"server/app.py": server}
+        # read as only its first part, each would name web/ and map /setup/public/x.js wrongly
+        assets = {"web/public/x.js", "web/x.js", _PAGE}
+        assert _mounted("/setup/x.js", _PAGE, sources, assets) is None
+
+    def test_two_mounts_that_both_have_the_file_give_no_edge(self) -> None:
+        sources = {
+            "a/server.js": "app.use('/setup', express.static(path.join(__dirname, 'public')));\n",
+            "b/server.js": "app.use('/setup', express.static(path.join(__dirname, 'public')));\n",
+        }
+        assets = {"a/public/x.js", "b/public/x.js"}
+        assert _mounted("/setup/x.js", "a/index.html", sources, assets) is None
+
+    def test_the_page_directory_still_wins_over_a_mount(self) -> None:
+        sources = {"web/server.js": "app.use('/setup', express.static('public'));\n"}
+        assets = {"web/public/overview.js", "web/pages/setup/overview.js", _PAGE}
+        assert (
+            _mounted("/setup/overview.js", _PAGE, sources, assets) == "web/pages/setup/overview.js"
+        )
