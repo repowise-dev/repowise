@@ -114,3 +114,54 @@ def test_cli_cached_does_not_persist_failure(monkeypatch, tmp_path):
     assert calls["n"] == 2
     assert second.latest_version == "9.9.9"
     assert (tmp_path / "update-check.json").exists()  # success is cached
+
+
+def test_cli_cached_failure_row_served_inside_short_ttl(monkeypatch, tmp_path):
+    """A null-latest row younger than 15 minutes is served without refetching."""
+    _redirect_global_dir(monkeypatch, tmp_path)
+    (tmp_path / "update-check.json").write_text(
+        json.dumps(
+            {"checked_at": _now() - 5 * 60, "latest_version": None, "error": "timed out"}
+        ),
+        encoding="utf-8",
+    )
+    calls = {"n": 0}
+
+    def _live(timeout=2.0):
+        calls["n"] += 1
+        return _fake_check()
+
+    monkeypatch.setattr(uc, "get_cli_update_check", _live)
+
+    result = get_cli_update_check_cached(ttl_hours=24)
+    assert calls["n"] == 0
+    assert result.latest_version is None
+    assert result.error == "timed out"
+
+
+def test_cli_cached_failure_row_refetched_after_short_ttl(monkeypatch, tmp_path):
+    """A null-latest row older than 15 minutes is refetched, even within the full TTL.
+
+    This is the repowise-bot P1 on PR #7318: the core path now writes
+    null-latest rows on a failed fetch, and the CLI reader used to serve
+    them for the full 24h TTL instead of the 15-minute empty TTL.
+    """
+    _redirect_global_dir(monkeypatch, tmp_path)
+    (tmp_path / "update-check.json").write_text(
+        json.dumps(
+            {"checked_at": _now() - 2 * 3600, "latest_version": None, "error": "timed out"}
+        ),
+        encoding="utf-8",
+    )
+    calls = {"n": 0}
+
+    def _live(timeout=2.0):
+        calls["n"] += 1
+        return _fake_check()
+
+    monkeypatch.setattr(uc, "get_cli_update_check", _live)
+
+    result = get_cli_update_check_cached(ttl_hours=24)
+    assert calls["n"] == 1
+    assert result.latest_version == "9.9.9"
+    assert result.update_available is True
