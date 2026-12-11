@@ -90,6 +90,7 @@ from .persistence import (
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
+    _stamp_scope,
     accept_landed_decisions,
     heal_commit_offsets,
     health_analyzer_changed,
@@ -2398,6 +2399,7 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
     # Saved before the editor files quote it.
+    _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
@@ -2647,6 +2649,7 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         # reached the store; then the next update walks again.
         if "Git persist" not in docs.failed_steps:
             state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
+        _stamp_scope(repo_path, state, docs.failed_steps)
     save_state(repo_path, state)
     _advance_content_baseline(run, clean=not docs.failed_steps)
 
