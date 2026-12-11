@@ -60,17 +60,12 @@ async def prune_orphaned_vectors(repo_path: Path) -> int:
 
     from repowise.cli.commands.doctor_cmd._checks.stores import (
         _decision_vector_ids,
+        _other_repository_decision_vector_ids,
         _other_repository_ids,
     )
     from repowise.cli.helpers import repo_index_session
-    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
     from repowise.core.persistence.database import has_db_store
-    from repowise.core.persistence.models import (
-        REKEYED_REASON,
-        DecisionAlias,
-        DecisionRecord,
-        Page,
-    )
+    from repowise.core.persistence.models import Page
     from repowise.core.persistence.vector_store.numpy_store import (
         NumpyVectorStore,
         has_pending_decision_rekey,
@@ -107,25 +102,11 @@ async def prune_orphaned_vectors(repo_path: Path) -> int:
                 ).all()
             )
             decision_ids = await _decision_vector_ids(session, repository_id)
-            other_repo_ids = await _other_repository_ids(session, repository_id)
-            other_canonical = select(DecisionRecord.id).where(
-                DecisionRecord.repository_id != repository_id
-            )
-            other_retained = (
-                select(DecisionAlias.alias_id)
-                .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
-                .where(
-                    DecisionAlias.repository_id != repository_id,
-                    DecisionAlias.reason == REKEYED_REASON,
-                    DecisionRecord.repository_id != repository_id,
-                )
-            )
-            other_decision_ids = {
-                f"{DECISION_VECTOR_PREFIX}{key}"
-                for key in await session.scalars(other_canonical.union(other_retained))
-            }
+            other_repo_ids = await _other_repository_ids(
+                session, repository_id
+            ) | await _other_repository_decision_vector_ids(session, repository_id)
 
-        orphans = sorted(vs_ids - live_pages - decision_ids - other_repo_ids - other_decision_ids)
+        orphans = sorted(vs_ids - live_pages - decision_ids - other_repo_ids)
         if not orphans or store.decision_rekey_pending():
             return 0
         # Pure delete commit: never invokes the embedder and preserves dim/embedder metadata.

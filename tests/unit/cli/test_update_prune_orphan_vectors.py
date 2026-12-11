@@ -223,6 +223,7 @@ def test_update_prunes_orphan_vectors_and_keeps_shared_and_decisions(
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     vec_row = next(c for c in checks if c.name == "SQL ↔ Vector Store")
+    assert "0 orphaned" in vec_row.detail
     assert "1 missing" in vec_row.detail
 
 
