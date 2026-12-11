@@ -89,7 +89,7 @@ with its install line, and nothing is installed.
 | Node | `node app.js`, `node script.ts` on Node 22.18 or later | `node --cpu-prof` | `.cpuprofile`, bundles through their source maps, Vitest benchmark JSON |
 | Bun | `bun script.ts` | `bun --cpu-prof` | `.cpuprofile` |
 | Go | `go test ./pkg` (a benchmark or test) | `go test -cpuprofile` | pprof, `go test -bench` output, `go test -json` |
-| C# / .NET | `dotnet <bin>/<app>.dll <args>` | `dotnet-trace collect` (Speedscope). For a server, attach with the line `setup` prints | Speedscope from `dotnet-trace` |
+| C# / .NET | `dotnet <bin>/<app>.dll <args>` | `dotnet-trace collect` (Speedscope). For a server, attach with the line `setup` prints | Speedscope from `dotnet-trace`, BenchmarkDotNet JSON |
 | C / C++ | `./build/app <args>`, a Linux binary the checkout built with `-g` and `-fno-omit-frame-pointer` | gperftools `libprofiler.so`, symbolized by `pprof -proto` | pprof, collapsed stacks, Google Benchmark JSON |
 | JVM (Java, Kotlin) | `java -cp <classpath> <MainClass> ...` | async-profiler when `asprof` is on `PATH`, else JDK Flight Recorder | `jfr print` text, async-profiler collapsed stacks |
 | Rust | `cargo run`, `cargo test`, `cargo bench`, a binary under `target/` | Linux `perf record` | pprof (pprof-rs), collapsed stacks, Criterion estimates |

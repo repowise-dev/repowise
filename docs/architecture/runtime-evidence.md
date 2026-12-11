@@ -475,7 +475,7 @@ else the time the file itself records as an instant is read:
 
 Speedscope, `.cpuprofile` (its `startTime` counts from boot), collapsed
 stacks, pstats, `jfr print` text (local time without a zone), hyperfine,
-Vitest benchmarks and Criterion record none, and a file's modification time
+Vitest benchmarks, Criterion and BenchmarkDotNet record none, and a file's modification time
 is never read (a copied profile carries the copy's), so such a run's age reads
 as unknown. Profiles merged into one run take the earliest start, and only
 when every one records it. Re-adding a run stored without a time fills it in;
@@ -609,7 +609,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | Kind | Entries | Input formats read |
 |---|---|---|
 | `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
-| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
+| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, BenchmarkDotNet full JSON, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
@@ -618,7 +618,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
+`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`,
 `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
@@ -745,6 +745,7 @@ migration.
 | `google-benchmark` | a C++ binary built with Google Benchmark, run with `--benchmark_format=json` | `name` (``BM_Sort/1024``) names the series; a plain run carries `mean` from `real_time` with its `iterations`; a run with `--benchmark_repetitions` folds its `mean`, `median` and `stddev` aggregate rows into the entry, and `iterations` is the repetition count. The row's `time_unit` is the unit; the file carries no source path, so no entry claims a function |
 | `vitest-bench` | `vitest bench --outputJson=PATH` | `fullName > name` names the series, with a numeric suffix on repeated names; `min`, `max`, `mean`, `median` in milliseconds, lower is better, and `rounds` from `sampleCount` |
 | `criterion` | Cargo Criterion, `target/criterion/<group>/<id>/new/estimates.json` | one series, named by the sibling `benchmark.json`'s `full_id` (`criterion benchmark` when that file is missing); `mean`, `median`, `stddev` from the point estimates, in nanoseconds |
+| `benchmarkdotnet` | BenchmarkDotNet's `JsonExporter.Full` (`*-report-full.json`) | `FullName` (`Shop.CartBench.Total`, parameters included as `(Size: 10)`) names the series, one per case; `Median`, `Mean`, `Min`, `Max`, `StandardDeviation` in nanoseconds, lower is better, `rounds` from `N`; `bytes_per_op` from `Memory.BytesAllocatedPerOperation` with `[MemoryDiagnoser]` |
 
 - The node id without its parameters is the benchmark function's symbol id, so
   `benchmarks/test_io.py::TestCache::test_get[small]` links to
@@ -772,6 +773,16 @@ migration.
   the same. Custom metrics (`MB/s`, `b.ReportMetric`) are not read. A
   result that a benchmark's own printing split over two lines is joined
   back.
+- **BenchmarkDotNet.** The benchmark links to its method in the one `.cs` file
+  under `--checkout-root` (`bin`, `obj` and `.git` skipped) that declares its
+  namespace, its type (and every type a nested `Outer+Inner` names) and the
+  method exactly once; overloads, a method declared in two files or a type
+  in nested `namespace` blocks keep the series without a function. Bytes per
+  operation are exact; time per operation is not, and BenchmarkDotNet records
+  no allocation count. A benchmark with no `Statistics` (it failed) is counted
+  under `skipped` as `failed`. Cases that share a `FullName` (one benchmark
+  under several jobs) keep the first and count the rest as `duplicate`.
+  Host details, `Measurements` and `Metrics` are not read.
 - A Criterion estimate links to no function either: the confidence intervals and a null `slope` are not read, and the entry is named `criterion benchmark` when the sibling `benchmark.json` is missing.
 - A hyperfine result links to no function: it times a command line, not a symbol, so every entry is a series on its own. `user`, `system`, `parameters` and the exit codes are not read.
 - Vitest's labels include nested suites. Each result stays a standalone series.
