@@ -293,7 +293,8 @@ def security_check(
     A ``repowise-security-ignore`` comment on a finding's line silences it
     (``repowise-security-ignore: kind, kind`` silences only those kinds); it is
     still counted and listed. ``security.patterns`` in .repowise/config.yaml
-    adds secret shapes of your own.
+    adds secret shapes of your own, and ``security.ignore_kinds`` turns
+    built-in kinds off: their findings are listed as suppressed and never fail.
 
     Examples:
 
@@ -363,10 +364,12 @@ def _check(opts: _CheckOptions) -> None:
     grown: list[dict] | None = None
     try:
         root = repo_root(opts.repo)
-        patterns = _custom_patterns(root)
+        patterns, ignore_kinds = _security_config(root)
         accepted = _baseline_entries(opts.baseline_path) if opts.baseline_path else None
         changed, label = change_lines(str(root), opts.revspec, staged=opts.staged)
-        scan = _scan_change(root, changed, label, patterns=patterns, staged=opts.staged)
+        scan = _scan_change(
+            root, changed, label, patterns=patterns, staged=opts.staged, ignore_kinds=ignore_kinds
+        )
         if opts.write_baseline_path is not None:
             _record_baseline(opts.write_baseline_path, scan, fmt, also_keep=accepted or [])
             return
@@ -396,9 +399,12 @@ def _growth(root: Path, opts: _CheckOptions) -> list[dict]:
     return baseline_growth(root, opts.baseline_path, revspec)
 
 
-def _custom_patterns(root: Path) -> tuple[CustomPattern, ...]:
-    """``security.patterns`` from the repo config; any invalid entry stops the check."""
-    from repowise.core.analysis.security_gate import custom_patterns
+def _security_config(root: Path) -> tuple[tuple[CustomPattern, ...], frozenset[str]]:
+    """``security.patterns`` and ``security.ignore_kinds`` from the repo config.
+
+    Any invalid entry stops the check.
+    """
+    from repowise.core.analysis.security_gate import custom_patterns, ignored_kinds
     from repowise.core.repo_config import RepoConfigError, load_repo_config
 
     try:
@@ -406,9 +412,10 @@ def _custom_patterns(root: Path) -> tuple[CustomPattern, ...]:
     except (RepoConfigError, OSError) as exc:
         raise CannotEvaluateError("config_invalid", str(exc)) from exc
     patterns, errors = custom_patterns(config)
-    if errors:
-        raise CannotEvaluateError("config_invalid", " ".join(errors))
-    return patterns
+    ignore_kinds, kind_errors = ignored_kinds(config)
+    if errors or kind_errors:
+        raise CannotEvaluateError("config_invalid", " ".join([*errors, *kind_errors]))
+    return patterns, ignore_kinds
 
 
 def _scan_change(
@@ -418,6 +425,7 @@ def _scan_change(
     *,
     patterns: tuple[CustomPattern, ...],
     staged: bool,
+    ignore_kinds: frozenset[str] = frozenset(),
 ) -> ChangeScan:
     """Scan the change, turning a git failure into a cannot-evaluate."""
     import subprocess
@@ -429,7 +437,9 @@ def _scan_change(
     )
 
     try:
-        return scan_change(str(root), changed, label, patterns=patterns, staged=staged)
+        return scan_change(
+            str(root), changed, label, patterns=patterns, staged=staged, ignore_kinds=ignore_kinds
+        )
     except ShallowHistoryError as exc:
         raise CannotEvaluateError("history_shallow", str(exc)) from exc
     except MissingObjectError as exc:
@@ -515,8 +525,7 @@ def _emit_gitlab(v: _Verdict) -> None:
     # Code Quality has no suppression field or run properties: counts go to the job log.
     if v.gate.suppressed:
         ci_notices("gitlab").print(
-            f"{len(v.gate.suppressed)} finding(s) suppressed inline "
-            "(repowise-security-ignore), left out of the report."
+            f"{_suppressed_label(v.gate)}, left out of the report."
         )
     if v.scan.long_lines_skipped:
         ci_notices("gitlab").print(_long_lines_note(v.scan.long_lines_skipped))
@@ -593,16 +602,29 @@ def _print_findings(v: _Verdict) -> None:
 
 
 def _print_suppressed(gate: GateResult) -> None:
-    from repowise.core.analysis.security_gate import location
+    from repowise.core.analysis.security_gate import BY_CONFIG, location
 
     if not gate.suppressed:
         return
-    console.print(
-        f"[dim]{len(gate.suppressed)} finding(s) suppressed inline "
-        "(repowise-security-ignore):[/dim]"
-    )
+    console.print(f"[dim]{escape(_suppressed_label(gate))}:[/dim]")
     for f in gate.suppressed:
-        console.print(f"[dim]  {escape(location(f))} {escape(f['kind'])} ({f['severity']})[/dim]")
+        why = ", turned off in config" if f.get("source") == BY_CONFIG else ""
+        console.print(
+            f"[dim]  {escape(location(f))} {escape(f['kind'])} ({f['severity']}){why}[/dim]"
+        )
+
+
+def _suppressed_label(gate: GateResult) -> str:
+    """How many findings were silenced, and by what."""
+    from repowise.core.analysis.security_gate import BY_CONFIG
+
+    turned_off = sum(f.get("source") == BY_CONFIG for f in gate.suppressed)
+    parts = []
+    if inline := len(gate.suppressed) - turned_off:
+        parts.append(f"{inline} finding(s) suppressed inline (repowise-security-ignore)")
+    if turned_off:
+        parts.append(f"{turned_off} finding(s) of a kind turned off in config (security.ignore_kinds)")
+    return " and ".join(parts)
 
 
 def _print_gate(gate: GateResult) -> None:

@@ -49,9 +49,10 @@ from .refinements import (
     _is_html_type_annotation,
     _lower_committed_keystore_passwords,
     _match_starting_in,
+    _match_untagged_template,
     _weak_hash_is_an_id,
 )
-from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences
+from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences, repo_ignored_kinds
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -197,6 +198,9 @@ def scan_source(
                 match = _match_starting_in(pattern, line, uncommented)
                 if match and _is_empty_public_env_assignment(line, match.end()):
                     match = None
+            elif kind == "template_literal_sql":
+                # A tagged template (``sql`...```) binds its values as parameters.
+                match = _match_untagged_template(pattern, line)
             else:
                 # Vendor key shapes are real wherever they sit, comments included.
                 match = pattern.search(line)
@@ -337,16 +341,19 @@ def scan_source_map(
     A path missing from *source_map* still gets the symbol-name scan. Secret
     findings drop in a path the repository's own secret-scanner config
     allowlists; the root it is read from is the one the parsed files sit under.
+    A kind ``security.ignore_kinds`` turns off drops too, as a marker's does.
     """
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
     allowlisted: Callable[[str], bool] | None = None
+    ignored: frozenset[str] = frozenset()
     root: str | None = None
     for pf in parsed_files:
         path = pf.file_info.path
         if allowlisted is None:
             root = _repo_root(pf.file_info)
             allowlisted = secret_path_allowlist(root)
+            ignored = repo_ignored_kinds(root)
         raw = source_map.get(path, b"")
         if isinstance(raw, (bytes, bytearray)):
             source_text = raw.decode("utf-8", errors="replace")
@@ -356,6 +363,8 @@ def scan_source_map(
         findings = scan_source(path, source_text, pf.symbols, repo_root=root)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
+        if findings and ignored:
+            findings = [f for f in findings if f["kind"] not in ignored]
         if findings and IGNORE_TOKEN in source_text:
             # The gate keeps a silenced finding to report it as suppressed; the
             # stored scan is what the dashboard and agents read, so it drops it.

@@ -824,7 +824,8 @@ is newer than the last ingest, replacing hand-added coverage. A report only a
 
 ## The `security:` block
 
-Your own secret shapes for `repowise security check`.
+Your own secret shapes for `repowise security check`, and the built-in kinds
+it turns off.
 
 ```yaml
 security:
@@ -832,12 +833,14 @@ security:
     - name: internal_token
       regex: 'itk_[A-Za-z0-9]{32}'
       severity: high
+  ignore_kinds: [template_literal_sql]
 ```
 
 <!-- BEGIN GENERATED settings:security (python scripts/gen_config_docs.py) -->
-| Key | Default | What it does |
-|-----|---------|--------------|
-| `patterns` | `[]` | Your own secret shapes for security check, each {name, regex, severity}. |
+| Key | Default | Values | What it does |
+|-----|---------|--------|--------------|
+| `patterns` | `[]` |  | Your own secret shapes for security check, each {name, regex, severity}. |
+| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
 <!-- END GENERATED settings:security -->
 
 Each pattern:
@@ -861,6 +864,17 @@ Each pattern:
   regex, duplicate or badly shaped name, bad severity, or a regex that does not
   compile, can match empty, or nests repetition like `(a+)+` or `(a|aa)+`
   (best effort).
+
+`ignore_kinds` turns built-in kinds off for the gate. Their findings are still
+found and listed as suppressed with the reason "turned off in config", so the
+count stays auditable, and they never fail the check or enter a baseline. JSON
+marks each one `"source": "ignore_kinds"` (a marker on the line reads
+`"marker"`) with its `reason`, and SARIF lists it with an `external`
+suppression. An unknown kind stops the check with exit 2 (`config_invalid`),
+and the message lists every valid kind. As with a marker, the scan indexing
+stores leaves these findings out, so they do not reach the dashboard,
+`get_risk` or REST. The PR bot reads the same key, and its
+`security_ignore_kinds` setting adds to it.
 
 ## The `attribution:` block
 
