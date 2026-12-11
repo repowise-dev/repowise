@@ -54,6 +54,7 @@ from . import (
     hyperfine,
     jest_json,
     jfr,
+    jmh,
     junit,
     micrometer,
     otlp_json,
@@ -168,6 +169,9 @@ profile_formats.register(
 profile_formats.register(
     "criterion",
     ProfileFormat(criterion.sniff, to_v1=criterion.to_v1, to_v1_from_path=criterion.to_v1),
+)
+profile_formats.register(
+    "jmh", ProfileFormat(jmh.sniff, to_v1=jmh.to_v1, needs_checkout=True)
 )
 profile_formats.register("pstats", ProfileFormat(pstats.sniff, pstats.read))
 # The exports before the event: each of their issues carries a sample event.

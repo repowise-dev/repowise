@@ -158,8 +158,9 @@ def test_a_pg_stat_statements_export_is_dated_by_its_capture() -> None:
         (FIXTURES / "evidence" / "hyperfine.json", {}),
         (FIXTURES / "evidence" / "vitest_bench.json", {}),
         (FIXTURES / "evidence" / "criterion" / "sort" / "32" / "new" / "estimates.json", {}),
+        (FIXTURES / "evidence" / "jmh.json", {}),
     ],
-    ids=["cpuprofile", "jfr", "speedscope", "pstats", "hyperfine", "vitest", "criterion"],
+    ids=["cpuprofile", "jfr", "speedscope", "pstats", "hyperfine", "vitest", "criterion", "jmh"],
 )
 def test_a_format_that_records_no_instant_leaves_the_date_unknown(path: Path, options) -> None:
     assert _read(path, **options) is None
