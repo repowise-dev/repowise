@@ -356,6 +356,20 @@ class TestStaticMounts:
         assets = {"web/public/overview.js", "lib/overview.js", _PAGE}
         assert _mounted("/setup/overview.js", _PAGE, sources, assets) is None
 
+    @pytest.mark.parametrize(
+        "server",
+        [
+            'PUBLIC = Path(__file__).parent.parent / "web"\napp.router.add_static("/setup/", PUBLIC / "public")\n',
+            'app.router.add_static("/setup/", Path(__file__).parent.parent / "web" / sub)\n',
+            'app.mount("/setup", StaticFiles(directory="web" + "/public"))\n',
+        ],
+    )
+    def test_a_python_folder_with_more_after_it_is_skipped(self, server: str) -> None:
+        sources = {"server/app.py": server}
+        # read as only its first part, each would name web/ and map /setup/public/x.js wrongly
+        assets = {"web/public/x.js", "web/x.js", _PAGE}
+        assert _mounted("/setup/x.js", _PAGE, sources, assets) is None
+
     def test_two_mounts_that_both_have_the_file_give_no_edge(self) -> None:
         sources = {
             "a/server.js": "app.use('/setup', express.static(path.join(__dirname, 'public')));\n",

@@ -50,7 +50,8 @@ _PY_FILE_DIR = (
     r"|os\.path\.join\(\s*os\.path\.dirname\(\s*(?:os\.path\.abspath\(\s*)?__file__\s*\)?\s*\)"
     r"(?P<joins>(?:\s*,\s*" + _PY_STR + r")+)\s*\)"
 )
-_PY_DIR = r"(?P<dir>" + _PY_STR + r"|" + _PY_FILE_DIR + r"|(?P<name>[A-Za-z_]\w*))"
+# The lookahead keeps `PUBLIC / "js"` or `"static" + sub` from reading as its first part alone.
+_PY_DIR = r"(?P<dir>" + _PY_STR + r"|" + _PY_FILE_DIR + r"|(?P<name>[A-Za-z_]\w*))(?=\s*[,)])"
 _AIOHTTP = re.compile(
     r"\badd_static\(\s*(?:prefix\s*=\s*)?" + _PY_STR + r"\s*,\s*(?:path\s*=\s*)?" + _PY_DIR
 )
@@ -90,7 +91,7 @@ def _py_dir(m: re.Match[str], here: str, names: dict[str, str]) -> list[str]:
         value = names.get(raw)
         if value is None:
             return []
-        inner = re.fullmatch(_PY_DIR, value.strip())
+        inner = re.fullmatch(_PY_DIR.removesuffix(r"(?=\s*[,)])"), value.strip())
         return _py_dir(inner, here, {}) if inner is not None and inner.group("name") is None else []
     if m.group("parents") is not None:
         up = m.group("parents").count(".parent") - 1
