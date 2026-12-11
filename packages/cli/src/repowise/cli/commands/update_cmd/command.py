@@ -95,6 +95,7 @@ from .persistence import (
     health_analyzer_changed,
     keep_decisions_current,
     parser_changed,
+    prune_orphan_vectors,
     renderer_changed,
     rescan_security_if_changed,
     security_scanner_changed,
@@ -209,6 +210,8 @@ def _finish_outcome(
     read views, then the editor files that quote them. ``write=False`` (a dry
     run) skips the first two."""
     if write:
+        with timed(timings, "orphan_vectors"):
+            prune_orphan_vectors(repo_path)
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
