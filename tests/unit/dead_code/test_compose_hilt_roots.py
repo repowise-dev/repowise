@@ -264,16 +264,9 @@ def test_glide_module_is_instantiated_by_the_generated_component(tmp_path: Path)
     flagged = _of(report, DeadCodeKind.UNUSED_EXPORT) | _of(report, DeadCodeKind.UNUSED_INTERNAL)
     assert "ApGlideModule.java" not in _of(report, DeadCodeKind.UNREACHABLE_FILE)
     assert "ApGlideModule" not in flagged
-    # Glide ignores a module class without the annotation, so it stays reported
-    # as an unreachable file with the unreferenced class folded into its evidence.
+    # Glide ignores a module class without the annotation, so it stays reported.
     assert "BareGlideModule.java" in _of(report, DeadCodeKind.UNREACHABLE_FILE)
-    assert "BareGlideModule" not in flagged
-    [bare] = [
-        f
-        for f in report.findings
-        if f.kind is DeadCodeKind.UNREACHABLE_FILE and f.file_path.endswith("BareGlideModule.java")
-    ]
-    assert any("BareGlideModule" in line for line in bare.evidence)
+    assert "BareGlideModule" in flagged
 
 
 def test_framework_registration_accepts_the_glide_annotation():

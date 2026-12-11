@@ -598,9 +598,7 @@ class TestCppEndToEnd:
         symbols.append(fn("Tool", "Tool(int size)"))
         symbols.append(fn("operatorCount", "operatorCount() -> int"))
         graph = _build_graph({"lib/widget.cc": _cpp_file(symbols=symbols)})
-        report = DeadCodeAnalyzer(graph).analyze(
-            {"min_confidence": 0.0, "detect_unreachable_files": False}
-        )
+        report = DeadCodeAnalyzer(graph).analyze({"min_confidence": 0.0})
         reported = {
             f.symbol_name
             for f in report.findings

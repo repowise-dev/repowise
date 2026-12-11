@@ -85,19 +85,9 @@ def test_program_modules_are_not_zombies_and_libraries_still_are(tmp_path: Path)
 
 
 def test_java_main_class_is_not_an_unused_export(tmp_path: Path):
-    report = _report(tmp_path)
-    exports = _of(report, DeadCodeKind.UNUSED_EXPORT)
+    exports = _of(_report(tmp_path), DeadCodeKind.UNUSED_EXPORT)
     assert "Tool" not in exports
-    assert not any(
-        f.kind is DeadCodeKind.UNREACHABLE_FILE and f.file_path.endswith("Tool.java")
-        for f in report.findings
-    )
-    [worker_file] = [
-        f
-        for f in report.findings
-        if f.kind is DeadCodeKind.UNREACHABLE_FILE and f.file_path.endswith("Worker.java")
-    ]
-    assert any("Worker" in line for line in worker_file.evidence)
+    assert "Worker" in exports
 
 
 def _graph(path: str, *symbols: dict) -> nx.DiGraph:

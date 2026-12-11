@@ -207,10 +207,10 @@ def test_an_angular_app_s_convention_files_are_not_dead_code(tmp_path: Path) -> 
         "edge_type"
     ] == "framework_binds"
     flagged = {(kind, path, name) for kind, path, name in dead if kind != "zombie_package"}
-    # Only what nothing names: the orphan component file (with OrphanComponent folded into it)
-    # and the unused internal function.
+    # Only what nothing names: the orphan component and the unused function.
     assert flagged == {
         ("unreachable_file", "src/app/orphan.component.ts", ""),
+        ("unused_export", "src/app/orphan.component.ts", "OrphanComponent"),
         ("unused_internal", "src/app/app.module.ts", "neverUsed"),
     }
 

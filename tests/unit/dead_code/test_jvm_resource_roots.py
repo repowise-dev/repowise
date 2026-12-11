@@ -100,19 +100,10 @@ def test_classes_main_resources_name_are_not_reported(tmp_path: Path) -> None:
 
 
 def test_test_resources_and_unnamed_classes_are_still_reported(tmp_path: Path) -> None:
-    report = _report(tmp_path)
-    flagged = _flagged(report)
-    assert {"TestOnlyFunction.java", "Orphan.java"} <= flagged
-    by_name = {Path(f.file_path).name: f for f in report.findings}
-    for cls in ("TestOnlyFunction", "Orphan"):
-        assert any(cls in line for line in by_name[f"{cls}.java"].evidence)
+    flagged = _flagged(_report(tmp_path))
+    assert {"TestOnlyFunction", "Orphan"} <= flagged
 
 
 def test_a_class_named_only_in_a_resource_comment_is_still_reported(tmp_path: Path) -> None:
-    report = _report(tmp_path)
-    flagged = _flagged(report)
-    commented = ("InXmlComment", "InYmlComment", "InPropsComment", "InSqlComment")
-    assert {f"{cls}.java" for cls in commented} <= flagged
-    by_name = {Path(f.file_path).name: f for f in report.findings}
-    for cls in commented:
-        assert any(cls in line for line in by_name[f"{cls}.java"].evidence)
+    flagged = _flagged(_report(tmp_path))
+    assert {"InXmlComment", "InYmlComment", "InPropsComment", "InSqlComment"} <= flagged

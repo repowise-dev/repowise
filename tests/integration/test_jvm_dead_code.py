@@ -75,15 +75,8 @@ class TestJvmSampleHonesty:
         )
 
     def test_planted_dead_export_is_flagged(self, jvm_report) -> None:
-        # ObviouslyDead.java is unreachable, so its unused export folds into
-        # the file finding's evidence instead of emitting a duplicate row.
-        assert "ObviouslyDead" not in _names(jvm_report, DeadCodeKind.UNUSED_EXPORT)
-        [dead_file] = [
-            f
-            for f in jvm_report.findings
-            if f.kind is DeadCodeKind.UNREACHABLE_FILE and "dead/ObviouslyDead.java" in f.file_path
-        ]
-        assert any("ObviouslyDead" in line for line in dead_file.evidence)
+        exports = _names(jvm_report, DeadCodeKind.UNUSED_EXPORT)
+        assert "deadGreeting" in exports or "ObviouslyDead" in exports
 
 
 class TestJvmSampleNoFalsePositives:

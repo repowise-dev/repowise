@@ -353,7 +353,6 @@ class DeadCodeAnalyzer:
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
         findings = [f for f in findings if f.confidence >= min_conf]
-        findings = _fold_unreachable_file_symbols(findings)
 
         return DeadCodeReport.from_findings(
             findings, hidden_below_threshold=hidden_below_threshold
@@ -902,14 +901,17 @@ _FOLDABLE_SYMBOL_KINDS: frozenset[DeadCodeKind] = frozenset(
 )
 
 
-def _fold_unreachable_file_symbols(
+def fold_unreachable_file_symbols(
     findings: list[DeadCodeFindingData],
 ) -> list[DeadCodeFindingData]:
     """Fold ``unused_export`` and ``unused_internal`` findings into their file's finding.
 
-    Must run after ``_settle`` and the ``min_confidence`` filter so any symbol
-    whose ``unreachable_file`` finding was dropped stays reported. Mutates each
-    kept unreachable-file finding's ``evidence`` in place and returns a new list.
+    A presentation step, not part of :meth:`DeadCodeAnalyzer.analyze`: the store
+    keeps every row, so a read that filters by kind must fold only what it kept.
+    Call it on findings that already passed ``_settle`` and the ``min_confidence``
+    filter, so any symbol whose ``unreachable_file`` finding was dropped stays
+    reported. Mutates each kept unreachable-file finding's ``evidence`` in place
+    and returns a new list.
     """
     unreachable_by_path: dict[str, DeadCodeFindingData] = {
         f.file_path: f for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE

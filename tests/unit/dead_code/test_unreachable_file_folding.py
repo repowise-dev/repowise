@@ -2,9 +2,12 @@
 
 An ``unreachable_file`` finding already covers the whole file; reporting its
 ``unused_export`` or ``unused_internal`` symbols alongside it counts one dead
-file two or more times. Folding runs after ``_settle`` and the
-``min_confidence`` filter so any symbol whose file finding was dropped stays
-reported, and never changes ``safe_to_delete`` or the file's confidence.
+file two or more times. Folding is a presentation step applied by the
+reader, not by ``analyze()``, so the stored rows keep every symbol and a read
+that filters by kind folds only what it kept. It runs on findings that already
+passed ``_settle`` and the ``min_confidence`` filter, so any symbol whose file
+finding was dropped stays reported, and it never changes ``safe_to_delete`` or
+the file's confidence.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.analyzer import _fold_unreachable_file_symbols
+from repowise.core.analysis.dead_code.analyzer import fold_unreachable_file_symbols
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
 from repowise.core.pipeline.incremental import build_repo_graph
 from tests.unit.dead_code._helpers import _build_graph
@@ -38,6 +41,41 @@ def _analyze_files(root: Path, files: dict[str, str], config: dict | None = None
     return analyzer.analyze(config)
 
 
+def _shown(report):
+    """What a reader presents: the analyzer's findings, folded."""
+    return fold_unreachable_file_symbols(report.findings)
+
+
+def test_analyze_keeps_the_symbol_findings_for_the_store() -> None:
+    g = _build_graph(
+        nodes={
+            "pkg/orphan.py": {
+                "is_entry_point": False,
+                "is_test": False,
+                "symbol_count": 1,
+                "symbols": [
+                    {
+                        "name": "lonely_export",
+                        "kind": "function",
+                        "visibility": "public",
+                        "decorators": [],
+                        "start_line": 1,
+                        "end_line": 3,
+                    }
+                ],
+            },
+        },
+    )
+    report = DeadCodeAnalyzer(g, git_meta_map={}).analyze(
+        {"detect_zombie_packages": False, "min_confidence": 0.0}
+    )
+
+    assert {(f.kind, f.symbol_name) for f in report.findings} == {
+        (DeadCodeKind.UNREACHABLE_FILE, None),
+        (DeadCodeKind.UNUSED_EXPORT, "lonely_export"),
+    }
+
+
 def test_unreachable_java_file_folds_its_unused_export(tmp_path: Path) -> None:
     report = _analyze_files(
         tmp_path,
@@ -54,8 +92,7 @@ def test_unreachable_java_file_folds_its_unused_export(tmp_path: Path) -> None:
         },
     )
 
-    assert report.total_findings == 1
-    [finding] = report.findings
+    [finding] = _shown(report)
     assert finding.kind is DeadCodeKind.UNREACHABLE_FILE
     assert finding.file_path == (
         "src/main/java/com/example/shop/events/ShopKeeperDespawnEvent.java"
@@ -76,8 +113,7 @@ def test_unreachable_js_file_folds_its_unused_internals(tmp_path: Path) -> None:
         config={"detect_zombie_packages": False},
     )
 
-    assert report.total_findings == 1
-    [finding] = report.findings
+    [finding] = _shown(report)
     assert finding.kind is DeadCodeKind.UNREACHABLE_FILE
     assert finding.file_path == "src/orphan.js"
     assert finding.confidence == pytest.approx(0.5)
@@ -167,7 +203,7 @@ def test_symbol_survives_when_min_confidence_drops_the_file_finding() -> None:
         {"detect_zombie_packages": False, "min_confidence": 0.6}
     )
 
-    assert [(f.kind, f.symbol_name) for f in report.findings] == [
+    assert [(f.kind, f.symbol_name) for f in _shown(report)] == [
         (DeadCodeKind.UNUSED_EXPORT, "lonely_export")
     ]
 
@@ -203,7 +239,7 @@ def test_symbol_survives_when_settle_drops_the_file_finding(
     monkeypatch.setattr(analyzer, "_settle", _drop_file)
     report = analyzer.analyze({"detect_zombie_packages": False})
 
-    assert [(f.kind, f.symbol_name) for f in report.findings] == [
+    assert [(f.kind, f.symbol_name) for f in _shown(report)] == [
         (DeadCodeKind.UNUSED_EXPORT, "lonely_export")
     ]
 
@@ -231,10 +267,11 @@ def test_hidden_low_confidence_symbol_is_not_folded_into_default_report() -> Non
     report = DeadCodeAnalyzer(g, git_meta_map={}).analyze({"detect_zombie_packages": False})
 
     assert report.hidden_below_threshold == 1
-    assert [(f.kind, f.file_path) for f in report.findings] == [
+    shown = _shown(report)
+    assert [(f.kind, f.file_path) for f in shown] == [
         (DeadCodeKind.UNREACHABLE_FILE, "pkg/orphan.py")
     ]
-    assert not any("old_fn_DEPRECATED" in line for line in report.findings[0].evidence)
+    assert not any("old_fn_DEPRECATED" in line for line in shown[0].evidence)
 
 
 def test_fold_helper_deduplicates_names_and_keeps_unrelated_findings() -> None:
@@ -257,7 +294,7 @@ def test_fold_helper_deduplicates_names_and_keeps_unrelated_findings() -> None:
 
     file_finding = _finding(DeadCodeKind.UNREACHABLE_FILE, "a.py")
     zombie = _finding(DeadCodeKind.ZOMBIE_PACKAGE, "pkg")
-    kept = _fold_unreachable_file_symbols(
+    kept = fold_unreachable_file_symbols(
         [
             file_finding,
             _finding(DeadCodeKind.UNUSED_EXPORT, "a.py", "dup"),
