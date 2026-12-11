@@ -53,15 +53,17 @@ from __future__ import annotations
 
 import re
 from bisect import bisect
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from ...code_origin import code_origin
 from ...test_paths import is_test_related_path
-from ..languages.python_modules import build_python_module_index
+from ..languages.python_modules import build_python_module_index, dotted_module_for
 from ..languages.python_strings import PY_DYNAMIC_LOAD_MARKERS, defines_top_level, live_text
 from ..source_text import source_bytes
 from .base import DynamicEdge, DynamicHintExtractor
 from .python_package_listing import OWN_LISTING_RE, listed_children, listing_inputs
+from .python_path_loads import path_load_candidates
 
 # Dotted strings only produce edges from files that load modules at run time,
 # so plain dotted strings elsewhere never create spurious reachability.
@@ -295,18 +297,17 @@ class PythonDynamicHints(DynamicHintExtractor):
             return []
 
         module_index = build_python_module_index(rel_by_abs.values())
-        if not module_index:
-            return []
-
         resolver = ModuleStringResolver(
             module_index, lambda target: source_bytes(target, repo_root / target, self._source_map)
         )
+        package_dir = _PackageDirs(rel_by_abs.values())
         edges: list[DynamicEdge] = []
+        loads: dict[str, list[str]] = {}
         for abs_path, rel in rel_by_abs.items():
             blob = source_bytes(rel, abs_path, self._source_map)
             if not blob:
                 continue
-            refs = python_dynamic_refs(rel, blob, resolver)
+            refs = python_dynamic_refs(rel, blob, resolver) if module_index else {}
             for target, names in sorted(refs.items()):
                 edges.append(
                     DynamicEdge(
@@ -317,4 +318,66 @@ class PythonDynamicHints(DynamicHintExtractor):
                         imported_names=names,
                     )
                 )
+            candidates = path_load_candidates(blob, rel, package_dir)
+            if candidates and code_origin(rel) == "production":
+                loads[rel] = candidates
+        if loads:
+            edges.extend(self._path_load_edges(repo_root, loads))
         return edges
+
+    def _path_load_edges(self, repo_root: Path, loads: dict[str, list[str]]) -> list[DynamicEdge]:
+        indexed = _indexed_files(repo_root, self._rglob(repo_root, "*"))
+        live = self._walk_snapshot is None
+        return [
+            DynamicEdge(
+                source=rel,
+                target=target,
+                edge_type="dynamic_uses",
+                hint_source=PATH_LOAD_HINT,
+            )
+            for rel, candidates in sorted(loads.items())
+            for target in candidates
+            if target != rel and target in indexed and (not live or (repo_root / target).is_file())
+        ]
+
+
+PATH_LOAD_HINT = "python_path_load"
+
+
+def _indexed_files(repo_root: Path, found: Iterable[Path]) -> set[str]:
+    paths: set[str] = set()
+    for path in found:
+        try:
+            paths.add(path.relative_to(repo_root).as_posix())
+        except ValueError:
+            continue
+    directories = {rel.rsplit("/", 1)[0] for rel in paths if "/" in rel}
+    ancestors = set(directories)
+    for directory in directories:
+        while "/" in directory:
+            directory = directory.rsplit("/", 1)[0]
+            if directory in ancestors:
+                break
+            ancestors.add(directory)
+    return paths - ancestors
+
+
+class _PackageDirs:
+    def __init__(self, py_paths: Iterable[str]) -> None:
+        self._py_paths = py_paths
+        self._dirs: dict[str, list[str]] | None = None
+
+    def __call__(self, dotted: str) -> str | None:
+        if self._dirs is None:
+            path_set = set(self._py_paths)
+            dirs: dict[str, list[str]] = {}
+            for path in sorted(path_set):
+                if path.rsplit("/", 1)[-1] not in _INIT_NAMES:
+                    continue
+                name = dotted_module_for(path, path_set)
+                directory = path.rsplit("/", 1)[0] if "/" in path else ""
+                if name and directory not in dirs.get(name, []):
+                    dirs.setdefault(name, []).append(directory)
+            self._dirs = dirs
+        found = self._dirs.get(dotted, [])
+        return found[0] if len(found) == 1 else None
