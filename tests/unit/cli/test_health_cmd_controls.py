@@ -157,6 +157,43 @@ def test_the_report_leads_with_fix_first() -> None:
     assert "measure before" not in out
 
 
+def test_a_truncated_verify_line_says_how_many_tests_it_runs() -> None:
+    """A capped verify command states the share of the reaching tests it runs."""
+    from dataclasses import replace
+
+    from repowise.cli.commands.health_cmd.summary import _render_fix_first
+    from repowise.core.analysis.health.fix_first import build_fix_first
+    from tests.unit.health.fix_first_rows import (
+        FINDINGS,
+        METRICS,
+        PERFORMANCE,
+        PLANS,
+        REFACTORING,
+    )
+
+    queue = build_fix_first(
+        metrics=METRICS,
+        findings=FINDINGS,
+        refactoring=REFACTORING,
+        performance=PERFORMANCE,
+        plans=PLANS,
+        limit=3,
+    )
+    # The fixture quotes every test it counts; truncate one item the way a cap
+    # does and the line has to say so.
+    item = next(entry for entry in queue.items if entry.verify.command)
+    verify = item.verify
+    truncated = replace(
+        item,
+        verify=replace(verify, tests=verify.tests[:3], tests_total=186),
+    )
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_fix_first((replace(queue, items=(truncated,)), queue.counts(1)))
+    out = console.file.getvalue()
+    assert "verify: pytest tests/test_core_0.py (runs 3 of 186 tests that reach it)" in out
+
+
 def test_a_performance_item_says_how_to_re_measure() -> None:
     """``verify.measure`` reaches the Fix-first lead: the baseline, then the comparison."""
     from dataclasses import replace
