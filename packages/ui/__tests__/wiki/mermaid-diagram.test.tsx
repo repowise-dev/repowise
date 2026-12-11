@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MermaidDiagram } from "../../src/wiki/mermaid-diagram.js";
 
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
-  render: vi.fn(async () => ({ svg: "<svg></svg>" })),
+  render: vi.fn(async () => ({
+    svg: '<svg viewBox="0 0 40 20" width="40" height="20"><style>.node rect { fill: var(--color-bg-elevated); stroke: var(--missing, #123456); }</style><g class="node"><rect/><text>var(--label)</text></g></svg>',
+  })),
 }));
 vi.mock("mermaid", () => ({ default: mermaid }));
 vi.stubGlobal(
@@ -36,5 +38,57 @@ describe("MermaidDiagram theme", () => {
     expect(css).not.toContain("--color-accent-fill");
     expect(css).toContain("fill: var(--color-bg-elevated)");
     expect(css).toContain("color: var(--color-text-primary)");
+  });
+});
+
+describe("MermaidDiagram actions", () => {
+  it("copies the Mermaid source", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<MermaidDiagram chart={"flowchart TB\n  a --> b"} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Mermaid source" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("flowchart TB\n  a --> b"));
+    expect(await screen.findByRole("button", { name: "Mermaid source copied" })).toBeTruthy();
+  });
+
+  it("says when the copy fails", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("denied");
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<MermaidDiagram chart={"flowchart TB\n  a --> b"} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy Mermaid source" })[0]!);
+    expect(await screen.findByRole("button", { name: "Copy failed" })).toBeTruthy();
+  });
+
+  it("downloads a standalone SVG with the theme tokens resolved", async () => {
+    document.documentElement.style.setProperty("--color-bg-elevated", "#eeeeee");
+    document.documentElement.style.setProperty("--color-bg-surface", "#ffffff");
+    const blobs: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => {
+      blobs.push(blob);
+      return "blob:diagram";
+    });
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<MermaidDiagram chart={"flowchart TB\n  a --> b"} />);
+    const button = screen.getByRole("button", { name: "Download diagram as SVG" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    expect(click).toHaveBeenCalled();
+    // jsdom's Blob has no text(); FileReader reads it.
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blobs[0]!);
+    });
+    expect(blobs[0]!.type).toBe("image/svg+xml");
+    expect(text.match(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g)).toHaveLength(1);
+    expect(text).toContain("fill: #eeeeee");
+    expect(text).toContain("stroke: #123456");
+    expect(text).toContain('fill="#ffffff"');
+    expect(text).not.toContain("var(--color");
+    expect(text).toContain("<text>var(--label)</text>");
+    click.mockRestore();
   });
 });
