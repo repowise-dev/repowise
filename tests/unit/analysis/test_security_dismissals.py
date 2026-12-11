@@ -305,3 +305,16 @@ def test_the_stored_scan_drops_a_dismissed_finding(tmp_path):
     write_dismissals(tmp_path, [revoked], expected_raw="")
     by_file, _ = scan_source_map(parsed, files)
     assert [f["kind"] for f in by_file["app/deploy.py"]] == ["os_system"]
+
+
+def test_dismissed_rows_sit_beside_turned_off_kinds_in_one_suppressed_list():
+    turned_off = _row(fingerprint="9" * 32, kind="weak_hash", source="ignore_kinds", reason="turned off in config")
+    scan = ChangeScan([_row()], files_scanned=1, commits_scanned=1, suppressed=[turned_off])
+    scan, _ = apply_dismissal_file(scan, [_d()])
+    gate = evaluate(scan.findings, suppressed=scan.suppressed)
+    assert [e["source"] for e in gate.to_dict()["suppressed"]] == ["ignore_kinds", "dismissal"]
+    md = render_markdown(gate, label="x", files_scanned=1, commits_scanned=1)
+    assert "1 finding of a kind turned off in config" in md and "1 dismissed" in md
+    assert "Suppressed (security.ignore_kinds or .repowise/security-dismissals.yaml)" in md
+    results = render_sarif([], tool_version="0", extras=SarifExtras(gate.suppressed))["runs"][0]["results"]
+    assert all(r["suppressions"][0]["kind"] == "external" for r in results)
