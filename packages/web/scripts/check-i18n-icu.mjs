@@ -33,7 +33,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const messagesDir = path.resolve(here, "../messages");
 
 /** Locales ICU has to know about for `{n, plural}` to compile. */
-const LOCALE_FOR = { en: "en", "zh-CN": "zh-CN" };
+const LOCALE_FOR = { en: "en", "zh-CN": "zh-CN", ar: "ar" };
 
 function flatten(value, prefix = "", out = []) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
