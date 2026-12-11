@@ -244,11 +244,17 @@ function standaloneSvg(container: HTMLDivElement | null): string | null {
   if (!/^<svg[^>]*\sxmlns=/.test(text)) {
     text = text.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
   }
-  return text.replace(
-    CSS_VAR,
-    (_, name: string, fallback?: string) =>
-      scope.getPropertyValue(name).trim() || resolveToken(name) || fallback?.trim() || "currentColor",
-  );
+  const resolve = (css: string) =>
+    css.replace(
+      CSS_VAR,
+      (_, name: string, fallback?: string) =>
+        scope.getPropertyValue(name).trim() || resolveToken(name) || fallback?.trim() || "currentColor",
+    );
+  // Only style sheets and attribute values carry tokens; a label that reads
+  // "var(--x)" is text and stays as written.
+  return text
+    .replace(/(<style[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open: string, css: string, close: string) => open + resolve(css) + close)
+    .replace(/="([^"]*var\([^"]*)"/g, (_, value: string) => `="${resolve(value)}"`);
 }
 
 function downloadSvg(container: HTMLDivElement | null): void {
@@ -267,24 +273,35 @@ const ICON_BUTTON =
 
 /** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
 function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const show = (state: "copied" | "failed") => {
+    setCopy(state);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopy("idle"), 2000);
+  };
+  const copySource = async () => {
     try {
       await navigator.clipboard.writeText(chart);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      show("copied");
     } catch {
-      setCopied(false);
+      // No clipboard (plain HTTP) or permission refused.
+      show("failed");
     }
   };
+  const copied = copy === "copied";
+  const label = copied ? "Mermaid source copied" : copy === "failed" ? "Copy failed" : "";
   return (
     <>
       <button
         type="button"
-        onClick={copy}
+        onClick={copySource}
         className={ICON_BUTTON}
-        aria-label={copied ? "Mermaid source copied" : "Copy Mermaid source"}
-        title={copied ? "Copied" : "Copy Mermaid"}
+        aria-label={label || "Copy Mermaid source"}
+        title={copied ? "Copied" : copy === "failed" ? "Copy failed" : "Copy Mermaid"}
       >
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
       </button>
@@ -299,7 +316,7 @@ function DiagramActions({ chart, container }: { chart: string; container: HTMLDi
         <Download className="h-3.5 w-3.5" />
       </button>
       <span aria-live="polite" className="sr-only">
-        {copied ? "Mermaid source copied" : ""}
+        {label}
       </span>
     </>
   );

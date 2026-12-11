@@ -5,7 +5,7 @@ import { MermaidDiagram } from "../../src/wiki/mermaid-diagram.js";
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
   render: vi.fn(async () => ({
-    svg: '<svg viewBox="0 0 40 20" width="40" height="20"><style>.node rect { fill: var(--color-bg-elevated); stroke: var(--missing, #123456); }</style><g class="node"><rect/></g></svg>',
+    svg: '<svg viewBox="0 0 40 20" width="40" height="20"><style>.node rect { fill: var(--color-bg-elevated); stroke: var(--missing, #123456); }</style><g class="node"><rect/><text>var(--label)</text></g></svg>',
   })),
 }));
 vi.mock("mermaid", () => ({ default: mermaid }));
@@ -51,6 +51,16 @@ describe("MermaidDiagram actions", () => {
     expect(await screen.findByRole("button", { name: "Mermaid source copied" })).toBeTruthy();
   });
 
+  it("says when the copy fails", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("denied");
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<MermaidDiagram chart={"flowchart TB\n  a --> b"} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy Mermaid source" })[0]!);
+    expect(await screen.findByRole("button", { name: "Copy failed" })).toBeTruthy();
+  });
+
   it("downloads a standalone SVG with the theme tokens resolved", async () => {
     document.documentElement.style.setProperty("--color-bg-elevated", "#eeeeee");
     document.documentElement.style.setProperty("--color-bg-surface", "#ffffff");
@@ -77,7 +87,8 @@ describe("MermaidDiagram actions", () => {
     expect(text).toContain("fill: #eeeeee");
     expect(text).toContain("stroke: #123456");
     expect(text).toContain('fill="#ffffff"');
-    expect(text).not.toContain("var(--");
+    expect(text).not.toContain("var(--color");
+    expect(text).toContain("<text>var(--label)</text>");
     click.mockRestore();
   });
 });
