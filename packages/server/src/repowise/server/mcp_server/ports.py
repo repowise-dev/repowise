@@ -27,12 +27,15 @@ module and never from a private one.
   :func:`replaced_tokens_for`, :data:`ESTIMATOR`, :data:`TOKEN_UNIT`: one
   tool call's savings event, built the way the local recorder builds it, for
   a host that stores events itself.
+- :func:`without_arguments`: drop arguments a no-checkout host does not serve
+  from a tool definition.
 """
 
 from __future__ import annotations
 
 from repowise.server.mcp_server._enclosing import _ENCLOSING_KINDS as ENCLOSING_KINDS
 from repowise.server.mcp_server._enclosing import _Span as Span
+from repowise.server.mcp_server._no_checkout import without_arguments
 from repowise.server.mcp_server._query_shape import _MAX_ALTERNATIVES as MAX_ALTERNATIVES
 from repowise.server.mcp_server._savings.counterfactual import replaced_tokens_for
 from repowise.server.mcp_server._savings.event import (
@@ -77,4 +80,5 @@ __all__ = [
     "partner_rank",
     "raw_response_tokens",
     "replaced_tokens_for",
+    "without_arguments",
 ]
