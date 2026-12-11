@@ -127,6 +127,27 @@ def test_missing_git_coverage_and_unreadable_fts_stay_unknown(monkeypatch, no_co
     assert scope["search"]["full_text"] == "unknown"
 
 
+def test_cleared_coverage_and_failed_git_persist_do_not_backfill_git_tier(
+    monkeypatch, no_config
+) -> None:
+    monkeypatch.setattr(persistence, "_has_full_text_rows", _fts(True))
+    cleared = {
+        "docs_mode": "deterministic",
+        "index_scope": {
+            "git_history_coverage": {"eligible_files": 10, "files_with_history": 10},
+        },
+    }
+    persistence._stamp_scope("repo", cleared, [])
+    assert cleared["index_scope"]["git_history_coverage"] is None
+    assert "git_tier" not in cleared
+    assert cleared["index_scope"]["git_tier"] == "unknown"
+
+    failed = _legacy_state()
+    persistence._stamp_scope("repo", failed, ["Git persist"])
+    assert "git_tier" not in failed
+    assert failed["index_scope"]["git_tier"] == "unknown"
+
+
 @pytest.mark.asyncio
 async def test_full_text_probe_scopes_to_repo_and_live_pages(tmp_path, monkeypatch) -> None:
     from repowise.core.persistence import (
@@ -153,11 +174,19 @@ async def test_full_text_probe_scopes_to_repo_and_live_pages(tmp_path, monkeypat
 
     engine = create_engine(url)
     await init_db(engine)
-    fts = FullTextSearch(engine)
-    await fts.ensure_index()
     async with get_session(create_session_factory(engine)) as session:
         a = await upsert_repository(session, name="a", local_path=str(repo_a))
         b = await upsert_repository(session, name="b", local_path=str(repo_b))
+    # Repairable missing page_fts table returns None (unknown), not False (unavailable).
+    from sqlalchemy import text
+
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP TABLE IF EXISTS page_fts"))
+    assert await persistence._has_full_text_rows(repo_a) is None
+
+    fts = FullTextSearch(engine)
+    await fts.ensure_index()
+    async with get_session(create_session_factory(engine)) as session:
         await upsert_page(
             session, **make_page_kwargs(b.id, page_id="file_page:b.py", target_path="b.py")
         )

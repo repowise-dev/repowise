@@ -492,7 +492,7 @@ async def _has_full_text_rows(repo_path: Any) -> bool | None:
                 return None
             repo_id = repo.id
         if engine.dialect.name == "sqlite" and await page_fts_state(engine) != PageFtsState.PRESENT:
-            return False
+            return None
         sql = (
             "SELECT 1 FROM page_fts f JOIN wiki_pages p ON p.id = f.page_id "
             "WHERE p.repository_id = :repo_id AND p.freshness_status != 'tombstone' LIMIT 1"
@@ -533,8 +533,24 @@ def _infer_legacy_run_mode(new_state: Mapping[str, Any], scope: Mapping[str, Any
     return "standard" if has_docs else "unknown"
 
 
+def _should_backfill_git_tier(
+    scope: Mapping[str, Any], run_mode: str, coverage: Any, failed_steps: list[str]
+) -> bool:
+    """Whether missing ``git_tier`` can be filled as ``full`` from this run's coverage."""
+    return (
+        scope["git_tier"] == "unknown"
+        and run_mode == "standard"
+        and "Git persist" not in failed_steps
+        and _has_git_history_coverage(coverage)
+    )
+
+
 def _backfill_legacy_scope(
-    repo_path: Any, new_state: dict, scope: Mapping[str, Any], coverage: Any
+    repo_path: Any,
+    new_state: dict,
+    scope: Mapping[str, Any],
+    coverage: Any,
+    failed_steps: list[str],
 ) -> dict[str, Any]:
     """Fill missing pre-0.51 scope fields from evidence this update holds."""
     updates: dict[str, Any] = {}
@@ -544,11 +560,7 @@ def _backfill_legacy_scope(
         if run_mode != "unknown":
             new_state["run_mode"] = run_mode
             updates["run_mode"] = run_mode
-    if (
-        scope["git_tier"] == "unknown"
-        and run_mode == "standard"
-        and _has_git_history_coverage(coverage)
-    ):
+    if _should_backfill_git_tier(scope, run_mode, coverage, failed_steps):
         new_state["git_tier"] = "full"
         updates["git_tier"] = "full"
     if scope["search"]["full_text"] == "unknown":
@@ -565,9 +577,7 @@ def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> No
     config = load_config(repo_path)
     scope = resolve_index_scope(new_state, config)
     coverage = new_state.get("git_history_coverage")
-    if coverage is None:
-        coverage = scope.get("git_history_coverage")
-    updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage)
+    updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
     unavailable = set(scope["analysis"]["unavailable"])
     unavailable.update(str(step) for step in failed_steps)
     stamp_index_scope(
