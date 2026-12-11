@@ -254,6 +254,15 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("extensions/api-tests/workspace/image.png", None, "test"),
     ("apps/client-e2e/src/app.cy.ts", None, "test"),
     ("apps/client-e2e/src/support/commands.ts", None, "support"),
+    # storybook stories and config, cypress support and fixtures (#4613)
+    ("src/Button.stories.tsx", None, "support"),
+    ("src/Button.story.tsx", None, "support"),
+    (".storybook/preview.ts", None, "support"),
+    ("cypress/support/commands.ts", None, "support"),
+    ("cypress/fixtures/user.json", None, "support"),
+    ("cypress/e2e/login.cy.ts", None, "test"),
+    ("src/stories.ts", None, ""),
+    ("src/app/fixtures/user.json", None, ""),
     ("mylib/unit.tests/run.py", None, "test"),
     # `test suite(s)` names a suite of tests when it is a build module with its
     # own `src` root: a Gradle module of shared test classes, serde's no_std check
@@ -552,6 +561,10 @@ def test_unambiguous_test_paths_need_more_than_a_test_shaped_name_under_src(
         ("src/api/client.test.ts", True),
         ("src/__mocks__/api.ts", True),
         ("pkg/server/handler_test.go", True),
+        ("src/Button.stories.tsx", True),
+        (".storybook/preview.ts", True),
+        ("cypress/support/commands.ts", True),
+        ("cypress/fixtures/user.json", True),
         # non-source files need a named test tree
         ("Foo.Specs/openapi.yaml", False),
         ("spec/support/openapi.yaml", False),

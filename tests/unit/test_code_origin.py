@@ -193,6 +193,10 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("Gemfile.lock", "generated"),
         ("go.mod", "production"),
         ("src/build/__tests__/a.ts", "test"),
+        ("src/Button.stories.tsx", "test"),
+        (".storybook/preview.ts", "test"),
+        ("cypress/support/commands.ts", "test"),
+        ("cypress/fixtures/user.json", "test"),
         # A ``tools/`` folder inside the product is its own code.
         ("lib/ai/tools/get-weather.ts", "production"),
         ("src/tools/search.py", "production"),
