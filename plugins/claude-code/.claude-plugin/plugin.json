@@ -2,7 +2,7 @@
   "name": "repowise",
   "displayName": "Repowise",
   "description": "Gives Claude Code this repo's dependency graph, git history and recorded decisions, so it reads less and answers from evidence. Five layers (Graph, Git, Docs, Decisions, Code Health) through task-shaped MCP tools show architecture, ownership, hotspots, why code is built the way it is, and where the defect risk lives.",
-  "version": "0.64.0",
+  "version": "0.64.1",
   "author": {
     "name": "Repowise",
     "email": "hello@repowise.dev",

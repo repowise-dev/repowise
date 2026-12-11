@@ -18,7 +18,11 @@ import re
 #
 # 9 (0.64): a config key name is no hard-coded credential (#4470), and a public
 # client Google key and a named test key file rate low (#7183).
-SECURITY_SCANNER_VERSION = 9
+#
+# 10 (0.64.1): a tagged SQL template, a secret that is a shell or CI variable
+# reference and a hand-written provider key are not reported (#7339), and the
+# ignore marker covers every line a finding spans plus a next-line form (#7340).
+SECURITY_SCANNER_VERSION = 10
 
 
 def security_scanner_changed(state: dict) -> bool:
