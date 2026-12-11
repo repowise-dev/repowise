@@ -326,7 +326,7 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     if not status.strip():
         return False
     for line in status.splitlines():
-          if line.startswith("??") and is_candidate_source_path(line[3:].strip()):
+        if line.startswith("??") and is_candidate_source_path(line[3:].strip()):
         return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
@@ -356,7 +356,7 @@ def extract_worktree_features(
     numstat = _git(["diff", "--numstat", "HEAD"], root, check=False)
     untracked = untracked_diffs(root, exclude_patterns)
     untracked = {p: d for p, d in untracked.items() if is_candidate_source_path(p)}
-  rows = [f"{len(diff.new_lines)}\t0\t{path}" for path, diff in untracked.items()]
+    rows = [f"{len(diff.new_lines)}\t0\t{path}" for path, diff in untracked.items()]
     if rows:
         numstat = numstat.rstrip("\n") + "\n" + "\n".join(rows)
     counts = path_filter(extensions, exclude_patterns, include_paths)
