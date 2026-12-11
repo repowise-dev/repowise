@@ -484,7 +484,7 @@ def tool_definitions(
     answers from a stored index with no checkout of the repository, in the
     lean wording of ``_no_checkout``: nothing promises live files, verified
     source or uncommitted work. A host that does not serve some arguments
-    drops them with ``_no_checkout.without_arguments``.
+    drops them with ``ports.without_arguments``.
     """
     from mcp.types import Tool as MCPTool
 
