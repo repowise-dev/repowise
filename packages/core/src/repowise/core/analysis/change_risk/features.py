@@ -322,7 +322,8 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     ``git diff HEAD`` (what the score reads) shows as no change at all. Status
     stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
     """
-    status = _git(["status", "--porcelain", "--", *pathspecs], repo_path, check=False)
+  # --untracked-files=all: a wholly untracked directory is one "?? dir/" line by default, which the path filter would reject even when it holds source files.
+    status = _git(["status", "--porcelain", "--untracked-files=all", "--", *pathspecs], repo_path, check=False)
     if not status.strip():
         return False
     for line in status.splitlines():
