@@ -44,3 +44,64 @@ their rules at their current strictness: `unsafe_inner_html` fires 4 times,
 real, and `new_function_call` and `reject_unauthorized_false` do not fire.
 `unsafe_inner_html` ships at `med` because it cannot tell a name pointing at a
 pinned constant from a dynamic value.
+
+## Severity exceptions
+
+Severity is fixed per kind, with these exceptions, which the user page
+summarises.
+
+- **Test, docs and sample material** is decided by the file's code origin, so
+  an Apex `@IsTest` class counts wherever it sits. A finding there, or under a
+  directory named `test`, `tests`, `__tests__`, `__test__`, `fixtures`,
+  `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`, `example` or
+  `examples`, is recorded at `low`, as is a key file named as a test or demo
+  key (`test-auth-1.key.pem`, `example.com-key.pem`). For secrets this covers
+  only the heuristic kinds (`hardcoded_password`, `hardcoded_secret`,
+  `git_url_credentials`, `private_key_pem`). A provider key format keeps its
+  severity wherever it sits.
+- **Scripts, tools, benchmarks and migrations.** A non-secret finding there is
+  `low`. A secret keeps its severity.
+- **Gradle signing blocks.** The password is `low` when its `storeFile` is a
+  keystore committed to the repository (on disk and not gitignored).
+- **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase
+  config (`firebase_options.dart`, `google-services.json`,
+  `GoogleService-Info.plist`, or a web config with two of `authDomain`,
+  `projectId`, `storageBucket`, `messagingSenderId` and `measurementId` near
+  the key), in mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML,
+  an Android resource file, any file under `android/` or `ios/`) or in a Maps
+  JavaScript URL.
+
+## Per-kind match details
+
+| Kind | Detail beyond the user table |
+|---|---|
+| `eval_call` | Includes a receiver chain (`vm.eval(`). In Python only the builtin. In compiled languages only a free or namespace-qualified call |
+| `exec_call` | The Python builtin only. Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
+| `pickle_loads` | A round trip of an own object (`pickle.loads(pickle.dumps(x))`) does not fire |
+| `subprocess_shell_true` | Also matches across lines |
+| `google_api_key` | Not matched from inside a base64 run |
+| `gitlab_token` | `glpat-` (classic and routable), `gldt-`, `glrt-`, `glptt-`, `gloas-`, `glimt-`, `glcbt-` and `GR1348941` runner registration tokens |
+| `azure_devops_pat` | The 84-char PAT with `AZDO` at offset 76. The legacy 52-char PAT is only caught by `hardcoded_secret` |
+| `git_url_credentials` | A GitHub, GitLab, Bitbucket or Azure DevOps host, or a path ending in `.git`. Database URLs, local and `example.*` hosts, `$VAR`/`${VAR}`/`%VAR%`/`<slot>` and word-like passwords do not fire |
+| `private_key_pem` | Needs a base64 body line after the header (an escaped `\n` counts) |
+| `public_env_secret` | Names containing `_ANON_` do not fire |
+| `fstring_sql` | Fires only on a value interpolated after a comparison or `LIKE`. A table, column, fragment or placeholder list cannot be bound, so interpolating one does not fire |
+| `tls_verify_false` | Only in a file that imports an HTTP client library (`requests`, `httpx`, `aiohttp`, `urllib3`, boto3). A call through a plain name must go through that import or a value built from it |
+| `weak_hash` | A call (`hashlib.md5(`), a type (`MD5.Create()`) or the algorithm named to a hashing call (`createHash("sha1")`) |
+| `security_sensitive_symbol` | A bare `session` or `token` is usually a database session or a lexer token and does not fire |
+
+## Other scanners' markers and `.gitleaks.toml`
+
+Allowlist comments from other scanners (`# pragma: allowlist secret`, or
+`# pragma: allowlist nextline secret` on the line above, `gitleaks:allow`,
+`trufflehog:ignore`, `nosec`, `noqa: S105`/`S106`/`S107`, in `#`, `//` or `/*`
+comments) exclude a secret finding from the stored scan and the gate, and it
+does not appear in the gate's suppressed count. Non-secret findings on the same
+line still report, and a marker inside a string does not silence anything.
+
+From the root `.gitleaks.toml` the scanner reads the `paths` of `[allowlist]`
+and `[[allowlists]]` as gitleaks matches them, plus gitleaks' default allowlist
+paths under `[extend] useDefault = true`. Entries scoped by `targetRules`, or by
+`condition = "AND"` with `regexes`, `stopwords` or `commits`, are not applied.
+The file is read from the checked-out tree, so a change's own allowlist entries
+apply to it.

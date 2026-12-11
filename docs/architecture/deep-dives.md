@@ -659,7 +659,7 @@ seg-<gen>.snip     snippets as one UTF-8 blob (up to 2,000 chars per row)
 
 **Readers** load the segments into RAM with `np.load` and keep no file open, which lets a writer on Windows replace the manifest and sweep old segments while an MCP server is running. Each search stats the manifest and reloads when its generation changed.
 
-**A LanceDB store from before 0.63:** a repository indexed before 0.63 and never opened by 0.63 has its vectors only in `.repowise/lancedb/`, which this store does not read. Opening it raises `VectorStoreUnreadableError` with the reason, so every surface reports semantic search as off with `repowise reindex` as the fix. A keyless store (8-wide mock vectors) needs nothing. `reindex` writes a fresh store beside the old directory, and `doctor --repair` removes the directory once the new store loads.
+**An older LanceDB store:** a repository whose vectors sit only in `.repowise/lancedb/` cannot be read by this store. Opening it raises `VectorStoreUnreadableError` with the reason, so every surface reports semantic search as off with `repowise reindex` as the fix. A keyless store (8-wide mock vectors) needs nothing. `reindex` writes a fresh store beside the old directory, and `doctor --repair` removes the directory once the new store loads.
 
 #### PgVectorStore
 
