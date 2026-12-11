@@ -79,7 +79,7 @@ class _Controller:
     name: str
     paths: list[str] | None  # None: unreadable
     member: int  # offset of the class name, which a class `@Version` decorates
-    version: list[str] | None | bool  # False: not given
+    version: list[str] | bool | None  # False: not given
 
 
 @dataclass(frozen=True)

@@ -844,7 +844,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
         page_count = _query_page_count(abs_path)
         db_path = repowise_dir / "wiki.db"
         has_db = db_path.exists() or db_configured()
-        stale_pages = run_async(stale_page_count(abs_path)) if has_db else 0
+        stale_pages = run_async(stale_page_count(abs_path)) if has_db else None
         is_stale, current_head, behind = check_repo_staleness(
             abs_path, entry.last_commit_at_index
         )
@@ -938,12 +938,8 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
             no_docs.append(row["alias"])
 
         behind = row["commits_behind"]
-        stale_pages = row.get("stale_pages") or 0
+        stale_pages = row.get("stale_pages")
         
-        # Mapping validity is read before the count, because a broken mapping is
-        # what makes the count small: #1748's repo rendered as "[yellow]empty"
-        # on the strength of `files == 0`, which is the presentation the issue
-        # objects to. A false verdict is not a quiet repo.
         if row.get("mapping_valid") is False:
             status = "[red]mapping broken[/red]"
         elif row["stale"] and behind > 0:
@@ -953,7 +949,9 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
             status = "[yellow]stale[/yellow]"
             total_stale += 1
         elif row["files"] > 0:
-            if stale_pages > 0:
+            if stale_pages is None:
+                status = "[green]up to date · unknown stale pages[/green]"
+            elif stale_pages > 0:
                 status = f"[green]up to date · {stale_pages} stale pages[/green]"
             else:
                 status = "[green]up to date[/green]"
@@ -1078,7 +1076,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     rescore = _rescore_pending(state) if incomplete is None else []
     from repowise.cli.commands._page_freshness import stale_page_count
 
-    stale_pages = run_async(stale_page_count(repo_path)) if has_db else 0
+    stale_pages = run_async(stale_page_count(repo_path)) if has_db else None
     from repowise.cli.providers.vector_store import legacy_store_notice
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 

@@ -325,7 +325,7 @@ class _Pool:
         self._values = [entry[0] for entry in self._entries]
         return self
 
-    def find(self, value: float, tolerance: float) -> str | None | bool:
+    def find(self, value: float, tolerance: float) -> str | bool | None:
         """The matching artifact id (``None`` when it has none), or ``False``."""
         slack = tolerance + 1e-9 * max(1.0, abs(value))
         i = bisect.bisect_left(self._values, value - slack)
@@ -416,7 +416,7 @@ def _tolerance(text: str, start: int, reading: _Reading) -> float:
     return tolerance
 
 
-def _find(pool: _Pool, reading: _Reading, tolerance: float) -> str | None | bool:
+def _find(pool: _Pool, reading: _Reading, tolerance: float) -> str | bool | None:
     """Look *reading* up in each of its units; an unsigned figure also matches a negative value."""
     for value in _values(reading):
         scale = abs(value / reading.value) if reading.value else 1.0
@@ -637,7 +637,7 @@ class _Lookup:
             self.pools.append(_pool(self._earlier_sources, self._budget, self._expand))
         return self.pools[1]
 
-    def find(self, reading: _Reading, tolerance: float) -> str | None | bool:
+    def find(self, reading: _Reading, tolerance: float) -> str | bool | None:
         found = _find(self.pools[0], reading, tolerance)
         if found is False and (extra := self.earlier()) is not None:
             found = _find(extra, reading, tolerance)

@@ -334,7 +334,6 @@ class TestWorkspaceStalePages:
         from rich.console import Console
 
         from repowise.cli.commands import _page_freshness
-        from repowise.cli.helpers import CommandTarget
         from repowise.core import workspace
         from repowise.core.workspace import update as ws_update
 
@@ -370,15 +369,67 @@ class TestWorkspaceStalePages:
         monkeypatch.setattr(status_cmd, "_mapping_report", lambda _p: {"mapping_valid": True})
         monkeypatch.setattr(_page_freshness, "stale_page_count", _one_stale)
 
-        # 1. 验证 _workspace_rows 返回的字典包含 stale_pages: 1
+        # 1. Verify _workspace_rows returns a dict containing stale_pages: 1
         rows = status_cmd._workspace_rows(target)
         assert len(rows) == 1
         assert rows[0]["stale"] is False
         assert rows[0]["commits_behind"] == 0
         assert rows[0]["stale_pages"] == 1
 
-        # 2. 验证 _workspace_status 渲染的 Rich 表格 Status 列显示为 up to date · 1 stale pages
+        # 2. Verify _workspace_status renders 'up to date · 1 stale pages' in the Rich table's Status column
         buf = io.StringIO()
         monkeypatch.setattr(status_cmd, "console", Console(file=buf, width=200))
         status_cmd._workspace_status(target, fmt="table")
         assert "up to date · 1 stale pages" in buf.getvalue()
+
+    def test_workspace_member_with_none_stale_pages_renders_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import io
+
+        from rich.console import Console
+
+        from repowise.cli.commands import _page_freshness
+        from repowise.core import workspace
+        from repowise.core.workspace import update as ws_update
+
+        repo_dir = tmp_path / "repo-b"
+        repowise_dir = repo_dir / ".repowise"
+        repowise_dir.mkdir(parents=True)
+        (repowise_dir / "wiki.db").write_bytes(b"")
+        (repowise_dir / "state.json").write_text(
+            json.dumps({"last_sync_commit": "abc1234", "docs_mode": "llm"})
+        )
+
+        entry = SimpleNamespace(
+            alias="repo-b",
+            path="repo-b",
+            indexed_at="2026-12-10T00:00:00+00:00",
+            last_commit_at_index="abc1234",
+        )
+        ws_config = SimpleNamespace(default_repo="repo-b", repos=[entry])
+        target = SimpleNamespace(
+            is_workspace=True,
+            ws_root=tmp_path,
+            ws_config=ws_config,
+            repo_path=None,
+        )
+
+        async def _none_stale(_path: Path) -> None:
+            return None
+
+        monkeypatch.setattr(ws_update, "sync_workspace_state_from_disk", lambda *_a, **_k: False)
+        monkeypatch.setattr(status_cmd, "_query_repo_counts", lambda _p: (12, 45))
+        monkeypatch.setattr(status_cmd, "_query_page_count", lambda _p: 4)
+        monkeypatch.setattr(workspace, "check_repo_staleness", lambda *_a, **_k: (False, "abc1234", 0))
+        monkeypatch.setattr(status_cmd, "_mapping_report", lambda _p: {"mapping_valid": True})
+        monkeypatch.setattr(_page_freshness, "stale_page_count", _none_stale)
+
+        rows = status_cmd._workspace_rows(target)
+        assert len(rows) == 1
+        assert rows[0]["stale_pages"] is None
+
+        buf = io.StringIO()
+        monkeypatch.setattr(status_cmd, "console", Console(file=buf, width=200))
+        status_cmd._workspace_status(target, fmt="table")
+        assert "unknown stale pages" in buf.getvalue()

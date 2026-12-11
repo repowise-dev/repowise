@@ -39,7 +39,7 @@ _DEFINED = object()
 def _term(
     term: str,
     *,
-    definition: str | None | object = _DEFINED,
+    definition: str | object | None = _DEFINED,
     definition_source: str | None = None,
     source_paths: tuple[str, ...] = ("README.md",),
     doc_frequency: int = 1,
