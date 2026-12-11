@@ -150,7 +150,9 @@ def _verify(profile: Mapping[str, Any] | None) -> FixVerify:
     basis = profile.get("basis")
     total = int(profile.get("total") or len(raw_tests))
     command = commands[0] if commands else None
-    command_tests = len(raw_tests) if command and total > len(raw_tests) else None
+    capped = bool(command and total > len(raw_tests))
+    command_tests = len(raw_tests) if capped else None
+    command_widened = bool(capped and any("::" in str(t) for t in raw_tests))
     return FixVerify(
         tests,
         total,
@@ -159,6 +161,7 @@ def _verify(profile: Mapping[str, Any] | None) -> FixVerify:
         None if tests else profile.get("prerequisite"),
         profile.get("measure") or None,
         command_tests,
+        command_widened,
     )
 
 

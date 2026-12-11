@@ -391,12 +391,37 @@ def test_fix_first_verify_line_discloses_capped_test_count() -> None:
     out = console.file.getvalue()
     assert f"verify: {capped_cmd} (runs 12 of 186 tests that reach it)" in out
 
-    # Stored snapshots written before command_tests existed still count the pytest targets.
+    # Stored snapshots written before command_tests existed still count the pytest file targets.
     legacy_verify = replace(capped_verify, command_tests=None)
     console_legacy = Console(file=io.StringIO(), width=600, force_terminal=False)
     with patch("repowise.cli.commands.health_cmd.summary.console", console_legacy):
         _render_fix_first((replace(queue, items=(replace(item, verify=legacy_verify),)), queue.counts(1)))
     assert "(runs 12 of 186 tests that reach it)" in console_legacy.file.getvalue()
+
+    # Selector-level tests widened to their containing files disclose the widening instead of
+    # understating the run count (both with command_tests and on pre-field snapshots).
+    selector_tests = [f"tests/test_grp_{i % 3}.py::test_case_{i}" for i in range(12)]
+    widened_cmd = "pytest tests/test_grp_0.py tests/test_grp_1.py tests/test_grp_2.py"
+    widened_verify = _verify(
+        {"tests": selector_tests, "total": 30, "commands": [widened_cmd], "basis": "measured"}
+    )
+    assert widened_verify.command_tests == 12
+    assert widened_verify.command_widened is True
+    console_widened = Console(file=io.StringIO(), width=600, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console_widened):
+        _render_fix_first((replace(queue, items=(replace(item, verify=widened_verify),)), queue.counts(1)))
+    assert "(runs containing files; 12+ of 30 tests that reach it)" in console_widened.file.getvalue()
+
+    legacy_widened = replace(widened_verify, command_tests=None, command_widened=False)
+    console_legacy_widened = Console(file=io.StringIO(), width=600, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console_legacy_widened):
+        _render_fix_first(
+            (replace(queue, items=(replace(item, verify=legacy_widened),)), queue.counts(1))
+        )
+    assert (
+        "(runs containing files; 5+ of 30 tests that reach it)"
+        in console_legacy_widened.file.getvalue()
+    )
 
     # Untruncated items (even when total exceeds MAX_TESTS=5 but fits in command) show no suffix.
     full_tests = [f"tests/test_mod_{i:02d}.py" for i in range(8)]

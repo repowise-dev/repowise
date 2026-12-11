@@ -45,17 +45,30 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
             console.print(line)
 
 
-def _command_test_count(command: str, listed: int, total: int) -> int:
-    """Count tests named in a command when ``command_tests`` was not stored."""
-    if command.startswith("pytest "):
-        try:
-            tokens = shlex.split(command)[1:]
-        except ValueError:
-            return listed
-        targets = sum(1 for tok in tokens if not tok.startswith("-"))
-        if targets >= listed:
-            return min(targets, total)
-    return listed
+def _pytest_targets(command: str) -> list[str] | None:
+    """Non-flag targets of a ``pytest ...`` command, else ``None``."""
+    if not command.startswith("pytest "):
+        return None
+    try:
+        tokens = shlex.split(command)[1:]
+    except ValueError:
+        return None
+    return [tok for tok in tokens if not tok.startswith("-")]
+
+
+def _legacy_verify_count(verify: Any, total: int) -> tuple[int, bool]:
+    """Infer ``(ran, widened)`` for pre-``command_tests`` snapshots."""
+    listed_tests = getattr(verify, "tests", ()) or ()
+    listed = len(listed_tests)
+    if not listed or listed >= total:
+        return 0, False
+    targets = _pytest_targets(verify.command)
+    file_only_targets = bool(targets and all("::" not in tok for tok in targets))
+    if any("::" in getattr(t, "path", "") for t in listed_tests):
+        return listed, file_only_targets
+    if targets is not None and file_only_targets:
+        return min(len(targets), total), False
+    return listed, False
 
 
 def _verify_count_note(verify: Any) -> str:
@@ -64,14 +77,13 @@ def _verify_count_note(verify: Any) -> str:
     if not verify.command or total <= 0:
         return ""
     ran = getattr(verify, "command_tests", None)
+    widened = bool(getattr(verify, "command_widened", False))
     if ran is None:
-        listed = len(getattr(verify, "tests", ()) or ())
-        if listed and listed < total:
-            ran = _command_test_count(verify.command, listed, total)
-        else:
-            return ""
+        ran, widened = _legacy_verify_count(verify, total)
     if ran <= 0 or ran >= total:
         return ""
+    if widened:
+        return f" [dim](runs containing files; {ran}+ of {total:,} tests that reach it)[/dim]"
     return f" [dim](runs {ran} of {total:,} tests that reach it)[/dim]"
 
 

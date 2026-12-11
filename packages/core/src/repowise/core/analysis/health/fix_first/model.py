@@ -202,6 +202,9 @@ class FixVerify:
     #: How many reaching tests ``command`` runs when capped below ``tests_total``;
     #: left out of the wire dict when ``None``.
     command_tests: int | None = None
+    #: True when ``commands_for_tests`` widened function selectors to their
+    #: containing files, so ``command`` runs at least ``command_tests`` tests.
+    command_widened: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +251,8 @@ class FixItem:
             del out["verify"]["measure"]
         if out["verify"]["command_tests"] is None:
             del out["verify"]["command_tests"]
+        if not out["verify"]["command_widened"]:
+            del out["verify"]["command_widened"]
         return out
 
     def compact(self) -> dict[str, Any]:
