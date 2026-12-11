@@ -74,6 +74,7 @@ LanguageTag = Literal[
     "json",
     "toml",
     "proto",
+    "capnp",
     "graphql",
     "terraform",
     "dockerfile",

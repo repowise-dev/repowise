@@ -320,6 +320,16 @@ class TestLanguageTagParity:
         spec_tags = {spec.tag for spec in REGISTRY.all_specs()}
         assert spec_tags == _LANGUAGE_TAG_VALUES
 
+    def test_capnp_is_a_non_code_passthrough_schema(self) -> None:
+        from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
+
+        assert EXTENSION_TO_LANGUAGE.get(".capnp") == "capnp"
+        spec = REGISTRY.get("capnp")
+        assert spec is not None
+        assert spec.is_code is False
+        assert spec.is_passthrough is True
+        assert spec.is_api_contract is False
+
     def test_every_spec_extension_is_routed(self) -> None:
         from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
 
