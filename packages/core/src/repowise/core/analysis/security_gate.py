@@ -907,7 +907,8 @@ def _message(finding: Mapping[str, Any]) -> str:
             "changed line at its head; it stays in the git history. Rotate it."
         )
     if finding.get("dismissal_lapsed"):
-        text += f" {str(finding['dismissal_lapsed']).capitalize()}."
+        lapsed = str(finding["dismissal_lapsed"])
+        text += f" {lapsed[:1].upper()}{lapsed[1:]}."
     return text
 
 

@@ -279,6 +279,17 @@ def test_the_gate_lists_a_dismissed_finding_with_its_reason_in_every_format():
     assert suppression["justification"].startswith("false_positive: Input is a constant table.")
 
 
+def test_a_lapsed_dismissal_keeps_the_note_as_written_in_the_message():
+    from repowise.core.analysis.security_gate import github_annotations
+
+    scan = ChangeScan([_row(severity="high")], files_scanned=1, commits_scanned=1)
+    scan, _ = apply_dismissal_file(scan, [_d(note="Known SQL issue in ORM", expires=date(2020, 1, 1))])
+    gate = evaluate(scan.findings)
+    (line,) = github_annotations(scan.findings, gate)
+    assert "Dismissal d-c4e2a810 expired 2020-01-01" in line
+    assert "Known SQL issue in ORM" in line and "Jane <jane@example.com>" in line
+
+
 def test_a_lapsed_dismissal_keeps_the_finding_failing_and_says_why():
     scan = ChangeScan([_row(severity="high")], files_scanned=1, commits_scanned=1)
     scan, lapsed = apply_dismissal_file(scan, [_d(expires=date(2020, 1, 1))])

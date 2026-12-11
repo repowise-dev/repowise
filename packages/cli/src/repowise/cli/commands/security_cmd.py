@@ -434,7 +434,7 @@ def _apply_dismissals(root: Path, scan: ChangeScan, fmt: str) -> ChangeScan:
     try:
         dismissals, _ = load_dismissals(root)
     except (DismissalsError, OSError) as exc:
-        raise CannotEvaluateError("config_invalid", str(exc)) from exc
+        raise CannotEvaluateError("dismissals_invalid", str(exc)) from exc
     today = today_utc()
     if expired := sum(not d.proposal and d.expired(today) for d in dismissals):
         ci_notices(fmt).print(

@@ -161,7 +161,7 @@ def test_an_invalid_file_stops_the_gate_and_the_check(repo):
     path.parent.mkdir(exist_ok=True)
     path.write_text("version: 1\ndismissals:\n- reason: nope\n", encoding="utf-8")
     gate = _check(repo, "--format", "json")
-    assert gate.exit_code == 2 and json.loads(gate.stdout)["error"] == "config_invalid"
+    assert gate.exit_code == 2 and json.loads(gate.stdout)["error"] == "dismissals_invalid"
     check = _run(repo, "dismissals", "check", "--format", "json")
     assert check.exit_code == 2 and json.loads(check.stdout)["error"] == "dismissals_invalid"
 
