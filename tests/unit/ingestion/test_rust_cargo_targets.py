@@ -168,3 +168,44 @@ class TestIsolatedCrateOutsideTheWorkspaceWalk:
     ) -> None:
         graph = _build(tmp_path, self._SOURCES)
         assert graph.nodes["fuzz/fuzz_targets/fuzz_glob.rs"].get("is_entry_point") is True
+
+
+class TestConventionBinTargets:
+    """#7177: Cargo's ``src/bin`` binaries are entry points, not only never-flagged."""
+
+    _SOURCES: ClassVar[dict[str, str]] = {
+        "Cargo.toml": '[workspace]\nmembers = ["tool", "quiet"]\n',
+        "tool/Cargo.toml": (
+            '[package]\nname = "tool"\nversion = "0.1.0"\n\n[[bin]]\nname = "demo-tool"\n'
+        ),
+        "tool/src/lib.rs": "pub fn work() {}\n",
+        "tool/src/bin/demo-tool.rs": "fn main() {}\n",
+        "tool/src/bin/extra.rs": "fn main() {}\n",
+        "tool/src/bin/multi/main.rs": "fn main() {}\n",
+        "tool/src/bin/multi/helper.rs": "pub fn help() {}\n",
+        "quiet/Cargo.toml": (
+            '[package]\nname = "quiet"\nversion = "0.1.0"\nautobins = false\n\n'
+            '[[bin]]\nname = "listed"\n'
+        ),
+        "quiet/src/lib.rs": "pub fn work() {}\n",
+        "quiet/src/bin/listed/main.rs": "fn main() {}\n",
+        "quiet/src/bin/unlisted.rs": "fn main() {}\n",
+    }
+
+    def test_src_bin_files_are_entry_points(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        for path in (
+            "tool/src/bin/demo-tool.rs",
+            "tool/src/bin/extra.rs",
+            "tool/src/bin/multi/main.rs",
+        ):
+            assert graph.nodes[path].get("is_entry_point") is True, path
+
+    def test_a_module_beside_a_bin_main_is_not_an_entry(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        assert not graph.nodes["tool/src/bin/multi/helper.rs"].get("is_entry_point")
+
+    def test_autobins_false_keeps_only_the_named_bin(self, tmp_path: Path) -> None:
+        graph = _build(tmp_path, self._SOURCES)
+        assert graph.nodes["quiet/src/bin/listed/main.rs"].get("is_entry_point") is True
+        assert not graph.nodes["quiet/src/bin/unlisted.rs"].get("is_entry_point")

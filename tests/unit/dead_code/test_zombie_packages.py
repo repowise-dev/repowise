@@ -14,10 +14,19 @@ callsite in analyzer.py.
 
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
+from typing import ClassVar
+
+import networkx as nx
+
 from repowise.core.analysis.dead_code import (
     DeadCodeAnalyzer,
     DeadCodeKind,
 )
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.models import FileInfo
+from repowise.core.ingestion.parser import ASTParser
 from tests.unit.dead_code._helpers import _build_graph, _old_date
 
 
@@ -279,3 +288,103 @@ def test_zombie_package_last_commit_at_from_git_meta():
     assert 25 <= finding.age_days <= 35, (  # 5-day slack for test runtime
         f"Expected age_days ~30, got {finding.age_days}."
     )
+
+
+def _build_rust(repo: Path, sources: dict[str, str]) -> nx.DiGraph:
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=repo)
+    for rel, body in sources.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    for rel in sources:
+        if rel.endswith(".rs"):
+            abs_path = repo / rel
+            info = FileInfo(
+                path=rel,
+                abs_path=str(abs_path.resolve()),
+                language="rust",
+                size_bytes=100,
+                git_hash="",
+                last_modified=datetime.now(),
+                is_test=False,
+                is_config=False,
+                is_api_contract=False,
+                # The traverser names a crate's ``src/main.rs`` an entry point.
+                is_entry_point=rel.endswith("src/main.rs"),
+            )
+            builder.add_file(parser.parse_file(info, abs_path.read_bytes()))
+    return builder.build()
+
+
+def _rust_zombies(repo: Path, sources: dict[str, str]) -> set[str]:
+    graph = _build_rust(repo, sources)
+    report = DeadCodeAnalyzer(graph, git_meta_map={}, repo_root=repo).analyze(
+        {
+            "detect_unreachable_files": False,
+            "detect_unused_exports": False,
+            "detect_unused_internals": False,
+            "min_confidence": 0.0,
+        }
+    )
+    return {f.file_path for f in report.findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE}
+
+
+class TestCargoWorkspaceZombies:
+    """#7177: ``src/bin`` binaries and path dependencies keep a crate alive."""
+
+    _SOURCES: ClassVar[dict[str, str]] = {
+        "Cargo.toml": (
+            '[workspace]\nmembers = ["core", "cli", "tool", "workspace-hack", "orphan"]\n\n'
+            '[workspace.dependencies]\nworkspace-hack = { path = "workspace-hack" }\n'
+        ),
+        "core/Cargo.toml": (
+            '[package]\nname = "core"\nversion = "0.1.0"\n\n'
+            "[dependencies]\nworkspace-hack.workspace = true\n"
+        ),
+        "core/src/lib.rs": "pub fn core_fn() {}\n",
+        "cli/Cargo.toml": (
+            '[package]\nname = "cli"\nversion = "0.1.0"\n\n'
+            '[dependencies]\ncore = { path = "../core" }\n'
+        ),
+        "cli/src/main.rs": "use core::core_fn;\nfn main() { core_fn(); }\n",
+        "tool/Cargo.toml": (
+            '[package]\nname = "tool"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nworkspace-hack = { workspace = true }\n\n'
+            '[[bin]]\nname = "demo-tool"\n'
+        ),
+        "tool/src/lib.rs": "pub fn tool_fn() {}\n",
+        "tool/src/bin/demo-tool.rs": "fn main() {}\n",
+        "workspace-hack/Cargo.toml": '[package]\nname = "workspace-hack"\nversion = "0.1.0"\n',
+        "workspace-hack/src/lib.rs": "// hakari stub\n",
+        "workspace-hack/build.rs": "fn main() {}\n",
+        "orphan/Cargo.toml": '[package]\nname = "orphan"\nversion = "0.1.0"\n',
+        "orphan/src/lib.rs": "pub fn unused() {}\n",
+    }
+
+    def test_only_the_dependent_free_library_is_a_zombie(self, tmp_path: Path) -> None:
+        assert _rust_zombies(tmp_path, self._SOURCES) == {"orphan"}
+
+    def test_a_crates_io_dependency_of_the_same_name_is_no_importer(
+        self, tmp_path: Path
+    ) -> None:
+        sources = {
+            **self._SOURCES,
+            "core/Cargo.toml": (
+                '[package]\nname = "core"\nversion = "0.1.0"\n\n'
+                '[dependencies]\norphan = "1.0"\nworkspace-hack.workspace = true\n'
+            ),
+        }
+        assert _rust_zombies(tmp_path, sources) == {"orphan"}
+
+    def test_a_path_dependency_from_another_member_keeps_a_library(
+        self, tmp_path: Path
+    ) -> None:
+        sources = {
+            **self._SOURCES,
+            "cli/Cargo.toml": (
+                '[package]\nname = "cli"\nversion = "0.1.0"\n\n'
+                '[dependencies]\ncore = { path = "../core" }\norphan = { path = "../orphan" }\n'
+            ),
+        }
+        assert _rust_zombies(tmp_path, sources) == set()
