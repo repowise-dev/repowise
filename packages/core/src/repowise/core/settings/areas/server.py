@@ -104,6 +104,15 @@ SETTINGS: tuple[Setting, ...] = (
         on_invalid="error",
     ),
     _e(
+        "REPOWISE_CODE_SEARCH_TIMEOUT",
+        "float",
+        10.0,
+        "Seconds one code search (the web UI's /search page) may spend across all "
+        "repositories before it answers with what it found so far.",
+        minimum=0,
+        exclusive_minimum=True,
+    ),
+    _e(
         "REPOWISE_CORS_ORIGINS",
         "list",
         None,

@@ -542,6 +542,12 @@ deployment with no local checkout:
   when the path is not accessible)
 - read the checkout: `GET /api/repos/{id}/file-content` (only files the indexer
   recorded are servable, and `.git`/`.repowise` paths are refused),
+  `GET /api/code-search` (grep-style search over every indexed repository's
+  checkout, or the ones named in `repos=`: `git grep` / `git ls-files` on
+  tracked files only, exclusion rules applied, `.git`/`.repowise` and
+  credential file names refused; a malformed regex answers `400`, and
+  `truncated` says a file, line or time cap cut the answer — the budget is
+  `REPOWISE_CODE_SEARCH_TIMEOUT`, 10 s by default),
   `POST /api/repos/{id}/preflight`,
   `POST /api/repos/{id}/refactoring/{suggestion_id}/generate-code`
   (`404` without an accessible checkout, `403` unless `refactoring.llm.enabled`

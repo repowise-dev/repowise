@@ -59,6 +59,7 @@ from repowise.server.schemas import (
     RepoSummaryRow,
     RepoUpdate,
 )
+from repowise.server.services.code_search import is_credential_file_name
 from repowise.server.services.overview_payload import docs_split
 
 logger = logging.getLogger(__name__)
@@ -905,32 +906,6 @@ async def _is_indexed_file(session: AsyncSession, repo_id: str, file_path: str) 
     return bool(await crud.get_health_metrics(session, repo_id, file_paths=[file_path]))
 
 
-# Credential-bearing file names refused wherever they appear in the path
-# (not just the first segment): indexed or not, the file-content endpoint must
-# never hand these out. Ordinary source and config files stay readable.
-_CREDENTIAL_FILE_NAMES = frozenset(
-    {
-        ".env",
-        "id_rsa",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-        "secrets.yml",
-        "secrets.yaml",
-        "secrets.json",
-    }
-)
-
-
-def _is_credential_file_name(name: str) -> bool:
-    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
-
-    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
-    """
-    folded = name.casefold()
-    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
-
-
 @router.get("/{repo_id}/file-content")
 async def get_file_content(
     repo_id: str,
@@ -954,7 +929,7 @@ async def get_file_content(
 
     # Credential-bearing names are refused in any directory, not only at the
     # root: ``config/.env`` or ``deploy/id_rsa`` is as sensitive as ``.env``.
-    if any(_is_credential_file_name(segment) for segment in segments if segment):
+    if any(is_credential_file_name(segment) for segment in segments if segment):
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     # Cheap containment first: an out-of-tree probe shouldn't cost three queries.

@@ -70,7 +70,9 @@
       "noResults": "没有找到结果。",
       "hintNavigate": "↑↓ 移动",
       "hintSelect": "↵ 选择",
-      "hintClose": "esc 关闭"
+      "hintClose": "esc 关闭",
+      "codeSearchGroup": "代码搜索",
+      "codeSearchWithQuery": "在所有仓库的代码中搜索“{query}”"
     },
     "feedback": {
       "title": "帮我们改进 Repowise",
@@ -160,7 +162,8 @@
     "groupCodeQuality": "代码质量",
     "tests": "测试",
     "security": "安全",
-    "setup": "设置向导"
+    "setup": "设置向导",
+    "codeSearch": "代码搜索"
   },
   "breadcrumb": {
     "review": "审查",
@@ -3527,5 +3530,36 @@
       "team": "团队",
       "depth": "调优"
     }
+  },
+  "codeSearch": {
+    "title": "代码搜索",
+    "description": "在所有已索引仓库的代码中查找单词、标识符、正则表达式或文件名。",
+    "queryLabel": "搜索内容",
+    "placeholderContent": "搜索代码… 例如 refund_order",
+    "placeholderPath": "搜索文件名… 例如 docker-compose",
+    "caseSensitive": "区分大小写",
+    "wholeWord": "全词匹配",
+    "regex": "使用正则表达式",
+    "modeLabel": "搜索范围",
+    "modeContent": "文件内容",
+    "modePath": "文件名",
+    "globLabel": "限定路径",
+    "globPlaceholder": "路径：*.py, src/**",
+    "reposLabel": "仓库",
+    "allRepos": "全部仓库",
+    "emptyTitle": "搜索代码",
+    "emptyDescription": "输入至少两个字符以搜索{count, plural, =0 {已索引的仓库} other {全部 # 个已索引仓库}}。只读取 git 跟踪的文件，从不读取密钥文件。",
+    "summaryContent": "在 {repos} 个仓库的 {files} 个文件中找到 {matches} 行匹配（{ms} 毫秒）",
+    "summaryPath": "在 {repos} 个仓库中找到 {files} 个文件（{ms} 毫秒）",
+    "truncated": "结果已截断，请缩小搜索范围查看其余结果",
+    "searching": "搜索中…",
+    "noResults": "没有匹配结果",
+    "filesCount": "{count} 个文件",
+    "moreMatches": "此文件中还有更多匹配",
+    "notIndexed": "未被索引，因此没有文件页面",
+    "notIndexedBadge": "未索引",
+    "repoErrors": "无法搜索：{repos}",
+    "repoNotice": "{repo}：{notice}",
+    "errorGeneric": "搜索失败。"
   }
 }

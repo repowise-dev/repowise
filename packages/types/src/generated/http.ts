@@ -1217,6 +1217,49 @@ export interface CochangeWarning {
   score: number;
 }
 
+export interface CodeSearchFileHit {
+  repo_id: string;
+  repo_name: string;
+  file_path: string;
+  indexed: boolean;
+  path_ranges?: [number, number][];
+  matches?: CodeSearchLineMatch[];
+  match_count?: number;
+  more_matches?: boolean;
+}
+
+/**
+ * One matching line. ``ranges`` are ``[start, end)`` offsets in Unicode
+ * code points into ``text`` the UI highlights; empty when only the path
+ * matched.
+ */
+export interface CodeSearchLineMatch {
+  line: number;
+  text: string;
+  ranges?: [number, number][];
+}
+
+export interface CodeSearchRepoStatus {
+  repo_id: string;
+  repo_name: string;
+  files: number;
+  matches: number;
+  truncated: boolean;
+  error?: string | null;
+  notice?: string | null;
+}
+
+export interface CodeSearchResponse {
+  query: string;
+  mode: "content" | "path";
+  results: CodeSearchFileHit[];
+  repos: CodeSearchRepoStatus[];
+  total_files: number;
+  total_matches: number;
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
 /** A single commit with its full, attributable risk-driver breakdown. */
 export interface CommitDetailResponse {
   sha: string;

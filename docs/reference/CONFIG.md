@@ -1691,6 +1691,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_POSTGRES_KEEPALIVES_INTERVAL` | `15` | >= 1 | Seconds between keepalive probes, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_KEEPALIVES_COUNT` | `4` | >= 1 | Unanswered keepalive probes before the server drops the connection, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_COMMAND_TIMEOUT` | `300` | >= 1 | Seconds one database command may run, when REPOWISE_POSTGRES_KEEPALIVE is on. |
+| `REPOWISE_CODE_SEARCH_TIMEOUT` | `10` | > 0 | Seconds one code search (the web UI's /search page) may spend across all repositories before it answers with what it found so far. |
 | `REPOWISE_CORS_ORIGINS` | unset |  | Comma-separated web origins allowed to call the API from a browser. Unset allows any origin without credentials once an API key is set; a keyless server answers only its own UI and the origins listed here. |
 | `REPOWISE_PUBLIC_URL` | unset |  | Public https address of the MCP server behind a proxy. |
 | `REPOWISE_TOKENS_FILE` | `~/.repowise/tokens.yaml` |  | File of scoped access tokens for the server. |
