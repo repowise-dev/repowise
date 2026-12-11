@@ -19,6 +19,7 @@ comment or a quoted string can fire it.
 | Prose, generated and vendored files | `.md`, `.mdx`, `.rst`, `.txt` and `.adoc` files are scanned for the secret kinds only. So are generated and vendored files (a minified or webpack bundle included) and `.d.ts` declarations, since nobody in the repository wrote their calls |
 | JavaScript kinds | `unsafe_inner_html`, `template_literal_sql`, `new_function_call`, `reject_unauthorized_false` and `public_env_secret` do not fire in Python files, where such a line can only be quoted text, or in the compiled languages above, where `new Function(...)` builds the project's own type |
 | Raw source kinds | `concat_sql`, `template_literal_sql` and `unsafe_inner_html` run on raw source, comments included |
+| Tagged templates | `template_literal_sql` skips a template literal with a tag before its backtick (``sql`...` ``, ``db.sql<Row>`...` ``, ``Prisma.sql`...` ``, ``prisma.$queryRaw`...` ``), since the tag receives the values apart from the text and an SQL tag binds them. `String.raw` joins them back into text, so it still fires, as does a keyword such as `return` before the backtick |
 | Code-start kinds | `fstring_sql` and `weak_hash` need their match to start in code, so a comment or a fixture string quoting one does not fire |
 
 ### Placeholders
@@ -28,6 +29,21 @@ A keyword secret value is skipped when it is elided or templated (`...`,
 `changeme`, `{{ }}`, `${}`, a Salesforce `{!merge.field}`, a whole-value `$ENV_NAME`, a XAML `{Binding ...}` markup extension), a message sentence of three or more plain words, a regular expression, shorter than eight characters, a short single-case
 word, or a snake_case key name. A value a vendor kind already reports is not
 reported twice.
+
+A shell or CI variable anywhere in the value counts as filled in when it runs
+(`"Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"`, `"$TOKEN_URL&audience=sts"`,
+`"$api_token"`) when what is left around it is words and runs of five or fewer
+characters. The `$` must open a word and the name must be one case, so a
+password holding a `$` (`pa$$w0rd`, `s3cr$tK3y9`) and a key beside a variable
+are still reported.
+
+A vendor-shaped value is skipped when its random part, after the vendor's fixed
+prefix, is written by hand. That covers a placeholder word (`test`, `mock`,
+`invalid`, `fake`, `dummy`, `example`, `xxx`), one character repeated six
+times, a counting run of six (`123456`, `abcdef`), lowercase letters only, or
+too few distinct characters for its length. An issued key is random over its
+alphabet, so none of these happens to one at any useful rate. A real-format key
+keeps its severity in test files, as in every other origin.
 
 ## Baseline keys
 

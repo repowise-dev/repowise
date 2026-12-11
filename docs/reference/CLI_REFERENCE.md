@@ -741,11 +741,12 @@ repowise security check origin/main...HEAD --format github --baseline .security-
 
 - Git only (no index, database or API key), stores nothing. It checks changed lines of touched files, and secrets per commit, so a secret added then deleted still fails. Snippets are masked.
 - **REVSPEC:** `origin/main...HEAD`, `base..head`, or a commit. Omitted, the base comes from CI pull-request variables (GitHub, GitLab, Jenkins, Bitbucket) or the remote default branch.
-- Use `fetch-depth: 0`. Custom secrets: [`security.patterns`](CONFIG.md#the-security-block). GitHub Actions SARIF recipe: [In CI](../layers/SECURITY.md#in-ci-repowise-security-check).
+- Use `fetch-depth: 0`. Custom secrets: [`security.patterns`](CONFIG.md#the-security-block). Turn a built-in kind off with [`security.ignore_kinds`](CONFIG.md#the-security-block). Its findings are listed as suppressed and never fail. GitHub Actions SARIF recipe: [In CI](../layers/SECURITY.md#in-ci-repowise-security-check).
 - A `repowise-security-ignore` comment silences its own line only. Bare, it covers every kind. `repowise-security-ignore: kind, kind` covers those (`custom:<name>` for custom patterns). A secret from an earlier commit stays silenced only if that commit carries the marker.
+- Silenced findings never fail or enter `--write-baseline`. JSON lists them in `gate.suppressed` with a `source` (`marker` or `ignore_kinds`) and a `reason`. SARIF marks them `inSource`, or `external` for `security.ignore_kinds`.
 
 **Exit codes.** `0` passed. `1` failed. `2` not evaluable: no git repository, unknown revision, shallow clone missing
-the merge-base or a change commit, unreadable baseline, invalid `security.patterns`, internal error, REVSPEC with
+the merge-base or a change commit, unreadable baseline, invalid `security.patterns` or `security.ignore_kinds`, internal error, REVSPEC with
 `--staged`.
 
 ---

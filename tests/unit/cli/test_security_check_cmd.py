@@ -248,6 +248,23 @@ def test_a_custom_pattern_from_config_gates_the_change(repo):
     assert finding["kind"] == "custom:internal_token" and token not in result.output
 
 
+def test_an_unknown_ignored_kind_exits_two_naming_the_valid_kinds(repo):
+    _config(repo, "security:\n  ignore_kinds: [template_sql]\n")
+    result = _check(repo, "--format", "json")
+    assert result.exit_code == 2
+    doc = json.loads(result.stdout)
+    assert doc["error"] == "config_invalid"
+    assert "template_sql" in doc["message"] and "template_literal_sql" in doc["message"]
+
+
+def test_an_ignored_kind_from_config_passes_and_is_listed(repo):
+    _config(repo, "security:\n  ignore_kinds: [os_system]\n")
+    _commit(repo, "run.py", "import os\nos.system(c)\n")
+    result = _check(repo)
+    assert result.exit_code == 0, result.output
+    assert "turned off in config" in result.output and "run.py:2" in result.output
+
+
 def test_gitlab_counts_suppressed_findings_on_stderr_only(repo):
     _commit(repo, "cfg.py", f"AWS = '{KEY}'  # repowise-security-ignore\n")
     result = _split_runner().invoke(

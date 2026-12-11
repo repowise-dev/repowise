@@ -295,6 +295,13 @@ _JS_ONLY_KINDS = frozenset(
 )
 
 
+#: Every kind the registry reports, which ``security.ignore_kinds`` may name.
+#: ``security_sensitive_symbol`` is a symbol-name note, never a gate finding.
+RULE_KINDS: frozenset[str] = frozenset(
+    kind for _, kind, _ in (*_PATTERNS, *_SPANNING_PATTERNS, *_CALL_PATTERNS)
+)
+
+
 # Patterns whose matches are genuine leaked credentials (as opposed to the
 # broader "code smell" patterns like os.system/eval). Full-history scans
 # default to this subset: a historical commit that *once* called eval() is

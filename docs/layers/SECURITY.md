@@ -183,6 +183,17 @@ is still a new finding
 to an existing baseline adds entries. Remove one by deleting it. `sarif` marks
 accepted findings suppressed, and `gitlab` leaves them out.
 
+### Turning a kind off: `security.ignore_kinds`
+
+List built-in kinds under `security.ignore_kinds` in `.repowise/config.yaml` to
+stop them gating, for example `ignore_kinds: [template_literal_sql]` in a
+codebase whose queries all go through a tagged SQL template. The findings are
+still listed as suppressed, with the reason "turned off in config", so a report
+shows what the switch hides. As with a marker, the scan indexing stores leaves
+them out. An unknown kind stops the check with exit 2 and names the valid
+kinds. See
+[the `security:` block](../reference/CONFIG.md#the-security-block).
+
 ### Custom patterns: `security.patterns`
 
 Add your own secret shapes under `security.patterns` in `.repowise/config.yaml`

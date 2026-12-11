@@ -253,7 +253,7 @@
         {
           "kind": "azure_devops_pat",
           "severity": "high",
-          "snippet": "auth = (\"\", \"0123****\")",
+          "snippet": "auth = (\"\", \"Iqxf****\")",
           "line": 1
         }
       ]
