@@ -493,3 +493,92 @@ def test_launcher_activity_names(manifest: str, expected: list[str]) -> None:
     from repowise.core.ingestion.framework_edges.android_manifest import launcher_activity_names
 
     assert launcher_activity_names(manifest) == expected
+
+
+_PLUGIN_CLASS = "package com.acme.{pkg}\nimport org.bukkit.plugin.java.JavaPlugin\npublic class {cls} extends JavaPlugin {{}}\n"
+
+
+def _plugin_repo(tmp_path: Path, extra: dict[str, str] | None = None) -> Path:
+    files = {
+        "settings.gradle.kts": 'include(":shop", ":hub", ":tools")\n',
+        "shop/src/main/resources/plugin.yml": "name: Shop\nversion: 1.0\nmain: com.acme.shop.ShopPlugin\napi-version: '1.21'\n",
+        "shop/src/main/java/com/acme/shop/ShopPlugin.java": _PLUGIN_CLASS.format(
+            pkg="shop", cls="ShopPlugin"
+        ),
+        "shop/src/main/java/com/acme/shop/Prices.java": "package com.acme.shop;\nclass Prices {}\n",
+        "hub/src/main/resources/paper-plugin.yml": 'name: Hub\nversion: "2"\nmain: "com.acme.hub.HubPlugin"\n',
+        "hub/src/main/java/com/acme/hub/HubPlugin.java": _PLUGIN_CLASS.format(
+            pkg="hub", cls="HubPlugin"
+        ),
+        "tools/src/main/java/com/acme/tools/Migrate.java": "package com.acme.tools;\n"
+        "public class Migrate {\n  public static void main(String[] args) {}\n}\n",
+    }
+    return _write(tmp_path, files | (extra or {}))
+
+
+def test_plugin_yml_main_class_is_an_application_main(tmp_path: Path) -> None:
+    """A Bukkit, Spigot or Paper plugin has no main method: the server starts the
+    class ``main:`` names in ``plugin.yml`` or ``paper-plugin.yml``."""
+    structure = _structure(_plugin_repo(tmp_path))
+    shop = "shop/src/main/java/com/acme/shop/ShopPlugin.java"
+    hub = "hub/src/main/java/com/acme/hub/HubPlugin.java"
+    migrate = "tools/src/main/java/com/acme/tools/Migrate.java"
+    assert {shop, hub} <= set(structure.application_mains)
+    assert {shop, hub, migrate} <= set(structure.entry_points)
+    assert "shop/src/main/java/com/acme/shop/Prices.java" not in structure.entry_points
+
+
+def test_plugin_yml_main_is_stamped_on_the_file(tmp_path: Path) -> None:
+    traverser = FileTraverser(_plugin_repo(tmp_path))
+    files = list(traverser.traverse())
+    traverser.get_repo_structure(files)
+    shop = next(f for f in files if f.path.endswith("shop/ShopPlugin.java"))
+    assert shop.is_application_main and shop.is_entry_point and shop.is_reachability_root
+
+
+def test_test_resource_plugin_yml_adds_no_entry_point(tmp_path: Path) -> None:
+    """A ``plugin.yml`` under ``src/test/resources`` describes a test plugin."""
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/test/resources/plugin.yml": "name: ShopTest\nmain: com.acme.shop.Prices\n",
+        },
+    )
+    assert "shop/src/main/java/com/acme/shop/Prices.java" not in _structure(repo).entry_points
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        # Names a class no module has.
+        "com.acme.shop.Missing",
+        # Names a class by a short name that two files in the module share.
+        "Twin",
+    ],
+)
+def test_plugin_yml_main_that_resolves_to_no_file_or_two_is_skipped(
+    tmp_path: Path, main: str
+) -> None:
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/main/resources/plugin.yml": f"name: Shop\nmain: {main}\n",
+            "shop/src/main/java/com/acme/shop/a/Twin.java": "package com.acme.shop.a;\nclass Twin {}\n",
+            "shop/src/main/java/com/acme/shop/b/Twin.java": "package com.acme.shop.b;\nclass Twin {}\n",
+        },
+    )
+    mains = _structure(repo).application_mains
+    assert not any(p.startswith("shop/") for p in mains)
+
+
+def test_nested_main_key_is_not_the_plugin_main(tmp_path: Path) -> None:
+    """Only the top-level ``main:`` names the plugin class, not a key with the
+    same name under ``commands:`` or another section."""
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/main/resources/plugin.yml": "name: Shop\ncommands:\n"
+            "  shop:\n    main: com.acme.shop.Prices\n",
+        },
+    )
+    assert not any(p.startswith("shop/") for p in _structure(repo).application_mains)
