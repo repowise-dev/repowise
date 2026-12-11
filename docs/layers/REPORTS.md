@@ -1,6 +1,8 @@
 # Components, policy and reports
 
-Three layers that turn the index into something an organisation can act on.
+Use this page to roll the index up to the parts of the codebase your
+organisation owns, hold some changes to a higher bar, and write evidence
+documents for people outside the team. Three layers do this.
 **Components** name the parts of the codebase your organisation owns (a service,
 a library, the payments module), so health, hotspots, bus factor, test reach,
 dead code and changes all roll up to "the payments component" and not to a list
@@ -77,9 +79,7 @@ Every `init` and `update` stores a snapshot per component. What moved since the 
 run becomes one of nine typed events: ownership shift, owner inactive, bus factor drop,
 new hotspot, contract added, contract broken, decision stale, dead-code growth and test
 reach drop. They are written as CloudEvents to `.repowise/events.jsonl` and listed by
-`repowise events`. A component compares only with a run that defined it the same way,
-and each rule needs a measured basis on both sides and a size floor, so a re-drawn
-component never reads as its facts moving.
+`repowise events`. A re-drawn component never reads as its facts moving.
 
 #### Packages
 
@@ -117,14 +117,14 @@ A rule selects [components](#components-and-ownership) by name, tag or criticali
 then tests conditions over the change's [evidence checklist](CHANGES.md): provenance,
 reaching tests, contract breaks, decisions crossed and bus factor. A rule can also wrap
 an existing gate (`security`, `coverage`, `doc_drift` or `health`), which then runs
-exactly as the command does on its own. There is no risk-score condition: rules rest on
-evidence you can check.
+exactly as the command does on its own. There is no risk-score condition, so rules
+rest on evidence you can check.
 
 A condition whose evidence is not available, for example with no index, is reported
 as not evaluated and never fires.
 
 Actions are `warn`, `require_owner_review`, `require_tests` and `fail`. Only `fail`
-exits 1; the others are reported in every format.
+exits 1. The others are reported in every format.
 
 ### Evidence reports
 
@@ -145,30 +145,30 @@ stored.
 
 #### The repo report
 
-`init` writes it once, after the first index, to `.repowise/reports/`: the first look (the
-baseline, `first-look.json`) and its exports `repo-report.md` and `repo-report.html`, and names it on
-one line of the finish panel (for an agent or a run nobody watches, that line says to relay
-`repowise report --format md` to the person, and `--progress json` carries a `report` object). `repowise
-report` (also `report repo`, alias `report first-look`) opens it as a living report: the first look as the index has it now, each item with its status, what is
-new since and what was resolved since the first look. `--format json` hands its items to an agent, `--prompt`
-prints the whole-report agent prompt, and `--since-last` lists what was fixed since. Its sentences come from one template table over the stored findings (no model,
-no cost); links, paths and prompts come from finding ids. Items one fix covers (a hard-coded
-password and a hard-coded secret) are one item with every location. Sections are providers on
-`SeamRegistry("first-look-section")` and its renderers sit on `report-renderer` as
-`first-look-markdown` and `first-look-html`; the Markdown and JSON exports carry no prompts.
+`init` writes it once, after the first index, to `.repowise/reports/` (the
+baseline `first-look.json` and its exports `repo-report.md` and
+`repo-report.html`), and names it in the finish panel (`--progress json`
+carries a `report` object). `repowise report` (also
+`report repo`, alias `report first-look`) opens it as a living report: each item
+with its status, what is new since the first look and what was resolved.
+`--format json` hands its items to an agent, `--prompt` prints the whole-report
+agent prompt, and `--since-last` lists what was fixed since. Items one fix
+covers are one item with every location. The Markdown and JSON exports carry
+no prompts.
 
-`repowise mark ID done|ack|false-positive|snooze` records an answer to one item, on every row
-it stands for, in the stores the web app and `repowise next` read (next actions, dead-code,
-health and refactoring statuses). `ack` and `false-positive` need `--reason`, kept in each of those stores. A security finding
-is never marked a false positive there: a `repowise-security-ignore` comment on its line, or the
-security baseline, says so. The report's "Work through this report" prompt (`repowise report
---prompt`) lists the open items with their ids and asks the agent to mark each one.
+`repowise mark ID done|ack|false-positive|snooze` records an answer to one
+item, in the stores the web app and `repowise next` read. `ack` and
+`false-positive` need `--reason`. A security finding is never marked a false
+positive there. Use a `repowise-security-ignore` comment on its line, or the
+security baseline. The report's "Work through this report" prompt
+(`repowise report --prompt`) lists the open items with their ids and asks the
+agent to mark each one.
 
-A model writes the report's wording once, at `init` when one is configured, and again only when
-asked (`repowise report --llm`, which shows the cost first). `repowise update` and every read
-reuse the stored wording for each item whose facts have not changed; a new or changed item reads
-in template sentences. `prose_source` in the JSON says who wrote the wording, when, and what it
-cost.
+The wording comes from templates over the stored findings, with no model and no
+cost. When a model is configured, it writes the wording once at `init`, and
+again only when asked (`repowise report --llm`, which shows the cost first).
+Later reads reuse that wording for each item whose facts have not changed.
+`prose_source` in the JSON says who wrote the wording, when, and what it cost.
 
 #### The change report period
 
@@ -178,7 +178,7 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 
 - With no `--since`, the period is the 90 days before the newest indexed commit (or before `--until`, when earlier). In a workspace, each repo's 90 days count back from its own newest commit.
 - `--since all` covers every indexed change. `--until` is exclusive.
-- A change with no kept evidence checklist gets one built and stored first, a few seconds each. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
+- A change with no kept evidence checklist gets one built and stored first. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
 - `--workspace` covers every workspace repo, `--repo ALIAS` one of them, and `--no-workspace` forces single-repo mode.
 
 #### How to read them
@@ -211,7 +211,7 @@ repowise check main..HEAD --sarif-file policy.sarif --junit-file policy.xml
 
 ## Accuracy and limits
 
-- A missing fact is never a pass: report items say `unresolved`, and a policy
+- A missing fact is never a pass. Report items say `unresolved`, and a policy
   condition without its evidence is not evaluated.
 - Owners and reviewers are counted, never ranked or named, and local paths are
   removed from reports.

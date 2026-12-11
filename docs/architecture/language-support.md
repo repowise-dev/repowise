@@ -606,7 +606,7 @@ remove. The distinctions that matter most when consuming the graph:
 | `dispatches_to` | Base method → an implementation that could answer for it | A proven override; no signature is compared |
 | `framework_binds` | A framework wires these two symbols together (pytest fixture injection, Spring field/constructor injection) | A call. Nothing here is source the parser could have seen, and letting it read as a call would put an inferred hop into an execution flow |
 | `type_use` | File → file, from a constructor / method / delegate / record parameter type reference | An import. Weighted lower, and its provenance is surfaced separately |
-| `reads` | A data reference, file → file (C# member access) | Anything symbol-level. Its former symbol → symbol producer now emits `framework_binds` |
+| `reads` | A data reference, file → file (C# member access) | Anything symbol-level. A symbol → symbol data wiring is a `framework_binds` edge |
 | `dynamic_*` | A dynamic-dispatch hint, prefixed by kind (`dynamic_url_route`, `dynamic_uses`, `dynamic_imports`) | A static edge. Note the prefix: a consumer matching bare `"dynamic"` matches none of these |
 | `documents` | Markdown document → a file it links to (`hint_source="doc_link"`, 1.0) or names in backticks (`doc_path`, 0.8), resolved by doc drift's `extract()`/`resolve()` | A dependency or a use. It is in none of the sets below |
 
@@ -672,7 +672,7 @@ sanitizer.
 about multi-language files at all. They handle a construct a grammar can't
 parse, where hitting it corrupts everything downstream. Object Pascal is the current example:
 `.dpr`/`.dpk`/`.lpr` project files write `unit in 'path.pas'` clauses in their
-`uses` list, a syntax tree-sitter-pascal has no rule for, and hitting one used to
+`uses` list, a syntax tree-sitter-pascal has no rule for, and hitting one would
 corrupt every unit named after it in the same clause. Its sanitizer
 (`prepare_pascal_source` in `ingestion/lang_helpers/source_prep.py`) is gated on `path`'s
 extension (that syntax is invalid in a plain `.pas`/`.pp` unit file) and is a
@@ -1165,8 +1165,60 @@ An `HttpRequest` callout is a consumer when its endpoint and verb are literal
 within one method; `callout:Name` keeps the Named Credential as the base. The
 credential's own endpoint is not read.
 
+### COBOL
+
+- **Source format.** Read in fixed reference format, or in free format when the
+  source carries a free-format directive such as `>>SOURCE FORMAT FREE`.
+  `EXEC SQL/CICS/DLI` blocks and `COPY` statements are masked before parsing,
+  and a copybook parses as a data or procedure fragment.
+- **Copybooks.** `COPY` and `EXEC SQL INCLUDE` members resolve to the nearest
+  copybook with that name. System copybooks such as `DFHAID` stay external. A
+  program with no `PROCEDURE DIVISION` text, whose header comes from a copybook
+  (the CICS `COPY CENTRY.` idiom), takes the first `COPY` followed by a
+  statement or paragraph header as that header. A DB2 DCLGEN member (`.dcl`) is
+  a copybook when it holds an `EXEC SQL DECLARE ... TABLE` and level-numbered
+  data entries. PL/I DCLGEN output and OpenVMS DCL procedures share the
+  extension and are not indexed.
+- **Calls.** `EXEC CICS LINK` and `XCTL` link to their program when it is a
+  literal or a constant moved into the program variable. Any other target
+  shows as a `cics-dynamic:` reference. A `PERFORM` binds only within its
+  program and the copybooks it copies. `CALL`, `LINK` and `XCTL` bind to a
+  unique PROGRAM-ID.
+- **Entry points.** JCL (`.jcl`, `.prc`, `.proc`) links each job step to the
+  program or PROC it runs, which makes that program an entry point. BMS mapsets
+  (`.bms`) are linked from the programs that send or receive their maps. CICS
+  CSD definitions, in a `.csd` file or a DFHCSDUP step's in-stream input, link
+  each defined program and each transaction's program as entry points.
+  `EXEC CICS RETURN` and `START` with a `TRANSID` link to the program that
+  transaction runs when every definition of it agrees.
+- **Symbols.** A level-88 condition name is a child of the data item it tests,
+  with an id such as `PROG.cbl::WS-RETURN-FLAG::APPL-AOK`. These children do
+  not count toward the 500-symbol warning for generated files.
+- **Health.** Each paragraph and section is measured as a function. `IF`,
+  `WHEN` arms, `PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its
+  complexity. The advisory `cobol_unstructured_flow` marker lists each
+  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
+  not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+- **Dead code.** The only claim is a paragraph nothing names and nothing falls
+  through into, at low confidence. A paragraph whose performer is in another
+  file (a copybook's) is judged by the target's name alone.
+
+### Perl
+
+Method calls are typed only from `$self`-style invocants, package names and
+constructor assignments (by variable name within the calling sub, so an inner
+`my $o` shadowing an outer one is not told apart). `use mro 'c3'` is read as the
+default depth-first order, and `use Foo;` as importing all of Foo's subs, since
+its `@EXPORT` list is not read. An imported sub is reached only by its bare
+name, and a package's own sub wins over an import of the same name. Perl 5.38
+`class` blocks own their methods, but a `:isa(Parent)` attribute is not read as
+inheritance.
+
 ### Known gaps per language
 
+- **Qt Linguist files.** A `.ts` file that opens with an XML declaration, a
+  doctype or a `<TS>` root is a Qt Linguist translation, not TypeScript. Like
+  any other XML file it is not indexed.
 - **Template dialects are invisible.** Django/Jinja, Go templates, ERB,
   Handlebars, Blade and Thymeleaf parse as HTML and yield nothing.
 - **Svelte and Vue binding forms are skipped.** `{#each x as y}` and

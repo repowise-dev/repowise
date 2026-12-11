@@ -1,21 +1,20 @@
 # Ownership and Knowledge Risk
 
-Repowise reads git history to tell you who owns each file and module, how many
-people it would take to lose the knowledge behind a file (its bus factor), and
-where that knowledge is already at risk: a file still being edited whose main
-author has gone quiet, a file with many drive-by authors and no clear owner, or
-a busy file with too many hands on it. It also suggests reviewers for a set of
-changed files.
+Use this page to find who owns each file and module, where knowledge is at
+risk, and who should review a change. Repowise reads git history to tell you
+how many people it would take to lose the knowledge behind a file (its bus
+factor), and where that knowledge is already at risk: a file still being edited
+whose main author has gone quiet, a file with many drive-by authors and no
+clear owner, or a busy file with too many hands on it.
 
 It needs no LLM key and makes no network calls. Everything is computed from
 `git log` (and `git blame` in the standard index) during `repowise init` and
 `repowise update`. It does not read code review data, chat, or issue trackers,
 so "owner" means "wrote the most commits or lines", not "is responsible for".
 
-This layer needs git history. In a directory that is not a git repository the
-ownership fields stay empty and the detectors below stay silent. A shallow clone
-only sees the commits it fetched, so owners and bus factors describe that window;
-run `git fetch --unshallow` before indexing for the full picture.
+Outside a git repository the ownership fields stay empty and the detectors stay
+silent. A shallow clone only sees the commits it fetched, so run
+`git fetch --unshallow` before indexing for the full picture.
 
 ## Quick start
 
@@ -66,19 +65,17 @@ Sample `get_context` ownership block:
 | `owner_pct` | The primary owner's share of the file's commits (0-1). Can be empty when the blame owner made none of the indexed commits |
 | `owner_line_pct` | The primary owner's share of current lines by blame (0-1). Empty without blame |
 | `recent_owner`, `recent_owner_pct` | Who made the most commits to the file in the last 90 days, and their share of those commits. `get_context` only shows these when the recent owner differs from the primary owner |
-| `commits.all_time`, `commits.last_90d` | `get_context` only. The author of the most commits to the file over the indexed history and over the last 90 days, with their count out of all commits in that window (bots excluded) (`no commits` when nobody touched it in 90 days). The 90 days count back from the newest indexed commit. Both are shown even when they name the primary owner, so "who should review this" needs no `git log`. A total ending in `+` is a floor: the file has more authors than the 50 kept |
+| `commits.all_time`, `commits.last_90d` | `get_context` only. The author of the most commits to the file over the indexed history and over the 90 days before the newest indexed commit, with their count out of all commits in that window (bots excluded). A total ending in `+` is a floor, because only the top 50 authors are kept |
 | `contributor_count` | Distinct authors in the indexed history of the file |
 | `bus_factor` | How many of the top authors it takes to cover 80% of the file's commits. 1 means one person wrote at least 80% of them. 0 means no history was indexed for the file, not "no risk" |
 
 Commits that only move a file do not count as authoring it. Author names and
 emails go through the repository's `.mailmap`, and GitHub `noreply` addresses
-for one login fold into one person, so a contributor who committed from several
-addresses is usually counted once. Each file keeps its top 50 authors.
+for one login fold into one person. Each file keeps its top 50 authors.
 
 A commit a coding agent authored counts for the person behind it: the first
-`Co-authored-by` trailer that names a person, else a human committer. That credit
-applies to owners, top authors, bus factor, contributor count and blame lines. With
-no human signal the commit stays the agent's. Bots are never credited.
+`Co-authored-by` trailer that names a person, else a human committer. With no
+human signal the commit stays the agent's. Bots are never credited.
 
 ### Module ownership and silos
 
@@ -108,9 +105,8 @@ rest of [code health](CODE_HEALTH.md) and appear in its findings list.
 | `ownership_risk` | The file has 5 or more commits and either 3 or more minor contributors (each under 5% of commits) or no author above 40% | Critical at 6+ minor contributors on a hotspot; high at 5+, or 3+ on a hotspot; medium at 3+; otherwise low. Low on a file under 40 code lines |
 | `developer_congestion` | 5 or more contributors, the file is in the top quarter of churn for this repository, and nobody holds half the commits | High at 10+ contributors and 20+ commits in 90 days; medium at 7+ contributors or 12+ commits; otherwise low |
 
-A stable file whose author left never fires `knowledge_loss`: code nobody edits
-is low risk, and the finding only matters while people are editing around the
-lost author's intent.
+A stable file whose author left never fires `knowledge_loss`, because code
+nobody edits is low risk.
 
 On a small team (3 or fewer active contributors in 90 days), one owner per file
 is the normal way of working. `knowledge_loss` and `ownership_risk` still report
@@ -163,11 +159,12 @@ The detectors use the code-health rules file, `.repowise/health-rules.json`:
 
 - The `small-team` profile lowers all three detectors (and a few process
   signals) to low severity.
-- `severity_overrides` sets a detector's label; an explicit entry wins over the
+- `severity_overrides` sets a detector's label. An explicit entry wins over the
   profile.
-- History depth: `repowise init --commit-limit N` sets how many commits per file
-  are read (default 5000; set it above the commit count for full history). `--follow-renames` follows a file
-  across renames, so ownership survives a move. Both are saved to config.
+- History depth: `repowise init --commit-limit N` sets how many of the newest
+  commits are read (default 5000, set it above the commit count for full
+  history). `--follow-renames` follows a file across renames, so ownership
+  survives a move. Both are saved to config.
 - `--mode fast` skips blame. Owners then come from commit counts alone and
   `owner_line_pct` stays empty.
 
@@ -178,16 +175,13 @@ Full schema: [CONFIG.md](../reference/CONFIG.md#the-health-rulesjson-file).
 - Ownership is authorship. Someone who reviews every change to a file but never
   commits to it does not appear.
 - Squash merges credit the whole change to whoever is recorded as the commit
-  author. On a commit a person authored, `Co-authored-by` trailers are not counted
-  toward ownership; they credit a person only on a commit a coding agent authored.
-- Identity merging is conservative: beyond `.mailmap` and GitHub `noreply`
-  folding, two addresses are only merged on guarded evidence, so some people may
-  still appear twice. A false merge is treated as worse than a split.
-- In the health score's defect calibration, `ownership_risk` has positive lift
-  and carries a higher weight than the default. `developer_congestion` and
-  `knowledge_loss` carry weak signal and deduct less than the default; they
-  stay as findings a team can act on. All three share the change-history
-  category cap. Method: [BENCHMARKS.md](../BENCHMARKS.md).
+  author. `Co-authored-by` trailers credit a person only on a commit a coding
+  agent authored.
+- Identity merging is conservative, so some people may still appear twice. A
+  false merge is treated as worse than a split.
+- In the health score, `ownership_risk` carries more weight than the default,
+  and `developer_congestion` and `knowledge_loss` carry less. Method:
+  [BENCHMARKS.md](../BENCHMARKS.md).
 - A contributor profile's 90-day commit count counts back from the newest
   commit, and stays empty when the stored commits do not reach back that far.
 - Truncated history (shallow clone, low `--commit-limit`) can make an early

@@ -377,6 +377,36 @@ def test_a_doc_named_by_code_no_test_reaches_runs_everything(repo) -> None:
     assert "README.md is named by src/b.py, and no test is known to reach it." in _err(result)
 
 
+def _commit_on_branch(repo, branch: str, files: dict[str, str]) -> None:
+    _git(repo, "switch", "-qc", branch, "main")
+    _write(repo, files)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", branch)
+
+
+@pytest.mark.parametrize("doc", ["docs/running.adoc", "docs/guide.md", "content/docs/intro.mdx"])
+def test_a_docs_only_change_does_not_say_run_the_full_suite(repo, doc: str) -> None:
+    _commit_on_branch(repo, "docs-only", {doc: "words\n"})
+    report = json.loads(_run(repo, "main...docs-only", "--format", "json").stdout)
+    assert report["run_all"] is False
+    assert report["selected"]["basis"] == {doc: "no-tests-needed"}
+    assert report["unknown_files"] == []
+    for fmt in ("table", "list"):
+        result = _run(repo, "main...docs-only", "--format", fmt)
+        assert result.exit_code == 0, result.output
+        assert "full suite" not in " ".join(result.stdout.split()) + _err(result)
+
+
+def test_an_unknown_file_beside_a_doc_still_says_run_the_full_suite(repo) -> None:
+    _commit_on_branch(repo, "mixed", {"docs/guide.md": "words\n", "tools/gen.sh": "echo\n"})
+    report = json.loads(_run(repo, "main...mixed", "--format", "json").stdout)
+    assert report["unknown_files"] == ["tools/gen.sh"]
+    table = " ".join(_run(repo, "main...mixed").stdout.split())
+    assert "1 changed file(s) have no per-test coverage" in table
+    assert "tools/gen.sh" in table
+    assert "docs/guide.md" not in table
+
+
 def test_tests_the_graph_cannot_see_run_and_production_modules_do_not(repo) -> None:
     # Neither file is in the index; src/test_util.py is outside testpaths.
     _land_on_main(

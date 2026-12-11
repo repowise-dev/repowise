@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with:
+Find the symptom below and run the fix. Start with:
 
 ```bash
 repowise doctor            # install, API keys, index drift, store health, wired agents
@@ -34,10 +34,9 @@ with repowise, so for them this means a broken or partial install:
 (`uv tool install --reinstall repowise`, or
 `pip install --force-reinstall repowise`) fixes the cause.
 
-**Garbled symbols or encoding errors on Windows.** The CLI switches its own
-output to UTF-8 and substitutes a placeholder for any glyph the console cannot
-draw, so a run should never stop on an encoding error. If a wrapper script or
-an older shell still fails, set `PYTHONIOENCODING=utf-8` before running it
+**Garbled symbols or encoding errors on Windows.** The CLI writes UTF-8 and
+replaces glyphs the console cannot draw. If a wrapper script or an older shell
+still fails, set `PYTHONIOENCODING=utf-8` before running it
 (`$env:PYTHONIOENCODING = "utf-8"` in PowerShell).
 
 ## Indexing
@@ -61,44 +60,33 @@ repowise init -x vendor/ -x 'generated/**'   # exclude what you never edit
 repowise init --max-file-pages 2000          # cap file pages, highest importance first
 ```
 
-The parse pool defaults to at most eight worker processes; each one holds its
-own parser, so lowering the count is the most direct memory lever.
+The parse pool defaults to at most eight worker processes, and lowering the
+count is the most direct memory lever.
 
-**Indexing one directory of a large repository.** When the path you index is a
-subdirectory of a larger git repository, git rows (per-file history, per-commit
-file detail) are recorded for that directory only, so the database stays
-proportional to the directory. Co-change partners outside the directory are not
-recorded. Set `REPOWISE_GIT_SCOPE=repo` to record the whole repository, then
+**Indexing one directory of a large repository.** When you index a
+subdirectory of a larger git repository, git history is recorded for that
+directory only, and co-change partners outside it are not recorded. Set `REPOWISE_GIT_SCOPE=repo` to record the whole repository, then
 rebuild with `repowise init --force`.
 
 **An update spends minutes after the files are already indexed.** After an
-update commits, repowise scans recent commits for what each did to code health.
-A commit that touches more than 300 files is skipped, so a bulk import cannot
-stall it; change the limit with `REPOWISE_COMMIT_HEALTH_MAX_FILES` (`0` removes
-it), or turn the scan off with `REPOWISE_COMMIT_HEALTH_COMMITS=0`. An update on
-a `--mode fast` index does not run the scan.
+update, repowise scans recent commits for what each did to code health. A
+commit that touches more than 300 files is skipped. Change the limit with
+`REPOWISE_COMMIT_HEALTH_MAX_FILES` (`0` removes it), or turn the scan off with
+`REPOWISE_COMMIT_HEALTH_COMMITS=0`. An update on a `--mode fast` index does
+not run the scan.
 
-**Is the index finished when `repowise init` returns?** Yes. When init scans
-commit health (each repo of a workspace init, or a single-repo init whose index
-checkpoint failed), it spends at most 10 s per repo inline and starts no
-background process, so nothing writes `.repowise/wiki.db` after init exits and
-it is safe to archive or cache at once. The commits that budget leaves are
-scanned by the next `repowise update`.
+**Is the index finished when `repowise init` returns?** Yes. Nothing writes
+`.repowise/wiki.db` after init exits, so it is safe to archive or cache at
+once. Commits init did not scan for health are scanned by the next
+`repowise update`.
 
 **An update of a very large repository takes as long as the first index.**
-Every update walks and reads the repository and runs global analysis. The
-graph is patched in place for body-only edits in Java, Python, JavaScript,
-TypeScript, Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift when the parsed
-dependency surface is unchanged. Changed imports, exports or signatures,
-added, removed or renamed files, and other languages take the full rebuild.
-Global passes (type use, framework and dynamic hints, centrality and
-communities) run repo-wide either way, so metrics stay fresh and still cost
-time on a large repository.
-
-`state.json` records `graph_update`: whether the patch or the full path ran,
-and the fallback reason. With phase timings on, `rebuild.graph.patch` and
-`rebuild.graph.full` show which path ran. Set `REPOWISE_INCREMENTAL_GRAPH=0`
-to always rebuild the graph in full.
+Every update reads the repository and runs repo-wide analysis. The graph is
+patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
+Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift. Changed imports, exports or
+signatures, added, removed or renamed files, and other languages take the
+full rebuild. `state.json` records under `graph_update` which path ran and
+why. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
@@ -111,14 +99,11 @@ you hit provider rate limits.
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
 
-If that host's `Agent:` row in `repowise doctor` warns that its config file
-launches `repowise`, which is not on PATH, the host cannot start the server.
-An entry that names the bare `repowise` needs it on the `PATH` the host sees:
-run the fix the row gives (`uv tool update-shell` for a uv tool install,
-`pipx ensurepath` for pipx, or activate the virtual environment), then restart
-the host. A pinned path that no longer exists in a repo file is repointed by
-`repowise agents refresh`. Doctor looks the command up on its own `PATH`,
-which can differ from the one an editor started from the desktop sees.
+If that host's `Agent:` row in `repowise doctor` warns that `repowise` is not
+on PATH, the host cannot start the server. Run the fix the row gives
+(`uv tool update-shell`, `pipx ensurepath`, or activate the virtual
+environment), then restart the host. `repowise agents refresh` repoints a
+pinned path that no longer exists.
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
@@ -126,11 +111,10 @@ carries the indexed commit and warns when it trails `HEAD`. Run
 installs (`repowise hook install` puts it back) or run `repowise watch`. See
 [Auto-Sync](../scale/AUTO_SYNC.md).
 
-**An empty result.** Empty means "not found in what was analyzed", which is
-not always "none exists". An empty caller list comes with a `*_basis` field
-saying how much of that language's calls the graph resolved, and a response
-whose `_meta` reports `degraded` failed to load part of the index. Read those
-before concluding nothing calls a symbol or nothing is wrong.
+**An empty result.** Empty means "not found in what was analyzed". An empty
+caller list comes with a `*_basis` field saying how much of that language's
+calls the graph resolved, and `_meta.degraded` means part of the index failed
+to load. Read those before concluding nothing calls a symbol.
 
 **Semantic search returns nothing, or warns `embedder.mock_active`.** No real
 embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`

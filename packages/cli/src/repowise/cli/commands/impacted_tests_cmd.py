@@ -56,6 +56,7 @@ from repowise.cli.helpers import (
 from repowise.cli.output import emit_json
 from repowise.core.analysis.health.coverage.contexts import PER_TEST_COVERAGE_COMMAND
 from repowise.core.analysis.test_collection import plan_scopes, read_checkout, select
+from repowise.core.analysis.test_selection import NO_TESTS_NEEDED
 from repowise.core.evidence.setup import COVERAGE_SETUP
 from repowise.core.test_runners import RUNNERS
 
@@ -134,7 +135,7 @@ def impacted_tests_command(
 
     repo_path = _resolve_repo_path(repo, fmt)
     try:
-        change, config = _read_change(repo_path, revspec, staged, fmt, bool(explain) or prioritize)
+        change, config = _read_change(repo_path, revspec, staged)
     except CannotEvaluateError as exc:
         cannot_evaluate(fmt, exc.code, str(exc))
 
@@ -161,11 +162,15 @@ def impacted_tests_command(
     _render(result, fmt, runner, explain, prioritize)
 
 
-def _read_change(repo_path, revspec: str | None, staged: bool, fmt: str, explain: bool = False):
-    """``(change set, selection config or None)``, or :class:`CannotEvaluateError`."""
+def _read_change(repo_path, revspec: str | None, staged: bool):
+    """``(change set, selection config)``, or :class:`CannotEvaluateError`.
+
+    Every format reads the config: the table also reports the selection's
+    verdict, such as documentation that needs no tests.
+    """
     from repowise.core.ci.base import in_ci
 
-    config = _selection_config(repo_path) if explain or fmt in ("json", "args", "list") else None
+    config = _selection_config(repo_path)
     root = str(repo_root(str(repo_path)))
     if revspec is None and not staged and in_ci():
         # In CI the change to test is the pull request's, not the staged index.
@@ -279,9 +284,9 @@ def _render(
             click.echo(tid)
         if result["no_index"]:
             err_console.print("[yellow]No index - run `repowise init`.[/yellow]")
-        elif result["unknown"]:
+        elif unknown := _unknown_files(result):
             err_console.print(
-                f"[yellow]{len(result['unknown'])} changed file(s) have no per-test coverage, no "
+                f"[yellow]{len(unknown)} changed file(s) have no per-test coverage, no "
                 f"test reaching them in the graph and no paired test; run the full suite "
                 f"to be safe.[/yellow]"
             )
@@ -396,7 +401,7 @@ def _render_selection(
                 for tid, info in result["covered"].items()
             ],
             "inferred_tests": result["inferred"],
-            "unknown_files": result["unknown"],
+            "unknown_files": _unknown_files(result),
             "indexed_commit": result["indexed_commit"],
             "map_current": result["map_current"],
             "matched_by_file": result.get("matched_by_file", []),
@@ -426,7 +431,7 @@ def _render_table(result: dict) -> None:
     _print_map_state(result)
     _print_covered(result)
     _print_inferred(result["inferred"])
-    _print_unknown(result["unknown"])
+    _print_unknown(_unknown_files(result))
 
 
 def _print_map_state(result: dict) -> None:
@@ -490,6 +495,18 @@ def _print_inferred(inferred: list[dict]) -> None:
         "[dim]filename-pattern[/dim] = a name-shaped guess. None proves execution - "
         "verify they exercise the change."
     )
+
+
+def _unknown_files(result: dict) -> list[str]:
+    """The collector's unknown files, less those the selection says need no tests.
+
+    The collector lists every changed file no test is found for, documentation
+    included; the selection then marks documentation ``no-tests-needed``.
+    """
+    selection = result.get("selection")
+    if selection is None:
+        return result["unknown"]
+    return [p for p in result["unknown"] if selection.basis.get(p) != NO_TESTS_NEEDED]
 
 
 def _print_unknown(unknown: list[str]) -> None:

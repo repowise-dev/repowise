@@ -1,10 +1,10 @@
 # Git hosts
 
-Repowise reads your repository from git, so indexing, the graph, health and
-the MCP tools work the same on any host. What depends on the host is smaller:
-recognising the remote URL, reading the CI job's target branch, finding the
-pull or merge request number in commit history, telling bots from people, and
-matching a webhook to a registered repository. This page says what works where.
+Check what Repowise supports on your git host and CI, and declare a
+self-managed host. Indexing, the graph, health and the MCP tools work the same
+on any host. What depends on the host is recognising the remote URL, reading
+the CI target branch, finding pull or merge request numbers in history,
+telling bots from people, and matching webhooks.
 
 <p>
   <strong>Hosts &nbsp;</strong>
@@ -59,8 +59,9 @@ repowise sources sync --source forge
 
 After that, `repowise update` syncs it first. GitHub Enterprise and
 self-managed GitLab work once their host is declared in `REPOWISE_FORGE_HOSTS`
-(below). The token goes only to github.com, gitlab.com and hosts declared that
-way: a `forges.hosts` entry in the repository's own config never receives it. Azure Boards
+(below). The token goes only to github.com, gitlab.com and hosts declared in
+that variable, never to a host named only in the repository's
+`forges.hosts`. Azure Boards
 (`AB#12`) and Bitbucket issues are not read. Details, including which labels
 count as bugs, are in
 [the plugin reference](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
@@ -121,31 +122,19 @@ it is that change:
 | Azure DevOps | Subject `Merged PR 12: ...` or `Merge pull request 12 from ...` |
 | Bitbucket | A subject ending `(pull request #12)`; subject `Merge pull request #12 in PROJ/repo ...` |
 
-Every host's forms are read on every repository, the repository's own host
-first. A bare `#12` never sets a number: it names an issue as often as a pull
-request, and a wrong number is worse than none. Azure Boards links (`AB#12`)
-and links to a pull request name some other change, so they do not count
-either. A `revert:` commit that names a change (`#12`, a pull URL or `!12`) is
-linked to it only when exactly one commit's merge message is that change.
+Every host's forms are read on every repository. A bare `#12` or an Azure
+Boards link (`AB#12`) never sets a number, since it names an issue as often as
+a pull request.
 
-Authors fold and bots drop out the same way on every host:
-
-- GitHub noreply addresses (`123+login@users.noreply.github.com` and
-  `login@users.noreply.github.com`) fold to one person. GitLab noreply
-  addresses keep their account id and stay as written.
-- Bots: names or emails with `[bot]`, names ending in `-bot`, `_bot` or ` bot`, common services
-  (Dependabot, Renovate, Snyk, Codecov, Mergify, pre-commit.ci and others),
-  `github-actions`, GitLab project and group access-token bots and
-  `Ghost User`, Azure `... Build Service (org)` accounts and
-  `bitbucket-pipelines`.
+On every host, GitHub noreply addresses fold to one person, and bots (names or
+emails with `[bot]`, names ending in `-bot`, common services such as
+Dependabot and Renovate, CI service accounts) are left out of ownership.
 
 ## Upgrading
 
-The first `repowise update` after upgrading to a release that changes these
-history rules re-reads the full git history once, so change numbers and
-authors are rewritten for every file, not only the changed ones. It
-regenerates no pages and makes no model calls. Later updates are incremental
-again.
+When a release changes these history rules, the first `repowise update`
+after upgrading re-reads the full git history once. It regenerates no pages
+and makes no model calls.
 
 ## See also
 

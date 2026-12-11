@@ -1,11 +1,12 @@
 # Code Health
 
-Repowise scores every source file from 1 to 10 and lists which files to fix first. It
-reads the parse tree, the dependency graph and git history, needs no LLM key or network,
-and runs inside `repowise init` and `repowise update`, budgeted (and tested) at under 30
-seconds for 3,000 files. It finds code shapes and change patterns that go with bugs, slow
-code and hard-to-change code; it does not run your code or prove a bug exists, so a low
-score means "look here first", not "this is broken".
+This page shows how to read the 1 to 10 score Repowise gives every source file and
+the Fix first list of what to change. The layer reads the parse tree, the dependency
+graph and git history, needs no LLM key or network, and runs inside `repowise init` and
+`repowise update`, budgeted (and tested) at under 30 seconds for 3,000 files. It finds
+code shapes and change patterns that go with bugs, slow code and hard-to-change code. It
+does not run your code or prove a bug exists, so a low score means "look here first",
+not "this is broken".
 
 ## Quick start
 
@@ -98,9 +99,9 @@ gain, the effort and the tests to run.
 | Ranking | Value first (how far past size and complexity bars), then tier; a frequently changed function beats an equally complex quiet one and says how many commits changed it |
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
-| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar. A measured hotspot with no next step is labelled `investigate` (read the function first), ranked where its value tier puts it and never due; its one step is what its run says the time is, not a fix, and the performance headline counts it to investigate, not as fix now |
-| First step | A stored Extract Method plan that shrinks the function leads (title names the first lift; next call opens the plan) when it removes at least 10% of the function's CCN or 5 decisions, whichever is smaller. Otherwise "Break up" with the function's shape and what splitting buys, and no step |
-| Shown | A `now` or `next` item shows its first step and check command on the card and over MCP (the lead, and each `only=["fix_first"]` item); Extract Method shows the helper header and replacing call ([how](../architecture/code-health.md#fix-first-steps)) |
+| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait, reason shown). A measured hotspot with no next step is labelled `investigate` (read the function first) and is never due |
+| First step | A stored Extract Method plan that shrinks the function leads, showing the helper header and replacing call. Otherwise "Break up" with the function's shape and what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
+| Shown | A `now` or `next` item shows its first step and check command on the card and over MCP |
 | Verify | When no test reaches the code, add a characterization test first |
 | Counts | Counted the same everywhere (open, in scope, eligible, due, shown, each exclusion by reason), so the dashboard, `get_health` and `repowise health --format json` (`queue_counts`) agree |
 
@@ -123,15 +124,13 @@ repowise next --json                   # the whole stored view
   group. A row's severity is the worst of its findings, capped at high. Dismissing or
   snoozing takes effect at once.
 - A fresh regression is in Now only when this week's commits added a proven performance
-  cause (one in the performance queue) or lost measured coverage; the long, complex or nested code a week leaves is one
+  cause or lost measured coverage. The long, complex or nested code a week leaves is one
   row to plan.
 - A fragile file asks for tests when no coverage or test reaches it, else to simplify its
-  lead function if Fix first would break it up, else to review why fixes keep landing.
-  Its fix count covers 90 days and counts the bug-fix commits that changed the file's code,
-  so it can differ from `get_risk`'s 6-month `fix_count`.
-  A folder where fixes concentrate names its most fixed file's first step, or is left
-  out. A coverage report 14 days older than the latest commit gets a refresh row. Under
-  five commits, history-ranked rows are left out.
+  lead function, else to review why fixes keep landing. Its fix count covers 90 days, so
+  it can differ from `get_risk`'s 6-month `fix_count`.
+- A coverage report 14 days older than the latest commit gets a refresh row. Under five
+  commits, history-ranked rows are left out.
 
 ### Findings
 
@@ -165,8 +164,9 @@ every id with its threshold and weight is in
 - Caps are code-health caps; SQL deducts only in maintainability (2.0) and performance
   findings, cartesian joins included, only in performance risk (2.0).
 - Three governance findings from the [decisions layer](DECISIONS.md) never deduct.
-- `dry_violation` and `duplicated_assertion_block` stay off every default surface (overview, priorities, MCP, REST lists) until
-  a re-measurement clears their precision; `duplicated_assertion_block` still scores, `dry_violation` in TypeScript. Assertion-block
+- `dry_violation` and `duplicated_assertion_block` stay off every default surface (overview,
+  priorities, MCP, REST lists). `duplicated_assertion_block` still scores, and `dry_violation`
+  scores in TypeScript. Assertion-block
   markers fire only in test files; house assertion helpers go in the
   [`assertions:` block](../reference/CONFIG.md#the-assertions-block).
 - History amplifies code risk: alone it costs a file at most 1.0 point, so a simple file
@@ -199,8 +199,7 @@ error handling only in Python. Every id with its group:
   repository); `repowise health --trend` prints the last 10 with declining, predicted
   decline and history-drag alerts ([rules](../architecture/code-health.md#8-trends-trendspy)).
 - `analyzer_version` (JSON output, `--trend` rows, `get_health`) names the scoring a
-  number came from, so a score that moves with it may reflect new scoring, not new code;
-  it is `null` for analysis stored before it was recorded.
+  number came from, so a score that moves with it may reflect new scoring, not new code.
 - Coverage reports feed the coverage detectors (`repowise coverage add coverage.lcov`);
   with none, only `untested_hotspot` and the reach-tier `untested_complexity` (hidden by
   default) run, and no file is treated as uncovered
