@@ -10,6 +10,8 @@ SPEC = LanguageSpec(
     display_name="JavaScript",
     import_support="full",
     test_infixes=(".test.", ".spec.", ".e2e."),
+    # Cypress keeps custom commands and fixture data beside ``cypress/e2e/``.
+    test_dir_paths=("cypress/support", "cypress/fixtures"),
     extensions=frozenset({".js", ".jsx", ".mjs", ".cjs"}),
     grammar_package="tree_sitter_javascript",
     scm_file="javascript.scm",

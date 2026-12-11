@@ -223,6 +223,8 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # when no config is named. The rules are YAML; a source file beside one is the
 # target ``semgrep --test`` checks it against (``# ruleid:`` comments mark the
 # lines it must match), written to hold the very pattern the rule forbids.
+# ``.storybook/`` holds the config Storybook loads by path (``main``,
+# ``preview``); none of it ships.
 #
 # Support rather than test, deliberately: golden data is what a test reads, not
 # a test. So the union counts it (#1103's reporter asked for exactly that) while
@@ -230,8 +232,11 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # Matched on the segment's words run together too, so ``test-data/`` and
 # ``test_data/`` are the same golden data rather than a test tree.
 _SUPPORT_DIR_TOKENS_ANYWHERE: frozenset[str] = frozenset(
-    {"__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata", ".semgrep"}
-)
+    {
+        "__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata", ".semgrep",
+        ".storybook",
+    }
+)  # fmt: skip
 
 # Helper directories named for tests, matched on the segment's words run
 # together like ``testdata`` above: ``test-helpers/``, ``test_utils/``,
@@ -261,6 +266,10 @@ _SUPPORT_DIR_WORDS_UNLESS_PACKAGE: frozenset[str] = frozenset(
 _SUPPORT_NAME_WORDS: frozenset[str] = frozenset(
     {"harness", "support", "helper", "helpers", "mock", "mocks", "fixture", "fixtures", "setup"}
 )
+
+# Storybook stories (``Button.stories.tsx``) render a component in isolation, as a
+# test rig does, and the app never imports them.
+_SUPPORT_INFIXES: tuple[str, ...] = (".stories.", ".story.")
 
 # ``utils`` reads as support only when a dot ties it to a module
 # (``foo.test-utils.ts``), which no published ``test-utils`` entry is named.
@@ -430,7 +439,11 @@ def _is_support_name(filename: str) -> bool:
         return False
     rules = _conventions()
     lowered = filename.lower()
-    if PurePosixPath(lowered).stem in rules.support_stems or _is_support_compound(filename):
+    if (
+        PurePosixPath(lowered).stem in rules.support_stems
+        or (any(infix in lowered for infix in _SUPPORT_INFIXES) and not is_test_name(filename))
+        or _is_support_compound(filename)
+    ):
         return True
     camel_re = rules.support_camel_res.get(PurePosixPath(lowered).suffix)
     return camel_re is not None and camel_re.search(PurePosixPath(filename).stem) is not None
