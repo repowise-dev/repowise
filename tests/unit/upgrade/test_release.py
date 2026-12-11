@@ -107,9 +107,11 @@ def test_expired_cache_refetches(monkeypatch, tmp_path):
 
 
 def test_check_latest_version_cached_does_not_poison_on_failure(monkeypatch, tmp_path):
-    """A transient fetch failure must not pin the cache to None for the TTL."""
+    """A transient fetch failure is cached for _EMPTY_TTL_HOURS, then retried."""
     _redirect_cache(monkeypatch, tmp_path)
     calls = {"n": 0}
+    now = {"t": 1_000_000.0}
+    monkeypatch.setattr(rel.time, "time", lambda: now["t"])
 
     def _fetch(timeout=2.0):
         calls["n"] += 1
@@ -119,15 +121,30 @@ def test_check_latest_version_cached_does_not_poison_on_failure(monkeypatch, tmp
 
     monkeypatch.setattr(rel, "fetch_latest_version", _fetch)
 
-    first = check_latest_version_cached("0.21.0", ttl_hours=1)
+    first = check_latest_version_cached("0.21.0", ttl_hours=24)
     assert first.latest_version is None
     assert first.update_available is None
+    assert first.error == "offline"
 
-    # Second call within TTL must retry (not serve cached None).
-    second = check_latest_version_cached("0.21.0", ttl_hours=1)
+    # Inside the 15-minute short TTL, the failure is served from cache.
+    now["t"] += 5 * 60
+    cached = check_latest_version_cached("0.21.0", ttl_hours=24)
+    assert calls["n"] == 1
+    assert cached.latest_version is None
+    assert cached.error == "offline"
+
+    # Once the 15-minute short TTL passes, it retries and caches the success.
+    now["t"] += 11 * 60
+    second = check_latest_version_cached("0.21.0", ttl_hours=24)
     assert calls["n"] == 2
     assert second.latest_version == "9.9.9"
     assert second.update_available is True
+
+    # Success still lasts the full 24h TTL (e.g. 2 hours later).
+    now["t"] += 2 * 3600
+    third = check_latest_version_cached("0.21.0", ttl_hours=24)
+    assert calls["n"] == 2
+    assert third.latest_version == "9.9.9"
 
 
 # --- offline / opt-out switches -------------------------------------------
