@@ -749,3 +749,23 @@ def test_a_js_module_file_pairs_with_its_mjs_and_cjs_test_spellings(source: str)
     names = paired_test_names(source)
     assert {"util.test.mjs", "util.spec.mjs", "util.test.cjs", "util.spec.cjs"} <= names
     assert names_test_for(f"src/lib/util.test{source[-4:]}", source)
+
+
+@pytest.mark.parametrize(
+    ("test_path", "source"),
+    [
+        ("tests/Unit/RouterTest.php", "src/Router.php"),
+        ("Tests/AppTests/RouterTests.swift", "Sources/App/Router.swift"),
+        ("Tests/RouterTest.swift", "Sources/App/Router.swift"),
+        ("AppTests/RouterTests.m", "App/Router.m"),
+        ("AppTests/RouterTests.mm", "App/Router.mm"),
+        ("Acme.Tests/RouterTests.vb", "Acme/Router.vb"),
+        ("test/RouterSpec.hs", "src/Router.hs"),
+        ("tests/Unit/RouterRetryTest.php", "src/Router.php"),
+    ],
+)
+def test_a_class_named_test_pairs_in_every_language_that_names_one(test_path, source):
+    # The registry reads RouterTest.php, RouterTests.swift and RouterSpec.hs as
+    # tests, but only JVM, C# and Apex class names were paired with their source
+    assert is_test_path(test_path)
+    assert names_test_for(test_path, source)

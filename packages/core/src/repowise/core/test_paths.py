@@ -1058,12 +1058,19 @@ def dotted_name_file(
 
 _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
-# JVM and .NET tests are a PascalCase class named for the class under test.
+# JVM, .NET, PHPUnit, XCTest and Hspec tests are a PascalCase class or module
+# named for the one under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
     ".java": ("Test", "Tests"),
     ".cs": ("Test", "Tests"),
+    ".vb": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
     ".scala": ("Spec", "Suite", "Test"),
+    ".php": ("Test",),
+    ".swift": ("Test", "Tests"),
+    ".m": ("Test", "Tests"),
+    ".mm": ("Test", "Tests"),
+    ".hs": ("Spec",),
     # Apex names are case-insensitive and the corpora write all of these.
     ".cls": ("Test", "Tests", "_Test", "_Tests", "_TEST"),
 }
