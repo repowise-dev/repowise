@@ -327,7 +327,7 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
         return False
     for line in status.splitlines():
         if line.startswith("??") and is_candidate_source_path(line[3:].strip()):
-        return True
+            return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
     return run_git(["diff", "HEAD", "--quiet", "--", *pathspecs], repo_path).returncode != 0
