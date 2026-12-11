@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    run_environment,
     sampled_finely,
     stored_command,
 )
@@ -241,6 +242,31 @@ def test_node_writes_every_process_into_one_directory() -> None:
         "40000",
     )
     assert plan.timed == ("node", "--max-old-space-size=4096", "bin/cli.js", "total", "40000")
+    # The node processes the program starts write into the same directory.
+    flags = f"--cpu-prof --cpu-prof-dir={ROOT / plan.profile}"
+    assert plan.env == (("NODE_OPTIONS", flags),)
+    assert run_environment(plan, {}) == {"NODE_OPTIONS": flags}
+    # Options the caller already set still load, ahead of the profiler's.
+    assert run_environment(plan, {"NODE_OPTIONS": " --require ./setup.js "}) == {
+        "NODE_OPTIONS": f"--require ./setup.js {flags}"
+    }
+
+
+def test_node_options_quote_a_directory_that_node_would_split() -> None:
+    plan = plan_profile(
+        ("node", "app.js"), repo_root=Path("/work/my app"), which=lambda _name: None,
+        imports=lambda _launcher, _module: False, console_scripts={}, platform="linux",
+    )
+
+    assert plan.run[2] == '--cpu-prof-dir=/work/my app/.repowise/node-app-js'
+    assert dict(plan.env)["NODE_OPTIONS"] == '--cpu-prof --cpu-prof-dir="/work/my app/.repowise/node-app-js"'
+
+
+def test_only_node_sets_an_environment_for_its_run() -> None:
+    plan = _plan("app", "build")
+
+    assert plan.env == ()
+    assert run_environment(plan, {"NODE_OPTIONS": "--require ./setup.js"}) is None
 
 
 def test_bun_runs_a_typescript_script_under_its_own_profiler() -> None:
