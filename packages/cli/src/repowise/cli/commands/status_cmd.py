@@ -844,7 +844,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
         page_count = _query_page_count(abs_path)
         db_path = repowise_dir / "wiki.db"
         has_db = db_path.exists() or db_configured()
-        stale_pages = run_async(stale_page_count(abs_path)) if has_db else None
+        stale_pages = run_async(stale_page_count(abs_path))
         is_stale, current_head, behind = check_repo_staleness(
             abs_path, entry.last_commit_at_index
         )
@@ -1076,7 +1076,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     rescore = _rescore_pending(state) if incomplete is None else []
     from repowise.cli.commands._page_freshness import stale_page_count
 
-    stale_pages = run_async(stale_page_count(repo_path)) if has_db else None
+    stale_pages = run_async(stale_page_count(repo_path))
     from repowise.cli.providers.vector_store import legacy_store_notice
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
