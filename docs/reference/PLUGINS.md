@@ -1,9 +1,10 @@
 # Plugins
 
-A plugin is a Python package that repowise imports at startup. Connected to
-the systems your code runs in and is tracked in (an error tracker, the
-production database, an issue tracker), it shows your agent what the code does
-in production and which changes fixed real bugs. A plugin can also add CLI
+This page helps you connect repowise to the systems your code runs in and is
+tracked in (an error tracker, the production database, an issue tracker), so
+your agent sees what the code does in production and which changes fixed real
+bugs. It also shows how to write your own. A plugin is a Python package that
+repowise imports at startup. It can also add CLI
 commands, MCP tools, pipeline hooks and model providers, or plug into a named
 seam such as an event sink, a report section or an authenticator. You never
 fork repowise to do it.
@@ -20,15 +21,12 @@ release. Read [Stability](#stability) before you publish.
 
 ## Connect your running system
 
-The map shows how your code fits together. Connected to production, repowise
-also shows what it does when it runs, and your agent answers with it.
-`repowise plugins` lists these under Available, the ones this repository gives
-a reason for first, with the reason (`sentry-sdk in requirements.txt`).
-`repowise next` and the dashboard's Setup page list the suggested ones not yet
-connected on the running system step of the setup ladder, each with what it
-unlocks and its command, and the setup pass `repowise next --prompt setup`
-hands your agent walks through them. The dashboard's Settings > Plugins page
-leads with the same catalog, suggested plugins first.
+Connected to production, repowise also shows what your code does when it
+runs, and your agent answers with it. `repowise plugins` lists these under
+Available, the ones this repository gives a reason for first, with the reason
+(`sentry-sdk in requirements.txt`). `repowise next`, the dashboard's Setup and
+Settings > Plugins pages, and the setup pass (`repowise next --prompt setup`)
+suggest the same ones with their commands.
 
 | Connect | What you get | Suggested when | Install |
 |---|---|---|---|
@@ -148,16 +146,13 @@ repowise plugins add linear
 repowise plugins
 ```
 
-Each plugin shows its status, such as `loaded` or `failed` with the error. A
-plugin that needs settings lists the missing ones with the command that sets
-each, so you or an agent can finish setup from the listing. Plain settings go in
-`.repowise/config.yaml`. A secret such as a token is saved by
+Each plugin shows its status, such as `loaded` or `failed` with the error,
+and lists any missing settings with the command that sets each. Plain settings
+go in `.repowise/config.yaml`. A secret such as a token is saved by
 `repowise config set-secret`, which asks for it without showing it and keeps it
-in the repository's git-ignored `.repowise/.env`, so every later run and agent
-session has it. An agent hands that command to you to run in your own
-terminal. A URL a token is sent to (a destination setting) is different.
-Only the variable you export counts, never the repository's config or
-`.repowise/.env`, which anyone can commit.
+in the git-ignored `.repowise/.env`. An agent hands that command to you to run
+in your own terminal. A URL a token is sent to (a destination setting) is read
+only from the variable you export, never from the repository's files.
 
 A source that fetches from another system (an issue tracker, a metrics
 service) runs once its required settings have a value. Run it by hand, or let
@@ -170,10 +165,9 @@ repowise sources sync
 repowise sources sync --source linear
 ```
 
-A failing source prints one line and the init or update carries on. The
-repository's Settings > Plugins page in the web UI leads with the catalog,
-suggested plugins first, each with an agent prompt and its commands. Below it
-comes the same listing, with a Sync now button for each configured source.
+A failing source prints one line and the init or update carries on. The web
+UI's Settings > Plugins page shows the same listing, with a Sync now button
+for each configured source.
 
 More detail: [settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin),
 [the listing and its JSON](PLUGINS_REFERENCE.md#check-it-loaded), and
@@ -229,14 +223,10 @@ repowise plugins check
 
 `repowise plugins new` takes `issue-source`, `evidence-source` or
 `authorizer`. The package has a working stub, a test, and an `AGENTS.md` that
-walks you (or a coding agent) through turning the stub into the real thing.
-It copies the seam's contract (the types, link rules and failure exceptions)
-from the repowise you have installed, so it matches your version, and for an
-issue or evidence source it ends after `repowise update`, with the command
-that shows the links or runs it stored.
-`repowise plugins check` inspects every seam implementation your plugin
-registers and prints the rule that broke and how to fix it. See
-[Check the contracts](PLUGINS_REFERENCE.md#check-the-contracts).
+walks you (or a coding agent) through turning the stub into the real thing,
+with the seam's contract copied from the repowise you have installed.
+`repowise plugins check` prints any rule your implementations break and how to
+fix it. See [Check the contracts](PLUGINS_REFERENCE.md#check-the-contracts).
 
 ### A complete example
 

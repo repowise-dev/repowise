@@ -1,16 +1,14 @@
 # Security signals
 
+Use this page to find places in your code worth a security read, to scan git
+history for leaked credentials, and to gate pull requests on what a change adds.
 Repowise records security signals while it indexes: matches from a registry of
 25 patterns over source text, plus a scan for security-relevant symbol names.
-It also scans git history for leaked credentials, and gates pull requests on
-what a change adds.
 
-It works as a pattern registry: it marks places to read, without taint analysis,
-framework models or dependency lookup. Run a SAST tool and a dedicated secret
-scanner alongside it.
-
-It needs no LLM key and no network. Working-tree signals cost a regex pass during
-indexing; the CI check needs only git.
+It works as a pattern registry. It marks places to read, without taint analysis,
+framework models or dependency lookup, so run a SAST tool and a dedicated secret
+scanner alongside it. It needs no LLM key and no network. Working-tree signals
+cost a regex pass during indexing, and the CI check needs only git.
 
 ## Quick start
 
@@ -42,58 +40,52 @@ at `GET /api/repos/{repo_id}/security`.
 ### What the registry catches
 
 25 pattern kinds plus the symbol-name scan: 26 kinds in all, in three
-severities. Severity is fixed per kind, with one exception: a finding in test
-material, or under a directory named `test`, `tests`, `__tests__`, `__test__`,
-`fixtures`, `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`,
-`example` or `examples`, or in a docs page or sample, is recorded at `low`, as
-is a key file named as a test or demo key (`test-auth-1.key.pem`,
-`example.com-key.pem`).
-For secrets this covers only the heuristic kinds (`hardcoded_password`,
-`hardcoded_secret`, `git_url_credentials`, `private_key_pem`), whose values
-there are demo ones; a provider key format (`aws_access_key`, `github_token`,
-`stripe_key` and the other vendor shapes) keeps its severity wherever it sits.
-A non-secret finding in a script, tool, benchmark or migration is `low` too; a
-secret there keeps its severity. A Gradle signing block's password is `low` when its `storeFile`
-is a keystore committed to the repository (on disk and not gitignored): the
-keystore is public, so the password guards nothing. A `google_api_key` in an
-app's client config or client code is `low`: a Firebase config
-(`firebase_options.dart`, `google-services.json`, `GoogleService-Info.plist`, or
-a web config with two of `authDomain`, `projectId`, `storageBucket`,
-`messagingSenderId` and `measurementId` near the key), mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML, an Android
-resource file, or any file under an `android/` or `ios/` folder) or a Maps
-JavaScript URL. Such a key ships to every user of the
-app by design; restrict it by app or referrer rather than rotating it. Test, docs and sample material is decided by the
-file's code origin, so an Apex `@IsTest` class counts wherever it sits. Nothing is scored or ranked. `security_sensitive_symbol` is
+severities. Nothing is scored or ranked. `security_sensitive_symbol` is
 informational: it marks where security code lives, not a problem.
+
+Severity is fixed per kind, with a few exceptions. A finding in test, docs or
+sample material (decided by the file's code origin, or a test-like directory
+such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
+heuristic secret kinds and every code kind. A provider key format
+(`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
+keeps its severity wherever it sits. A non-secret finding in a script, tool,
+benchmark or migration is `low` too. A `google_api_key` in an app's client
+config or client code (a Firebase config, mobile or page source, a Maps
+JavaScript URL) is `low`, because such a key ships to every user of the app by
+design. Restrict it by app or referrer rather than rotating it. The full list
+of exceptions is in
+[architecture/security.md](../architecture/security.md#severity-exceptions).
 
 | Kind | Severity | Matches |
 |------|----------|---------|
-| `eval_call` | high | `eval(...)`, including a receiver chain (`vm.eval(`). In Python only the builtin; in compiled languages (C, C++, C#, Go, Rust and others) only a free or namespace-qualified call, not a member call or a declaration |
-| `exec_call` | high | `exec(...)`, the Python builtin only (a Qt dialog's `exec()` does not fire). Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
-| `pickle_loads` | high | `pickle.loads`, except a round trip of an own object (`pickle.loads(pickle.dumps(x))`) |
-| `subprocess_shell_true` | high | `subprocess.*` with `shell=True`, also across lines |
+| `eval_call` | high | `eval(...)`. In compiled languages only a free or namespace-qualified call |
+| `exec_call` | high | `exec(...)`, the Python builtin, or a `child_process` `exec`/`execSync` |
+| `pickle_loads` | high | `pickle.loads` |
+| `subprocess_shell_true` | high | `subprocess.*` with `shell=True` |
 | `os_system` | high | `os.system` |
 | `hardcoded_password` | high | a quoted literal assigned to a name containing `password`, any case |
 | `hardcoded_secret` | high | the same for `api_key`, `apikey`, `secret`, `token`, `access_key` |
 | `aws_access_key` | high | `AKIA`/`ASIA` + 16 chars, any variable name |
 | `github_token` | high | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` tokens |
 | `slack_token` | high | `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-` tokens |
-| `google_api_key` | high | `AIza` + 35 chars, not from inside a base64 run |
+| `google_api_key` | high | `AIza` + 35 chars |
 | `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. Publishable `pk_` keys do not fire |
-| `gitlab_token` | high | `glpat-` (classic and routable), `gldt-`, `glrt-`, `glptt-`, `gloas-`, `glimt-`, `glcbt-` and `GR1348941` runner registration tokens |
-| `azure_devops_pat` | high | the 84-char Azure DevOps PAT with `AZDO` at offset 76. The legacy 52-char PAT is only caught by `hardcoded_secret` |
-| `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`): a GitHub, GitLab, Bitbucket or Azure DevOps host, or a path ending in `.git`. Database URLs, local and `example.*` hosts, `$VAR`/`${VAR}`/`%VAR%`/`<slot>` and word-like passwords do not fire |
-| `private_key_pem` | high | a `-----BEGIN ... PRIVATE KEY-----` header followed by a base64 body line (an escaped `\n` counts) |
-| `public_env_secret` | high | `API_KEY`/`SECRET`/`TOKEN`/`PASSWORD` behind `NEXT_PUBLIC_` or `VITE_`, excluding `..._ANON_...` |
+| `gitlab_token` | high | `glpat-` and the other GitLab token prefixes, and runner registration tokens |
+| `azure_devops_pat` | high | the 84-char Azure DevOps PAT |
+| `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`) |
+| `private_key_pem` | high | a `-----BEGIN ... PRIVATE KEY-----` header followed by a key body |
+| `public_env_secret` | high | `API_KEY`/`SECRET`/`TOKEN`/`PASSWORD` behind `NEXT_PUBLIC_` or `VITE_` |
 | `new_function_call` | high | `new Function(...)`, outside Python and the compiled languages |
-| `fstring_sql` | med | a Python f-string query (`SELECT` with `FROM`) that interpolates a value after a comparison or `LIKE` (`WHERE id = {uid}`). A table, column, fragment or placeholder list cannot be bound, so interpolating one does not fire |
+| `fstring_sql` | med | a Python f-string query that interpolates a value (`WHERE id = {uid}`) |
 | `concat_sql` | med | `.execute("SELECT ... +` |
 | `template_literal_sql` | med | a JS/TS template literal with `SELECT`+`FROM` or `UPDATE`+`SET` and an interpolation |
-| `tls_verify_false` | med | `verify=False` passed to an HTTP client call or set as `verify`, in a file that imports an HTTP client library (`requests`, `httpx`, `aiohttp`, `urllib3`, boto3). A call through a plain name must go through that import or a value built from it |
+| `tls_verify_false` | med | `verify=False` passed to an HTTP client call |
 | `reject_unauthorized_false` | med | `rejectUnauthorized: false` |
 | `unsafe_inner_html` | med | `__html:` (React's `dangerouslySetInnerHTML`) assigned a non-literal |
-| `weak_hash` | low | MD5 or SHA-1 in use in code: a call (`hashlib.md5(`), a type (`MD5.Create()`) or the algorithm named to a hashing call (`createHash("sha1")`). A call passing `usedforsecurity=False` does not fire |
-| `security_sensitive_symbol` | low | a symbol named `auth`, `password`, `jwt` or `crypto`. A bare `session` or `token` is usually a database session or a lexer token and does not fire |
+| `weak_hash` | low | MD5 or SHA-1 in use in code. A call passing `usedforsecurity=False` does not fire |
+| `security_sensitive_symbol` | low | a symbol named `auth`, `password`, `jwt` or `crypto` |
+
+Per-kind match details: [architecture/security.md](../architecture/security.md#per-kind-match-details).
 
 The eleven secret kinds are `hardcoded_password`, `hardcoded_secret`,
 `git_url_credentials` and the eight vendor shapes (AWS, GitHub, GitLab, Azure
@@ -104,8 +96,8 @@ report only these by default.
 
 Python `eval` and `exec` are found from the AST. Most other kinds match over
 source with comments and strings masked out, so text describing a call does not
-fire. Vendor key shapes match anywhere, comments included: a real key in a comment
-is still a leak. Prose, generated and vendored files are scanned for the secret
+fire. Vendor key shapes match anywhere, comments included, because a real key in
+a comment is still a leak. Prose, generated and vendored files are scanned for the secret
 kinds only, and placeholder values (`<your key>`, `changeme`, `${}`) are skipped.
 The full rules per kind are in
 [architecture/security.md](../architecture/security.md#matching-rules).
@@ -117,11 +109,12 @@ have an empty `commit_sha`. `repowise security scan` without `--history` only
 prints a hint, since indexing already did this.
 
 The history scan runs on `repowise security scan --history` and walks every
-tracked revision. Rows carry the SHA and author date of the commit that introduced the
-match. This finds a credential committed in March and removed in April: absent
-from HEAD, present in every clone. By default it reports only the secret kinds.
-A committed secret stays valid until rotated; an `eval` that was later removed
-is just history. `--all-patterns` adds the code kinds, with a lot more volume.
+tracked revision. Rows carry the SHA and author date of the commit that
+introduced the match. This finds a credential committed in March and removed in
+April, absent from HEAD but present in every clone. By default it reports only
+the secret kinds, because a committed secret stays valid until rotated while a
+removed `eval` is just history. `--all-patterns` adds the code kinds, with a lot
+more volume.
 
 Both write the `security_findings` table, unique on file, kind, line and
 commit, so re-running is idempotent.
@@ -137,15 +130,12 @@ re-checked against the live file using its stored snippet:
 | `false` | a line | The snippet occurs more than once; the line is a guess |
 | `false` | `null` | The snippet is gone; the finding is stale |
 
-`security_sensitive_symbol` is checked in place and never relocated, since a
-name recurs throughout a file. When the file cannot be read, the stored line is
-returned unverified.
+When the file cannot be read, the stored line is returned unverified.
 
 Snippets are stored trimmed to 120 characters with every credential value
-masked to its first four characters and `****`; the raw value is never stored.
-No surface shows a credential's snippet, or any snippet with a masked value on
-it: the REST route, `get_risk` and every `check` format give its kind and
-location only.
+masked to its first four characters and `****`. The raw value is never stored.
+No surface shows a credential's snippet. The REST route, `get_risk` and every
+`check` format give its kind and location only.
 
 ### A suggested reading order
 
@@ -163,40 +153,35 @@ languages, that is all it means.
 ### Silencing one finding: `repowise-security-ignore`
 
 Put `repowise-security-ignore` on the finding's own line in any comment
-syntax; `repowise-security-ignore: aws_access_key` silences only the kinds it
+syntax. `repowise-security-ignore: aws_access_key` silences only the kinds it
 lists. There is no next-line or whole-file form. A silenced finding never fails
 the gate and is still reported there as suppressed. The scan that indexing
 stores leaves it out, so it does not reach the dashboard, `get_risk` or REST.
 Exact rules are in the [CLI reference](../reference/CLI_REFERENCE.md#repowise-security-check-revspec).
 
-The scanner also honours other scanners' comments: `# pragma: allowlist secret`
-on the finding's line, or `# pragma: allowlist nextline secret` on the line
-above it (detect-secrets), and `gitleaks:allow`, `trufflehog:ignore`, `nosec`
-(Bandit, gosec) and `noqa: S105`/`S106`/`S107` (Ruff) on the finding's line
-(`//` and `/*` comments work too). Unlike the Repowise gate-only marker,
-allowlisted secret findings are excluded from the stored scan and the gate; they
-do not appear in the gate's suppressed count. Non-secret findings on the same line
-still report. A marker inside a string does not silence a finding.
+The scanner also honours other scanners' comments on the finding's line:
+`# pragma: allowlist secret` (or `# pragma: allowlist nextline secret` on the
+line above), `gitleaks:allow`, `trufflehog:ignore`, `nosec` and
+`noqa: S105`/`S106`/`S107`. These silence secret findings everywhere, the
+stored scan included, and do not count as suppressed in the gate
+([details](../architecture/security.md#other-scanners-markers-and-gitleakstoml)).
 
 ### A repository's `.gitleaks.toml`
 
-A path the root `.gitleaks.toml` allowlists has no secret findings, in the
-stored scan, the history scan or the gate. The scanner reads the `paths` of
-`[allowlist]` and `[[allowlists]]` as gitleaks matches them, plus gitleaks'
-default allowlist paths under `[extend] useDefault = true`. Entries scoped by
-`targetRules`, or by `condition = "AND"` with `regexes`, `stopwords` or
-`commits`, are not applied. The file is read from the checked-out tree, as
-gitleaks does, so a change's own allowlist entries apply to it.
+A path the root `.gitleaks.toml` allowlists (its `[allowlist]` and
+`[[allowlists]]` `paths`, plus gitleaks' defaults under `useDefault = true`)
+has no secret findings in the stored scan, the history scan or the gate. Rules
+scoped by `targetRules` or `condition = "AND"` are not applied.
 
 ### Baselines
 
 `--write-baseline FILE` records the change's findings in a committed JSON file
-and exits 0; `--baseline FILE` accepts what it lists, so only new findings fail.
-An entry is keyed on file, kind and masked line, so it survives line shifts; a
-new vendor-shaped key on an identical line is still a new finding
-([how entries are keyed](../architecture/security.md#baseline-keys)). Writing to
-an existing baseline adds entries; remove one by deleting it. `sarif` marks
-accepted findings suppressed; `gitlab` leaves them out.
+and exits 0. `--baseline FILE` accepts what it lists, so only new findings fail.
+An entry survives line shifts, and a new vendor-shaped key on an identical line
+is still a new finding
+([how entries are keyed](../architecture/security.md#baseline-keys)). Writing
+to an existing baseline adds entries. Remove one by deleting it. `sarif` marks
+accepted findings suppressed, and `gitlab` leaves them out.
 
 ### Turning a kind off: `security.ignore_kinds`
 

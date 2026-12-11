@@ -1,17 +1,16 @@
 # Telemetry
 
-Repowise collects anonymous usage telemetry to help us decide what to build
-and fix. Events carry a random install id and fixed labels: which command,
-MCP tool or web view ran, which client ran it, how it went, and coarse
-environment facts. There are no usernames, no IP addresses, no file paths, no
-repository names and no source content anywhere in what we send.
+This page lists exactly what Repowise's anonymous usage telemetry sends, what
+it never sends, how to see the payload yourself, and how to turn it off.
+
+Events carry a random install id and fixed labels: which command, MCP tool or
+web view ran, which client ran it, how it went, and coarse environment facts.
+There are no usernames, no IP addresses, no file paths, no repository names and
+no source content anywhere in what we send.
 
 Telemetry is **on by default** (anonymous, opt-out). Any one of four switches
 turns it off: `repowise telemetry disable`, `REPOWISE_TELEMETRY_DISABLED=1`,
 `DO_NOT_TRACK=1` or `REPOWISE_OFFLINE=1` ([details](#how-to-opt-out)).
-
-This page documents exactly what is collected, what is never collected, how to
-verify it yourself, and how to turn it off.
 
 ## Why we collect it
 
@@ -43,13 +42,12 @@ Every event, whatever its type, carries the same anonymous envelope:
 | `is_ci` | `true` / `false` | Separate automation from humans |
 
 Every event's `properties.client` names the host that ran repowise, as one
-fixed label: `vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci` or
-`terminal`. `vscode_ext` marks a run the VS Code extension started: it sets
-`REPOWISE_CLIENT=vscode_ext`, and only a known label in that variable counts.
-Otherwise the label comes from which host-specific environment variables are
-set (never their values), from a hook's `--client` flag, or for an MCP tool call from the name
-the client announces when it connects, which can also name another supported
-agent such as `opencode` (`unknown` when nothing matches).
+fixed label: `vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`,
+`terminal`, another supported agent such as `opencode`, or `unknown`. It comes
+from `REPOWISE_CLIENT` (the VS Code extension sets `vscode_ext`), from which
+host-specific environment variables are set (never their values), from a
+hook's `--client` flag, or from the name an MCP client announces when it
+connects.
 
 ### `command_run` - once per CLI invocation
 
@@ -58,26 +56,18 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings, a failed gate in `risk`, `doc-drift --check`, `security check` or `coverage check`) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a bad or unknown flag, cancelled with Ctrl-C, finished with gaps (`init` exit 2), or a check or gate failed (`doctor`, `perf`, `workspace check`, `risk`, `doc-drift --check`, `security check`, `coverage check`) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
-| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message; one of the codes listed below |
+| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message. The codes are listed below |
 | `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
 `failure_reason` is set only when a failure ends the run, and only to a code
-from the catalog in `packages/cli/src/repowise/cli/errors.py`
-(`FAILURE_REASONS`). A code means the same thing in every command, and the codes
-shared with the MCP `error_reason` (every MCP code is also a CLI code) mean the
-same condition on both. The commands that run an MCP tool in process (`ask`,
-`context`, `symbol`, `why`, `search`, `risk` on files) report the reason the tool
-gave, the same one the MCP call would report, and `tool_error` when it gave none.
-Some codes are built at run time from a fixed part: a
-refused or missing option reports `invalid_<option>` or `missing_<option>`, named
-by the option as the command declares it (`invalid_runs`, `missing_workload`),
-never by what was typed, and an unknown option reports no reason; a decision
-command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
-`perf` verdict (`slower`, `behaviour_changed`, `regressed`) comes with
-`status: check_failed`.
+from the table below. A code means the same condition in every command and in
+the MCP `error_reason`. A refused or missing option reports `invalid_<option>`
+or `missing_<option>`, named by the option as the command declares it
+(`invalid_runs`, `missing_workload`), never by what was typed. A decision
+command that refuses an id reports `<verb>_refused` (`merge_refused`).
 
 | Code | Meaning |
 |---|---|
@@ -275,7 +265,7 @@ generation is used. Never exact counts, never repo or file names:
 |---|---|---|
 | `properties.file_count_bucket` | `500-999` | Repo size distribution (a range, not a count) |
 | `properties.top_language` | `python` | Which languages to prioritise |
-| `properties.docs_mode` | `none` / `deterministic` / `llm` | How the wiki was produced: not at all, from templates, or by a model. Sent as `true` / `false` by versions before template wikis existed |
+| `properties.docs_mode` | `none` / `deterministic` / `llm` | How the wiki was produced: not at all, from templates, or by a model |
 | `properties.provider` / `properties.model` | `anthropic` / `claude-opus` | Which models generate docs |
 | `properties.embedder` | `openai` | Which embedders are in use |
 | `properties.pages_bucket` | `100-499` | Docs volume (a range) |
@@ -299,10 +289,9 @@ A few other commands add fixed labels, booleans or ranges of their own:
 
 ### `mcp_tool_call` - once per MCP tool call
 
-Emitted by the MCP server (`repowise mcp` / `repowise serve`) so we can see
-which tools coding agents actually use and how often answers come back stale or
-degraded. Only the tool name, coarse enums/booleans, and the size of the
-response, **never the question, query, results, paths, or repo/symbol names**:
+Sent by the MCP server (`repowise mcp` / `repowise serve`). Only the tool name,
+fixed labels, booleans and the size of the response, **never the question,
+query, results, paths, or repo/symbol names**:
 
 | Field | Example | Purpose |
 |---|---|---|
@@ -313,12 +302,12 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 | `properties.confidence` | `high` / `medium` / `low` | Answer confidence distribution |
 | `properties.retrieval_quality` | `high` / `partial` / `weak` | Retrieval quality distribution; sent only when the call asked for `include=["diagnostics"]` |
 | `properties.results_bucket` | `1-3`, `4-10` | Result count for searches (a range) |
-| `properties.index_behind` | `true` / `false` | How often served content is stale: HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
-| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index, so its staleness is not lag `repowise update` would clear |
+| `properties.index_behind` | `true` / `false` | Whether HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
+| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index |
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
-| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence, a fixed code: where the grade started, or the check that lowered it. Sent only when the call graded the answer, not on a cached reply |
+| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence. Not sent on a cached reply |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
 | `properties.response_tokens` | `2744` | The same size as the budget's token estimate |
@@ -355,11 +344,10 @@ Example `command_run` payload:
 
 ### `view_opened` - once per web view opened
 
-Emitted by the local server when the web UI opens one of its navigation views,
-so we can see which views people use. The browser sends only the view's fixed
-id to its own server, which refuses any id not on the list and records the
-event through the same opt-out as every other event. **Never the repo, the
-page path, or anything shown on the page**:
+Sent by the local server when the web UI opens one of its navigation views. The
+browser sends only the view's fixed id to its own server, which refuses any id
+not on the list and honours the same opt-out. **Never the repo, the page path,
+or anything shown on the page**:
 
 | Field | Example | Purpose |
 |---|---|---|
@@ -370,10 +358,9 @@ view in another repo, sends nothing new.
 
 ### `update_notice_shown` - once per newer release shown
 
-Emitted when the MCP server names a newer release to the agent, or when the web
-UI shows its upgrade banner, so we can tell whether the notice leads to
-upgrades. The CLI reports the same thing as `update_notice_shown` on
-`command_run`.
+Sent when the MCP server names a newer release to the agent, or the web UI
+shows its upgrade banner. The CLI reports the same thing as
+`update_notice_shown` on `command_run`.
 
 | Field | Example | Purpose |
 |---|---|---|
@@ -381,16 +368,15 @@ upgrades. The CLI reports the same thing as `update_notice_shown` on
 
 ### `plugin_added`, `source_synced`, `provider_configured` - setup steps
 
-Emitted when a setup step that connects more of the running system or a model
-ends, so we can see which steps people finish. Every field is a fixed label: a
-plugin or source not in Repowise's own catalog is sent as `other`, and a
-provider not built into Repowise as `other`. **Never a path, a token, a
-setting's value, a repository or organization name**:
+Sent when a plugin, source or provider setup step ends. Every field is a fixed
+label, and a plugin, source or provider outside Repowise's own catalog is sent
+as `other`. **Never a path, a token, a setting's value, a repository or
+organization name**:
 
 | Event | Field | Example | Meaning |
 |---|---|---|---|
 | `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin `repowise plugins add` installed or tried to |
-| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (declined = you said no at the prompt; a printed plan or an already installed plugin sends nothing) |
+| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (`declined` means you said no at the prompt). A printed plan or an already installed plugin sends nothing |
 | `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
 | `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `failed` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
 | `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |
@@ -425,9 +411,8 @@ Nothing is linked unless you sign in.
 ## When events are sent
 
 A command never waits on the network to record an event. It appends the
-envelope to `~/.repowise/telemetry-spool.jsonl` and, on exit, starts a small
-detached process that sends what is queued and removes the file. So the send
-costs you nothing in command time, and you can read the queued file to see
+envelope to `~/.repowise/telemetry-spool.jsonl` and, on exit, a small detached
+process sends what is queued and removes the file. Read that file to see
 exactly what is about to leave your machine.
 
 Nothing is queued or sent while a test runner is driving repowise

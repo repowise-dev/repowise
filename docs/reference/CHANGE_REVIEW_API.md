@@ -1,14 +1,10 @@
 # Change review API
 
-The Python API for reviewing one change.
+Use this Python API to get the whole review of one change as a single object
+from `repowise.core`: for a bot commenting on a pull request, a CI job gating a
+merge, an editor extension, or a service with no checkout.
 
-Everything the MCP tools and the CLI know about a change is computed by
-`repowise.core`, and that core is importable on its own. This page is for a
-program that wants the whole review in one object, not a rendered
-response: a bot commenting on a pull request, a CI job gating a merge, an
-editor extension, a service that never has a checkout to score from.
-
-Two things make that practical:
+Two properties make that practical:
 
 - **No checkout required.** The engine reads revision content through a
   `RevisionSource`. There is a Git one and a byte-backed one, and the analysis
@@ -33,10 +29,9 @@ for entry in bundle.manifest:
 
 ## Reviewing a change you have no checkout of
 
-This is the case for a service that receives changes over an API: the bytes arrived from an API
-or an artifact, and there is no repository on disk. Build a `RevisionPair`
-describing the change, hand over both sides' content, and the rest is
-identical: same analyzers, same verdict.
+When the change arrives over an API with no repository on disk, build a
+`RevisionPair` describing it and hand over both sides' content. The analyzers
+and verdict are the same.
 
 ```python
 from repowise.core.analysis.change_health import (
@@ -77,21 +72,18 @@ source = MappingRevisionSource(
 bundle = ChangeReviewService(source).review(ChangeReviewRequest())
 ```
 
-`FileChange` carries a `diff_status` for providers that cannot always supply a
-usable patch: set it to `truncated` for a size-capped API page and `binary`
-for a blob. Without it, "no lines changed" and "we never saw the lines" look
-identical downstream, which is the one thing this type exists to prevent.
+Set `FileChange.diff_status` to `truncated` for a size-capped API patch and
+`binary` for a blob, so "no lines changed" and "we never saw the lines" stay
+distinct.
 
 ---
 
 ## Reusing work across comparisons
 
-The health comparison keeps each file's parse and complexity walk by content,
-so a file seen in an earlier comparison (the same base on a re-run, or the
-previous commit's head in a scan) is not parsed or walked again. With a
-checkout that has a `.repowise` directory the cache lives in
-`.repowise/change_health/`. Elsewhere there is none unless you name a writable
-directory, and the results are the same either way:
+The health comparison caches each file's parse by content, so a file seen in
+an earlier comparison is not parsed again. With a `.repowise` directory the
+cache lives in `.repowise/change_health/`. Elsewhere there is none unless you
+name a writable directory. Results are the same either way:
 
 ```python
 from repowise.core.analysis.change_health import ChangeHealthDeltaService
@@ -105,8 +97,7 @@ bundle = ChangeReviewService(source, delta_service=delta_service).review(ChangeR
 ## Evidence status: the part to read first
 
 A lane that was never consulted and a lane that found nothing are different
-claims, and this API never collapses them. Every lane in `bundle.lanes`
-carries one of five states:
+claims. Every lane in `bundle.lanes` carries one of five states:
 
 | State | Meaning | Reading it as "fine" would be |
 |---|---|---|
@@ -122,9 +113,8 @@ for name in bundle.degraded_lanes:
     print(f"{name}: {state.state}: {state.reason}")
 ```
 
-The distinction that matters most in practice: **`unavailable` is not
-`available` with an empty list.** A bug-fix record that could not be read must
-never render the way "these files have never broken" renders.
+**`unavailable` is not `available` with an empty list.** A bug-fix record
+that could not be read must never render as "these files have never broken".
 
 ---
 
@@ -135,20 +125,17 @@ never render the way "these files have never broken" renders.
 | `manifest` | `bundle.manifest` | Every counted path, its status, diff reliability and added line spans. The one counted universe: the request's extension and exclude filters are applied here, once. |
 | `risk` | `bundle.risk` | Diff shape ranked against the repository's recent commits. Needs a checkout or a pre-scored result. |
 | `health` | `bundle.health` | What the change newly made worse, each finding naming its attribution basis. |
-| `contracts` | `bundle.contracts` | Changed symbols whose callers sit outside the change, split into test and production callers. A signature change carries `signature_effect` (`compatible`, `breaking`, `unknown`) and a `signature_reason` naming the parameter, judged from the indexed parameter list and return type only; a text-only change is not reported as one. |
+| `contracts` | `bundle.contracts` | Changed symbols whose callers sit outside the change, split into test and production callers. A signature change carries `signature_effect` (`compatible`, `breaking`, `unknown`) and a `signature_reason` naming the parameter. |
 | `tests` | `bundle.tests` | Impacted tests, measured coverage kept distinct from graph-inferred candidates. |
 | `prior_fixes` | via `bundle.risk` | The bug-fix history the risk walk already read. |
 | `independent_changes` | `bundle.independent_changes` | When the diff is several changes the index does not connect. |
 | `branch_overlap` | `bundle.branch_overlap` | Other open branches editing the same files. |
 
-Populations are **uncapped**. Core returns everything and says how much there
-is; deciding how many rows to show is a surface's job, not core's.
+Populations are **uncapped**: how many rows to show is the caller's choice.
 
-`bundle.directive` is the verdict, its reasons and its next actions, as data:
-a status, a plain factual headline, and `ReviewAction`s with stable
-fingerprints so a caller can tell a repeated action from a new one. It carries
-no Markdown, no URLs and no tool-call syntax, because two surfaces that render
-it differently still have to reach the same conclusion.
+`bundle.directive` is the verdict as data: a status, a plain headline, and
+`ReviewAction`s with stable fingerprints so a caller can tell a repeated action
+from a new one. It carries no Markdown, URLs or tool-call syntax.
 
 ---
 
@@ -156,8 +143,8 @@ it differently still have to reach the same conclusion.
 
 The service is synchronous and fetches nothing that needs a database session,
 a network call or a snapshot artifact. A caller collects those and hands them
-over; the service decides what they mean. A caller that collects nothing still
-gets a bundle, with those lanes marked `unsupported`.
+over. A caller that collects nothing still gets a bundle, with those lanes
+marked `unsupported`.
 
 ```python
 from repowise.core.analysis.change_review import ChangeReviewEvidence, ContractInputs
@@ -186,9 +173,8 @@ bundle = service.review(
 
 ## Serializing it
 
-`bundle.as_dict()` is a stable, JSON-safe projection. It always emits every
-lane name as a key, so a reader never has to infer "absent" from a missing
-one, and it leads with `contract_version`:
+`bundle.as_dict()` is a stable, JSON-safe projection that always emits every
+lane name as a key and leads with `contract_version`:
 
 ```python
 payload = bundle.as_dict()

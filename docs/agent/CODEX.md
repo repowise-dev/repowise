@@ -1,6 +1,8 @@
 # Codex Integration
 
-Repowise supports Codex in three separate ways:
+This page sets up Codex to use the Repowise MCP tools and hooks, and to write
+wiki pages through your Codex subscription. Repowise supports Codex in three
+separate ways:
 
 - Project setup for Codex MCP and lifecycle hooks.
 - The `codex_cli` LLM provider for wiki generation through your authenticated Codex CLI subscription.
@@ -47,17 +49,17 @@ startup_timeout_sec = 60
 hooks = true
 ```
 
-`required = true` makes Codex wait for the server before the first turn. Without it the first turn can start while the server is still booting, before the Repowise tools are in the tool catalog. The cost is that Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH; otherwise it is the absolute path of the install that wrote the entry (a virtualenv that is only active in your shell counts as not on PATH). `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start; a healthy server answers in a few seconds.
+`required = true` makes Codex wait for the server before the first turn, so the Repowise tools are in the catalog from the start. It also means Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH, and otherwise the absolute path of the install that wrote the entry. `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start.
 
 `repowise agents add --target=codex` writes the entry in this shape and keeps any keys you added to the table.
 
 ### Keys and environment
 
-Codex starts `repowise mcp` with a cleared environment: only system variables such as `PATH` and `HOME`, plus the names in the server's `env_vars`, reach it. The repowise entry carries an `env_vars` list with every provider's key and base-URL variable and the repowise selection variables (`REPOWISE_EMBEDDER`, `OLLAMA_EMBEDDING_MODEL` and the like), so a key exported in the shell that starts Codex reaches the server. Names only, never values, so `.codex/config.toml` stays safe to commit. Names you add to `env_vars` yourself are kept.
+Codex starts `repowise mcp` with a cleared environment: only system variables such as `PATH` and `HOME`, plus the names in the server's `env_vars`, reach it. The repowise entry lists every provider's key and base-URL variable and the repowise selection variables (`REPOWISE_EMBEDDER` and the like) there, so a key exported in the shell that starts Codex reaches the server. It holds names only, never values, so `.codex/config.toml` stays safe to commit. Names you add yourself are kept.
 
 Keys in `.repowise/.env` (gitignored) work as well: `repowise mcp` reads that file at startup.
 
-The MCP server uses `repowise mcp` without a path. In no-path mode, Repowise walks upward from the current directory to the nearest initialized `.repowise` repository.
+With no path, `repowise mcp` serves the nearest initialized `.repowise` repository above the current directory.
 
 Smoke check:
 
@@ -70,12 +72,10 @@ codex mcp list
 Repowise writes hooks to `.codex/hooks.json`, not inline `[hooks]` tables. The default hooks call the import-isolated `repowise-augment` entry point for:
 
 - `SessionStart` to add Repowise MCP workflow guidance, the setup line while the finish-setup pass is offered, and the standing decisions relevant to the session.
-- `PostToolUse` for `Bash|shell_command` to detect git operations that make the wiki stale. On current Codex the shell calls arrive as `shell_command`; `Bash` is kept in the set for older and future builds. See [HOOKS.md](HOOKS.md) for why `exec` is deliberately excluded.
+- `PostToolUse` for `Bash|shell_command` (both names Codex uses for its shell) to detect git operations that make the wiki stale.
 - `PostToolUse` for `apply_patch`, `Edit`, and `Write` to remind Codex after edits.
 
-There is no `UserPromptSubmit` hook: `SessionStart` already delivers the guidance, so a per-prompt hook would repeat it. `repowise agents refresh`, or a `repowise init` that selects Codex, rewrites the repowise entries in `.codex/hooks.json` to this set. Hooks you added yourself are untouched, and so is a timeout you raised yourself. The file is project-local, so this happens per repo.
-
-Claude Code has its own search-result enrichment hook path for `Grep` and `Glob`. Codex setup stays focused on lifecycle guidance and freshness checks instead of trying to reuse that Claude-specific search enrichment.
+`repowise agents refresh`, or a `repowise init` that selects Codex, rewrites the repowise entries in `.codex/hooks.json` to this set. Your own hooks, and a timeout you raised, are untouched.
 
 ## `codex_cli` Provider
 
@@ -97,7 +97,14 @@ The provider runs:
 codex exec --ephemeral --sandbox read-only --json --cd /absolute/path/to/repo -
 ```
 
-Repowise sends the prompt on stdin, parses Codex JSONL output, records token usage from `turn.completed.usage`, and treats `codex_cli/*` cost as `$0.00` because subscription billing happens outside Repowise API pricing. `--model` is passed to Codex only when you explicitly configure a model. `--reasoning minimal` maps to Codex `model_reasoning_effort="minimal"` when the selected model advertises a `minimal` level, and falls back to `"low"` when it does not; `low`, `medium`, `high`, and `xhigh` pass through when the model advertises those levels. `off`/`none` maps to `model_reasoning_effort="none"`. `auto` sends no effort at all and lets Codex pick.
+Repowise sends the prompt on stdin, reads token usage from the JSONL output, and prices `codex_cli/*` at `$0.00`, since your subscription pays. `--model` is passed to Codex only when you configure a model.
+
+| `--reasoning` | Codex `model_reasoning_effort` |
+|---|---|
+| `minimal` | `minimal` when the model offers it, else `low` |
+| `low`, `medium`, `high`, `xhigh` | passed through when the model offers the level |
+| `off`, `none` | `none` |
+| `auto` | not sent, so Codex picks |
 
 Each page is a full `codex exec` process, and subscription limits are per account, so the provider defaults to **4** concurrent subprocesses. Override with:
 
@@ -105,7 +112,7 @@ Each page is a full `codex exec` process, and subscription limits are per accoun
 REPOWISE_CODEX_CLI_CONCURRENCY=2 repowise generate --unwritten
 ```
 
-That variable raises as well as lowers the limit, so 4 is a default rather than an enforced ceiling. Higher is reasonable on a plan with a larger allowance, and is also the fastest way to trip the account limit mid-run.
+The variable can also raise the limit, which suits a plan with a larger allowance but trips the account limit sooner.
 
 Smoke check:
 
@@ -137,21 +144,19 @@ The plugin bundles Repowise MCP, lifecycle hooks, and seven Codex-neutral skills
 
 ## Slash commands
 
-The plugin does not carry these, and cannot: a Codex plugin manifest has no slot for commands. Codex reads slash commands from `$CODEX_HOME/prompts/` (default `~/.codex/prompts/`), which is global and which only the CLI can write, so Repowise installs them there:
+A Codex plugin cannot carry slash commands. Codex reads them from `$CODEX_HOME/prompts/` (default `~/.codex/prompts/`), so Repowise installs them there:
 
 ```bash
 repowise agents add --target=codex
 ```
 
-That writes one `repowise-*.md` per command, and `repowise agents remove --target=codex` takes them back out, along with `.codex/config.toml`, `.codex/hooks.json` and the managed block in `AGENTS.md`. To remove every agent at once, see [`repowise uninstall`](../reference/CLI_REFERENCE.md#repowise-uninstall-path). Invoke them as `/prompts:repowise-risk`, `/prompts:repowise-ask` and so on. They are rendered from the same `plugins/shared/` source as the Claude Code plugin's commands, so the two hosts cannot drift.
-
-Note this is the mirror image of Claude Code, where the commands come from the plugin and `repowise init` never writes any.
+That writes one `repowise-*.md` per command. Invoke them as `/prompts:repowise-risk`, `/prompts:repowise-ask` and so on. They match the Claude Code plugin's commands. `repowise agents remove --target=codex` takes them out, along with `.codex/config.toml`, `.codex/hooks.json` and the managed block in `AGENTS.md`. To remove every agent at once, see [`repowise uninstall`](../reference/CLI_REFERENCE.md#repowise-uninstall-path).
 
 ## AGENTS.md
 
 `repowise init --codex` generates a managed `AGENTS.md` by default. `repowise update` refreshes an existing Repowise section in it and never creates the file unless `--agents` is passed. `editor_files.agents_md: false` turns the refresh off. The Repowise section is bounded by managed markers and user content outside the markers is preserved.
 
-`AGENTS.md` is a host-neutral convention rather than a Codex-only file: [OpenCode](OPENCODE.md) and [Hermes](HERMES.md) read the same path and manage the same section. All of them writing it is safe, because the section is idempotent. Removing one agent while another is still wired leaves the section in place and reports that it did, so the agent still using it does not silently lose its instructions.
+[OpenCode](OPENCODE.md) and [Hermes](HERMES.md) read the same `AGENTS.md` and manage the same section. Removing one agent while another is still wired leaves the section in place and says so.
 
 Controls:
 

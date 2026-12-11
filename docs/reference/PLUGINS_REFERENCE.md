@@ -84,49 +84,41 @@ MIN_PLUGIN_API_VERSION = 1
 ```
 
 If the installed repowise has a lower `PLUGIN_API_VERSION`, the plugin is
-marked `failed` and `register()` is skipped. The error shows both versions:
-upgrade repowise, or install a version of the plugin built for the older API.
+marked `failed`, `register()` is skipped, and the error shows both versions.
 repowise reads the attribute after importing your module, so import newer
-repowise APIs inside `register()`. Otherwise an older install reports the
-import error instead of the version mismatch.
+repowise APIs inside `register()`, or an older install reports the import
+error instead of the mismatch. An exception from `register()` or at import
+also marks the plugin `failed`, and repowise carries on without it.
 
-An exception raised from `register()` (or at import) also marks the plugin
-`failed`. Either way, repowise records it and carries on without it.
+Each plugin row also carries:
 
-Each plugin row also says whether the plugin is `configured`. `missing` lists
-each required [setting](#settings-for-a-plugin) that has no value, with the
-command that sets it, so you or an agent can finish setup from the listing.
-`settings` lists every setting the plugin declares with `set` true or false
-(never the value), `next_command` is the one command to run next,
-`version` is the installed package version and `description` is the package's
-own one-line summary. A top-level `sources` list holds
-each source on a fetching seam with its `plugin` (`null` for one built into
-repowise), whether it is `configured`, and `last_sync` (`at`, `state`,
-`stored_at`, `batches`, `message`) from its last
-[sync](#syncing-a-source).
+| Field | Meaning |
+|-------|---------|
+| `configured`, `missing` | Whether every required [setting](#settings-for-a-plugin) has a value, and the command that sets each one that does not |
+| `settings` | Every setting the plugin declares, with `set` true or false (never the value) |
+| `next_command` | The one command to run next |
+| `version`, `description` | The installed package version and its one-line summary |
 
-A top-level `available` list holds each plugin in the catalog of first-party
-plugins and built-in sources, the ones this repository gives a reason for
-first: `id`, `title`, `package` (`null` for one built in), `unlocks` (what
-connecting it gives), `state` (`not_installed`, `not_loaded`,
-`needs_settings`, `not_applicable`, `not_synced` or `synced`), `signal` (the
-`detector` and `evidence` that suggest it, such as
-`"sentry-sdk in requirements.txt"`, or `null`), `missing` (as above),
-`next_command`, `verify`, `docs` and `mark` (a brand icon slug). A
+A top-level `sources` list holds each source on a fetching seam with its
+`plugin` (`null` when built in), `configured`, and `last_sync` (`at`, `state`,
+`stored_at`, `batches`, `message`) from its last [sync](#syncing-a-source).
+
+A top-level `available` list holds the catalog of first-party plugins and
+built-in sources, the ones this repository gives a reason for first. Each has
+`id`, `title`, `package`, `unlocks`, `state` (`not_installed`, `not_loaded`,
+`needs_settings`, `not_applicable`, `not_synced` or `synced`), `signal` (what
+suggests it, such as `"sentry-sdk in requirements.txt"`, or `null`),
+`missing`, `next_command`, `verify`, `docs` and `mark` (a brand icon slug). A
 `not_installed` entry's `next_command` is
 [`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
 
 The web UI shows the same listing on the repository's Settings > Plugins page,
-with the `available` entries as cards first (suggested ones on top, each with an
-agent prompt and its commands), then the sources with a Sync now button for
-each configured one, then the installed plugins. The page reads
-`GET /api/repos/{id}/plugins`, which returns this JSON, so an agent can call
-it too. `POST /api/repos/{id}/plugins/sync` starts a sync of one source
-(`{"source": "<name>"}`) or of every configured one (`{}`) and answers `202`
-before it finishes. A name that is not a source here gets `404` with the
-names that are. The server keeps the listing for a minute, so a plugin
-installed or a value set in a terminal can take that long to show. A sync
-started from the page and a setting changed in the web UI show at once.
+with a Sync now button for each configured source. The page reads
+`GET /api/repos/{id}/plugins`, which an agent can call too.
+`POST /api/repos/{id}/plugins/sync` with `{"source": "<name>"}` (or `{}` for
+every configured source) starts a sync and answers `202`. An unknown name gets
+`404` with the names that exist. The server caches the listing for a minute,
+so a change made in a terminal can take that long to show.
 
 ## Check the contracts
 
@@ -136,16 +128,14 @@ repowise plugins check --format json
 ```
 
 `repowise plugins check` loads your plugins and inspects each seam
-implementation they registered. For a seam defined by a protocol, it checks
-that every method and attribute is there, that each method takes the
-parameters repowise passes, and that it is `async` when the protocol is. For a
-seam built from a repowise class, such as `Section`, it checks the type.
+implementation they registered: every protocol method and attribute is there,
+takes the parameters repowise passes, and is `async` when the protocol is. For
+a seam built from a repowise class, such as `Section`, it checks the type. The
+checks never call your methods, so they need no service or credentials.
 
 A failure shows the rule that broke and how to fix it. The command exits 1 if
-any check fails or any plugin fails to load. Registrations such as
-`cli-command` and `mcp-tool` show as `skipped`, because repowise validates
-them when they register. The checks never call your methods, so they need no
-service or credentials.
+any check fails or any plugin fails to load. `cli-command` and `mcp-tool`
+registrations show as `skipped`, since they are validated when they register.
 
 ```json
 {
@@ -192,9 +182,8 @@ def register():
 
 Declare any URL or host a secret is sent to as a destination. A repository can
 commit its own `.repowise/config.yaml` and `.repowise/.env`, so a plain
-setting there could send the user's token to a host the repository names. A
-destination is read only from what the user exports, and `.repowise/.env`
-lines that set one are skipped with a warning.
+setting there could send the user's token to a host the repository names.
+`.repowise/.env` lines that set a destination are skipped with a warning.
 
 The person using the plugin then sets them like any other setting:
 
@@ -203,18 +192,16 @@ repowise config set plugins.linear.teams '["ENG"]'
 repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN
 ```
 
-`config set-secret` asks for the value without showing it (or reads it from
-stdin) and saves it in the repository's git-ignored `.repowise/.env`, so every
-later run has it. An exported variable wins over the file. `repowise plugins`
-and `repowise sources sync` name this command for each secret still missing.
-An agent hands the command to the person and never pipes in a secret itself. In a workspace each member reads its own `.env`, so a
-token one member sets is never used for another.
+`config set-secret` asks for the value without showing it (or reads stdin) and
+saves it in the git-ignored `.repowise/.env`. An exported variable wins over
+the file. `repowise plugins` and `repowise sources sync` name this command for
+each missing secret. An agent hands the command to the person and never pipes
+in a secret itself. In a workspace each member reads its own `.env`.
 
-A setting with no default (`None`) is required. If a key or variable is
-already in use, `register_settings` raises `ValueError` and the plugin is
-marked `failed`. A
-`plugins.<plugin>.*` key in `config.yaml` for a plugin that is not installed is
-an unknown key, reported by `config` and `doctor` like any other.
+A setting with no default (`None`) is required. A key or variable already in
+use makes `register_settings` raise `ValueError`, and the plugin is marked
+`failed`. A `plugins.<plugin>.*` key for a plugin that is not installed is
+reported as an unknown key by `config` and `doctor`.
 
 ## When plugins load
 
@@ -240,7 +227,7 @@ repowise runs each registered implementation in registration order.
 | Kind | Register with | One or every | When it runs | On failure | Defined in |
 |------|---------------|--------------|--------------|------------|------------|
 | `cli-command` | `register_command(cmd, parent=None)`, `register_lazy_command(name, "module:attr", parent=None)` from `repowise.core.registry` | every | when the command is invoked | a plugin command whose name a built-in already holds is ignored with a warning | `packages/core/src/repowise/core/registry/cli_registry.py` |
-| `mcp-tool` | `mcp_tool_registry.register(...)` from `repowise.core.registry` | every, filtered by tool selection | when an MCP client calls the tool | invalid `tier`/`safety` metadata raises `ValueError` at registration, so the plugin is recorded `failed` (registrations made before it stay) | `packages/core/src/repowise/core/registry/mcp_tool_registry.py` |
+| `mcp-tool` | `mcp_tool_registry.register(...)` from `repowise.core.registry` | every, filtered by tool selection | when an MCP client calls the tool | invalid `tier`/`safety` metadata raises `ValueError`, and the plugin is `failed` | `packages/core/src/repowise/core/registry/mcp_tool_registry.py` |
 | `pipeline-hook` | `register_hook(phase, callback, when=...)` from `repowise.core.registry` | every | before (`pre`) or after (`post`) the named phase of `repowise init` and `repowise update` | an exception is logged and the pipeline continues | `packages/core/src/repowise/core/registry/pipeline_hooks.py` |
 | `llm-provider` | `register_provider(name, factory)` from `repowise.core.providers.llm` | one, by name | when that provider name is selected | a name that a built-in provider holds raises `ValueError` | `packages/core/src/repowise/core/providers/llm/registry.py` |
 | `embedder` | `register_embedder(name, factory)` from `repowise.core.providers.embedding` | one, by name | when that embedder name is selected | a name that a built-in embedder holds raises `ValueError` | `packages/core/src/repowise/core/providers/embedding/registry.py` |
@@ -250,8 +237,7 @@ repowise runs each registered implementation in registration order.
 root. For `register_lazy_command`, `name` must equal the Click command's own
 name: the CLI lists it before importing the module.
 
-Plugin MCP tools join the server's registered surface. Register with
-`default=False` (an opt-in tool) and users enable it with
+Register a plugin MCP tool with `default=False` (opt-in). Users enable it with
 `repowise mcp --tools "+your_tool"` or `mcp: {tools: ["+your_tool"]}` in
 `.repowise/config.yaml`. A tool registered with `default=True` joins every
 default surface, which costs every agent context.
@@ -259,8 +245,8 @@ default surface, which costs every agent context.
 Phase names a hook can target include `traverse`, `parse`, `graph.metrics`,
 `git`, `co_change`, `dead_code`, `decisions`, `health`, `doc_drift`,
 `generation` and `embedding`. A phase that a run skips fires no hooks. The
-callback is a plain synchronous function that receives the phase name as its
-only argument; an `async def` callback never runs its body.
+callback is a plain synchronous function that receives the phase name. An
+`async def` callback never runs its body.
 
 ```python
 from repowise.core.registry import register_hook
@@ -302,23 +288,19 @@ def register() -> None:
 ```
 
 Opening an index applies each revision not yet applied there, after the core
-schema, in its own transaction with its row in `plugin_storage_revisions`,
-under the writer lock (`BEGIN IMMEDIATE` on SQLite, an advisory lock on
-PostgreSQL). `apply` receives the `AsyncConnection` and must not commit or roll
-back. Revisions apply in the order a namespace registers them; namespaces are
-independent. Alembic never sees them, so removing the plugin leaves nothing for
-core to resolve. A failure raises `StorageMigrationError` naming the plugin,
-namespace and revision.
+schema, each in its own transaction under the writer lock, recorded in
+`plugin_storage_revisions`. `apply` receives the `AsyncConnection` and must not
+commit or roll back. Revisions apply in the order a namespace registers them,
+and namespaces are independent. Alembic never sees them. A failure raises
+`StorageMigrationError` naming the plugin, namespace and revision.
 
-- A changed checksum fails every open, and `repowise plugins` lists the plugin
-  as `failed`. Add a new revision instead of editing one. The checksum above
-  hashes the module's bytes, so a line-ending change or a comment edit to an
-  applied revision fails every open too: keep an applied revision's file
-  byte-stable, or hash a normalised string instead.
+- A changed checksum fails every open and lists the plugin as `failed`. Add a
+  new revision instead of editing one. The checksum above hashes the module's
+  bytes, so even a line-ending or comment change to an applied revision fails.
+  Keep its file byte-stable, or hash a normalised string.
 - An index that cannot take the write (read-only, or a SQLite store another
-  writer holds past the busy timeout) still opens; the revision stays pending
-  there and the plugin is `pending` until a later open in the same process
-  applies it, or finds it applied, on every store where it was pending.
+  writer holds) still opens. The revision stays pending there and the plugin
+  is `pending` until a later open in the same process applies it.
 - A pending plugin's seam implementations are unready: `all()` leaves them out
   and `get()` raises `KeyError` naming the plugin and revision. Its MCP tools,
   CLI commands and pipeline hooks stay registered.
@@ -332,18 +314,18 @@ module in the last column and call `.register(name, impl)`, for example
 | Seam | Registry object | One or every | When it runs | On failure | Defined in |
 |------|-----------------|--------------|--------------|------------|------------|
 | `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores component events | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
-| `index-persistence` | `index_persistence` | every | `apply` inside each index write's transaction, before commit, including init's checkpoint (mode `checkpoint`); `publish` after commit and cleanup, except after the checkpoint | an `apply` failure rolls back and propagates, except in the checkpoint, which logs it and leaves the final write to apply; a `publish` failure propagates and the commit stays; a cleanup failure after the commit skips `publish` | `packages/core/src/repowise/core/pipeline/index_persistence.py` |
+| `index-persistence` | `index_persistence` | every | `apply` inside each index write's transaction, before commit (mode `checkpoint` for init's checkpoint). `publish` after the commit, except after the checkpoint | an `apply` failure rolls back and propagates (in the checkpoint it is logged and the final write applies). A `publish` failure propagates and the commit stays | `packages/core/src/repowise/core/pipeline/index_persistence.py` |
 | `report-section` | `report_sections` | every | `repowise report` builds a document | the section becomes one inconclusive item marked `failed`; other sections run | `packages/core/src/repowise/core/report/model.py` |
 | `first-look-section` | `first_look_sections` | every | `repowise report repo` collects its sections | `UnavailableError` marks the section unavailable with its message; any other exception is logged and the section reads "Could not be read from this index."; other sections run | `packages/core/src/repowise/core/report/first_look/model.py` |
 | `report-renderer` | `report_renderers` | one, chosen by `repowise report assessment --format` | when a report is written | propagates | `packages/core/src/repowise/core/report/render.py` |
 | `change-outcome` | `change_outcome_providers` | every | when a change record's outcomes are read | `OutcomeUnknownError` marks the outcome unknown; any other exception propagates, and in `repowise report` it marks the outcomes item unavailable | `packages/core/src/repowise/core/changes/outcomes.py` |
-| `change-metadata` | `change_metadata_sources` | one | when change records are stored, and by the `changes` report section | if a plugin source fails, repowise logs `change_metadata_failed` and stores the records with metadata from the built-in `git` source, marked `git`. If no implementation is registered under the configured name, it logs `changes_refresh_failed` and stores no new records. In the report, the `report-section` rule applies | `packages/core/src/repowise/core/changes/source.py` |
-| `profile-format` | `profile_formats` | every, sniffed in registration order (built-in formats first); `evidence add --input-format` picks one | `repowise evidence add` reads a profile or benchmark results that are not `repowise-evidence-v1` | `EvidenceFormatError` refuses the file with its hint, and any other exception (including from `sniff`) propagates; a format gives `read` (a profile run) or `to_v1` (a v1 document of another kind, such as benchmark results, from the bytes; with `needs_checkout=True` it also gets the checkout the run used, for a tool that names packages, not files) | `packages/core/src/repowise/core/evidence/profile_formats/__init__.py` |
-| `evidence-source` | `evidence_sources` | every; repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host calls `run_fetch` | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | `SourceNotDue` (nothing to read yet) keeps the cursor with one quiet line, no failure; `SourceUnavailable` keeps the cursor to retry from; `SourceRefused` returns its message for the user; any other exception fails that fetch. Batches stored before the failure stay, and a failing batch leaves nothing of itself | `packages/core/src/repowise/core/evidence/sources.py` |
-| `issue-source` | `issue_sources` | every (built in: `forge`, see [Issues from GitHub and GitLab](#issues-from-github-and-gitlab)). Repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host fetches itself | `repowise sources sync`, `repowise init` before its first index, the start of `repowise update`, or a host calling `run_issue_fetch` with its own store | `SourceUnavailable` and `SourceRefused` as for `evidence-source`. Any other exception, or a link that breaks the contract, fails that fetch. Links read before a failure are stored, and only a complete fetch removes links it no longer returns | `packages/core/src/repowise/core/issues/sources.py` |
+| `change-metadata` | `change_metadata_sources` | one | when change records are stored, and by the `changes` report section | a failing plugin source falls back to the built-in `git` source (logged as `change_metadata_failed`). An unregistered configured name stores no new records (`changes_refresh_failed`) | `packages/core/src/repowise/core/changes/source.py` |
+| `profile-format` | `profile_formats` | every, sniffed in registration order (built-in formats first); `evidence add --input-format` picks one | `repowise evidence add` reads a profile or benchmark results that are not `repowise-evidence-v1` | `EvidenceFormatError` refuses the file with its hint. Any other exception, including from `sniff`, propagates. A format gives `read` (a profile run) or `to_v1` (a v1 document of another kind, with the checkout when `needs_checkout=True`) | `packages/core/src/repowise/core/evidence/profile_formats/__init__.py` |
+| `evidence-source` | `evidence_sources` | every source that declares `settings`, once the required ones have values | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | see [the rules](#writing-an-evidence-source). Batches stored before a failure stay | `packages/core/src/repowise/core/evidence/sources.py` |
+| `issue-source` | `issue_sources` | every source that declares `settings`, once the required ones have values (built in: [`forge`](#issues-from-github-and-gitlab)) | `repowise sources sync`, `repowise init` before its first index, the start of `repowise update`, or a host calling `run_issue_fetch` | see [the rules](#writing-an-issue-source). Links read before a failure are stored | `packages/core/src/repowise/core/issues/sources.py` |
 | `suspect-signal` | `suspect_signals` | every | `repowise suspects` ranks candidate changes | that signal does not fire; the others still rank | `packages/core/src/repowise/core/suspects/rank.py` |
 | `advisory-source` | `advisory_sources` | one | `repowise packages import` reads an advisory file | propagates | `packages/core/src/repowise/core/inventory/advisories.py` |
-| `document-extractors` | `document_extractors` | every; later extension claim wins | During traversal and source reads for otherwise unsupported extensions | indexing propagates with plugin name and original path; optional previews omit unavailable content | `packages/core/src/repowise/core/ingestion/document_extractors.py` |
+| `document-extractors` | `document_extractors` | every; a later claim on an extension wins | traversal and source reads of a claimed extension | indexing fails, naming the plugin and the original path | `packages/core/src/repowise/core/ingestion/document_extractors.py` |
 | `team-directory` | `team_directories` | one | when components and declared owners load | propagates | `packages/core/src/repowise/core/ownership/directory.py` |
 | `authenticator` | `authenticators` | one | each `repowise serve` request and MCP HTTP request | propagates | `packages/server/src/repowise/server/auth.py` |
 | `authorizer` | `authorizers` | one | each repository or tool access check in `repowise serve`, MCP over HTTP and chat | propagates | `packages/server/src/repowise/server/auth.py` |
@@ -353,10 +335,9 @@ module in the last column and call `.register(name, impl)`, for example
 | `chat-dataset` | `datasets` | every | the chat `chart` tool lists or loads a dataset | returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_datasets/__init__.py` |
 | `chat-view` | `view_builders` | every | chat builds a view of a tool result | logged and returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_views.py` |
 
-"Propagates" means the exception reaches the caller: the command, request or
-chat turn fails with it. `get(name)` with a name no implementation holds raises
-`KeyError` that lists the registered names; repowise never falls back to the
-local default silently.
+"Propagates" means the command, request or chat turn fails with the
+exception. `get(name)` with an unknown name raises `KeyError` listing the
+registered names, and never falls back to the local default.
 
 Each module defines the protocol its implementations follow next to the
 registry, for example `EventSink.deliver` in `events/sinks.py`, `Section` and
@@ -367,10 +348,9 @@ Read that protocol before you write an implementation. The
 
 ### Writing an evidence source
 
-A `profile-format` turns a file someone hands over into a run. An
-`evidence-source` fetches: it reads a window of measurements from a service
-(a database's statement statistics, a continuous profiler), may need
-credentials only the host holds, and can return several runs per fetch.
+A `profile-format` reads a file someone hands over. An `evidence-source`
+fetches a window of measurements from a service (a database's statement
+statistics, a continuous profiler) and can return several runs per fetch.
 The protocol, `EvidenceSource`, is in
 `packages/core/src/repowise/core/evidence/sources.py`:
 
@@ -403,71 +383,54 @@ def register():
 | `cursor` | What the last stored batch returned as `next_cursor`; `None` on the first fetch |
 | `settings` | Plain settings such as a database or service name. Never secrets |
 | `credentials` | The host's credentials object, passed through untouched and left out of `repr` |
-| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes, so the cursor stays |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None`. A source that sends many requests raises `SourceUnavailable` once it passes, so the cursor stays |
 
 | `SourceBatch` field | Meaning |
 |---------------------|---------|
-| `kind`, `workload`, `workload_class`, `environment` | The run header, as `evidence add` takes it; with no `environment`, a production run reads as `production` and any other as `unknown` |
-| `commit` | The full commit SHA measured; `None` only for a production-only kind (`route_latency`, `statement_stats`) whose deployed commit is unknown |
+| `kind`, `workload`, `workload_class`, `environment` | The run header, as `evidence add` takes it. With no `environment`, a production run reads as `production` and any other as `unknown` |
+| `commit` | The full commit SHA measured. `None` only for a production-only kind (`route_latency`, `statement_stats`) whose deployed commit is unknown |
 | `measured_at` | When the run was measured (for a window, its end) |
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
-| `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
-| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document`. An error batch with no event (`{"resourceSpans": []}`) stores an empty run over it |
-| `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
-| `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
+| `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof from a profiler service. The bytes must read as a run of `kind` |
+| `window` | `(start, end)`, the window `data` covers when its format states none (what `evidence add --window` sets). Not set together with a `window` in `document` |
+| `next_cursor` | Where the next fetch resumes once this batch is stored. `None` keeps the cursor |
+| `note` | One sentence about the run that `sources sync` prints, such as that it is a baseline. Never a credential |
 
-The rules a source follows, which the contract tests in
-`tests/unit/evidence/test_sources.py` check against a test double:
+The rules a source follows, checked by the contract tests in
+`tests/unit/evidence/test_sources.py`:
 
-- **Credentials stay with the host.** repowise passes `credentials` through
-  and never stores, logs or prints it. Do not copy it, or anything derived
-  from it, into a batch or an exception message.
-- **Cursor.** The cursor is opaque to repowise and only moves past a batch
-  once that batch is stored, so return batches oldest first, each with the
-  cursor that resumes after it. A batch that joins to no function is still
-  read (its result says `stored: false` and why), as a file is added once.
-  Fetching again from an old cursor is safe: a batch whose entries, header
-  and index are unchanged is the same run, and storing it again writes
-  nothing new.
-- **Commit.** A measured run names the full commit it measured, including a
-  `production` profile. Only a production-only kind whose deployed commit is
-  unknown leaves `commit` as `None`; it is stored as measured at an unknown
-  commit.
-- **Class.** A source is trusted by the host that installed it, so its
-  batches may carry `production` where the kind allows it. A production-only
-  kind (`route_latency`, `statement_stats`) needs no class. `evidence add
-  --class production` stays refused.
-- **Not due.** Raise `SourceNotDue` when there is nothing to read yet, such
-  as a window shorter than the source's minimum. Pass `due_at` (a
-  timezone-aware `datetime`) and repowise prints when the next window is due
-  (`next window due in 7 h, after 2026-12-05 18:00 UTC`), else your message.
-  The cursor stays, it is no failure (`sources sync --source` exits 0) and
-  `repowise update` prints no warning. Raised after a stored batch, the fetch
-  simply ends there. It subclasses `SourceUnavailable`, so a host that only
-  knows that one keeps the cursor too.
+- **Credentials stay with the host.** repowise never stores, logs or prints
+  `credentials`. Do not copy it, or anything derived from it, into a batch or
+  an exception message.
+- **Cursor.** The cursor is opaque and only moves past a batch once that batch
+  is stored, so return batches oldest first, each with the cursor that resumes
+  after it. Fetching again from an old cursor is safe: an unchanged batch is
+  the same run and stores nothing new.
+- **Commit.** A measured run names the full commit it measured. Only a
+  production-only kind whose deployed commit is unknown leaves it `None`.
+- **Class.** A source is trusted by the host that installed it, so its batches
+  may carry `production` where the kind allows it. `evidence add --class
+  production` stays refused.
+- **Not due.** Raise `SourceNotDue` when there is nothing to read yet, such as
+  a window shorter than the source's minimum. Pass `due_at` (a timezone-aware
+  `datetime`) and repowise prints when the next window is due. The cursor
+  stays, `sources sync --source` exits 0 and `repowise update` prints no
+  warning. It subclasses `SourceUnavailable`.
 - **Failure.** Raise `SourceUnavailable` when the far side is down, times out
-  or rate limits: the fetch stops, keeps what it stored and returns the
-  cursor to retry from. Raise `SourceRefused` when it refuses the credentials
-  or settings: the host shows its message to the user. Pass `reauth=True`
-  when the credential itself was rejected (expired, revoked, a wrong
-  password), so the outcome's `reauth` tells the host to ask for a new one
-  rather than a setting. Anything else fails
-  that fetch, as does a batch repowise refuses (a missing commit, a class
-  the kind does not take). A batch is stored whole or not at all, and the
-  batches stored before a failure stay: the host commits them together with
-  the cursor the fetch returns.
+  or rate limits: the fetch stops, keeps what it stored and keeps the cursor
+  to retry from. Raise `SourceRefused` when it refuses the credentials or
+  settings, and the user sees its message. Pass `reauth=True` when the
+  credential itself was rejected, so the host asks for a new one. Anything
+  else fails that fetch, as does a batch repowise refuses (a missing commit,
+  a class the kind does not take). A batch is stored whole or not at all.
 
 A host runs a fetch with `run_fetch(source, request, store)`, where `store`
 stores one batch. Against a repowise index, `store` is
-`repowise.core.evidence.add.ingest_batch`, which reads the batch the way
-`evidence add` reads a file of the same entries, so the stored rows,
-hotness and payloads are the same. A host with no checkout (a server that
-keeps only the index) passes a `repo_path` that does not exist: a batch of
-entries is stored with no checkout root, while a batch of profile bytes is
-refused, since its frames are placed on the checkout's source. `fetch` is a plain iterable, so a source
-that waits on the network holds the caller's event loop while it reads; a
-server runs `run_fetch` in its own task or worker. `repowise plugins` lists
-each registered source under `evidence-source`.
+`repowise.core.evidence.add.ingest_batch`, which stores the batch exactly as
+`evidence add` stores a file. A host with no checkout passes a `repo_path`
+that does not exist: entries are stored, profile bytes are refused. `fetch` is
+a plain iterable that blocks while it reads, so a server runs `run_fetch` in
+its own task or worker.
 
 [`repowise-postgres`](../../plugins/repowise-postgres/) is a complete source
 built this way: it reads cumulative counters, keeps them in its cursor, and
@@ -537,39 +500,32 @@ a value. Plain values arrive in `request.settings` and secrets in
 `request.credentials`, both keyed by setting key. `credentials` is `None` when
 the source declares no secret.
 
-Batches are stored with `ingest_batch`, and each source's cursor is kept in
-its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
-for example `stored 1 run` for an evidence source or
-`stored 3 issue links (1 to a bug or incident)` for an issue source. With
-`--format json` the same numbers are in `counts`. Secrets are read on every
-run, from the environment or the git-ignored `.repowise/.env` that
-`repowise config set-secret` writes, the exported variable winning over the
-file. A destination setting is read from the process environment only. A sync never adds them to a log, its
-output or the cursor file (the cursor a source returns is stored as given, so
-keep secrets out of it). A secret that shows up in a failure message
-is printed as `***`.
+Each source's cursor is kept in its own file under `.repowise/sources/`. Each
+source prints one line saying what it stored, such as `stored 1 run` or
+`stored 3 issue links (1 to a bug or incident)`, and `--format json` puts the
+same numbers in `counts`. Secrets and destinations are read as described in
+[Settings for a plugin](#settings-for-a-plugin). A sync never writes them to a
+log, its output or the cursor file (the cursor is stored as given, so keep
+secrets out of it), and a secret in a failure message is printed as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
 prints one line and the update carries on.
 
-Each source syncs under its own lock (`.repowise/sources/`), held from reading
-its cursor to saving the new one. A second sync of the same source at once (a
-cron job and `repowise update`) waits up to 15 seconds and then reads the
-cursor the first one saved, or skips the source as `busy` and writes nothing,
-so a source that stores the difference since its cursor never stores one
-window twice. A host calling `run_fetch` itself keeps its own cursors and
-serialises its own syncs. With no configured source the
-update syncs nothing.
+Each source syncs under its own lock. A second sync of the same source at once
+(a cron job and `repowise update`) waits up to 15 seconds, then reads the
+cursor the first one saved, or skips the source as `busy`. So a source never
+stores one window twice. A host calling `run_fetch` itself keeps its own
+cursors and serialises its own syncs.
 
 A source can also define `not_applicable(repo_path)`, returning
 `(why, next_command)` when it has nothing to read in that repository, or
 `None`. Such a source is listed as not configured with that reason and
-command, and `repowise update` skips it. `sources sync --source <name>`
-still runs it, so its own error explains the problem.
+command, and `repowise update` skips it. `sources sync --source <name>` still
+runs it, so its own error explains the problem.
 
-A source with `settings = ()` needs nothing, so it runs on every sync and
-every update. A source with no `settings` attribute is never run by repowise:
-it is left to a host that calls `run_fetch` with its own credentials.
+A source with `settings = ()` runs on every sync and every update. A source
+with no `settings` attribute is never run by repowise, only by a host that
+calls `run_fetch` with its own credentials.
 
 ### Issues from GitHub and GitLab
 
@@ -584,15 +540,13 @@ repowise sources sync --source forge
 ```
 
 A GitHub App or fine-grained token needs Issues: read and Pull requests: read
-as well as Contents: read. A token that can read the code but not the issues or
-pull requests is refused with a message naming the permission it lacks, and
-the links stored before stay as they are.
+as well as Contents: read. A token missing one is refused with a message
+naming the permission, and stored links stay as they are.
 
 For each commit in the defect window it finds the merged pull or merge
-request the commit came from, then the issues that request closes (closing
-keywords in its description, or issues linked to it). A commit message that
-closes an issue itself (`Fixes #12`) counts too. A bare `#12` does not,
-since it names a pull request as often as an issue.
+request the commit came from, then the issues that request closes. A commit
+message that closes an issue itself (`Fixes #12`) counts too. A bare `#12`
+does not.
 
 An issue counts as a `bug` or `incident` only when its own type says so
 (GitHub issue types, GitLab's incident type) or, for an issue with no type,
@@ -604,39 +558,31 @@ setting the key replaces it:
 repowise config set plugins.forge.bug_labels '["bug", "regression"]'
 ```
 
-Release pull requests often list every issue fixed since the last release,
-so an issue is linked only to the oldest change in the window that closes it.
-A pull request, merge request or commit message that closes 5 issues or more
-is treated as a rollup and gives no links. Every commit of a linked pull
-request gets the link; the fix walk then drops commits whose diff is not a
-code change, such as docs or tests, and counts the issue once per file.
+An issue is linked only to the oldest change in the window that closes it,
+and a pull request, merge request or commit message that closes 5 issues or
+more is treated as a release rollup and gives no links. Every commit of a
+linked pull request gets the link, and the issue counts once per file whose
+diff is a code change.
 
 The project comes from the `origin` remote. The token goes to github.com and
-gitlab.com, or to a self-managed host you declare outside the repository in
+gitlab.com, or to a self-managed host you declare in the environment with
 `REPOWISE_FORGE_HOSTS` (`export REPOWISE_FORGE_HOSTS=git.corp.com=gitlab`, see
-[self-managed hosts](../start/GIT_HOSTS.md#self-managed-hosts)). Anyone can
-commit a repository's `.repowise/config.yaml`, so a `forges.hosts` entry there
-still reads clone URLs and links but never receives the token. A host
-named for its forge (`gitlab.corp.com`) needs the declaration too. Without the
-variable, `forge` is listed as not configured with the `export` line to run.
-For a declared host repowise calls `https://<host>/api/graphql` or
-`https://<host>/api/v4`. When the API has another path, set
-`REPOWISE_PLUGIN_FORGE_API_URL` in your environment. It must be https on the
-remote's host (or its `api.` host). It is a destination setting, so the
-repository's config never sets it. Neither
-variable is read from `.repowise/.env`, which a repository can commit. Other hosts
-(Azure DevOps, Bitbucket) are refused with a message that names the host.
+[self-managed hosts](../start/GIT_HOSTS.md#self-managed-hosts)). A
+`forges.hosts` entry in a committed `.repowise/config.yaml` still reads clone
+URLs and links but never receives the token. When the host's API is not at
+`https://<host>/api/graphql` or `https://<host>/api/v4`, set
+`REPOWISE_PLUGIN_FORGE_API_URL` in your environment (https, on the remote's
+host or its `api.` host). Neither variable is read from `.repowise/.env`.
+Other hosts (Azure DevOps, Bitbucket) are refused with a message naming the
+host.
 
-A repository with no remote, or one on another host, has no project for
-`forge` to read. There it is listed as not configured with the command that
-helps (`git remote add origin <url>`, a `REPOWISE_FORGE_HOSTS` declaration, or
-`repowise plugins new issue-source` for another tracker), even with the
-token set, and `repowise update` does not run it.
+A repository with no remote, or one on an undeclared host, lists `forge` as
+not configured with the command that helps (`git remote add origin <url>`, a
+`REPOWISE_FORGE_HOSTS` declaration, or `repowise plugins new issue-source`),
+even with the token set, and `repowise update` does not run it.
 
 A rate limit stops the sync with the time to try again, and the next
-`repowise update` picks it up. GitHub is read in batched GraphQL queries,
-about 70 for 1,800 commits; GitLab takes one request per commit and one per
-merge request, a few at a time.
+`repowise update` picks it up.
 
 ### Writing an issue source
 
@@ -645,16 +591,13 @@ Use one when your team files bugs in a tracker and commit messages often do
 not say "fix". A commit like `Handle empty carts (ENG-42)` reads as a feature
 to repowise, but if ENG-42 is a Bug in your tracker, that commit is a fix.
 
-Once a source is installed and configured, a commit linked to a `bug` or
-`incident` issue counts as a fix in `prior_defect_count` and the health markers
-built on it, the fix events, `git_commits.is_fix`, the fix history that
-`get_context`, `get_risk` and `get_change_risk` show, a change's category, and
-the "files later received fixes" outcome of a change. The fix histories, the
-`prior_defect` health finding and the change record also quote the issue, for
-example `ENG-42 (bug): Checkout fails on an empty cart`. One issue counts once
-per file, so a pull request whose three commits close the same bug adds one fix
-to each file it touched. A link can only add a fix. It never removes one that
-the commit message already names.
+Once a source is configured, a commit linked to a `bug` or `incident` issue
+counts as a fix everywhere repowise counts fixes: prior defects and the health
+markers built on them, the fix history `get_context`, `get_risk` and
+`get_change_risk` show, a change's category and its "files later received
+fixes" outcome. Fix histories and change records quote the issue, for example
+`ENG-42 (bug): Checkout fails on an empty cart`. One issue counts once per
+file. A link can only add a fix, never remove one the commit message names.
 
 Here is a complete source for a tracker with a JSON API. It declares its
 settings, so `repowise sources sync` and `repowise update` run it:
@@ -736,7 +679,7 @@ What a source gets, in `IssueRequest`:
 | `remote` | The repository's remote as a `RemoteRef` (forge, host, namespace, repo), read with `forges.hosts`, or `None` without one |
 | `settings` | Plain setting values, keyed by setting key |
 | `credentials` | Secret values, keyed by setting key. Never printed or stored |
-| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None`. Raise `SourceUnavailable` once it passes |
 
 What it returns, one `IssueLink` per commit and issue:
 
@@ -754,8 +697,8 @@ What it returns, one `IssueLink` per commit and issue:
 - Each tracker writes keys its own way, so the source finds them.
   `tracker_keys(text, projects=None)` finds `ENG-42` keys (pass your project
   keys to skip look-alikes like `UTF-8`), and `number_refs(text)` finds `#42`.
-  With no project keys it also skips standards such as `RFC-7231` and
-  `ISO-8601`. A project key you pass is never skipped as a standard, so `ISO-12` links for a project named `ISO`.
+  Standards such as `RFC-7231` are skipped unless you pass their prefix as a
+  project key.
 - Keep credentials out of links and exception messages. A secret that still
   shows up in a failure message is printed as `***`.
 - Raise `SourceUnavailable` when the tracker is down or rate limits, and
@@ -767,38 +710,29 @@ What it returns, one `IssueLink` per commit and issue:
   links the tracker no longer returns. When two sources return the same key
   for the same commit, the later sync wins.
 - To say something about the fetch, yield an `IssueNote("...")` among the
-  links: `repowise sources sync` prints it after what it stored. It links
-  nothing and is cut at 300 characters.
+  links. `repowise sources sync` prints it (cut at 300 characters).
 - A tracker that forgets old issues while their fixes stay fixes (Sentry
-  deletes issues past its retention) sets `keeps_links = True` on the source.
-  Each of its fetches then only adds links and never removes one.
+  deletes issues past its retention) sets `keeps_links = True`. Its fetches
+  then only add links.
 
 `repowise update` syncs issue sources before it reads git history, so a new
 commit is counted with its issue in the same update. `repowise init` does the
-same before its first index (not on `--dry-run`), with the same lines and the
-same record in `state.json`, so links from a source configured before init
-count on the first index. A failing source prints one line and init carries
-on. With no issue source configured, init makes no network call for issues. When a sync adds or
-removes a bug link on a commit that is already indexed, the next update
-reads git history again once, so the counts match a fresh index.
+same before its first index (not on `--dry-run`). A failing source prints one
+line and the run carries on. When a sync changes a bug link on an indexed
+commit, the next update reads git history again once.
 
-Stored links also show up where people read decisions and changes. A
-decision whose evidence commits link to an issue lists it in `get_why`,
-`repowise decision show` and the decision page, with key, type, status, title
-and url. A change card, `repowise changes show` and the change page print
-`ENG-42 (bug, Done): Checkout fails` in place of the bare key, and add issues
-linked to the change's own commits. Without stored links these outputs do not
-change.
+Stored links also show on decisions and changes: `get_why`,
+`repowise decision show` and the decision page list linked issues, and a
+change card, `repowise changes show` and the change page print
+`ENG-42 (bug, Done): Checkout fails` in place of the bare key.
 
-A host with no checkout can fetch links itself and store them with
-`repowise.core.persistence.crud.issue_links.store_issue_links`. A host that
-indexes a checkout with no index yet fetches with
-`repowise.core.issues.sync.fetch_issue_links`, passing the token in
-`credentials` keyed by setting key, and hands the result to
-`run_pipeline(issue_links=...)`. That first index counts the links and stores
-them. Links fetched that way for an index that exists are stored with
-`store_fetched_issue_links`, which re-reads history on the next update as a
-sync does. Indexing and scoring never fetch on their own.
+A host with no checkout can store links itself with
+`repowise.core.persistence.crud.issue_links.store_issue_links`. A host
+indexing a checkout fetches with `repowise.core.issues.sync.fetch_issue_links`
+(the token in `credentials`, keyed by setting key) and passes the result to
+`run_pipeline(issue_links=...)` for a first index, or to
+`store_fetched_issue_links` for an existing one. Indexing and scoring never
+fetch on their own.
 
 ### Authenticator and authorizer
 
@@ -814,24 +748,23 @@ An `Authenticator` turns a bearer token or a request into a `Principal`. An
 
 | Authorizer method | Arguments |
 |-------------------|-----------|
-| `can_access_repo(principal, identifiers, action=Action.READ)` | `identifiers` are the forms one repo is known by: its id, stored name or workspace alias, any of which may be `None`. On a workspace MCP server the id is read from each repo's index, so a scope written in repo ids works there too. An empty tuple is a server-wide route that names no repo, such as registering one: decide from `action` alone |
+| `can_access_repo(principal, identifiers, action=Action.READ)` | `identifiers` are the forms one repo is known by (id, stored name, workspace alias), any of which may be `None`. An empty tuple is a server-wide route that names no repo: decide from `action` alone |
 | `can_use_tool(principal, tool, action=Action.READ)` | `action` is `WRITE` for a tool registered with `safety="mutating"`, or a tool the registry does not know |
 
 `action` is `Action.READ` or `Action.WRITE`. A REST route's action follows its
-HTTP method: GET, HEAD and OPTIONS read, anything else writes. A POST route that
-only reads, such as chat, `generate/estimate` or `preflight`, declares it with
-`@read_route` under the router decorator. Webhook deliveries are writes.
+HTTP method (GET, HEAD and OPTIONS read, anything else writes), except POST
+routes that only read, such as chat, which declare `@read_route`. Webhook
+deliveries are writes.
 
-Declaring `action` opts in. An authorizer whose `can_access_repo` accepts an
-`action` keyword (or `**kwargs`) is asked on every call, for every principal,
-including routes that name no repo. One that does not keeps the original
-contract: called without `action`, and asked about repos only for a principal
-with a `repo_scope`. Both satisfy the `Authorizer` protocol, so an existing
-plugin needs no change.
+An authorizer whose `can_access_repo` accepts an `action` keyword (or
+`**kwargs`) is asked on every call, for every principal, including routes that
+name no repo. One that does not is called without `action`, and asked about
+repos only for a principal with a `repo_scope`. Both satisfy the `Authorizer`
+protocol.
 
 On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
 other principal, an action-aware authorizer must allow every repo it expands
-to, or the call is refused.
+to.
 
 A read-only role, with repos chosen by id:
 
@@ -863,39 +796,25 @@ then select both with `REPOWISE_SEAM_AUTHENTICATOR` and
 
 ### Document extractors
 
-The `document-extractors` seam is format-agnostic. A plugin claims lower-case
-extensions that Repowise does not already process and returns Markdown from
-`extract(path, data)`. Registration requires a non-empty set of valid
-single-suffix extensions (for example `.pptx`, not `.drawio.xml`), a non-empty
-string `version`, and a callable `extract` method.
+A `document-extractors` plugin claims lower-case extensions that Repowise does
+not already process and returns Markdown from `extract(path, data)`.
+Registration requires a non-empty set of single-suffix extensions (`.pptx`,
+not `.drawio.xml`), a non-empty string `version`, and a callable `extract`.
 Supported language extensions and files whose bytes identify a supported
-language (including shebang scripts) keep their normal parser and cannot be
-claimed by an extractor.
+language (including shebang scripts) cannot be claimed.
 
 Repowise keeps the original path and owns discovery, exclusions, size checks,
-change detection and deletion handling. The same current plugin claim is used
-when parsing working-tree files and historical Git blobs. Historical blobs are
-converted with the currently installed extractor; Repowise does not retain
-historical plugin implementations. The extractor's name, version and original
-source bytes participate in the parse-cache fingerprint. Extracted Markdown is
-cached behind the shared source reader under `.repowise/document-cache/`, so
-ingestion, historical blob parsing and appropriate MCP reads reuse conversion.
-Entries are keyed by original path, source bytes, extractor name and version.
-Cache corruption or unavailable storage causes reconversion, not lost content.
-The converted Markdown also yields `documents` edges from the original path to
-the repository files it links to or names
-([edge types](../layers/GRAPH.md#edge-types)).
-The cache has no automatic eviction; removing this directory only causes
-reconversion. Bump `version` when
-extraction behaviour changes, then run `repowise init --force` to rebuild the
-repository index; an otherwise clean repository is not scanned just because a
-plugin version changed. Check `repowise plugins` to see which extractor owns a
-claimed extension. Change-history diffs use the current plugin for the
-historical blob's path and bytes; they do not replay old plugin versions or
-run a full repository traversal over each historical tree. Historical blob
-routing uses the changed path and that blob's bytes, applying the current
-invocation's exclusions, directory boundaries and source-size rules before
-conversion. It does not reconstruct historical ignore files or configuration.
+change detection and deletion. Working-tree files and historical Git blobs are
+both converted with the extractor installed now. Extracted Markdown is cached
+under `.repowise/document-cache/`, keyed by path, source bytes, extractor name
+and version, with no automatic eviction (deleting the directory only causes
+reconversion). The Markdown also yields `documents` edges to the repository
+files it links to or names ([edge types](../layers/GRAPH.md#edge-types)).
+
+Bump `version` when extraction behaviour changes, then run
+`repowise init --force` to rebuild the index. A version change alone does not
+rescan a clean repository. `repowise plugins` shows which extractor owns a
+claimed extension.
 
 Size limits for claimed documents:
 
@@ -905,32 +824,21 @@ Size limits for claimed documents:
 | Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
 | Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
 
-The source limit is checked during traversal, for historical Git blobs and for
-MCP reads, before the extractor runs. A document whose Markdown is over 2 MB is
-not indexed and its Markdown is not cached. The run continues and reports it
-with the other skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`;
-traversal stats record the reason `extracted_over_max_size`. When an update
-finds that an indexed document has crossed either limit, the document is
-removed from the index as if it were deleted.
+The source limit is checked before the extractor runs. A document whose
+Markdown is over 2 MB is not indexed, and the run reports it with the other
+skipped files as
+`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`.
+An indexed document that crosses either limit is removed on the next update.
 
-Extraction runs in the existing spawned parse-worker pool with the
-`REPOWISE_PARSE_TIMEOUT_S` per-file deadline (60 seconds by default; `0`
-disables the deadline). A timeout, worker crash, unavailable pool or extractor
-exception fails the indexing run;
-Repowise deliberately does not retry plugin code in-process. Workers also check
-that the discovered extractor version matches the fingerprinted version. The
-existing worker memory cap (`REPOWISE_PARSE_WORKER_MEMORY_MB`, 2048 MiB by
-default; `0` disables it) is applied where the platform supports it, so these
-are best-effort resource bounds, not a hard host-memory
-guarantee. Because workers use `spawn`, the plugin must be importable there:
-install its entry point or make its module available through `REPOWISE_PLUGINS`
-and the worker's environment. A registration made only dynamically in the
-parent process is not sufficient. The deadline terminates Repowise's worker
-processes, but cannot guarantee termination of a separate subprocess that a
-plugin starts and detaches. Crash recovery may retry in-flight work, so plugins
-must tolerate repeated calls. These limits do not bound aggregate extracted
-content held by the parent process.
+Extraction runs in the spawned parse-worker pool with the
+`REPOWISE_PARSE_TIMEOUT_S` per-file deadline (60 seconds by default, `0`
+disables it) and the `REPOWISE_PARSE_WORKER_MEMORY_MB` memory cap (2048 MiB by
+default, `0` disables it, applied where the platform supports it). A timeout,
+worker crash or extractor exception fails the indexing run, with no retry.
+Because workers use `spawn`, the plugin must be importable there: install its
+entry point, or list it in `REPOWISE_PLUGINS` in the worker's environment. A
+registration made only in the parent process is not enough. Crash recovery
+may retry in-flight work, so `extract` must tolerate repeated calls.
 
 ## Choosing an implementation
 
@@ -946,13 +854,11 @@ For a "one" seam, `get()` picks, first match wins:
 `REPOWISE_SEAM_<NAME>` is read from the process environment only, never from a
 repository's `.repowise/.env`, so a cloned repository cannot choose code to
 run. Register with `default=True` only when installing your package should
-switch the seam on its own; otherwise register plainly and let the user opt in
-with the variable.
+switch the seam on by itself.
 
-For an "every" seam, registering is enough: repowise reads
-`SeamRegistry.all()`, which loads plugins and returns every `(name, impl)` pair
-in registration order. Registering a name that already exists replaces that
-implementation.
+For an "every" seam, registering is enough: `SeamRegistry.all()` returns every
+`(name, impl)` pair in registration order. Registering a name that already
+exists replaces that implementation.
 
 ```python
 from repowise.core.report.model import report_sections
@@ -1045,12 +951,10 @@ every registry and seam, not only the contracts listed above.
 
 Set `MIN_PLUGIN_API_VERSION` to the oldest API version your plugin works
 with. repowise refuses a plugin whose minimum is newer than its own API. To
-stop a plugin loading on an API it was not built for, bound the repowise
-version in the plugin's package metadata (`repowise>=0.64,<0.65`): pip
-enforces it at install time. repowise has no maximum API attribute, since a
-version bump can come from a seam your plugin never uses. After upgrading
-repowise, run `repowise plugins check` to see whether a plugin's registered
-implementations still have the attributes and signatures each seam expects.
+keep a plugin off an API it was not built for, bound the repowise version in
+its package metadata (`repowise>=0.64,<0.65`), which pip enforces at install.
+After upgrading repowise, run `repowise plugins check` to confirm each
+implementation still matches its seam.
 
 ## Proposing a new seam
 

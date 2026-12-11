@@ -430,6 +430,54 @@ A client library the probe should count is one token in its language's
 function in `graph_evidence._RULES` returning an `EvidenceReason` with its state;
 add its case to `test_graph_evidence.py`.
 
+## Per-transport naming and matching rules
+
+The user reference ([WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md)) states what a user can act on. These are the finer rules the dialects and matchers apply.
+
+### Names and gating
+
+- A topic, queue, exchange or route name resolves from a literal or a name the same file assigns exactly once to a literal (Python, Go, Java, PHP class constants, and JS/TS `const` including object and enum members such as `QUEUES.ticketSold`).
+- socket.io, amqplib `publish`/`consume`, BullMQ, Redis, NATS and NestJS calls are read only in a file importing the library, since `emit`, `on`, `publish` and `subscribe` are common method names. Redis `XADD` is a provider and `XREAD`/`XREADGROUP` a consumer.
+- Dapr: Java and JS/TS calls need a receiver the file declares as `DaprClient` / `DaprServer`. Python `publish_event` and `@app.subscribe` take the topic as a keyword or the second positional argument and are read only in a file importing `dapr.*` or `flask_dapr`. Go `PublishEvent` / `PublishEvents` and `Subscription{PubsubName, Topic}` literals (under any import alias, slices too) are read only in a file importing the Dapr Go SDK. `/dapr/subscribe` route responses are read in JS/TS, Python and Go.
+- JMS sends count only on a receiver named for JMS (`jmsTemplate`, `orderJmsTemplate`, `getJmsTemplate()`). ActiveMQ and IBM MQ `queue://` names read as the bare queue.
+- C# integration events: `new T(...)` of a declared `IntegrationEvent` subclass reaching `PublishAsync` / `Publish` or a repo method taking an `IntegrationEvent`. The id is the short type name. `IIntegrationEventHandler<T>` counts only for events no registration subscribes.
+- Pusher channels keep their wire prefix (`private-orders.{param}`). Echo `.listen('.order.shipped')` (leading dot) meets `broadcastAs()` returning `order.shipped`.
+- RabbitMQ: a queue named through its declaration's result (`q.Name` after Go `QueueDeclare`, amqplib `assertQueue`, pika `queue_declare`) resolves when the file declares it with a settled name. In a binding, an empty key or pattern matches everything and a key the source does not settle matches nothing. When no consumer of the bound queue is found, the binding site itself is linked.
+- Laravel: a job's declared queue (`public $queue`, `$this->onQueue()`, `viaQueue()`) is found by the class's fully qualified name. A Laravel job class links only to a Laravel dispatch of that class, never to a raw publish on a queue of the same name.
+- Embedded databases: a table is local when the file opens SQLite, or when the repo's code names an embedded engine and no server database (Postgres, MySQL, SQL Server).
+
+### MassTransit
+
+A type counts as a message only when declared at the top level of a non-generic type in a project matching `contracts.contract_project_pattern`. A `Send` or `Publish` argument that is not such a type produces no contract. Producers are `Publish`, `Send`, `SchedulePublish`, `ScheduleSend`, `ScheduleRecurringSend` (generic and argument forms), `Respond`, `IRequestClient<T>` and saga `Init<T>`, plus extension methods wrapping them. Receivers declared as `IMediator`, `ISender` or `IPublisher` are skipped. Consumers are `IConsumer<T>` (including `Fault<T>`), closed open-generic consumers and registration helpers, and saga events. A name matching two messages is skipped, and a bare name matches by short name only when the repo declares no other type with that name.
+
+### HTTP route prefixes and client bases
+
+- Mount prefixes read: `APIRouter(prefix=...)` and repo subclasses passing `prefix` on, `include_router(prefix=...)` with a literal or module constant, Flask blueprints imported from the module that builds them, flask-restful / flask-restx `Api(prefix=...)` and restx `add_namespace(ns, path)`, Express `app.use('/x', router)`, Go route groups, Laravel `Route::prefix(...)->group(...)` and `Route::group(['prefix' => ...])`, Fastify `register(plugin, {prefix})`, Koa `new Router({prefix})` and nested `router.use()`, hapi `register({plugin, routes: {prefix}})`.
+- A Fastify, Koa or hapi plugin mounted at two different prefixes is left out. A Go group handed to a package-level register function (`articles.Register(v1.Group("/articles"))`) serves that function's routes under the group, at both prefixes when registered under two. A group from `g.Use(mw)` serves under `g`. Once indexed, a Go register function called only where another copy is imported (a duplicate router package nothing mounts) registers no routes.
+- An Express router handed to a module's exported function (`require('./routes/users')(api)`) serves that function's routes under the router's mount. A function handed routers at two prefixes keeps its in-function paths.
+- Laravel `routes/api.php` serves under `/api` unless `bootstrap/app.php` (`apiPrefix`) or a route provider says otherwise. `Route::resource` / `apiResource` expand into their routes.
+- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix.
+- ASP.NET: a controller with no `[Route]` serves under its nearest base class's (in any file), and `[controller]`, `[action]` and `[area]` are replaced per action. Azure Functions `[HttpTrigger]` routes default to the function name when no `Route` is set.
+- Javalin: `app.get`, v7 `config.routes` and `ApiBuilder` paths. Feign `@FeignClient` with Spring MVC annotations reads its `name` as the host.
+- Client bases: an axios, ky, got or ofetch instance's `baseURL` / `prefixUrl`, also from another file. Angular `HttpClient` on any receiver typed or injected as `HttpClient`, with `environment.apiUrl` folded from `src/environments/` (an interceptor's base is not read). Node `request` with a URL or options object in a local, and a base from a required `module.exports = { ... }` module. C# `HttpClient` takes the `BaseAddress` its typed (`AddHttpClient<T>`), named (`CreateClient("name")`) or Refit (`AddRefitClient<T>`, `RestService.For<T>`) registration sets in the same repo, none when a type is registered twice with different bases. C# also reads URLs in locals and `const` / `readonly` fields, `new Uri(base, path)` and `CombineUri`, and wrapper methods whose body sends a string parameter. Apache HttpClient reads a base passed to a helper's constructor in another file.
+- `prefix_stripped` and `param_segment` never link a call whose base or host points at a service nothing places. `param_segment` prefers the most literal route, and a route in two or more repos links to none.
+
+### Service-name sources and gateways
+
+- compose reads `${VAR-default}` and `${VAR:-default}` as the default. A missing or empty `build` context (an uninitialised submodule) counts as no build, and the build context's Dockerfile directory also counts.
+- A `k8s_service` manifest maps to its own repo only when it declares no other Service.
+- `spring_base_path` reads a module's own `src/main/resources/application` or `bootstrap` file, not a profile file. A module given two different base paths gets none.
+- Gateway rewrites: Spring `StripPrefix`, `PrefixPath` and `RewritePath=/x/?(?<s>.*), /y/${s}`, Zuul `stripPrefix`. An nginx `proxy_pass` with a path replaces the location prefix, one without passes the path unchanged. The nginx gateway is the repo holding the file. A Spring gateway is the repo holding the module's `application` file, or for a config server's `gateway.yml` the app its name spells. Ocelot, YARP `PathPattern` and `MapForwarder` templates rewrite only when both end in the same variables (`/catalog-api/{everything}` to `/{everything}`).
+- A route whose forwarded path or target is not read (a Host or Method predicate, `SetPath`, a service outside the workspace, a prefix sent two ways) rewrites no call but keeps a shorter prefix from claiming its paths. The longest matching prefix wins. Blockers alone at one prefix each keep their edge.
+
+### System-graph groups
+
+Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at least two groups form, each with 2+ services. Sources in order: an explicit `group:<name>` repo tag (other tags never form a group), a shared alias prefix across 2+ repos and under half the estate, then seeded community detection over runtime and data edges. A linked group's id names its smallest member and its label the member most services call. The `groups` list carries `id`, `label`, `source` and `member_count`. An edge kind outside the family table is `history`, so it is never walked as a dependency.
+
+### Diagnostics coverage
+
+HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+
 ## Limits
 
 - Only Python, JS/TS, Java, Kotlin, Go, C#, Rust, PHP, Apex, Proto and

@@ -623,6 +623,55 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
 
 ---
 
+#### Detector edge cases
+
+Rules the user page ([PERFORMANCE.md](../layers/PERFORMANCE.md)) summarises:
+
+- A `+=` onto the name the loop header binds each pass (`for p in ps: p += "/32"`)
+  is not flagged, because each pass grows a different string.
+
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
+In Python a comprehension is such a loop too, for `io_in_loop` only: a list, set
+or dict comprehension, or a generator expression that a call such as `tuple`,
+`list`, `sum`, `any` or `"".join` iterates where it is written, runs its element
+once per item (`tuple(self._record(c) for c in page.items)`). A generator handed
+on or read once (`next(...)`), and an iterable that is constant or already
+chunked (`batched(ids, 500)`, a stepped `range`), are not loops. A comprehension
+inside a `for` loop changes nothing: that loop's findings stand.
+
+An I/O call is recognised by the library its receiver was imported from. In
+TypeScript and JavaScript only the module name counts, so a local variable named
+like a package (`ws`) or a module path that contains a library name
+(`plugin-sdk/provider-http`) is not read as that library.
+
+In Java, any call on a Spring Data repository or a MyBatis mapper inside a `for`
+loop counts as a database call, whatever the method is named. The receiver's
+declared type decides: an interface that extends a Spring Data repository, carries
+`@Mapper`, or sits in a `@MapperScan` package.
+
+A loop that grows only by reading SQLAlchemy tables is judged by those models' declared
+columns. In a schema keyed by files, commits, graph nodes or symbols, a table with
+such a key (or a foreign key to one) grows with the repository and one without
+(registered repositories, decision records) is small, so the loop is bounded and
+names the tables (`loop_small_tables`). Elsewhere, a registry table name alone
+leaves the loop unknown.
+
+Work a request hands to `asyncio.create_task` and never waits for is a background
+job, not part of the request, even when the task is kept in a map on shared app
+state. An opportunity takes its role and loop size from the same live call sites,
+so a call site switched off by a constant flag or already chunked never leads it.
+
+Code in a package path that only looks
+like an example tree (`com/example/...`) is judged as production when the index
+read it as production.
+
 ## 7. KPIs
 
 `compute_kpis()` (§4) writes Hotspot Health, Average Health and Worst Performer into

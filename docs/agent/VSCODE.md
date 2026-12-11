@@ -1,10 +1,9 @@
 # Repowise for VS Code
 
-The Repowise extension puts your repository's structure, history, and health
-inside the editor, and registers the Repowise MCP server with VS Code so the
-same index serves both you and your AI coding agent. It is a thin client over
-the local `repowise` CLI and server: everything is computed on your machine and
-nothing about your code leaves it through the extension.
+Use the Repowise extension to see your repository's structure, history and
+health inside VS Code, and to give your AI coding agent the Repowise MCP
+tools. It is a thin client over the local `repowise` CLI and server, so
+everything is computed on your machine.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/packages/vscode/media/gifs/hero.gif" alt="Repowise for VS Code: the knowledge graph and health dashboard in an editor tab, gutter heat and a refactoring plan copied to your agent, and a change-risk read before you push, all from one local index" width="100%" />
@@ -18,18 +17,16 @@ nothing about your code leaves it through the extension.
 3. Open a repository and run **Repowise: Set Up This Repository** to build the
    index, or follow the **Get Started with Repowise** walkthrough.
 
-The extension activates in trusted workspaces whose folder holds an index
+The extension activates in trusted workspaces that hold an index
 (`.repowise/` or `.repowise-workspace/`), or when you open its view or run one
-of its commands, and does no work at startup beyond registering them. It finds
-a running server from its lockfile; with none running it asks once whether to
-start one (**Start**, **Always** or **Never**; the last two are saved to
+of its commands. With no server running it asks once whether to start one
+(**Start**, **Always** or **Never**, the last two saved to
 `repowise.server.autoStart`).
 
 The server holds the index in memory for the editor views. Click the status bar
-item to start, stop or restart it at any time. A server the extension started
-stops when you close that window; one you started in a terminal stops after a
-one-line confirm. Your agent's MCP tools do not need it: the MCP server runs
-straight from the CLI.
+item to start, stop or restart it. A server the extension started stops when
+you close that window. Your agent's MCP tools do not need it, since the MCP
+server runs straight from the CLI.
 
 ## Know before you push
 
@@ -44,11 +41,10 @@ can pick another branch or commit. For that change it shows:
 
 Files open in an editor column.
 
-While you edit, a quiet co-change hint can appear in the status bar when the
-files you are touching have a strong history of changing together with a file
-you have not opened. It is dismissible per change set, never a popup, and
-tunable or off in settings (`repowise.changeIntel.*`). Plenty of edits
-legitimately touch only part of a cluster, so it informs without nagging.
+While you edit, a quiet status-bar hint names a file that has historically
+changed together with the files you are touching, when you have not opened it.
+It is dismissible per change set and tunable or off in settings
+(`repowise.changeIntel.*`).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/packages/vscode/media/screenshots/change-risk-panel.png" alt="The Review panel: an 8.8/10 score, downstream and missing-test chips, and the riskiest files in the change ranked by hotspot" width="90%" />
@@ -81,15 +77,13 @@ legitimately touch only part of a cluster, so it informs without nagging.
 
 ## Tree views
 
-A single Repowise activity-bar container with a **Home** overview, a
-**Findings** tree (health, hotspots, ownership, dead code), and a
-**Refactoring** tree. All lazy: data is fetched on first expand and refreshed
-only when the index moves.
+A Repowise activity-bar container holds a **Home** overview, a **Findings**
+tree (health, hotspots, ownership, dead code) and a **Refactoring** tree. Data
+is fetched on first expand and refreshed when the index moves.
 
 ## Dashboards
 
-Editor-tab webviews rendered from the same shared visualization library the web
-app uses (no duplicated components): **health overview**, **architecture map**,
+Editor-tab views matching the web app: **health overview**, **architecture map**,
 **knowledge graph** (with node search, path finder, and community detail),
 **refactoring plans**, **decision timeline**, and a **docs browser**. A theme
 switcher in the Home view keeps them matched to your editor or pinned light or
@@ -106,9 +100,8 @@ dark.
 ## MCP for your AI agent
 
 One install registers the Repowise MCP server with VS Code, so agent-mode
-assistants query the index through purpose-built tools instead of guessing from
-open files. The MCP server runs `repowise mcp` over stdio, so it works whether
-or not the local server is running. For editors without the MCP provider API
+assistants query the index instead of guessing from open files. It runs
+`repowise mcp` over stdio, with or without the local server. For editors without the MCP provider API
 (several VS Code forks) or that read a config file, run **Repowise: Configure
 MCP for this Workspace** to write `.vscode/mcp.json`. `repowise init` and
 `repowise agents add --target=vscode` also add a managed section to <!-- repowise-drift-ignore -->
@@ -116,19 +109,15 @@ MCP for this Workspace** to write `.vscode/mcp.json`. `repowise init` and
 Your own text in that file is kept; `repowise agents remove` takes out only the
 managed section.
 
-VS Code sits at the **Good** support tier, and the honest version of that is
-worth knowing before you compare it to the Claude Code or Codex setup. You get
-the MCP tools, the config to reach them and the managed instructions. You do not get hook-level
-interception: repowise never sees a tool call before it runs, never rewrites a
-noisy command, and never annotates a result afterwards, and there is no
-transcript mining after the session. What the extension itself surfaces in the
-gutter, on hover and in the dashboards is unaffected. Full comparison:
+VS Code is at the **Good** support tier: the MCP tools, the config to reach
+them and the managed instructions, but no hook-level interception (no command
+rewrites or result annotations) and no transcript mining. The extension's own
+gutter, hovers and dashboards are unaffected. Full comparison:
 [INTEGRATIONS.md](INTEGRATIONS.md).
 
 ## Settings
 
-The fastest way to tune everything is **Repowise: Open Settings**, a panel
-covering every surface with plain-language descriptions. The full list:
+**Repowise: Open Settings** opens a panel covering every surface. The full list:
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -150,9 +139,7 @@ covering every surface with plain-language descriptions. The full list:
 
 ## Privacy
 
-The extension talks only to the local Repowise CLI and server on your machine
-and reads the index under `.repowise/`. It sends no telemetry of its own. The
-CLI's own telemetry opt-out is respected because the extension itself sends
-nothing.
+The extension talks only to the local Repowise CLI and server and reads the
+index under `.repowise/`. It sends no telemetry of its own.
 
 The extension source lives in [`packages/vscode`](../../packages/vscode).
