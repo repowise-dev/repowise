@@ -6,6 +6,7 @@ badge, and the "does the score find the bugs?" defect-accuracy line.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 from repowise.cli.helpers import console
@@ -38,9 +39,40 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
         console.print(f"    [cyan]{escape(where)}[/cyan]")
         console.print(f"    {escape(item.why)}")
         if item.verify.command:
-            console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}")
+            note = _verify_count_note(item.verify)
+            console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}{note}")
         for line in _measure_lines(item.verify.measure):
             console.print(line)
+
+
+def _command_test_count(command: str, listed: int, total: int) -> int:
+    """Count tests named in a command when ``command_tests`` was not stored."""
+    if command.startswith("pytest "):
+        try:
+            tokens = shlex.split(command)[1:]
+        except ValueError:
+            return listed
+        targets = sum(1 for tok in tokens if not tok.startswith("-"))
+        if targets >= listed:
+            return min(targets, total)
+    return listed
+
+
+def _verify_count_note(verify: Any) -> str:
+    """Disclosure appended to ``verify:`` when the command runs a capped slice."""
+    total = int(getattr(verify, "tests_total", 0) or 0)
+    if not verify.command or total <= 0:
+        return ""
+    ran = getattr(verify, "command_tests", None)
+    if ran is None:
+        listed = len(getattr(verify, "tests", ()) or ())
+        if listed and listed < total:
+            ran = _command_test_count(verify.command, listed, total)
+        else:
+            return ""
+    if ran <= 0 or ran >= total:
+        return ""
+    return f" [dim](runs {ran} of {total:,} tests that reach it)[/dim]"
 
 
 def _render_agent_hidden_line(hidden: int) -> None:

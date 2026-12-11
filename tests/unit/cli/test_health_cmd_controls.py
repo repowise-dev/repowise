@@ -350,3 +350,64 @@ def test_the_headline_floors_every_score_as_status_and_the_web_do() -> None:
     out = console.file.getvalue()
     assert "Code health: 8.0/10" in out
     assert "Hotspot: 6.9/10" in out and "Worst: 3.1/10" in out
+
+
+def test_fix_first_verify_line_discloses_capped_test_count() -> None:
+    """A capped verify command says how many of the reaching tests it runs;
+    an untruncated item stays unchanged (#7322)."""
+    from dataclasses import replace
+
+    from repowise.cli.commands.health_cmd.summary import _render_fix_first
+    from repowise.core.analysis.health.fix_first import build_fix_first
+    from repowise.core.analysis.health.fix_first._parts import _verify
+    from tests.unit.health.fix_first_rows import (
+        FINDINGS,
+        METRICS,
+        PERFORMANCE,
+        PLANS,
+        REFACTORING,
+    )
+
+    queue = build_fix_first(
+        metrics=METRICS,
+        findings=FINDINGS,
+        refactoring=REFACTORING,
+        performance=PERFORMANCE,
+        plans=PLANS,
+        limit=1,
+    )
+    item = queue.items[0]
+
+    capped_tests = [f"tests/test_mod_{i:02d}.py" for i in range(12)]
+    capped_cmd = "pytest " + " ".join(capped_tests)
+    capped_verify = _verify(
+        {"tests": capped_tests, "total": 186, "commands": [capped_cmd], "basis": "inferred"}
+    )
+    assert capped_verify.command_tests == 12
+
+    console = Console(file=io.StringIO(), width=600, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_fix_first((replace(queue, items=(replace(item, verify=capped_verify),)), queue.counts(1)))
+    out = console.file.getvalue()
+    assert f"verify: {capped_cmd} (runs 12 of 186 tests that reach it)" in out
+
+    # Stored snapshots written before command_tests existed still count the pytest targets.
+    legacy_verify = replace(capped_verify, command_tests=None)
+    console_legacy = Console(file=io.StringIO(), width=600, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console_legacy):
+        _render_fix_first((replace(queue, items=(replace(item, verify=legacy_verify),)), queue.counts(1)))
+    assert "(runs 12 of 186 tests that reach it)" in console_legacy.file.getvalue()
+
+    # Untruncated items (even when total exceeds MAX_TESTS=5 but fits in command) show no suffix.
+    full_tests = [f"tests/test_mod_{i:02d}.py" for i in range(8)]
+    full_cmd = "pytest " + " ".join(full_tests)
+    full_verify = _verify(
+        {"tests": full_tests, "total": 8, "commands": [full_cmd], "basis": "inferred"}
+    )
+    assert full_verify.command_tests is None
+    console_full = Console(file=io.StringIO(), width=600, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console_full):
+        _render_fix_first((replace(queue, items=(replace(item, verify=full_verify),)), queue.counts(1)))
+    full_out = console_full.file.getvalue()
+    assert f"verify: {full_cmd}" in full_out
+    assert "tests that reach it" not in full_out

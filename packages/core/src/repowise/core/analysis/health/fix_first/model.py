@@ -199,6 +199,9 @@ class FixVerify:
     #: How a performance item's change is timed (``perf_measure.verify_measure``);
     #: left out of the wire dict when there is none.
     measure: dict[str, Any] | None = None
+    #: How many reaching tests ``command`` runs when capped below ``tests_total``;
+    #: left out of the wire dict when ``None``.
+    command_tests: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +246,8 @@ class FixItem:
         out = asdict(self)
         if out["verify"]["measure"] is None:
             del out["verify"]["measure"]
+        if out["verify"]["command_tests"] is None:
+            del out["verify"]["command_tests"]
         return out
 
     def compact(self) -> dict[str, Any]:
