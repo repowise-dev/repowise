@@ -1309,3 +1309,75 @@ def test_untracked_passes_lock_per_repo(tmp_path):
     assert _line_hits._untracked_lock(a) is _line_hits._untracked_lock(a)
     # Another repo's listing never waits on this one's.
     assert _line_hits._untracked_lock(a) is not _line_hits._untracked_lock(b)
+
+
+def test_regex_alternation_narrows_per_branch_and_finishes_complete(tmp_path, monkeypatch):
+    import re
+
+    # Many decoy files plus three scattered holders — one per branch, including a
+    # wildcard branch and a declaration to verify declared-first ordering.
+    for i in range(120):
+        p = tmp_path / "pkg" / f"decoy_{i:03d}.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"value_{i} = {i}\n", encoding="utf-8")
+    (tmp_path / "pkg" / "launcher.py").write_text('msg = "nothing to launch"\n', encoding="utf-8")
+    (tmp_path / "pkg" / "version.py").write_text(
+        'err = "server is at 0.63 but this CLI is 0.64"\n', encoding="utf-8"
+    )
+    (tmp_path / "pkg" / "cleanup.py").write_text("def orphaned_rows():\n    return []\n", encoding="utf-8")
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "pkg"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "seed"], check=True)
+
+    # Full repo listing must not be touched when every branch narrows through git grep.
+    monkeypatch.setattr(
+        _line_hits,
+        "_listed_files",
+        lambda _root: (_ for _ in ()).throw(AssertionError("should not fall back to full listing")),
+    )
+    pattern = re.compile(r"nothing to launch|is at .* but this CLI is|orphaned")
+    rows, reasons = _line_hits._scan_listed_regex(tmp_path, pattern)
+    rows.sort(key=_line_hits._row_order(False))
+
+    assert reasons == []
+    assert [(r["path"], r["line"], r["kind"]) for r in rows] == [
+        ("pkg/cleanup.py", 1, "definition"),
+        ("pkg/launcher.py", 1, "match"),
+        ("pkg/version.py", 1, "match"),
+    ]
+
+
+def test_regex_alternation_with_unindexed_branch_names_it_on_budget_stop(scan_repo, monkeypatch):
+    import re
+
+    pattern = re.compile(r"retryLimit|.*|nonexistent_token")
+    # Completing within budget stays complete with no spurious reason.
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows and reasons == []
+
+    # Stopping on the time budget names the branch that forced the full scan.
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows == []
+    assert any(r.startswith("time budget:") for r in reasons)
+    assert "full scan: alternative '.*' has no required literal" in reasons
+
+
+def test_regex_alternation_falls_back_when_any_branch_cannot_narrow(scan_repo, monkeypatch):
+    import re
+
+    real_holding = _line_hits._files_holding
+
+    def partial_holding(root, needle, **kwargs):
+        return None if needle == "café_token" else real_holding(root, needle, **kwargs)
+
+    (scan_repo / "src" / "intl.py").write_text("x = 'café_token'\n", encoding="utf-8")
+    monkeypatch.setattr(_line_hits, "_files_holding", partial_holding)
+
+    pattern = re.compile(r"retry\w+|café_token")
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert reasons == []
+    assert "src/intl.py" in {r["path"] for r in rows}
+    assert "src/core/retry.ts" in {r["path"] for r in rows}
