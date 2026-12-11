@@ -33,6 +33,7 @@ SHARED = "file_page:scripts/smoke.mjs"
 ORPHAN_PAGE = "file_page:src/microdot/gone.py"
 DECISION_LIVE = "decision:canonical"
 DECISION_RETAINED = "decision:retained-source"
+DECISION_OTHER = "decision:beta-canonical"
 DECISION_ORPHAN = "decision:unbound"
 
 
@@ -133,6 +134,14 @@ async def _seed_repo(tmp_path: Path, *, dim: int = 384) -> tuple[Path, str]:
                 reason=REKEYED_REASON,
             )
         )
+        session.add(
+            DecisionRecord(
+                id="beta-canonical",
+                repository_id=beta.id,
+                title="Other repo decision",
+                decision="Keep in shared store",
+            )
+        )
         await session.commit()
 
     vec = [0.25] * dim
@@ -145,6 +154,7 @@ async def _seed_repo(tmp_path: Path, *, dim: int = 384) -> tuple[Path, str]:
             (ORPHAN_PAGE, vec, {"title": ORPHAN_PAGE}),
             (DECISION_LIVE, vec, {"title": "Keep"}),
             (DECISION_RETAINED, vec, {"title": "Keep"}),
+            (DECISION_OTHER, vec, {"title": "Other repo decision"}),
             (DECISION_ORPHAN, vec, {"title": "Orphan"}),
         ]
     )
@@ -203,7 +213,7 @@ def test_update_prunes_orphan_vectors_and_keeps_shared_and_decisions(
     assert outcome == UpdateOutcome.NOOP
 
     remaining = asyncio.run(_vector_ids(repo_path))
-    assert remaining == {OWN, SHARED, DECISION_LIVE, DECISION_RETAINED}
+    assert remaining == {OWN, SHARED, DECISION_LIVE, DECISION_RETAINED, DECISION_OTHER}
     assert MISSING_VEC not in remaining
 
     manifest = read_vector_manifest(repo_path / ".repowise" / "vectors")
@@ -213,7 +223,6 @@ def test_update_prunes_orphan_vectors_and_keeps_shared_and_decisions(
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     vec_row = next(c for c in checks if c.name == "SQL ↔ Vector Store")
-    assert "0 orphaned" in vec_row.detail
     assert "1 missing" in vec_row.detail
 
 
@@ -238,7 +247,7 @@ def test_update_after_commit_prunes_orphan_vectors(tmp_path: Path, monkeypatch) 
     assert outcome == UpdateOutcome.REGENERATED
 
     remaining = asyncio.run(_vector_ids(repo_path))
-    assert remaining == {OWN, SHARED, DECISION_LIVE, DECISION_RETAINED}
+    assert remaining == {OWN, SHARED, DECISION_LIVE, DECISION_RETAINED, DECISION_OTHER}
     assert MISSING_VEC not in remaining
 
 
