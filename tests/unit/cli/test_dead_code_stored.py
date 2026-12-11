@@ -198,6 +198,7 @@ def test_untracked_text_scratch_file_is_not_noted_as_unindexed_changes(indexed_r
     assert "working tree has changes the index does not include" not in out
     assert "stored_symbol" in out
 
+
 def test_safe_only_rereads_a_stored_safe_flag_through_the_gate(indexed_repo, monkeypatch):
     # Stored safe, but a runtime-loaded config path: the read surfaces'
     # gate downgrades it, so --safe-only hides it and explains why.
