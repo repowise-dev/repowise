@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repowise"
-version = "0.64.0"
+version = "0.64.1"
 description = "Open source index for coding agents. Up to 99% fewer files opened, plus the callers, tests, history, performance and production errors behind every function."
 readme = "README.md"
 requires-python = ">=3.11"

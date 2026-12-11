@@ -10,6 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.64.1] - 2026-12-11
+
+repowise 0.64.1 makes the security scanner quieter and gives you two ways to answer a finding: turn a kind off for the repository, or dismiss one finding with a reason that is committed with the code. Stored scans rescan on the next `repowise update`.
+
+### Added
+
+- **`security.ignore_kinds`** in `.repowise/config.yaml` turns built-in security kinds off. Their findings never fail `repowise security check`, are listed as suppressed with `source: ignore_kinds` and the reason "turned off in config", and leave the stored scan. An unknown kind is `config_invalid`, and the message lists the valid kinds. (#7339)
+- **`repowise security dismiss <id> --reason --note --expires`** records a dismissed finding in `.repowise/security-dismissals.yaml`, committed with the code: the reason (`false_positive`, `test_fixture`, `accepted_risk`, `revoked`), a note, who, when and until when. `accepted_risk` needs an expiry at most a year out, a high finding needs a note, and a provider key format can only be `false_positive` or `revoked`. `--paths` and `--kinds` dismiss kinds under a glob. Under a coding agent the entry is a proposal a person confirms. (#7340)
+- `repowise security dismissals` lists entries, `dismissals check` exits 1 on an expired one for a scheduled job, `dismissals prune` removes expired ones, and `dismissals confirm` confirms an agent's proposal. (#7340)
+- `security check` lists a dismissed finding as suppressed with `source: dismissal`, its reason, note, author and expiry, and SARIF carries them as an `external` suppression's justification. An expired dismissal stops applying and the finding says so. The stored scan drops a dismissed finding, and `security check` prints a short id per finding. (#7340)
+- Mermaid diagrams have Copy Mermaid and Download SVG beside Maximize. The SVG carries the theme's resolved colors and background. (#7341)
+
+### Fixed
+
+- `template_literal_sql` skips a tagged template (`sql`, `Prisma.sql`, `prisma.$queryRaw` and typed tags such as `db.sql<Row>`), whose tag binds the values as parameters. Untagged templates passed to a query and `String.raw` still report. (#7339)
+- A keyword secret whose secret-shaped part is a shell or CI variable reference reads as no hard-coded secret. A password that holds a `$` is still reported. (#7339)
+- A vendor-format key whose random part is written by hand (a counting sequence, a placeholder word, a repeated character, too few distinct characters) is not reported as a live key. Real-format keys keep their severity in test files. (#7339)
+- `repowise-security-ignore` silences a finding from any line it spans or from the line closing its statement, and `repowise-security-ignore-next-line` covers the line below. (#7340)
+- Tests named `.test.mjs`, `.spec.mjs`, `.test.cjs` and `.spec.cjs` pair with their source file, so impacted-test selection, the nearest test to extend and the health paired-test check find them. (#7338)
+- `repowise impacted-tests` leaves docs that need no tests out of the full-suite caveat. (#7315)
+
+### Documentation
+
+- Reference and layer pages keep to user docs, and engine rules live under architecture. (#7320)
+
 ## [0.64.0] - 2026-12-10
 
 repowise 0.64 connects your running system. Production errors from Sentry, OpenTelemetry or any error tracker land on the function that raised them, in your agent's answers and on a new Production page. A first-party plugin catalog suggests the plugins your code gives a reason for and installs them with `repowise plugins add`, and setup now walks one ladder on every surface, from mapping the code to connecting production.
