@@ -222,7 +222,7 @@ def security_dismiss(
         repowise security dismiss --paths "examples/**" --kinds sql_fstring \\
             --reason accepted_risk --note "Sample apps." --expires 180d
     """
-    from repowise.core.analysis.security.dismissals import Dismissal, dismissals_path, today_utc
+    from repowise.core.analysis.security.dismissals import dismissals_path
 
     if bool(finding) == bool(globs) or (kinds and not globs):
         raise reasoned_error(
@@ -232,28 +232,47 @@ def security_dismiss(
     existing, raw = _load(root)
     row = _resolve(root, finding, kind, file) if finding else None
     agent = _agent_client()
-    by = "" if agent else _identity(root)
-    d = Dismissal(
+    d = _new_dismissal(root, row, agent, reason, note, expires, globs, kinds)
+    _refuse_broken(d, row)
+    _warn_test_fixture(d)
+    _write(root, [*(e for e in existing if e.id != d.id), d], raw)
+    _report_written(root, d, row, agent, ignored=_ignored_by_git(root, dismissals_path(root)))
+
+
+def _new_dismissal(
+    root: Path,
+    row: dict | None,
+    agent: str,
+    reason: str,
+    note: str,
+    expires: str | None,
+    globs: tuple[str, ...],
+    kinds: tuple[str, ...],
+) -> Dismissal:
+    """The entry ``dismiss`` writes: one finding (*row*) or *kinds* under *globs*."""
+    from repowise.core.analysis.security.dismissals import Dismissal, today_utc
+
+    scope = {"paths": tuple(globs), "kinds": tuple(kinds)}
+    if row:
+        scope = {"fingerprint": row["fingerprint"], "kind": row["kind"], "path": row["file_path"]}
+    signer = {"proposed_by": f"agent:{agent}"} if agent else {"dismissed_by": _identity(root)}
+    return Dismissal(
         reason=reason,
-        fingerprint=row["fingerprint"] if row else "",
-        kind=row["kind"] if row else "",
-        path=row["file_path"] if row else "",
-        paths=tuple(globs),
-        kinds=tuple(kinds),
         note=note.strip(),
-        dismissed_by=by,
-        proposed_by=f"agent:{agent}" if agent else "",
         dismissed_at=today_utc(),
         expires=_expiry(expires),
+        **scope,
+        **signer,
     )
+
+
+def _refuse_broken(d: Dismissal, row: dict | None) -> None:
+    """Refuse an entry that breaks a rule, or could not silence the finding it names."""
     problems = d.problems()
     if row and (blocked := d.blocks(row)):
         problems.append(f"This dismissal {blocked}.")
     if problems:
         raise reasoned_error("Refused: " + " ".join(problems), reason="dismissal_refused")
-    _warn_test_fixture(d)
-    _write(root, [*(e for e in existing if e.id != d.id), d], raw)
-    _report_written(root, d, row, agent, ignored=_ignored_by_git(root, dismissals_path(root)))
 
 
 def _warn_test_fixture(d: Dismissal) -> None:
@@ -386,27 +405,29 @@ def dismissals_check(repo: str | None, fmt: str) -> None:
             }
         )
     else:
-        for d in expired:
-            assert d.expires is not None
-            console.print(
-                f"[red]expired[/red] {d.id} {escape(d.scope_label())} on {d.expires.isoformat()} "
-                f"({d.reason}, by {escape(d.dismissed_by)})"
-            )
-        if proposed:
-            console.print(
-                f"{len(proposed)} proposal(s) waiting for a person: "
-                "repowise security dismissals confirm <id>"
-            )
-        if expired:
-            console.print(
-                f"{len(expired)} of {len(dismissals)} dismissal(s) expired. Fix the finding, "
-                "dismiss it again with a new expiry, or drop the entry with "
-                "repowise security dismissals prune."
-            )
-        else:
-            console.print(f"{len(dismissals)} dismissal(s), none expired.")
+        _print_check(len(dismissals), expired, proposed)
     if expired:
         raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
+
+
+def _print_check(total: int, expired: list[Dismissal], proposed: list[Dismissal]) -> None:
+    for d in expired:
+        console.print(
+            f"[red]expired[/red] {d.id} {escape(d.scope_label())} on {d.expires} "
+            f"({d.reason}, by {escape(d.dismissed_by)})"
+        )
+    if proposed:
+        console.print(
+            f"{len(proposed)} proposal(s) waiting for a person: "
+            "repowise security dismissals confirm <id>"
+        )
+    if expired:
+        console.print(
+            f"{len(expired)} of {total} dismissal(s) expired. Fix the finding, dismiss it "
+            "again with a new expiry, or drop the entry with repowise security dismissals prune."
+        )
+    else:
+        console.print(f"{total} dismissal(s), none expired.")
 
 
 @security_dismissals.command("prune")
@@ -428,6 +449,20 @@ def dismissals_prune(repo: str | None, fmt: str) -> None:
     console.print(f"Removed {pruned} expired dismissal(s); {len(keep)} remain.")
 
 
+def _one(dismissals: list[Dismissal], dismissal_id: str) -> Dismissal:
+    """The entry *dismissal_id* (``d-`` optional, a unique prefix) names."""
+    wanted = dismissal_id.strip().lower()
+    wanted = wanted if wanted.startswith("d-") else f"d-{wanted}"
+    matches = [d for d in dismissals if d.id.startswith(wanted)]
+    if len(matches) != 1:
+        raise reasoned_error(
+            f"{dismissal_id} matches {len(matches)} dismissals. Give one id from "
+            "repowise security dismissals list.",
+            reason="ambiguous_id" if matches else "not_found",
+        )
+    return matches[0]
+
+
 @security_dismissals.command("confirm")
 @click.argument("dismissal_id")
 @click.option("--path", "repo", default=None, help="A path inside the repository (defaults to cwd).")
@@ -447,16 +482,7 @@ def dismissals_confirm(dismissal_id: str, repo: str | None) -> None:
         raise refusal
     root = _root(repo)
     dismissals, raw = _load(root)
-    wanted = dismissal_id.strip().lower()
-    wanted = wanted if wanted.startswith("d-") else f"d-{wanted}"
-    matches = [d for d in dismissals if d.id.startswith(wanted)]
-    if len(matches) != 1:
-        raise reasoned_error(
-            f"{dismissal_id} matches {len(matches)} dismissals; give one id from "
-            "repowise security dismissals list.",
-            reason="ambiguous_id" if matches else "not_found",
-        )
-    target = matches[0]
+    target = _one(dismissals, dismissal_id)
     if not target.proposal:
         console.print(f"{target.id} is already confirmed.")
         return
