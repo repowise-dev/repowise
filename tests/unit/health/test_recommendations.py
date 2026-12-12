@@ -42,6 +42,7 @@ def _plan(
     impact: float = 2.0,
     blast: int = 0,
     evidence: dict | None = None,
+    plan: dict | None = None,
 ) -> RefactoringSuggestion:
     return RefactoringSuggestion(
         refactoring_type=rtype,
@@ -49,7 +50,7 @@ def _plan(
         target_symbol=target,
         line_start=10,
         line_end=20,
-        plan={},
+        plan=plan or {},
         evidence=evidence or {},
         impact_delta=impact,
         effort_bucket="M",
@@ -254,6 +255,43 @@ def test_the_test_named_for_the_file_survives_the_cap() -> None:
     reached = ReachedBy(["tests/a/test_other.py", "tests/unit/test_core.py"], "import-graph", 2)
     validation = build_validation_plan(plan, {}, {"src/core.py": reached}, test_limit=1)
     assert validation.tests == ["tests/unit/test_core.py"]
+
+
+def test_equal_rank_ties_break_by_call_graph_hops_before_name() -> None:
+    """The head of a capped list is not name order when the map holds hops.
+
+    Every test reaches the single changed file the same way, so the rank keys
+    tie; the mapped function tests still know how many calls each one makes,
+    and the one that runs the changed function through fewer calls leads.
+    """
+    from repowise.core.analysis.function_test_map import MappedTest
+
+    names = [f"tests/test_{i:03}.py" for i in range(20)]
+    reached = ReachedBy(names, "call-graph", 20)
+    run, helper = "src/core.py::run", "src/core.py::helper"
+    evidence = ValidationEvidence(
+        symbols={"src/core.py": ((run, 5, 25), (helper, 30, 40))},
+        # ``run`` is mapped, ``helper`` is not, so the plan quotes the ranked
+        # reaching tests rather than the mapped function tests, and the mapped
+        # hops are the only signal that breaks the tie.
+        function_tests={
+            run: (
+                MappedTest("tests/test_010.py::test_run", 1),
+                MappedTest("tests/test_003.py::test_run_far", 3),
+            )
+        },
+    )
+    validation = build_validation_plan(
+        _plan("ties", plan={"intervention_symbol": "run", "method": "helper"}),
+        {},
+        {"src/core.py": reached},
+        evidence=evidence,
+        test_limit=5,
+    )
+    assert validation.tests[0] == "tests/test_010.py"
+    assert validation.tests[1] == "tests/test_003.py"
+    # Not the head of the alphabet, which a name-order tie would quote.
+    assert validation.tests != sorted(names)[:5]
 
 
 def test_a_reached_conftest_validates_with_the_tests_under_it() -> None:

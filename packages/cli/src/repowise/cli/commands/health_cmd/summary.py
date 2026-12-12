@@ -38,7 +38,15 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
         console.print(f"    [cyan]{escape(where)}[/cyan]")
         console.print(f"    {escape(item.why)}")
         if item.verify.command:
-            console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}")
+            line = f"    [dim]verify:[/dim] {escape(item.verify.command)}"
+            if item.verify.tests_total > len(item.verify.tests):
+                # A capped command runs the tests the plan quotes, not every
+                # test that reaches the change; say how much of it it covers.
+                line += (
+                    f" [dim](runs {len(item.verify.tests)} of"
+                    f" {item.verify.tests_total:,} tests that reach it)[/dim]"
+                )
+            console.print(line)
         for line in _measure_lines(item.verify.measure):
             console.print(line)
 

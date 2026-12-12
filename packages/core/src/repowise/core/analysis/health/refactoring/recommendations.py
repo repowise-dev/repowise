@@ -902,7 +902,27 @@ def build_validation_plan(
         None if not vias else next(iter(vias)) if len(vias) == 1 else "mixed"
     )
     reach_order = {test: index for index, test in enumerate(rank_tests_by_reach(by_file))}
-    ordered_tests = sorted(best, key=lambda test: (best[test][0], reach_order[test]))
+    # Every key can tie: one file changed the same way by each reaching test
+    # leaves the head of the list in name order. The plan already holds the
+    # mapped call hops to the changed functions, so a test that runs the change
+    # through fewer calls leads the head, with the name order kept as the last
+    # key (the same signal ``_nearest_function_tests`` quotes when every
+    # function is mapped).
+    mapped_hops: dict[str, int] = {}
+    for ids in symbols.values():
+        for symbol in ids:
+            for mapped in facts.function_tests.get(symbol, ()):
+                path = mapped.selector.split("::", 1)[0]
+                if mapped.hops < mapped_hops.get(path, _NO_PATH):
+                    mapped_hops[path] = mapped.hops
+    ordered_tests = sorted(
+        best,
+        key=lambda test: (
+            best[test][0],
+            mapped_hops.get(test.split("::", 1)[0], _NO_PATH),
+            reach_order[test],
+        ),
+    )
     aggregate_total = (
         len(ordered_tests)
         if identities_complete
