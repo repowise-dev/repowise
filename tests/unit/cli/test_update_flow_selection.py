@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from repowise.cli.commands.update_cmd.page_generation import (
     _load_prior_pages,
     render_stale_structure,
 )
-from repowise.cli.commands.update_cmd.stale_targets import structure_ids_to_render
+from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages, structure_ids_to_render
 from repowise.core.generation.flow_pages import plans_for_index
 from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
@@ -234,6 +235,53 @@ def test_a_model_wiki_update_leaves_the_flow_pages_it_already_has(repo: Path) ->
     run = _run(repo, _index(repo))
 
     assert _model_update_renders(run) == []
+    assert run.degraded == []
+
+
+@pytest.mark.parametrize("remove_mount", [False, True], ids=["changed-mount", "deleted-mount-file"])
+def test_mount_only_edits_decay_the_affected_route(tmp_path, monkeypatch, remove_mount):
+    for var in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL", "REPOWISE_EMBEDDER"):
+        monkeypatch.delenv(var, raising=False)
+    repo = tmp_path.resolve()
+    for pkg in ("alpha", "bravo"):
+        _write_package(repo, pkg, 5)
+        entry = repo / pkg / "entry.py"
+        entry.write_text(
+            'from fastapi import APIRouter\n'
+            f'router = APIRouter(prefix="/{pkg}")\n'
+            + entry.read_text().replace("def run_", '@router.get("/list")\ndef run_')
+        )
+    mount = repo / "main.py"
+    mount.write_text(
+        'from fastapi import FastAPI\nfrom alpha.entry import router\n'
+        'app = FastAPI()\napp.include_router(router, prefix="/v1")\n'
+    )
+    index = _index(repo)
+    affected, unaffected = _flow_id("alpha"), _flow_id("bravo")
+    pages = _render(repo, index, {affected, unaffected}, [])
+    assert {p.page_id: p.title for p in pages} == {
+        affected: "How a request to /v1/alpha/list is handled",
+        unaffected: "How a request to /bravo/list is handled",
+    }
+    # Model pages decay for an opt-in rewrite; an existing template gets a free render.
+    asyncio.run(_store(repo, index, pages, model_written={affected} if remove_mount else ()))
+    if remove_mount:
+        mount.unlink()
+    else:
+        mount.write_text(mount.read_text().replace("/v1", "/v2"))
+    run = _run(repo, _index(repo))
+    run.file_diffs = [SimpleNamespace(path="main.py", old_path=None)]
+
+    queued = set() if remove_mount else {affected}
+    with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+        query = "SELECT id, freshness_status FROM wiki_pages WHERE page_type = 'flow_page'"
+        assert stale_flow_pages(run, dry_run=True) == 1
+        assert dict(db.execute(query)) == {affected: "fresh", unaffected: "fresh"}
+        assert run.stale_deterministic_ids == queued
+        run.stale_deterministic_ids.clear()
+        assert stale_flow_pages(run) == 1
+        assert dict(db.execute(query)) == {affected: "stale", unaffected: "fresh"}
+        assert run.stale_deterministic_ids == queued
     assert run.degraded == []
 
 

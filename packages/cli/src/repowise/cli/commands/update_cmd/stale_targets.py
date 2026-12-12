@@ -146,17 +146,17 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
         await engine.dispose()
 
 
-def stale_flow_pages(run: UpdateRun) -> int:
-    """Decay the flow pages whose traced steps sit in a changed file.
+def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
+    """Decay flow pages whose step files or public route titles changed.
 
-    A walkthrough cites its steps by line, so any edit to a step's file can move
-    what it points at. The stored page's own ``file_paths`` decide, not this
-    commit's selection: a page whose entry was renamed away still names the
-    files it was written from. A page still in its keyless rendering is
-    re-rendered in this run from the full graph, which costs nothing; one a
-    model wrote is only marked stale, and rewriting it is ``repowise generate
-    --stale``, the same opt-in every model-written page takes. Returns how many
-    were touched.
+    A walkthrough cites its steps by line. Its stored ``file_paths`` still
+    identify edits to those lines when an entry has been renamed away.
+    A Python edit can also change the route's public path from a mount
+    outside the walk, so compare selected route titles with the stored ones.
+
+    Queue keyless pages for a free render from the full graph. Model-written
+    pages stay stale until ``repowise generate --stale``. Return how many
+    pages were affected. A dry run still reports the plan.
     """
     changed = {fd.path for fd in run.file_diffs} | {
         fd.old_path for fd in run.file_diffs if getattr(fd, "old_path", None)
@@ -166,7 +166,7 @@ def stale_flow_pages(run: UpdateRun) -> int:
     from repowise.cli.helpers import run_async
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed))
+        touched, stubs = run_async(_decay_flow_pages(run, changed, dry_run=dry_run))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
@@ -174,35 +174,65 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, set[str]]:
-    """Mark the flow pages walking through *changed* stale; return (count, keyless ids)."""
+def _route_titles(run: UpdateRun) -> dict[str, str]:
+    """Current route titles can change when a mount outside the walk moves."""
+    from repowise.core.generation.flow_entries import ROUTE
+    from repowise.core.generation.flow_pages import plans_for_index
+
+    if run.graph_builder is None:
+        return {}
+    try:
+        plans = plans_for_index(run.graph_builder, run.parsed_files or [])
+    except Exception as exc:
+        # A failed selection still leaves the stored step files to check.
+        run.degraded.append(f"Flow route titles: {exc}")
+        return {}
+    return {plan.page_id: plan.title for plan in plans if plan.kind == ROUTE}
+
+
+async def _decay_flow_pages(
+    run: UpdateRun, changed: set[str], *, dry_run: bool
+) -> tuple[int, set[str]]:
+    """Return (affected count, keyless ids) and persist freshness on real updates."""
     import json
+    from pathlib import PurePosixPath
 
     from sqlalchemy import select
 
     from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.models import Page
     from repowise.core.pipeline.persist import mark_page_ids_stale
 
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
+            repo = await get_repository_by_path(session, str(run.repo_path))
             if repo is None:
                 return 0, set()
-            rows = await session.execute(
-                select(Page.id, Page.provider_name, Page.metadata_json).where(
-                    Page.repository_id == repo.id, Page.page_type == "flow_page"
+            rows = (
+                await session.execute(
+                    select(Page.id, Page.provider_name, Page.title, Page.metadata_json).where(
+                        Page.repository_id == repo.id, Page.page_type == "flow_page"
+                    )
                 )
-            )
+            ).all()
+            titles = {}
+            if rows and any(
+                REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python"
+                for path in changed
+            ):
+                titles = _route_titles(run)
             touched = {
                 (page_id, provider)
-                for page_id, provider, meta in rows
+                for page_id, provider, title, meta in rows
                 if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
+                or titles.get(page_id, title) != title
             }
-            await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
+            if not dry_run:
+                await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:
         await engine.dispose()

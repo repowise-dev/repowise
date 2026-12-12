@@ -1792,7 +1792,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     run.timings.stop("plan_pages")
     from .stale_targets import stale_flow_pages
 
-    stale_flow_pages(run)
+    stale_flow_pages(run, dry_run=opts.dry_run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _widen_for_full_render(run)
     _report_page_plan(run)

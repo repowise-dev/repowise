@@ -140,7 +140,7 @@ class FlowPlan:
 
     @property
     def files(self) -> list[str]:
-        """Every file a step lives in, sorted: what makes the page stale."""
+        """Every file a traced step lives in, sorted."""
         return sorted({s.path for s in self.steps if s.path})
 
 
