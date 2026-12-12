@@ -1060,7 +1060,7 @@ _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
 # JVM and .NET tests are a PascalCase class named for the class under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
-    ".java": ("Test", "Tests"),
+    ".java": ("Test", "Tests", "IT"),
     ".cs": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
     ".scala": ("Spec", "Suite", "Test"),
