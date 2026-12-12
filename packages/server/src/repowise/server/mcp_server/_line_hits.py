@@ -328,17 +328,25 @@ def _git_files_holding(
     """The files :func:`_listed_files` would list whose bytes hold *needle*, via git grep.
 
     With *word*, only as a whole word; with *globs*, only files they match.
-    ``None`` when git cannot answer in time, for a needle that is not one plain
-    argument, or for a non-ASCII one, whose misses in non-UTF-8 files only the
-    Python scan can report.
+    ``None`` when git cannot answer in time or for a needle that is not one
+    plain argument. git grep matches bytes, so a non-ASCII needle greps as its
+    UTF-8 bytes — and, as the one-byte encoding a non-UTF-8 text file most
+    likely holds it in, its latin-1 bytes too — while a file holding it in
+    some other encoding only the Python scan can report.
     """
-    if not needle.isascii() or "\n" in needle or "\0" in needle or needle.startswith("-"):
+    if "\n" in needle or "\0" in needle or needle.startswith("-"):
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
     # untracked files are listed once (see :func:`_untracked_files`) and read here.
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--no-color", "-F"]
-    args += ["-w", "-e", needle] if word else ["-e", needle]
+    patterns = [needle]
+    if not needle.isascii():
+        with contextlib.suppress(UnicodeEncodeError):
+            patterns.append(needle.encode("latin-1").decode("utf-8", "surrogateescape"))
+    if word:
+        args += ["-w"]
+    args += [x for p in patterns for x in ("-e", p)]
     if globs:
         args += ["--", *globs]
     # Exit 1 is "no file matched".
@@ -359,11 +367,13 @@ def _untracked_holding(
         return None
     if globs:
         untracked = [f for f in untracked if any(fnmatch.fnmatchcase(f, g) for g in globs)]
-    held = re.compile(
-        rb"(?<![A-Za-z0-9_])" + re.escape(needle.encode()) + rb"(?![A-Za-z0-9_])"
-        if word
-        else re.escape(needle.encode())
-    )
+    # One pattern per encoding git grep would take as a ``-e`` argument.
+    raw = [needle.encode()]
+    if not needle.isascii():
+        with contextlib.suppress(UnicodeEncodeError):
+            raw.append(needle.encode("latin-1"))
+    body = b"|".join(re.escape(r) for r in raw)
+    held = re.compile(rb"(?<![A-Za-z0-9_])" + body + rb"(?![A-Za-z0-9_])" if word else body)
     # One pass per repo at a time, so each budget measures its own work and not
     # the prefetched passes it would share the interpreter with.
     with _untracked_lock(root):
