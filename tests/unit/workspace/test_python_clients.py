@@ -31,3 +31,8 @@ def test_the_url_is_read_off_the_first_argument(call: str, expected: str) -> Non
 @pytest.mark.parametrize("call", ["requests.get(url)", "requests.get(build(url))", "requests.get()"])
 def test_an_argument_that_names_no_url_yields_nothing(call: str) -> None:
     assert _ids(f"import requests\n\n{call}\n") == []
+
+
+@pytest.mark.parametrize("receiver", ["pending_requests", "my_httpx", "cache.requests", "cache.httpx"])
+def test_a_client_name_inside_an_identifier_or_attribute_is_not_a_module(receiver: str) -> None:
+    assert _ids(f'{receiver}.get("/api/users")\n') == []

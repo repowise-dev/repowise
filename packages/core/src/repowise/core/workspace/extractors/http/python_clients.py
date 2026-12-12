@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 # requests.get('http://host/api/users') or httpx.post(...): the verb and the
 # call's opening parenthesis; the URL is read off the first argument.
-_REQUESTS_RE = re.compile(rf"(?:requests|httpx)\.({METHODS})\s*\(", re.IGNORECASE)
+_REQUESTS_RE = re.compile(rf"(?<![.\w])(?:requests|httpx)\.({METHODS})\s*\(", re.IGNORECASE)
 
 _LOCUST_IMPORT_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+locust\b", re.MULTILINE)
 # `self.client.get(` / `l.client.post(`: the verb and the call's opening parenthesis.
