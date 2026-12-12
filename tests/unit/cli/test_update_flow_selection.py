@@ -238,13 +238,14 @@ def test_a_model_wiki_update_leaves_the_flow_pages_it_already_has(repo: Path) ->
     assert run.degraded == []
 
 
-@pytest.mark.parametrize("remove_mount", [False, True], ids=["changed-mount", "deleted-mount-file"])
-def test_mount_only_edits_decay_the_affected_route(tmp_path, monkeypatch, remove_mount):
+def _mounted_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int], mounted: str
+) -> tuple[Path, Path]:
     for var in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL", "REPOWISE_EMBEDDER"):
         monkeypatch.delenv(var, raising=False)
     repo = tmp_path.resolve()
-    for pkg in ("alpha", "bravo"):
-        _write_package(repo, pkg, 5)
+    for pkg, helpers in sizes.items():
+        _write_package(repo, pkg, helpers)
         entry = repo / pkg / "entry.py"
         entry.write_text(
             'from fastapi import APIRouter\n'
@@ -253,9 +254,15 @@ def test_mount_only_edits_decay_the_affected_route(tmp_path, monkeypatch, remove
         )
     mount = repo / "main.py"
     mount.write_text(
-        'from fastapi import FastAPI\nfrom alpha.entry import router\n'
+        f'from fastapi import FastAPI\nfrom {mounted}.entry import router\n'
         'app = FastAPI()\napp.include_router(router, prefix="/v1")\n'
     )
+    return repo, mount
+
+
+@pytest.mark.parametrize("remove_mount", [False, True], ids=["changed-mount", "deleted-mount-file"])
+def test_mount_only_edits_decay_the_affected_route(tmp_path, monkeypatch, remove_mount):
+    repo, mount = _mounted_routes(tmp_path, monkeypatch, {"alpha": 5, "bravo": 5}, "alpha")
     index = _index(repo)
     affected, unaffected = _flow_id("alpha"), _flow_id("bravo")
     pages = _render(repo, index, {affected, unaffected}, [])
@@ -283,6 +290,62 @@ def test_mount_only_edits_decay_the_affected_route(tmp_path, monkeypatch, remove
         assert dict(db.execute(query)) == {affected: "stale", unaffected: "fresh"}
         assert run.stale_deterministic_ids == queued
     assert run.degraded == []
+
+
+def test_a_mount_edit_decays_a_model_page_even_when_the_route_loses_its_slot(tmp_path, monkeypatch):
+    repo, mount = _mounted_routes(tmp_path, monkeypatch, _SIZES, "echo")
+    # The README lifts the smallest of five routes into the four selected slots.
+    (repo / "README.md").write_text("# Docs\nTry `/v1/echo/list` today.\n")
+    before = _index(repo)
+    page_id = _flow_id("echo")
+    assert page_id in _flow_ids(before)
+    pages = _render(repo, before, {page_id}, [])
+    asyncio.run(_store(repo, before, pages, model_written={page_id}))
+
+    mount.write_text(mount.read_text().replace("/v1", "/v2"))
+    after = _index(repo)
+    assert page_id not in _flow_ids(after)
+    run = _run(repo, after)
+    run.file_diffs = [SimpleNamespace(path="main.py", old_path=None)]
+
+    assert stale_flow_pages(run) == 1
+    assert not run.stale_deterministic_ids
+    # The retirement sweep keeps paid prose even when its entry drops out.
+    assert asyncio.run(_store(repo, after, [])) == {page_id}
+    with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+        query = "SELECT freshness_status FROM wiki_pages WHERE id = ?"
+        assert db.execute(query, (page_id,)).fetchone() == ("stale",)
+
+
+@pytest.mark.parametrize("remove", [True, False], ids=["unmounted", "ambiguous"])
+def test_an_empty_route_losing_its_only_public_path_decays_old_prose(tmp_path, monkeypatch, remove):
+    repo, mount = _mounted_routes(tmp_path, monkeypatch, {"alpha": 5, "bravo": 5}, "alpha")
+    for package in ("alpha", "bravo"):
+        entry = repo / package / "entry.py"
+        entry.write_text(
+            entry.read_text().replace(f'prefix="/{package}"', "").replace('get("/list")', 'get("")')
+        )
+    before = _index(repo)
+    affected, unaffected = _flow_id("alpha"), _flow_id("bravo")
+    pages = _render(repo, before, {affected, unaffected}, [])
+    # Bravo's unmounted handler already has a function walkthrough.
+    assert {p.page_id: p.title for p in pages} == {
+        affected: "How a request to /v1 is handled",
+        unaffected: "How run_bravo works",
+    }
+    asyncio.run(_store(repo, before, pages, model_written={affected, unaffected}))
+
+    if remove:
+        mount.unlink()
+    else:
+        mount.write_text(mount.read_text() + 'app.include_router(router, prefix="/v2")\n')
+    run = _run(repo, _index(repo))
+    run.file_diffs = [SimpleNamespace(path="main.py", old_path=None)]
+    assert stale_flow_pages(run) == 1
+    with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+        query = "SELECT id, freshness_status FROM wiki_pages WHERE page_type = 'flow_page'"
+        assert dict(db.execute(query)) == {affected: "stale", unaffected: "fresh"}
+    assert not run.stale_deterministic_ids
 
 
 def test_a_failed_reuse_cache_read_overwrites_no_flow_page(
@@ -414,6 +477,7 @@ def test_one_run_reuses_its_flow_selection_until_the_files_or_graph_change(
 
     plans_for_index(index.graph_builder, files[1:])
     full = plans_for_index(index.graph_builder, files)
+    flow_pages.changed_route_page_ids(index.graph_builder, files, {})
     assert plans_for_index(index.graph_builder, list(files)) == full  # same files, a new list
     assert calls == [len(files) - 1, len(files)]
     plans_for_index(index.graph_builder, files[1:])  # a changed file set selects again

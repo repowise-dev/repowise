@@ -126,7 +126,7 @@ def test_an_unavailable_selection_still_checks_stored_step_files(run, monkeypatc
         raise ValueError("graph unavailable")
 
     run.graph_builder = object()
-    monkeypatch.setattr("repowise.core.generation.flow_pages.plans_for_index", unavailable)
+    monkeypatch.setattr("repowise.core.generation.flow_pages.changed_route_page_ids", unavailable)
     assert stale_targets.stale_flow_pages(run) == 2
     assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
     assert run.degraded == ["Flow route titles: graph unavailable"]
