@@ -49,7 +49,7 @@ import {
   type StepBlock,
   type StepMap,
 } from "./blast-step-model";
-import { ChangePicker, changeName } from "./change-picker";
+import { ChangePicker, changeName, type ChangeBadge } from "./change-picker";
 import { HealthCheckButton, HealthCheckPanel, type HealthCheckState } from "./health-check-panel";
 import type { HealthLane } from "./change-review-model";
 import { count } from "./review-status";
@@ -523,7 +523,7 @@ export function ReachStepCounts({ byDepth }: { byDepth: number[] }) {
   if (byDepth.length === 0) return null;
   const most = Math.max(...byDepth, 1);
   return (
-    <ul aria-label="Files that depend on the change, by import step" className="space-y-2">
+    <ul aria-label="Files that import the change, by import step" className="space-y-2">
       {byDepth.map((n, i) => (
         <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-3 text-xs">
           <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
@@ -564,8 +564,8 @@ function MapPrompt({
   return (
     <div className="space-y-3">
       <p className="text-xs text-[var(--color-text-secondary)]">
-        <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(files)}</span> files depend
-        on this change{byDepth.length > 0 ? ", by import step:" : "."}
+        <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(files)}</span> files import
+        the changed files{byDepth.length > 0 ? ", by import step:" : "."}
       </p>
       <ReachStepCounts byDepth={byDepth} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
@@ -598,6 +598,7 @@ function ReviewBody({
   maxDepth,
   onDepth,
   loadPage,
+  lead,
 }: {
   analysis: Analysis;
   change: ChangeCandidate | undefined;
@@ -608,6 +609,7 @@ function ReviewBody({
   maxDepth: number;
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
+  lead: ReactNode;
 }) {
   const { changedFiles, changedTotal, review, reviewUnavailable, reviewPending } = analysis;
   const pages = useReachPages(analysis.result, loadPage);
@@ -686,12 +688,13 @@ function ReviewBody({
         health={health}
         fileHref={fileHref}
         reachPanel={reachPanel}
+        lead={lead}
       />
       {check && <HealthCheckPanel state={check.state} fileHref={fileHref} />}
       {/* The list is the drawing's keyboard and screen-reader reading: a picked block narrows it and opens it. */}
       {reaches && (
         <FoldedSection
-          title="Files that depend on this"
+          title="Files that import the changed files"
           hint={formatNumber(reach.filesTotal)}
           open={listOpen}
           onOpenChange={setListOpen}
@@ -1038,6 +1041,8 @@ function ReviewHeader({
   filesOpen,
   onToggleFiles,
   onPick,
+  badge,
+  pickerFooter,
 }: {
   listsChanges: boolean;
   changes: ChangeCandidatesResponse | undefined;
@@ -1047,6 +1052,8 @@ function ReviewHeader({
   filesOpen: boolean;
   onToggleFiles: () => void;
   onPick: (id: string) => void;
+  badge: ChangeBadge | undefined;
+  pickerFooter: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
@@ -1054,7 +1061,16 @@ function ReviewHeader({
       {(filesName || !listsChanges) && (
         <span className="text-[15px] font-medium text-[var(--color-text-primary)]">{filesName || "the files you pick"}</span>
       )}
-      {listsChanges && <ChangePicker data={changes} loading={changesLoading} selected={picked} onSelect={onPick} />}
+      {listsChanges && (
+        <ChangePicker
+          data={changes}
+          loading={changesLoading}
+          selected={picked}
+          onSelect={onPick}
+          badge={badge}
+          footer={pickerFooter}
+        />
+      )}
       {listsChanges && (
         <button type="button" aria-expanded={filesOpen} onClick={onToggleFiles} className={QUIET_BUTTON}>
           {filesOpen ? "Hide the file picker" : "Pick files instead"}
@@ -1077,6 +1093,7 @@ function ResultPane({
   maxDepth,
   onDepth,
   loadPage,
+  lead,
 }: {
   state: ReturnType<typeof useAnalysis>;
   pickedName: string;
@@ -1091,6 +1108,7 @@ function ResultPane({
   maxDepth: number;
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
+  lead: ReactNode;
 }) {
   const { analysis, error, loading, retry } = state;
   return (
@@ -1113,6 +1131,7 @@ function ResultPane({
             maxDepth={maxDepth}
             onDepth={onDepth}
             loadPage={loadPage}
+            lead={lead}
           />
         </div>
       )}
@@ -1185,6 +1204,10 @@ export function ImpactView({
   initialFiles,
   initialChange,
   onChangePicked,
+  leadVerdict,
+  changeBadge,
+  pickerFooter,
+  emptyState,
 }: {
   adapter: ImpactAdapter;
   /**
@@ -1196,6 +1219,19 @@ export function ImpactView({
   initialChange?: string | undefined;
   /** Called with the link value when the reader picks a change, so the host can put it in the URL. */
   onChangePicked?: ((linkParam: string) => void) | undefined;
+  /**
+   * A verdict the host already holds for the change on screen (a review it ran
+   * elsewhere), or null for none. Given, it leads in place of the view's own
+   * status line; the view's figures stay under it, labelled as live reach.
+   * Asked of the change the numbers belong to, never of a newer pick.
+   */
+  leadVerdict?: ((change: ChangeCandidate) => ReactNode) | undefined;
+  /** A mark beside each change in the picker (the host's verdict for it, say); null for none. */
+  changeBadge?: ChangeBadge | undefined;
+  /** A line under the picker's list, such as a link to every change the host knows of. */
+  pickerFooter?: ReactNode;
+  /** Shown instead of the view's own "Pick a change" message when nothing is picked; the host knows why. */
+  emptyState?: ReactNode;
 }) {
   const listsChanges = Boolean(adapter.listChanges && adapter.analyzeChange);
   const { data: changes, error: changesError, isLoading: changesLoading } = useSWR(
@@ -1253,9 +1289,11 @@ export function ImpactView({
     setFilesOpen(false);
     onChangePicked?.(changeLinkParam(id));
   };
-  const empty = !selection && !changesLoading && (
-    <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />
-  );
+  const empty =
+    !selection &&
+    !changesLoading &&
+    (emptyState ?? <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />);
+  const lead = shownChange && leadVerdict ? leadVerdict(shownChange) : null;
 
   return (
     // Bottom room so the floating chat launcher never covers the last row.
@@ -1269,6 +1307,8 @@ export function ImpactView({
         filesOpen={filesOpen}
         onToggleFiles={() => setFilesOpen((v) => !v)}
         onPick={pickChange}
+        badge={changeBadge}
+        pickerFooter={pickerFooter}
       />
       {changesError && (
         <p className="text-xs text-[var(--color-error)]">{toFriendlyMessage(changesError, "Could not list changes.")}</p>
@@ -1295,6 +1335,7 @@ export function ImpactView({
         maxDepth={maxDepth}
         onDepth={setMaxDepth}
         loadPage={loadPage}
+        lead={lead}
       />
     </div>
   );
