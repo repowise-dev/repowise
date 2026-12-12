@@ -203,6 +203,7 @@ repowise update --since v1.0.0 --working-tree
 repowise update --workspace --docs     # every stale repo, docs forced
 repowise update --repo backend         # one workspace repo
 repowise update --no-workspace --index-only --defer-docs   # facts now, docs later
+repowise update --no-workspace --index-only --render-budget 100   # render a bounded batch
 repowise update --no-workspace --index-only --defer-docs --refresh-git   # recover Git rows
 repowise update --full                 # leave nothing stale (fast index: upgrade to full)
 ```
@@ -219,6 +220,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 | `--docs` / `--no-docs` | This run only: `--docs` has the model regenerate changed pages, `--no-docs` equals `--index-only`. | `docs_mode` in `.repowise/state.json` (from `init`) |
 | `--index-only` | Skip model regeneration. Template pages still render. In a workspace, applies to every stale repo. | off |
 | `--defer-docs` | With `--index-only` or `--no-docs`, store the facts and mark affected docs stale without rendering or embedding. Single repo only (pass a path and `--no-workspace`). Not with `--docs` or `--full`. | off |
+| `--render-budget N` | With `--index-only` or `--no-docs`, render at most N stale template pages, changed sources first. Single repo only. | unlimited |
 | `--refresh-git` | Re-read Git history at the current tier and commit cap, even at an unchanged HEAD. Requires `--index-only --defer-docs`. Not with `--full`. | off |
 | `--working-tree` | Also index staged, unstaged and untracked work. `repowise watch` always does. | off |
 | `--full` | Leave nothing stale: catch a full index up, or upgrade a fast one. One repo at a time (`--repo <alias>` in a workspace). | off |
@@ -237,6 +239,10 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 **Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
 only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+
+**Bounded rendering.** With `--render-budget`, completed template pages are committed as they finish. Rerun the same
+command to continue after an interruption; pages whose source and renderer revisions are current are skipped. The
+renderer stamp advances only when the backlog is clear, and `--progress json` reports the remaining `render_backlog`.
 
 **`--full` on a full index.** Brings the new commits in with no cascade cap, has the model rewrite every stale page it
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.

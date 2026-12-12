@@ -24,9 +24,9 @@ def _workspace(tmp_path: Path) -> Path:
     (tmp_path / ".repowise" / "state.json").write_text(
         json.dumps({"last_sync_commit": _NEW}), encoding="utf-8"
     )
-    WorkspaceConfig(
-        repos=[RepoEntry(path=".", alias="main", last_commit_at_index="0" * 40)]
-    ).save(tmp_path)
+    WorkspaceConfig(repos=[RepoEntry(path=".", alias="main", last_commit_at_index="0" * 40)]).save(
+        tmp_path
+    )
     return tmp_path
 
 
@@ -54,7 +54,12 @@ def test_full_update_of_one_member_syncs_the_config(monkeypatch, tmp_path) -> No
         update_cmd, "_full_upgrade", lambda _opts, _run: update_cmd.UpdateOutcome.REGENERATED
     )
     opts = SimpleNamespace(
-        refresh_git=False, defer_docs=False, full=True, repo_alias="main", dry_run=False
+        refresh_git=False,
+        defer_docs=False,
+        full=True,
+        repo_alias="main",
+        dry_run=False,
+        render_budget=None,
     )
     target = SimpleNamespace(ws_root=ws_root, ws_config=WorkspaceConfig.load(ws_root))
 
