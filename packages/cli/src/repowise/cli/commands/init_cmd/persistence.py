@@ -216,6 +216,7 @@ async def persist_result(
         upsert_repository,
     )
     from repowise.core.persistence.crud import (
+        TECH_STACK_KEY,
         record_unindexed_submodules,
         take_deleted_decision_vector_ids,
         upsert_generation_job,
@@ -279,7 +280,7 @@ async def persist_result(
                     existing = {}
             except Exception:
                 existing = {}
-            existing["tech_stack"] = result.tech_stack
+            existing[TECH_STACK_KEY] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
         traversal_stats = getattr(result, "traversal_stats", None)
         if traversal_stats is not None:
