@@ -1281,7 +1281,9 @@
       "embedderLabel": "嵌入模型",
       "embedderHint": "语义搜索基于它构建。mock 嵌入模型会禁用语义搜索。",
       "embedderOffNote": "语义搜索已关闭。请在服务端设置 <code>REPOWISE_EMBEDDER</code> 以启用真实检索。",
-      "embedderOnNote": "通过服务端的 <code>{env}</code> 设置。"
+      "embedderOnNote": "通过服务端的 <code>{env}</code> 设置。",
+      "needs": "需要",
+      "onServer": "（在服务器上）。"
     },
     "groups": {
       "navLabel": "设置分组",
@@ -1456,6 +1458,11 @@
       "guide": "阅读插件指南",
       "buildStart": "用这个命令开始",
       "hostedIntegrations": "在 repowise.dev 上，这些插件只需在卡片上连接，并会自动保持同步，你的机器上不需要任何令牌，团队还能使用更多集成。"
+    },
+    "saveIndicator": {
+      "saving": "正在保存…",
+      "saved": "已保存",
+      "couldNotSave": "保存失败"
     }
   },
   "repos": {
@@ -1474,7 +1481,36 @@
       "docStyle": "文档风格",
       "cancel": "取消",
       "submit": "继续",
-      "submitting": "正在添加…"
+      "submitting": "正在添加…",
+      "localPathPlaceholder": "C:\\Users\\you\\projects\\my-project",
+      "branchPlaceholder": "main",
+      "docsWillUse": "文档将使用 {provider}",
+      "noModelIndex": "尚未配置模型，因此 Repowise 现在只索引代码、健康度和决策，并从代码生成文档。",
+      "addModelLater": "稍后添加模型即可撰写“怎么做、为什么”。",
+      "signedInMany": "{providers} 已在此登录：在“模型”下选择其中一个，让它来写文档。",
+      "signedInOne": "{providers} 已在此登录：在“模型”下选择它，让它来写文档。",
+      "models": "模型",
+      "checkingTitle": "正在准备索引",
+      "checkingBody": "正在检查提供商并统计仓库规模…",
+      "providerErrorTitle": "模型提供商未就绪",
+      "providerCheckFailed": "{provider} 检查失败",
+      "providerNotLoaded": "无法加载已配置的模型提供商",
+      "providerErrorBody": "仓库已注册。修复提供商（通常是 API 密钥）后重试检查，或现在完成，稍后从仓库概览启动索引。",
+      "backAria": "返回详情",
+      "back": "返回",
+      "finishWithoutIndexing": "完成，暂不索引",
+      "providerSettings": "提供商设置",
+      "retryCheck": "重试检查",
+      "readyTitle": "可以开始索引",
+      "files": "个文件",
+      "docPages": "个文档页面",
+      "estimatedCost": "预计生成成本：{cost}",
+      "calibrated": " · 根据以往运行校准",
+      "roughEstimate": " · 粗略估计，实际会有出入",
+      "notNow": "暂不",
+      "starting": "正在启动…",
+      "startIndexing": "开始索引",
+      "startIndexingCost": "开始索引（约 {cost}）"
     },
     "delete": {
       "button": "删除代码仓库",
@@ -1543,6 +1579,41 @@
       "regenDescription": "文档风格已改为「{style}」。现在重新生成整个 Wiki 以应用它？这会执行 LLM 生成（会产生费用）。你也可以稍后从「同步」中执行。",
       "regenConfirm": "立即重新生成",
       "regenCancel": "稍后"
+    },
+    "generalForm": {
+      "repositoryName": "仓库名称",
+      "defaultBranch": "默认分支",
+      "defaultBranchHint": "被索引的分支。",
+      "localPath": "本地路径",
+      "localPathHint": "仓库注册后即固定。",
+      "remoteUrl": "远程 URL",
+      "excludedPaths": "排除路径",
+      "excludedPathsHint": "Gitignore 风格的模式，相对仓库根目录，索引和生成时会跳过它们。.gitignore 和 .repowiseIgnore 始终生效。",
+      "docStyle": "文档风格",
+      "docStyleHint": "生成页面的语气与密度。更改后会提示重新生成文档。",
+      "nothingSkipped": "目前没有额外跳过的内容。添加一个模式，把第三方、构建产物或生成文件排除在索引和文档之外。",
+      "newPatternAria": "新的排除模式",
+      "patternPlaceholder": "例如 vendor/、src/generated/**",
+      "add": "添加",
+      "common": "常用：",
+      "removeTemplate": "移除 {pattern}",
+      "addTemplate": "添加 {pattern}",
+      "styleAria": "文档风格",
+      "branchPlaceholder": "main",
+      "localPathWhat": "本地路径",
+      "remoteUrlWhat": "远程 URL",
+      "saveChanges": "保存更改",
+      "saving": "正在保存…",
+      "saveIndicator": {
+        "saving": "正在保存…",
+        "saved": "已保存",
+        "couldNotSave": "保存失败"
+      },
+      "copy": {
+        "copied": "已复制",
+        "copyTemplate": "复制{what}",
+        "value": "值"
+      }
     }
   },
   "docs": {
@@ -3527,5 +3598,22 @@
       "team": "团队",
       "depth": "调优"
     }
+  },
+  "publish": {
+    "confirmTitle": "发布到 repowise.dev？",
+    "confirmDescription": "repowise.dev 将从这个仓库的 GitHub 远程索引。只使用已推送到 GitHub 的内容；本机上的任何内容都不会被上传。",
+    "confirm": "发布",
+    "publishing": "正在发布…",
+    "publishTo": "发布到 repowise.dev",
+    "publishItFree": "免费发布",
+    "signInTitle": "登录后发布",
+    "signInBody": "在运行 repowise 服务器的终端中执行此命令，它会打开浏览器进行登录。",
+    "commandCopied": "已复制",
+    "commandCopy": "复制命令",
+    "commandCopyShort": "复制",
+    "freeAccountNote": "只有已推送到 GitHub 的内容会被发布。免费账户下公开仓库免费（最多 2 个）。私有仓库和更多仓库需要 Pro，前 10 天免费，需绑定银行卡。",
+    "overviewTitle": "把这个仓库放到 repowise.dev",
+    "overviewDescription": "从它的 GitHub 远程索引。本机上的任何内容都不会被上传。",
+    "publishItFreeColon": "免费发布："
   }
 }

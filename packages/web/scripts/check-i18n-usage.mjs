@@ -70,6 +70,20 @@ const catalog = JSON.parse(
 );
 const keys = new Set(flatten(catalog));
 
+/** Object paths (namespaces) a `t.raw("…")` call may legitimately read. */
+const prefixes = new Set();
+function collect(value, prefix = "") {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    const here = prefix ? `${prefix}.${key}` : key;
+    if (child !== null && typeof child === "object" && !Array.isArray(child)) {
+      prefixes.add(here);
+      collect(child, here);
+    }
+  }
+}
+collect(catalog);
+
 let failed = false;
 
 const dotted = dottedNames(catalog);
@@ -98,13 +112,16 @@ for (const file of walk(srcRoot)) {
   filesChecked += 1;
 
   const rel = path.relative(webRoot, file);
-  const CALL = /([A-Za-z_$][\w$]*)(?:\.(?:rich|markup|raw))?\(\s*"([^"]+)"/g;
+  const CALL = /([A-Za-z_$][\w$]*)(?:\.(rich|markup|raw))?\(\s*"([^"]+)"/g;
   const declared = new Set([...source.matchAll(DECL)].map((m) => m[1]));
   for (const m of source.matchAll(CALL)) {
-    const [, variable, key] = m;
+    const [, variable, method, key] = m;
     if (!declared.has(variable)) continue; // not a translator receiver
     callsChecked += 1;
-    const ok = spaces.some((ns) => keys.has(`${ns}.${key}`));
+    // `.raw` may read a whole subtree, so a namespace node resolves too.
+    const ok = spaces.some((ns) =>
+      method === "raw" ? keys.has(`${ns}.${key}`) || prefixes.has(`${ns}.${key}`) : keys.has(`${ns}.${key}`),
+    );
     if (!ok) {
       problems.push(
         `${rel}: ${variable}("${key}") resolves under none of ` +

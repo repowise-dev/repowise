@@ -6,7 +6,7 @@ import { config } from "@/lib/config";
 import { getHealth } from "@/lib/api/health";
 import { Input } from "@repowise-dev/ui/ui/input";
 import { Button } from "@repowise-dev/ui/ui/button";
-import { SettingsRow, SettingsRows, StatusLine, useSaveState } from "@repowise-dev/ui/settings";
+import { SettingsRow, SettingsRows, StatusLine, useSaveState, type SaveIndicatorLabels } from "@repowise-dev/ui/settings";
 import type { HealthResponse } from "@/lib/api/types";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { useTranslations } from "next-intl";
@@ -69,7 +69,8 @@ export function ConnectionSection() {
     }
   }
 
-  const tick = (which: Field) => (field === which ? { saveState: save.state } : {});
+  const tick = (which: Field) =>
+    field === which ? { saveState: save.state, saveLabels: t.raw("saveIndicator") as SaveIndicatorLabels } : {};
   const onEnter = (which: Field) => (e: KeyboardEvent) => {
     if (e.key === "Enter") saveField(which);
   };

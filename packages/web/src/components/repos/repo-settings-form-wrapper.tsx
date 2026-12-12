@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { GeneralForm } from "@repowise-dev/ui/settings/general-form";
+import type { GeneralFormLabels } from "@repowise-dev/ui/settings/general-form";
 import { ConfirmDialog } from "@repowise-dev/ui/ui/confirm-dialog";
 import { fullResyncRepo, updateRepo } from "@/lib/api/repos";
 import type { RepoResponse } from "@/lib/api/types";
@@ -83,6 +84,7 @@ export function RepoSettingsFormWrapper({ repo }: Props) {
         autosave
         localPath={repo.local_path}
         remoteUrl={repo.url ?? undefined}
+        labels={t.raw("generalForm") as GeneralFormLabels}
       />
       <ConfirmDialog
         open={regenOpen}

@@ -1467,7 +1467,9 @@
       "embedderLabel": "Embedder",
       "embedderHint": "What semantic search is built from. The mock embedder disables it.",
       "embedderOffNote": "Semantic search is off. Set <code>REPOWISE_EMBEDDER</code> on the server for real retrieval.",
-      "embedderOnNote": "Set with <code>{env}</code> on the server."
+      "embedderOnNote": "Set with <code>{env}</code> on the server.",
+      "needs": "Needs",
+      "onServer": " on the server."
     },
     "groups": {
       "navLabel": "Settings sections",
@@ -1643,6 +1645,11 @@
       "guide": "Read the plugin guide",
       "buildStart": "Start one with",
       "hostedIntegrations": "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams."
+    },
+    "saveIndicator": {
+      "saving": "Saving…",
+      "saved": "Saved",
+      "couldNotSave": "Could not save"
     }
   },
   "repos": {
@@ -1661,7 +1668,36 @@
       "docStyle": "Documentation style",
       "cancel": "Cancel",
       "submit": "Continue",
-      "submitting": "Adding…"
+      "submitting": "Adding…",
+      "localPathPlaceholder": "C:\\Users\\you\\projects\\my-project",
+      "branchPlaceholder": "main",
+      "docsWillUse": "Docs will use {provider}",
+      "noModelIndex": "No model set up, so Repowise indexes the code, health and decisions now and builds the docs from the code. ",
+      "addModelLater": "Add a model later to write the how and why. ",
+      "signedInMany": "{providers} are signed in here: choose one under Models to have it write the docs. ",
+      "signedInOne": "{providers} is signed in here: choose it under Models to have it write the docs. ",
+      "models": "Models",
+      "checkingTitle": "Getting ready to index",
+      "checkingBody": "Checking the provider and sizing the repository…",
+      "providerErrorTitle": "Model provider isn't ready",
+      "providerCheckFailed": "{provider} check failed",
+      "providerNotLoaded": "The configured model provider could not be loaded",
+      "providerErrorBody": "The repository is registered. Fix the provider (usually its API key) and retry the check, or finish now and index it later from its overview.",
+      "backAria": "Back to details",
+      "back": "Back",
+      "finishWithoutIndexing": "Finish without indexing",
+      "providerSettings": "Provider settings",
+      "retryCheck": "Retry check",
+      "readyTitle": "Ready to index",
+      "files": "files",
+      "docPages": "doc pages",
+      "estimatedCost": "Estimated generation cost: {cost}",
+      "calibrated": " · calibrated from previous runs",
+      "roughEstimate": " · rough estimate, actuals vary",
+      "notNow": "Not now",
+      "starting": "Starting…",
+      "startIndexing": "Start indexing",
+      "startIndexingCost": "Start indexing (~{cost})"
     },
     "delete": {
       "button": "Delete Repository",
@@ -1730,6 +1766,41 @@
       "regenDescription": "The documentation style was changed to \"{style}\". Regenerate the whole wiki now to apply it? This runs LLM generation (a cost). You can also do it later from Sync.",
       "regenConfirm": "Regenerate now",
       "regenCancel": "Later"
+    },
+    "generalForm": {
+      "repositoryName": "Repository name",
+      "defaultBranch": "Default branch",
+      "defaultBranchHint": "The branch that gets indexed.",
+      "localPath": "Local path",
+      "localPathHint": "Fixed once the repository is registered.",
+      "remoteUrl": "Remote URL",
+      "excludedPaths": "Excluded paths",
+      "excludedPathsHint": "Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply.",
+      "docStyle": "Documentation style",
+      "docStyleHint": "The voice and density of generated pages. Changing it offers to regenerate the docs.",
+      "nothingSkipped": "Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of the index and the docs.",
+      "newPatternAria": "New excluded pattern",
+      "patternPlaceholder": "e.g. vendor/, src/generated/**",
+      "add": "Add",
+      "common": "Common:",
+      "removeTemplate": "Remove {pattern}",
+      "addTemplate": "Add {pattern}",
+      "styleAria": "Documentation style",
+      "branchPlaceholder": "main",
+      "localPathWhat": "local path",
+      "remoteUrlWhat": "remote URL",
+      "saveChanges": "Save changes",
+      "saving": "Saving…",
+      "saveIndicator": {
+        "saving": "Saving…",
+        "saved": "Saved",
+        "couldNotSave": "Could not save"
+      },
+      "copy": {
+        "copied": "Copied",
+        "copyTemplate": "Copy {what}",
+        "value": "value"
+      }
     }
   },
   "docs": {
@@ -3714,5 +3785,22 @@
       "team": "Team",
       "depth": "Tune"
     }
+  },
+  "publish": {
+    "confirmTitle": "Publish to repowise.dev?",
+    "confirmDescription": "repowise.dev will index this repo from its GitHub remote. Only what's pushed to GitHub is used; nothing on this machine is uploaded.",
+    "confirm": "Publish",
+    "publishing": "Publishing…",
+    "publishTo": "Publish to repowise.dev",
+    "publishItFree": "Publish it free",
+    "signInTitle": "Sign in to publish",
+    "signInBody": "Run this in a terminal where the repowise server runs. It opens a browser to sign in.",
+    "commandCopied": "Copied",
+    "commandCopy": "Copy command",
+    "commandCopyShort": "Copy",
+    "freeAccountNote": "Only what's pushed to GitHub is published. On a free account, public repos are free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.",
+    "overviewTitle": "Put this repo on repowise.dev",
+    "overviewDescription": "Indexed from its GitHub remote. Nothing on this machine is uploaded.",
+    "publishItFreeColon": "Publish it free:"
   }
 }

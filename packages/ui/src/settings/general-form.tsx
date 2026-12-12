@@ -7,6 +7,79 @@ import { Input } from "../ui/input";
 import { DEFAULT_WIKI_STYLE, WIKI_STYLES } from "@repowise-dev/types";
 import type { RepoSettingsValue, WikiStyle } from "@repowise-dev/types/settings";
 import { CopyLine, SettingsRow, SettingsRows, useSaveState } from "./settings-primitives";
+import type { CopyLineLabels, SaveIndicatorLabels } from "./settings-primitives";
+
+/** The General form's copy; a host passes translations over these. */
+export interface GeneralFormLabels {
+  repositoryName: string;
+  defaultBranch: string;
+  defaultBranchHint: string;
+  localPath: string;
+  localPathHint: string;
+  remoteUrl: string;
+  excludedPaths: string;
+  excludedPathsHint: string;
+  docStyle: string;
+  docStyleHint: string;
+  nothingSkipped: string;
+  newPatternAria: string;
+  patternPlaceholder: string;
+  add: string;
+  common: string;
+  /** `Remove {pattern}`'s accessible name. */
+  removeTemplate: string;
+  /** `Add {pattern}`'s accessible name. */
+  addTemplate: string;
+  styleAria: string;
+  /** Placeholder for the branch field. */
+  branchPlaceholder: string;
+  /** What the copy button copies, for its accessible name. */
+  localPathWhat: string;
+  remoteUrlWhat: string;
+  saveChanges: string;
+  saving: string;
+  saveIndicator: SaveIndicatorLabels;
+  copy: CopyLineLabels;
+}
+
+export const DEFAULT_GENERAL_FORM_LABELS: GeneralFormLabels = {
+  repositoryName: "Repository name",
+  defaultBranch: "Default branch",
+  defaultBranchHint: "The branch that gets indexed.",
+  localPath: "Local path",
+  localPathHint: "Fixed once the repository is registered.",
+  remoteUrl: "Remote URL",
+  excludedPaths: "Excluded paths",
+  excludedPathsHint:
+    "Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply.",
+  docStyle: "Documentation style",
+  docStyleHint:
+    "The voice and density of generated pages. Changing it offers to regenerate the docs.",
+  nothingSkipped:
+    "Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of the index and the docs.",
+  newPatternAria: "New excluded pattern",
+  patternPlaceholder: "e.g. vendor/, src/generated/**",
+  add: "Add",
+  common: "Common:",
+  removeTemplate: "Remove {pattern}",
+  addTemplate: "Add {pattern}",
+  styleAria: "Documentation style",
+  branchPlaceholder: "main",
+  localPathWhat: "local path",
+  remoteUrlWhat: "remote URL",
+  saveChanges: "Save changes",
+  saving: "Saving…",
+  saveIndicator: {
+    saving: "Saving…",
+    saved: "Saved",
+    couldNotSave: "Could not save",
+  },
+  copy: {
+    copied: "Copied",
+    copyTemplate: "Copy {what}",
+    value: "value",
+  },
+};
 
 const SUGGESTIONS = [
   "vendor/",
@@ -50,6 +123,8 @@ export interface GeneralFormProps {
    * absent. Defaults to a generic "managed elsewhere" line.
    */
   disabledHint?: string;
+  /** Translations for the form's copy; defaults to English. */
+  labels?: Partial<GeneralFormLabels>;
 }
 
 /** The form's values, the last saved baseline, and both save models. */
@@ -124,7 +199,14 @@ export function GeneralForm({
   localPath,
   remoteUrl,
   disabledHint = "Editing repository settings is not yet available on this surface.",
+  labels,
 }: GeneralFormProps) {
+  const l = {
+    ...DEFAULT_GENERAL_FORM_LABELS,
+    ...labels,
+    saveIndicator: { ...DEFAULT_GENERAL_FORM_LABELS.saveIndicator, ...labels?.saveIndicator },
+    copy: { ...DEFAULT_GENERAL_FORM_LABELS.copy, ...labels?.copy },
+  };
   const state = useGeneralFormState(value, onSubmit);
   const { form, set, saved, pending, rowSave } = state;
   const readOnly = onSubmit === undefined;
@@ -163,41 +245,44 @@ export function GeneralForm({
   return (
     <div className="space-y-4">
       <SettingsRows>
-        <SettingsRow label="Repository name" htmlFor="repo-name" {...rowSave("name")}>
+        <SettingsRow label={l.repositoryName} htmlFor="repo-name" {...rowSave("name")} saveLabels={l.saveIndicator}>
           <Input id="repo-name" placeholder="my-project" {...textProps("name")} />
         </SettingsRow>
         <SettingsRow
-          label="Default branch"
+          label={l.defaultBranch}
           htmlFor="repo-branch"
-          hint="The branch that gets indexed."
+          hint={l.defaultBranchHint}
+          saveLabels={l.saveIndicator}
           {...rowSave("default_branch")}
         >
-          <Input id="repo-branch" placeholder="main" {...textProps("default_branch")} />
+          <Input id="repo-branch" placeholder={l.branchPlaceholder} {...textProps("default_branch")} />
         </SettingsRow>
         {localPath && (
-          <SettingsRow label="Local path" hint="Fixed once the repository is registered.">
-            <CopyLine plain value={localPath} copyLabel="local path" />
+          <SettingsRow label={l.localPath} hint={l.localPathHint}>
+            <CopyLine plain value={localPath} copyLabel={l.localPathWhat} labels={l.copy} />
           </SettingsRow>
         )}
         {remoteUrl && (
-          <SettingsRow label="Remote URL">
-            <CopyLine plain value={remoteUrl} copyLabel="remote URL" />
+          <SettingsRow label={l.remoteUrl}>
+            <CopyLine plain value={remoteUrl} copyLabel={l.remoteUrlWhat} labels={l.copy} />
           </SettingsRow>
         )}
         <SettingsRow
-          label="Excluded paths"
+          label={l.excludedPaths}
           htmlFor="exclude-pattern"
-          hint="Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply."
+          hint={l.excludedPathsHint}
+          saveLabels={l.saveIndicator}
           {...rowSave("exclude_patterns")}
         >
-          <ExcludedPaths patterns={form.exclude_patterns} readOnly={readOnly} onChange={setPatterns} />
+          <ExcludedPaths patterns={form.exclude_patterns} readOnly={readOnly} onChange={setPatterns} labels={l} />
         </SettingsRow>
         <SettingsRow
-          label="Documentation style"
-          hint="The voice and density of generated pages. Changing it offers to regenerate the docs."
+          label={l.docStyle}
+          hint={l.docStyleHint}
+          saveLabels={l.saveIndicator}
           {...rowSave("wiki_style")}
         >
-          <StylePicker value={form.wiki_style ?? DEFAULT_WIKI_STYLE} readOnly={readOnly} onChange={setStyle} />
+          <StylePicker value={form.wiki_style ?? DEFAULT_WIKI_STYLE} readOnly={readOnly} onChange={setStyle} styleAria={l.styleAria} />
         </SettingsRow>
       </SettingsRows>
 
@@ -210,7 +295,7 @@ export function GeneralForm({
             className="gap-2"
           >
             <Save className="h-3.5 w-3.5" />
-            {state.saving ? "Saving…" : "Save changes"}
+            {state.saving ? l.saving : l.saveChanges}
           </Button>
           {readOnly && <p className="text-xs text-[var(--color-text-tertiary)]">{disabledHint}</p>}
         </div>
@@ -223,12 +308,15 @@ function ExcludedPaths({
   patterns,
   readOnly,
   onChange,
+  labels,
 }: {
   patterns: string[];
   readOnly: boolean;
   onChange: (next: string[]) => void;
+  labels: GeneralFormLabels;
 }) {
   const [draft, setDraft] = useState("");
+  const l = labels;
 
   function add(pattern: string) {
     const trimmed = pattern.trim();
@@ -241,8 +329,7 @@ function ExcludedPaths({
     <div className="space-y-3">
       {patterns.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
-          Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of
-          the index and the docs.
+          {l.nothingSkipped}
         </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
@@ -257,7 +344,7 @@ function ExcludedPaths({
                   type="button"
                   onClick={() => onChange(patterns.filter((x) => x !== p))}
                   className="text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]"
-                  aria-label={`Remove ${p}`}
+                  aria-label={l.removeTemplate.replace("{pattern}", p)}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -272,7 +359,7 @@ function ExcludedPaths({
           <div className="flex max-w-sm gap-2">
             <Input
               id="exclude-pattern"
-              aria-label="New excluded pattern"
+              aria-label={l.newPatternAria}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -281,14 +368,14 @@ function ExcludedPaths({
                   add(draft);
                 }
               }}
-              placeholder="e.g. vendor/, src/generated/**"
+              placeholder={l.patternPlaceholder}
               className="font-mono text-xs"
             />
             <Button type="button" variant="outline" size="sm" onClick={() => add(draft)} disabled={!draft.trim()}>
-              Add
+              {l.add}
             </Button>
           </div>
-          <Suggestions patterns={patterns} onAdd={add} />
+          <Suggestions patterns={patterns} onAdd={add} labels={l} />
         </>
       )}
     </div>
@@ -296,18 +383,27 @@ function ExcludedPaths({
 }
 
 /** Common patterns as quiet text buttons; one already added is left out. */
-function Suggestions({ patterns, onAdd }: { patterns: string[]; onAdd: (pattern: string) => void }) {
+function Suggestions({
+  patterns,
+  onAdd,
+  labels,
+}: {
+  patterns: string[];
+  onAdd: (pattern: string) => void;
+  labels: GeneralFormLabels;
+}) {
+  const l = labels;
   const left = SUGGESTIONS.filter((s) => !patterns.includes(s));
   if (left.length === 0) return null;
   return (
     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-      <span>Common:</span>
+      <span>{l.common}</span>
       {left.map((suggestion) => (
         <button
           key={suggestion}
           type="button"
           onClick={() => onAdd(suggestion)}
-          aria-label={`Add ${suggestion}`}
+          aria-label={l.addTemplate.replace("{pattern}", suggestion)}
           className="rounded-sm font-mono text-[var(--color-text-secondary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] transition-colors hover:text-[var(--color-text-primary)] hover:decoration-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           {suggestion}
@@ -325,13 +421,15 @@ function StylePicker({
   value,
   readOnly,
   onChange,
+  styleAria,
 }: {
   value: WikiStyle;
   readOnly: boolean;
   onChange: (next: WikiStyle) => void;
+  styleAria: string;
 }) {
   return (
-    <div role="radiogroup" aria-label="Documentation style" className="flex flex-col">
+    <div role="radiogroup" aria-label={styleAria} className="flex flex-col">
       {WIKI_STYLES.map((style) => {
         const selected = value === style.id;
         return (
