@@ -86,7 +86,8 @@ class FastApiDialect:
     extensions = PYTHON
     # A route's receiver is `app`, `router` or a name bound to one of the two
     # classes; a mount is an `include_router`.
-    requires = ("@app.", "@router.", "APIRouter", "FastAPI", "include_router")
+    requires = ("@app.", "@router.", "Router", "FastAPI", "include_router")
+    mount_requires = ("include_router",)
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         """Find ``include_router(target, prefix=...)`` mounts declared in the file.
@@ -132,22 +133,17 @@ class FastApiDialect:
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        # `@app.get` is spelled the same in both frameworks and `app` is a
-        # conventional name in both, so a Flask file read here would publish
-        # every one of its routes a second time, labelled FastAPI.
+        # Flask uses the same conventional `@app.get` spelling.
         if flask_file(ctx.content):
             return []
-        prefixes = router_bindings(ctx, None, "APIRouter|FastAPI")
-        known = set(prefixes) | _DEFAULT_ROUTER_NAMES
+        prefixes = route_prefixes(ctx)
 
         out: list[Contract] = []
         for m in code_matches(ctx, _FASTAPI_RE):
             var, method, path_raw = m.group(1), m.group(2), m.group(3)
-            if var not in known:
+            if var not in prefixes:
                 continue
-            # In-file APIRouter(prefix=...) then any cross-file mount of this var.
-            path = compose_prefix(prefixes.get(var, ""), path_raw)
-            path = compose_prefix(mount_prefix(ctx, var), path)
+            path = compose_prefix(prefixes[var], path_raw)
             c = build_provider_contract(
                 ctx,
                 method=method.upper(),
@@ -158,6 +154,15 @@ class FastApiDialect:
             if c is not None:
                 out.append(c)
         return out
+
+
+def route_prefixes(ctx: ScanContext) -> dict[str, str]:
+    """Public prefix of each known receiver in a FastAPI file, including its mount."""
+    bindings = router_bindings(ctx, None, "APIRouter|FastAPI")
+    return {
+        var: compose_prefix(mount_prefix(ctx, var), bindings.get(var, ""))
+        for var in bindings.keys() | _DEFAULT_ROUTER_NAMES
+    }
 
 
 def _router_key(rel_path: str, var: str) -> str:

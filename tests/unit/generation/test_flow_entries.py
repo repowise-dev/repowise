@@ -1,0 +1,132 @@
+"""HTTP flow entries show the path a reader can call."""
+
+from pathlib import Path
+
+import networkx as nx
+import pytest
+
+from repowise.core.generation.flow_entries import ROUTE, declared_entries, line_reader
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.parser import ASTParser
+
+from .conftest import _make_file_info
+
+
+def _graph(root: Path, files: dict[str, str]) -> nx.DiGraph:
+    parser = ASTParser()
+    builder = GraphBuilder(root)
+    for path, source in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+        builder.add_file(parser.parse_file(_make_file_info(path), source.encode()))
+    return builder.build()
+
+
+def _routes(root: Path, graph: nx.DiGraph) -> dict[str, str]:
+    entries = declared_entries(graph, line_reader(root, None), repo_root=root)
+    return {entry.node: entry.public for entry in entries if entry.kind == ROUTE}
+
+
+def test_identical_route_literals_keep_their_routers_prefixes(tmp_path):
+    source = '''from fastapi import APIRouter
+routes = APIRouter(prefix="/api/NAME")
+@routes.post("/turns/{turn_id}/")
+def stream(turn_id): pass
+'''
+    files = {f"{name}.py": source.replace("NAME", name) for name in ("coach1", "coach2")}
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+        "coach1.py::stream": "/api/coach1/turns/{turn_id}/",
+        "coach2.py::stream": "/api/coach2/turns/{turn_id}/",
+    }
+
+
+def test_named_inferring_router_contributes_its_prefix(tmp_path):
+    files = {"items.py": '''from fastapi_utils.inferring_router import InferringRouter
+items = InferringRouter(prefix="/items")
+@items.get("/count")
+def count(): pass
+'''}
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {"items.py::count": "/items/count"}
+
+
+@pytest.mark.parametrize(
+    ("prefixes", "expected"),
+    [(("/v1",), "/v1/users/list"), (("/v1", "/v2"), "/users/list")],
+)
+def test_mounts_in_a_file_without_symbols_apply_only_when_unambiguous(tmp_path, prefixes, expected):
+    files = {
+        "app/users.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/users")
+@router.get("/list")
+def users(): pass
+''',
+        "app/application.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+        "app/main.py": (
+            "from app.application import app\nfrom app import users\n"
+            + "".join(f'app.include_router(users.router, prefix="{p}")\n' for p in prefixes)
+        ),
+    }
+    graph = _graph(tmp_path, files)
+    # Mount collection must work from the file node alone.
+    graph.remove_nodes_from(["app/main.py::__module__"])
+    assert _routes(tmp_path, graph) == {"app/users.py::users": expected}
+
+
+def test_unresolved_and_other_framework_routes_keep_the_literal(tmp_path):
+    files = {
+        "api.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/api")
+dynamic = APIRouter(prefix=read_prefix())
+plain = APIRouter()
+@cache.get("/cached")
+def cached(): pass
+@dynamic.get("/dynamic")
+def dynamic_route(): pass
+@plain.get("/health/")
+def health(): pass
+''',
+        "site.py": '''from flask import Flask
+from fastapi import APIRouter
+app = Flask(__name__)
+@app.route("/items")
+def items(): pass
+def make_router():
+    app = APIRouter(prefix="/elsewhere")
+    return app
+''',
+    }
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+        "api.py::cached": "/cached",
+        "api.py::dynamic_route": "/dynamic",
+        "api.py::health": "/health/",
+        "site.py::items": "/items",
+    }
+
+
+def test_empty_path_and_slash_are_distinct_on_a_prefixed_router(tmp_path):
+    files = {"api.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/api")
+plain = APIRouter()
+@router.get("")
+def collection(): pass
+@router.get("/")
+def slash(): pass
+@plain.get("")
+def unnamed(): pass
+'''}
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+        "api.py::collection": "/api",
+        "api.py::slash": "/api/",
+    }
+
+
+def test_in_memory_plan_without_a_repo_root_keeps_the_literal(tmp_path):
+    files = {"api.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/api")
+@router.get("/status")
+def status(): pass
+'''}
+    graph = _graph(tmp_path, files)
+    read = line_reader(None, {path: source.encode() for path, source in files.items()})
+    assert [entry.public for entry in declared_entries(graph, read)] == ["/status"]
