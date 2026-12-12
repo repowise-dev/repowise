@@ -294,11 +294,7 @@ class TestFlaskIsInherited:
         assert contract.meta[EXTRACTION_LAYER_KEY] == LAYER_INDEX
 
     def test_blueprint_url_prefix_is_stitched_on(self) -> None:
-        # Flask spells it ``url_prefix=``, and the shared prefix pattern is not
-        # left-anchored to a word boundary, so it matches that too and the
-        # blueprint's mount lands on the route. Incidental, but correct — this
-        # test pins the behaviour so a later tightening of the pattern has to
-        # keep Flask working deliberately.
+        # The index pass also reads Flask's distinct ``url_prefix=`` keyword.
         prelude = 'bp = Blueprint("api", __name__, url_prefix="/api")'
         ids = _ids(_extract(prelude, ("listing", ['@bp.route("/items")'])))
         assert ids == {"http::GET::/api/items"}
