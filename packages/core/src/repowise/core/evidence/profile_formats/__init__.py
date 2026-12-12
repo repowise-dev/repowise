@@ -44,6 +44,7 @@ from typing import Any
 from repowise.core.registry.plugins import SeamRegistry
 
 from . import (
+    benchmarkdotnet,
     collapsed,
     cpuprofile,
     criterion,
@@ -168,6 +169,10 @@ profile_formats.register(
 profile_formats.register(
     "criterion",
     ProfileFormat(criterion.sniff, to_v1=criterion.to_v1, to_v1_from_path=criterion.to_v1),
+)
+profile_formats.register(
+    "benchmarkdotnet",
+    ProfileFormat(benchmarkdotnet.sniff, to_v1=benchmarkdotnet.to_v1, needs_checkout=True),
 )
 profile_formats.register("pstats", ProfileFormat(pstats.sniff, pstats.read))
 # The exports before the event: each of their issues carries a sample event.
