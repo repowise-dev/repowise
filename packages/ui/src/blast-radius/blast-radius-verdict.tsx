@@ -23,6 +23,7 @@ import { ProportionBar } from "../shared/proportion-bar";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { formatNumber } from "../lib/format";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
+import { filled } from "./change-picker";
 import { NotChecked } from "./change-review";
 import { notMeasured, reasonHead, testsFigure, testsPlan, type HealthLane, type TestsPlan } from "./change-review-model";
 
@@ -692,7 +693,7 @@ export function BlastRadiusVerdict({
     partners: partners > 0 ? { title: "Usually change with these", body: <MissingPartners result={result} fileHref={fileHref} /> } : null,
     ask: { title: "Who to ask", body: <Owners result={result} changed={changedFiles.length} /> },
   };
-  const hasLead = lead != null && lead !== false;
+  const hasLead = filled(lead);
   const steps = stepOrder(status).flatMap((key) => {
     const block = blocks[key];
     return block ? [{ key, ...block }] : [];

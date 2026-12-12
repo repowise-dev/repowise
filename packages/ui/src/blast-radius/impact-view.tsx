@@ -49,7 +49,7 @@ import {
   type StepBlock,
   type StepMap,
 } from "./blast-step-model";
-import { ChangePicker, changeName, type ChangeBadge } from "./change-picker";
+import { ChangePicker, changeName, filled, type ChangeBadge } from "./change-picker";
 import { HealthCheckButton, HealthCheckPanel, type HealthCheckState } from "./health-check-panel";
 import type { HealthLane } from "./change-review-model";
 import { count } from "./review-status";
@@ -1292,7 +1292,7 @@ export function ImpactView({
   const empty =
     !selection &&
     !changesLoading &&
-    (emptyState != null && emptyState !== false ? (
+    (filled(emptyState) ? (
       emptyState
     ) : (
       <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />

@@ -59,6 +59,11 @@ function isRecent(c: ChangeCandidate, now: number): boolean {
   return !Number.isNaN(at) && now - at < RECENT_MS;
 }
 
+/** Whether a host's slot renders anything: null, undefined and false leave the view's own content. */
+export function filled(slot: ReactNode): boolean {
+  return slot != null && slot !== false;
+}
+
 /**
  * A host's mark for one change in the list (its own verdict, say); null for
  * none. Text or a mark only: it sits inside the row's button, so never a link
@@ -77,7 +82,7 @@ function ChangeRow({
   onSelect: () => void;
   badge: ReactNode;
 }) {
-  const marked = badge != null && badge !== false;
+  const marked = filled(badge);
   const text = (
     <>
       <span
@@ -269,7 +274,7 @@ export function ChangePicker({
         ) : (
           <p className="px-2 py-3 text-xs text-[var(--color-text-tertiary)]">Reading your branches and commits...</p>
         )}
-        {footer != null && footer !== false && (
+        {filled(footer) && (
           <div className="border-t border-[var(--color-border-default)] px-2 pt-2 text-xs">{footer}</div>
         )}
       </PopoverContent>
