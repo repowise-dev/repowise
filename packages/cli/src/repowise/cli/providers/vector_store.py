@@ -45,6 +45,77 @@ async def recover_pending_decision_vectors(repo_path: Path, store: Any = None) -
         await recover_decision_vector_undo(session, repository_id, store)
 
 
+async def prune_orphaned_vectors(repo_path: Path) -> int:
+    """Delete vector ids that have no live page or decision row for this repository.
+
+    Counterpart to ``FullTextSearch.prune_orphans`` for the vector store, run
+    under the update lock so residue from interrupted deletes or older versions
+    heals on ``repowise update`` without waiting for ``doctor --repair``.
+
+    Preserves ids another repository owns in a shared store (#6748), canonical
+    and retained rekeyed decision vectors, and missing vectors. Refuses to run
+    while a decision rekey undo journal is pending, and never embeds anything.
+    """
+    from sqlalchemy import select
+
+    from repowise.cli.commands.doctor_cmd._checks.stores import (
+        _decision_vector_ids,
+        _other_repository_decision_vector_ids,
+        _other_repository_ids,
+    )
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.database import has_db_store
+    from repowise.core.persistence.models import Page
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        has_pending_decision_rekey,
+        vectors_dir,
+    )
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    root = Path(repo_path)
+    store_dir = vectors_dir(root)
+    if not has_db_store(root) or not store_holds_vectors(store_dir):
+        return 0
+    if has_pending_decision_rekey(store_dir):
+        return 0
+
+    store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
+    try:
+        await store.open()
+        vs_ids = await store.list_page_ids()
+        if not vs_ids:
+            return 0
+
+        async with repo_index_session(root) as opened:
+            if opened is None:
+                return 0
+            session, repository_id = opened
+            live_pages = set(
+                (
+                    await session.scalars(
+                        select(Page.id).where(
+                            Page.repository_id == repository_id,
+                            Page.freshness_status != "tombstone",
+                        )
+                    )
+                ).all()
+            )
+            decision_ids = await _decision_vector_ids(session, repository_id)
+            other_repo_ids = await _other_repository_ids(
+                session, repository_id
+            ) | await _other_repository_decision_vector_ids(session, repository_id)
+
+        orphans = sorted(vs_ids - live_pages - decision_ids - other_repo_ids)
+        if not orphans or store.decision_rekey_pending():
+            return 0
+        # Pure delete commit: never invokes the embedder and preserves dim/embedder metadata.
+        await store.delete_many(orphans)
+        return len(orphans)
+    finally:
+        await store.close()
+
+
 def store_holds_vectors(store_dir: Path) -> bool:
     """Whether the store at *store_dir* holds vectors. A LanceDB one from before 0.63 does not."""
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
