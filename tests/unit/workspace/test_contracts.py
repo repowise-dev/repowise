@@ -236,6 +236,48 @@ class TestHttpExtractor:
         providers = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
         assert providers == []
 
+    def test_fastapi_reads_only_the_calls_own_prefix_keyword(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+import fastapi; users: fastapi.APIRouter = fastapi.APIRouter(
+    # prefix="/old",
+    dependencies=[Depends(check(prefix="/inner"))],
+    prefix="/users",
+)
+@users.get("/me")
+def me(): ...
+app = fastapi.FastAPI(openapi_prefix="/docs")
+app.include_router(users, dependencies=[Depends(check(prefix="/nested"))], prefix="/v1")
+example = 'app.include_router(users, prefix="/demo")'
+@app.get("/health")
+def health(): ...
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/v1/users/me", "http::GET::/health"}
+
+    def test_fastapi_unreadable_prefixes_never_use_a_partial_literal(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+router = APIRouter(prefix="/base/" + tenant)
+@router.get("/status")
+def status(): ...
+app.include_router(router, prefix="/api/" + version)
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/status"}
+
+    def test_fastapi_example_in_docstring_cannot_supply_a_mount(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+"""
+PREFIX = "/docs"
+"""
+from conf import PREFIX
+router = APIRouter(prefix="/items")
+@router.get("/status")
+def status(): ...
+app.include_router(router, prefix=PREFIX)
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/items/status"}
+
     def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
         # include_router(items_router, prefix="/api") in main.py mounts a router
         # defined in another file under that prefix.

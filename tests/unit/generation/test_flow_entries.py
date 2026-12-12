@@ -51,6 +51,46 @@ def count(): pass
 
 
 @pytest.mark.parametrize(
+    ("binding", "expected"),
+    [
+        ('routes = APIRouter(prefix="/live")\n# routes = APIRouter(prefix="/old")', "/live/list"),
+        ("""routes = APIRouter()\nexample = 'routes = APIRouter(prefix="/demo")'""", "/list"),
+        ('routes = FastAPI(openapi_prefix="/schema")', "/list"),
+        ('routes = APIRouter(prefix="/tenants/" + tenant())', "/list"),
+        ('routes: APIRouter = APIRouter(prefix="/users")', "/users/list"),
+        ('routes = fastapi.APIRouter(prefix="/users")', "/users/list"),
+        ('routes: fastapi.APIRouter = fastapi.APIRouter(prefix="/users")', "/users/list"),
+        ('api = routes = APIRouter(prefix="/users")', "/users/list"),
+        ('if enabled: routes = APIRouter(prefix="/users")', "/users/list"),
+    ],
+)
+def test_only_the_active_router_binding_supplies_a_literal_prefix(tmp_path, binding, expected):
+    files = {"users.py": f'''import fastapi
+from fastapi import APIRouter, FastAPI
+{binding}
+@routes.get("/list")
+def users(): pass
+'''}
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {"users.py::users": expected}
+
+
+def test_partial_mount_prefix_keeps_only_the_router_path(tmp_path):
+    files = {
+        "users.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/users")
+@router.get("/list")
+def users(): pass
+''',
+        "main.py": '''from fastapi import FastAPI
+import users
+app = FastAPI()
+app.include_router(users.router, prefix="/tenants/" + tenant())
+''',
+    }
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {"users.py::users": "/users/list"}
+
+
+@pytest.mark.parametrize(
     ("prefixes", "expected"),
     [(("/v1",), "/v1/users/list"), (("/v1", "/v2"), "/users/list")],
 )
