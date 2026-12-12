@@ -535,6 +535,7 @@ def test_java_def_use_classification():
     # Method names are never variable reads.
     assert "hashCode" not in uses
     assert "open" not in uses
+    assert any(d.var == "res" and d.declares and d.declared_at is not None for b in fn.def_use.blocks.values() for d in b.defs)
 
 
 def test_java_compound_assign_reads_target():

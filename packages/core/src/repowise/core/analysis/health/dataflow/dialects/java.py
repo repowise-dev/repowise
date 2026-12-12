@@ -211,7 +211,11 @@ class JavaDefUseDialect(BaseDefUseDialect):
             if resources is not None:
                 for res in resources.named_children:
                     if res.type == _RESOURCE:
-                        self._targets(res.child_by_field_name("name"), defs, uses)
+                        name = res.child_by_field_name("name")
+                        if name is not None:
+                            start = len(defs)
+                            self._targets(name, defs, uses)
+                            self._declare(defs, start, res)
                         self._process(res.child_by_field_name("value"), defs, uses)
         else:
             self._process(node, defs, uses)
