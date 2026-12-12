@@ -1018,8 +1018,9 @@ def test_a_regex_alternation_narrows_per_branch_and_serves_every_holder(
     pattern = re.compile(r"retryLimit|no_such_token")
     rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
 
-    # One narrowed file list per branch, the union covering every holder.
-    assert asked == ["retryLimit", "no_such_token"]
+    # One grep and one untracked pass answer both branches at once, the union
+    # covering every holder.
+    assert asked == [("retryLimit", "no_such_token")]
     assert reasons == []
     plain, _ = _line_hits._scan_listed_regex(scan_repo, re.compile(r"retryLimit"))
     assert rows == plain
