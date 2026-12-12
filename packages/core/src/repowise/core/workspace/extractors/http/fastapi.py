@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from ....ingestion.source_mask import mask_source
 from ....pyparse import parse_python
 from ..base import line_at
-from ..calls import FileStrings, code_matches
+from ..calls import FileStrings
 from ..langs import PYTHON
 from ..strings import PYTHON_SYNTAX, match_paren
 from .dialect import METHODS, build_provider_contract
@@ -35,14 +35,9 @@ if TYPE_CHECKING:
 # router prefix can be resolved; only known routers (those bound to APIRouter /
 # FastAPI in-file, plus the conventional ``app`` / ``router`` names) are kept, so
 # an unrelated ``@cache.get(...)`` decorator is not mistaken for a route.
-# The path is ``*`` not ``+``: ``@router.post("")`` on a prefixed router is the
-# idiomatic way to serve the collection root, and requiring one character made
-# those routes invisible entirely. The empty path contributes nothing on its own,
-# so ``build_provider_contract`` still drops it when no prefix stitches on.
-_FASTAPI_RE = re.compile(
-    rf"""@(\w+)\.({METHODS})\s*\(\s*['"]([^'"]*)['"]""",
-    re.IGNORECASE,
-)
+_FASTAPI_RE = re.compile(rf"@(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
+# A complete, unescaped first argument is independent of the syntax that follows.
+_LITERAL_PATH = re.compile(r"""\(\s*(?P<q>['"])(?P<path>[^'"\\\r\n]*)(?P=q)\s*(?=[,)])""")
 
 # <receiver>.include_router(...): a router mounted on an app or a parent router.
 _INCLUDE_ROUTER_RE = re.compile(r"""\b(?:(\w+)\s*\.\s*)?include_router\s*\(""")
@@ -50,8 +45,9 @@ _INCLUDE_ROUTER_RE = re.compile(r"""\b(?:(\w+)\s*\.\s*)?include_router\s*\(""")
 _DEFAULT_ROUTER_NAMES = frozenset({"app", "router"})
 
 # A binding may follow a semicolon, a one-line suite's colon or another target.
+# In `else: router = ...` the colon does not introduce a type annotation.
 _ROUTER_CTOR_RE = re.compile(
-    r"(?:^|[;:=])[ \t]*(\w+)\s*(?::[^=\n]+)?=\s*"
+    r"(?:^|[;:=])[ \t]*(?!(?:try|except|else|finally)\b)(\w+)\s*(?::[^=\n]+)?=\s*"
     r"((?:\w+\.)*(?:\w*Router|FastAPI|Flask|Blueprint))\s*\(",
     re.MULTILINE,
 )
@@ -97,12 +93,13 @@ class FastApiDialect:
         code = mask_source(ctx.content, ".py", strings=True)
         strings = FileStrings(ctx.content, PYTHON_SYNTAX, code)
         for m, call in _router_calls(ctx.content, code, _INCLUDE_ROUTER_RE):
-            if not call.args or not isinstance(call.args[0], (ast.Name, ast.Attribute)):
+            router = call.args[0] if call.args else _keyword(call, "router")
+            if not isinstance(router, (ast.Name, ast.Attribute)):
                 continue
             if imports is None:
                 imports = _python_imports(ctx.content)
                 own = router_bindings(ctx, imports, "APIRouter")
-            target = _router_identity(ctx, ast.unparse(call.args[0]), imports)
+            target = _router_identity(ctx, ast.unparse(router), imports)
             if target is None:
                 continue
             prefix = _prefix(call, strings, code)
@@ -127,9 +124,13 @@ class FastApiDialect:
         prefixes = route_prefixes(ctx)
 
         out: list[Contract] = []
-        for m in code_matches(ctx, _FASTAPI_RE):
-            var, method, path_raw = m.group(1), m.group(2), m.group(3)
+        code = mask_source(ctx.content, ".py", strings=True)
+        for m in _FASTAPI_RE.finditer(code):
+            var, method = m.groups()
             if var not in prefixes:
+                continue
+            path_raw = route_literal(ctx.content, m.end() - 1, code)
+            if path_raw is None:
                 continue
             path = compose_prefix(prefixes[var], path_raw)
             c = build_provider_contract(
@@ -157,28 +158,53 @@ def _router_key(rel_path: str, var: str) -> str:
     return f"{rel_path}:{var}"
 
 
+def _call_at(content: str, start: int, code: str) -> ast.Call | None:
+    """Parse just the call so incomplete code elsewhere cannot hide a valid route."""
+    end = match_paren(code, start)
+    if end < 0:
+        return None
+    try:
+        statement = parse_python("call" + content[start : end + 1]).body[0]
+    except (SyntaxError, ValueError):
+        return None
+    value = statement.value if isinstance(statement, ast.Expr) else None
+    return value if isinstance(value, ast.Call) else None
+
+
+def route_literal(content: str, open_paren: int, code: str | None = None) -> str | None:
+    """Read a complete literal path, including the empty string for a collection root."""
+    if match := _LITERAL_PATH.match(content, open_paren):
+        return match["path"]
+    # Python joins adjacent literals, but a computed expression has no known path.
+    # Whole-file scans share a mask. Single decorators only need one on this path.
+    if code is None:
+        code = mask_source(content, ".py", strings=True)
+    call = _call_at(content, open_paren, code)
+    if call is None or not call.args:
+        return None
+    arg = call.args[0]
+    return arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+
+
 def _router_calls(
     content: str, code: str, pattern: re.Pattern[str],
 ) -> Iterator[tuple[re.Match[str], ast.Call]]:
-    """Read each live call's arguments even when the surrounding file is incomplete."""
+    """Match call heads outside comments and strings, reading arguments from the source."""
     for match in pattern.finditer(code):
-        start = match.end() - 1
-        end = match_paren(code, start)
-        if end < 0:
-            continue
-        try:
-            statement = parse_python("call" + content[start : end + 1]).body[0]
-        except (SyntaxError, ValueError):
-            continue
-        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
-            yield match, statement.value
+        call = _call_at(content, match.end() - 1, code)
+        if call is not None:
+            yield match, call
+
+
+def _keyword(call: ast.Call, name: str) -> ast.expr | None:
+    return next((kw.value for kw in call.keywords if kw.arg == name), None)
 
 
 def _prefix(
     call: ast.Call, strings: FileStrings | None = None, code: str = "", *, keyword: str = "prefix"
 ) -> str:
     """A literal prefix keyword, or a mount's module constant when readable."""
-    value = next((kw.value for kw in call.keywords if kw.arg == keyword), None)
+    value = _keyword(call, keyword)
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         return value.value
     if isinstance(value, ast.Name) and strings is not None:
