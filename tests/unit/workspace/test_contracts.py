@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     Contract,
@@ -278,13 +280,54 @@ app.include_router(router, prefix=PREFIX)
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
         assert ids == {"http::GET::/items/status"}
 
-    def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
-        # include_router(items_router, prefix="/api") in main.py mounts a router
-        # defined in another file under that prefix.
-        self._write_file(tmp_path, "app/main.py", """
+    @pytest.mark.parametrize(
+        ("mounts", "expected"),
+        [
+            ('app.include_router(router=router, prefix="/v1")', "/v1/items/status"),
+            (
+                'app.include_router(router=router, prefix="/v1")\n'
+                'app.include_router(router, prefix="/v2")',
+                "/items/status",
+            ),
+            ('app.include_router(router, prefix="/unfinished"', "/items/status"),
+            ('app.include_router(router, prefix="/invalid", tags=)', "/items/status"),
+        ],
+        ids=["keyword", "mixed-ambiguous", "unclosed", "invalid"],
+    )
+    def test_fastapi_mount_keeps_the_readable_path(
+        self, tmp_path: Path, mounts: str, expected: str
+    ) -> None:
+        self._write_file(tmp_path, "routes.py", f'''
+router = APIRouter(prefix="/items")
+@router.get("/status")
+def status(): ...
+app = FastAPI()
+{mounts}
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {f"http::GET::{expected}"}
+
+    @pytest.mark.parametrize("binding", [
+        'try: items = APIRouter(prefix="/items")\nexcept Exception: raise',
+        'if disabled: raise RuntimeError\nelse: items = APIRouter(prefix="/items")',
+        'items: APIRouter = APIRouter(prefix="/items")',
+    ])
+    def test_fastapi_one_line_suite_or_annotation(self, tmp_path: Path, binding: str) -> None:
+        self._write_file(tmp_path, "routes.py", f'{binding}\n@items.get("/status")\ndef status(): ...')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/items/status"}
+
+    @pytest.mark.parametrize("mount", [
+        'app.include_router(items_router, prefix="/api")',
+        'app.include_router(prefix="/api", router=items.items_router)',
+    ])
+    def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path, mount: str) -> None:
+        # Both call forms mount the same router defined in a different file.
+        self._write_file(tmp_path, "app/main.py", f"""
+            from . import items
             from .items import items_router
             app = FastAPI()
-            app.include_router(items_router, prefix="/api")
+            {mount}
         """)
         self._write_file(tmp_path, "app/items.py", """
             items_router = APIRouter(prefix="/items")

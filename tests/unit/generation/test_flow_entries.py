@@ -5,7 +5,12 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from repowise.core.generation.flow_entries import ROUTE, declared_entries, line_reader
+from repowise.core.generation.flow_entries import (
+    ROUTE,
+    declared_entries,
+    has_empty_route,
+    line_reader,
+)
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.parser import ASTParser
 
@@ -91,10 +96,16 @@ app.include_router(users.router, prefix="/tenants/" + tenant())
 
 
 @pytest.mark.parametrize(
-    ("prefixes", "expected"),
-    [(("/v1",), "/v1/users/list"), (("/v1", "/v2"), "/users/list")],
+    ("target", "prefixes", "expected"),
+    [
+        ("users.router", ("/v1",), "/v1/users/list"),
+        ("router=users.router", ("/v1",), "/v1/users/list"),
+        ("users.router", ("/v1", "/v2"), "/users/list"),
+    ],
 )
-def test_mounts_in_a_file_without_symbols_apply_only_when_unambiguous(tmp_path, prefixes, expected):
+def test_mounts_in_a_file_without_symbols_apply_only_when_unambiguous(
+    tmp_path, target, prefixes, expected
+):
     files = {
         "app/users.py": '''from fastapi import APIRouter
 router = APIRouter(prefix="/users")
@@ -104,7 +115,7 @@ def users(): pass
         "app/application.py": "from fastapi import FastAPI\napp = FastAPI()\n",
         "app/main.py": (
             "from app.application import app\nfrom app import users\n"
-            + "".join(f'app.include_router(users.router, prefix="{p}")\n' for p in prefixes)
+            + "".join(f'app.include_router({target}, prefix="{p}")\n' for p in prefixes)
         ),
     }
     graph = _graph(tmp_path, files)
@@ -159,6 +170,41 @@ def unnamed(): pass
         "api.py::collection": "/api",
         "api.py::slash": "/api/",
     }
+
+
+def test_only_a_complete_literal_can_supply_the_decorator_path(tmp_path):
+    files = {"items.py": '''from fastapi import APIRouter
+router = APIRouter(prefix="/api")
+NAME = "/user"
+@router.get("", tags=["items"])
+def collection(): pass
+@router.get("" + NAME)
+def dynamic(): pass
+@router.get("/v2" + NAME)
+def partial(): pass
+@router.get("" "/fixed")
+def fixed(): pass
+'''}
+    graph = _graph(tmp_path, files)
+    assert _routes(tmp_path, graph) == {
+        "items.py::collection": "/api",
+        "items.py::fixed": "/api/fixed",
+    }
+    assert {node for node, attrs in graph.nodes(data=True) if has_empty_route(attrs)} == {
+        "items.py::collection"
+    }
+
+
+def test_other_languages_keep_the_literal_without_reading_python_sources(tmp_path):
+    graph = nx.DiGraph()
+    graph.add_node(
+        "items.ts::get", node_type="symbol", kind="method", file_path="items.ts",
+        decorators=['@router.get("/list", value => Boolean(value))'],
+    )
+    entries = declared_entries(
+        graph, lambda path: pytest.fail(f"unexpected read of {path}"), repo_root=tmp_path
+    )
+    assert [entry.public for entry in entries] == ["/list"]
 
 
 def test_in_memory_plan_without_a_repo_root_keeps_the_literal(tmp_path):

@@ -91,7 +91,11 @@ def run(tmp_path: Path, monkeypatch):
     )
 
 
-def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run):
+@pytest.mark.parametrize(
+    "builder", [None, SimpleNamespace(_repo_path=None)], ids=["no-graph", "no-checkout"]
+)
+def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run, builder):
+    run.graph_builder = builder
     assert stale_targets.stale_flow_pages(run) == 2
     assert asyncio.run(_freshness(run.repo_path)) == {
         "flow_page:a.py::run": "stale",

@@ -90,6 +90,24 @@ class TestFastApiFromDecorators:
         ids = _ids(_extract(self.PRELUDE, ("chat_message", ['@router.post("")'])))
         assert ids == {"http::POST::/snapshots/{param}/chat"}
 
+    def test_only_a_complete_literal_can_supply_the_route_path(self) -> None:
+        from repowise.core.workspace.extractors.http.fastapi import FastApiDialect
+
+        ctx, symbols, lines = _case(
+            self.PRELUDE,
+            ("dynamic", ['@router.get("" + NAME)']),
+            ("partial", ['@router.get("/items/" + NAME)']),
+            ("fixed", ['@router.get("" "/fixed", tags=["chat"])']),
+            ("missing", ["@router.get()"]),
+            ("tagged", ['@router.get("/tags"  # user\'s tags', ")"]),
+        )
+        expected = {
+            "http::GET::/snapshots/{param}/chat/fixed",
+            "http::GET::/snapshots/{param}/chat/tags",
+        }
+        assert _ids(extract_http_providers(ctx, symbols, lines)) == expected
+        assert _ids(FastApiDialect().extract(ctx)) == expected
+
     def test_provenance_is_recorded(self) -> None:
         contract = _extract(self.PRELUDE, ("chat_message", ['@router.post("")']))[0]
         assert contract.meta[EXTRACTION_LAYER_KEY] == LAYER_INDEX

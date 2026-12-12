@@ -89,8 +89,7 @@ def line_reader(repo_root: Path | str | None, source_map: Mapping[str, bytes] | 
 _CLI_DECO = re.compile(r"^@(?:\w+\.)*(?:command|group)\s*\(\s*(?:name\s*=\s*)?(?:[\"']([\w-]+)[\"'])?")
 _TOOL_DECO = re.compile(r"^@(?:\w+\.)*tool\b")
 _ROUTE_DECO = re.compile(
-    r"^@(?P<receiver>\w+(?:\.\w+)*)\.(?:route|get|post|put|delete|patch|websocket|api_route)"
-    r"\(\s*[\"'](?P<path>[^\"']*)[\"']"
+    r"^@(?P<receiver>\w+(?:\.\w+)*)\.(?:route|get|post|put|delete|patch|websocket|api_route)\("
 )
 _GO_NAME = re.compile(r"^func \(\w+ \*?(\w+)\) Name\(\) string \{")
 _GO_RETURN = re.compile(r'\s*return "([\w-]+)"')
@@ -136,10 +135,21 @@ def _cli_public(program: str, command: str) -> str:
     return command if not program or command == program else f"{program} {command}"
 
 
+def _route_decorator(text: str) -> tuple[str, str] | None:
+    """Return the receiver and complete literal path, including an empty collection path."""
+    match = _ROUTE_DECO.match(text)
+    if match is None:
+        return None
+    from ..workspace.extractors.http.fastapi import route_literal
+
+    path = route_literal(text, match.end() - 1)
+    return (match["receiver"], path) if path is not None else None
+
+
 def has_empty_route(attrs: Mapping[str, Any]) -> bool:
     """Whether a route on this handler gets its entire path from a prefix."""
     return any(
-        (match := _ROUTE_DECO.match(text)) and not match["path"]
+        (route := _route_decorator(text)) and not route[1]
         for text in attrs.get("decorators") or ()
     )
 
@@ -158,8 +168,8 @@ def _decorator_entry(
             return Entry(node, CLI, _cli_public(program, command))
         if _TOOL_DECO.match(text):
             return Entry(node, TOOL, name)
-        if m := _ROUTE_DECO.match(text):
-            public = route_path(attrs.get("file_path") or "", m["receiver"], m["path"])
+        if route := _route_decorator(text):
+            public = route_path(attrs.get("file_path") or "", *route)
             if public:
                 return Entry(node, ROUTE, public)
     return None
