@@ -124,7 +124,9 @@ class FastApiDialect:
         prefixes = route_prefixes(ctx)
 
         out: list[Contract] = []
-        code = mask_source(ctx.content, ".py", strings=True)
+        # Source contracts historically skip comments but read decorator examples
+        # in docstrings. Only live code can supply router bindings and mounts.
+        code = mask_source(ctx.content, ".py", strings=False)
         for m in _FASTAPI_RE.finditer(code):
             var, method = m.groups()
             if var not in prefixes:
