@@ -602,6 +602,46 @@ class TestAiohttpContracts:
         }
         assert ids["http::GET::/health"].meta["framework"] == "aiohttp"
 
+    def test_route_table_decorators_with_an_explicit_method(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+api = web.RouteTableDef()
+
+@api.route("GET", "/items/{id}", name="item")
+@api.route('*', '/hooks')
+async def handle(request):
+    return web.Response()
+
+app = web.Application()
+app.add_routes(api)
+""",
+            encoding="utf-8",
+        )
+        ids = _providers(tmp_path)
+        assert set(ids) == {"http::GET::/items/{param}", "http::*::/hooks"}
+        assert ids["http::GET::/items/{param}"].line == 5
+
+    def test_route_decorators_need_a_bound_table_and_literal_arguments(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+routes = web.RouteTableDef()
+
+# @routes.route("GET", "/retired")
+@other.route("GET", "/unrelated")
+@routes.route(METHOD, "/unknown")
+@routes.route("POST", PATH)
+@routes.route("PUT", "/prefix/" + suffix)
+async def handle(request):
+    return web.Response()
+""",
+            encoding="utf-8",
+        )
+        assert _providers(tmp_path) == {}
+
     def test_a_file_that_does_not_import_aiohttp_is_not_read(self, tmp_path: Path) -> None:
         (tmp_path / "web.py").write_text(
             "from myweb import web\n\nweb.get('/x', h)\n", encoding="utf-8"
