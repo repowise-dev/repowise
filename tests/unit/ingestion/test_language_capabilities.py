@@ -153,6 +153,8 @@ class TestParityGoldens:
         assert REGISTRY.test_dir_paths() == (
             # "src/*Test" = Gradle source-set wildcard (src/commonTest,
             # src/jvmTest, … — okio, validated live).
+            "cypress/fixtures",
+            "cypress/support",
             "src/*Test",
             "src/integrationtest/java",
             "src/it/java",

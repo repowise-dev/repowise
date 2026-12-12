@@ -81,6 +81,7 @@ from ..phpunit_roots import PhpunitRoots
 from ..pytest_roots import PYTEST_CONFIG_NAMES, PytestRoots
 from ..support_paths import DOC_EXTENSIONS
 from ..test_paths import (
+    is_storybook_path,
     is_test_path,
     is_test_related_path,
     is_test_support_module,
@@ -662,7 +663,8 @@ def full_run_reason(
             return why
     if PurePosixPath(path).name == "__init__.py" and not is_test_related_path(path):
         return PACKAGE_INIT_REASON
-    if is_test_support_path(path) and scope_kind(path) is None:
+    # Stories and previews are test material, but are not shared runner helpers.
+    if is_test_support_path(path) and scope_kind(path) is None and not is_storybook_path(path):
         return "a shared test helper can change any test"
     return None
 

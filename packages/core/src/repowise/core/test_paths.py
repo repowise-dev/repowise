@@ -230,7 +230,15 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # Matched on the segment's words run together too, so ``test-data/`` and
 # ``test_data/`` are the same golden data rather than a test tree.
 _SUPPORT_DIR_TOKENS_ANYWHERE: frozenset[str] = frozenset(
-    {"__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata", ".semgrep"}
+    {
+        "__fixtures__",
+        "__mocks__",
+        "__snapshots__",
+        "__testfixtures__",
+        "testdata",
+        ".semgrep",
+        ".storybook",
+    }
 )
 
 # Helper directories named for tests, matched on the segment's words run
@@ -424,6 +432,19 @@ def is_test_name(filename: str, language: str | None = None) -> bool:
     return camel_prefix_re is not None and camel_prefix_re.search(original_stem) is not None
 
 
+def _is_story_file(filename: str) -> bool:
+    path = PurePosixPath(filename)
+    return (
+        path.stem.endswith((".stories", ".story")) and path.suffix in _conventions().js_family_exts
+    )
+
+
+def is_storybook_path(path: str) -> bool:
+    """Whether a path names a Storybook story or lives in its configuration directory."""
+    _, parts = _parts(path)
+    return bool(parts) and (".storybook" in parts[:-1] or _is_story_file(parts[-1]))
+
+
 def _is_support_name(filename: str) -> bool:
     """Whether the filename marks test support (conftest.py, FooFixtures.java)."""
     if not filename:
@@ -431,6 +452,8 @@ def _is_support_name(filename: str) -> bool:
     rules = _conventions()
     lowered = filename.lower()
     if PurePosixPath(lowered).stem in rules.support_stems or _is_support_compound(filename):
+        return True
+    if _is_story_file(lowered):
         return True
     camel_re = rules.support_camel_res.get(PurePosixPath(lowered).suffix)
     return camel_re is not None and camel_re.search(PurePosixPath(filename).stem) is not None

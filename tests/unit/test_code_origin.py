@@ -87,6 +87,11 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("pkg/external/client.go", "production"),  # external/ only at the root
         ("tests/test_app.py", "test"),
         ("src/app.test.ts", "test"),
+        # Storybook and Cypress material is test support, not production (#4613)
+        ("src/Button.stories.tsx", "test"),
+        (".storybook/preview.ts", "test"),
+        ("cypress/support/commands.ts", "test"),
+        ("cypress/fixtures/user.json", "test"),
         ("tests-build/src/lib.rs", "test"),
         ("tests-integration/src/lib.rs", "test"),
         ("tests-integration/tests/macros.rs", "test"),
