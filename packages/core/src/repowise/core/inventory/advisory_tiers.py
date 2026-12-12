@@ -390,7 +390,9 @@ async def _join(
         verdicts = tuple(
             (a, affected, version)
             for a in pkg.advisories
-            for affected, version, _basis in [_verdict(a, ecosystem, pkg.versions, doc["declared"])]
+            for affected, version, _basis in [
+                _verdict(a, ecosystem, pkg.name, pkg.versions, doc["declared"])
+            ]
             if affected is not False
         )
         if verdicts:

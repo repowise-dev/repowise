@@ -79,6 +79,12 @@ def test_exact_version(eco, spec, want):
     assert exact_version(eco, spec) == want
 
 
+def test_an_npm_alias_pins_its_registry_package_only():
+    assert exact_version("npm", "npm:@sentry/node@8.0.0", "@sentry/node") == "8.0.0"
+    assert exact_version("npm", "npm:pg-native@3.0.0", "pg") is None
+    assert exact_version("npm", "npm:pg@^8.11.0", "pg") is None
+
+
 def test_affected_ranges_follow_the_osv_evaluation():
     two_windows = [
         [("introduced", "1.0"), ("fixed", "1.5"), ("introduced", "2.0"), ("fixed", "2.5")]
@@ -343,6 +349,27 @@ async def test_raw_records_are_evaluated_against_exact_pins(session, tmp_path): 
     assert yaml["advisories"][0]["affected"] is True
     assert yaml["advisories"][0]["version"] == "6.0.1" and yaml["advisories"][0]["fix"] == "6.0.2"
     assert yaml["not_affected"] == [{"id": "YAML-OLD", "version": "6.0"}]
+
+
+async def test_an_alias_pin_counts_as_a_pin_of_its_registry_package(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="pg", ecosystem="npm",
+                       version="8.11.0", declared_in="package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+    ])  # fmt: skip
+    await session.commit()
+    old = {
+        "id": "PG-OLD",
+        "affected": [{"package": {"ecosystem": "npm", "name": "pg"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "8.0.0"}]}]}],
+    }  # fmt: skip
+    result = await join_usage(session, REPO, tmp_path, _write(tmp_path, [old]))
+    (pg,) = [r for r in result["matched"] if r["name"] == "pg"]
+    assert "advisories" not in pg
+    assert pg["not_affected"] == [{"id": "PG-OLD", "version": "8.11.0"}]
 
 
 async def test_scanner_matches_stand_and_carry_the_fix(session, tmp_path):  # noqa: F811

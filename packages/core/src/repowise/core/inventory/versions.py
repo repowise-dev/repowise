@@ -77,19 +77,32 @@ _NPM_EXACT = re.compile(r"^\s*=?\s*v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\s*$
 _CARGO_EXACT = re.compile(r"^\s*=\s*(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\s*$")
 
 
-def exact_version(ecosystem: str | None, spec: str | None) -> str | None:
+def _npm_alias_spec(spec: str, package: str | None) -> str:
+    """*spec* with an alias's ``npm:<package>@`` dropped; empty for an alias of another package."""
+    if not spec.startswith("npm:"):
+        return spec
+    aliased, _, rest = spec[4:].rpartition("@")
+    if not aliased or package is None or aliased.casefold() != package.casefold():
+        return ""
+    return rest
+
+
+def exact_version(
+    ecosystem: str | None, spec: str | None, package: str | None = None
+) -> str | None:
     """The one version a declared *spec* pins, or ``None`` for a range or an unknown form.
 
     ``==2.31.0`` or a bare ``2.31.0`` (pypi), ``1.2.3`` or ``=1.2.3`` (npm), ``=1.2.3`` (cargo, where a
     bare ``1.2.3`` means ``^1.2.3``). A go.mod ``require`` is a minimum that
-    the build may raise, so it pins nothing here.
+    the build may raise, so it pins nothing here. An npm alias (``npm:pg@1.2.3``)
+    pins its registry package only: ``None`` unless that is *package*.
     """
     if not spec or not isinstance(spec, str):
         return None
     if ecosystem == "pypi":
         m = _PYPI_EXACT.match(spec)
     elif ecosystem == "npm":
-        m = _NPM_EXACT.match(spec)
+        m = _NPM_EXACT.match(_npm_alias_spec(spec, package))
     elif ecosystem == "cargo":
         m = _CARGO_EXACT.match(spec)
     else:

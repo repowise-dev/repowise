@@ -482,7 +482,11 @@ def merge_mentions(mentions: Sequence[PackageMention]) -> tuple[PackageAdvisorie
 
 
 def _verdict(
-    advisory: Advisory, ecosystem: str | None, source_versions: Sequence[str], declared: Sequence[dict]
+    advisory: Advisory,
+    ecosystem: str | None,
+    name: str,
+    source_versions: Sequence[str],
+    declared: Sequence[dict],
 ) -> tuple[bool | None, str | None, str]:
     """``(affected, version, basis)`` for one advisory on one package.
 
@@ -499,7 +503,7 @@ def _verdict(
     verdicts: list[tuple[bool | None, str | None]] = []
     for d in declared:
         eco = ecosystem or str(d["package_key"]).split(":", 1)[0]
-        pinned = exact_version(eco, d["version"])
+        pinned = exact_version(eco, d["version"], name)
         verdicts.append((advisory.affects(eco, pinned) if pinned else None, pinned))
     for state in (True, None):
         hit = next((v for v in verdicts if v[0] is state), None)
@@ -572,7 +576,9 @@ async def join_usage(
             row["direct"] = pkg.direct
         advisories, clear = [], []
         for a in pkg.advisories:
-            affected, version, basis = _verdict(a, pkg.ecosystem, pkg.versions, doc["declared"])
+            affected, version, basis = _verdict(
+                a, pkg.ecosystem, pkg.name, pkg.versions, doc["declared"]
+            )
             if affected is False:
                 clear.append({"id": a.id, "version": version})
             else:
