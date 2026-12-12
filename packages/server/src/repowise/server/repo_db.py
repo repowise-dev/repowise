@@ -166,9 +166,10 @@ async def canonical_settings_json(app_state, local_path: str) -> str | None:
         if not db_file.is_file():
             return None
         engine = create_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
-        await init_db(engine)
         factory = create_session_factory(engine)
     try:
+        if engine is not None:
+            await init_db(engine)
         async with get_session(factory) as session:
             repo = await get_repository_by_path(session, resolved)
             return repo.settings_json if repo is not None else None

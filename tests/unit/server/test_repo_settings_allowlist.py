@@ -729,6 +729,32 @@ async def test_canonical_settings_json_disposes_the_engine_when_the_read_fails(
 
 
 @pytest.mark.asyncio
+async def test_canonical_settings_json_disposes_the_engine_when_init_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    db_file = repo_db_file(repo_dir)
+    db_file.parent.mkdir()
+    db_file.touch()
+    created = _track_engines(monkeypatch)
+
+    async def boom(engine):
+        raise RuntimeError("init failed")
+
+    monkeypatch.setattr(repo_db, "init_db", boom)
+
+    with pytest.raises(RuntimeError, match="init failed"):
+        await canonical_settings_json(
+            SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:"), str(repo_dir)
+        )
+
+    assert len(created) == 1
+    assert created[0]["disposed"] is True
+
+
+@pytest.mark.asyncio
 async def test_new_post_index_true_for_a_missing_path_without_file_key_is_unchanged(
     client: AsyncClient, session_factory, tmp_path: Path, no_job
 ) -> None:
