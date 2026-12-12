@@ -372,6 +372,27 @@ async def test_an_alias_pin_counts_as_a_pin_of_its_registry_package(session, tmp
     assert pg["not_affected"] == [{"id": "PG-OLD", "version": "8.11.0"}]
 
 
+async def test_an_alias_is_not_judged_by_its_manifest_key(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+    ])  # fmt: skip
+    await session.commit()
+    new = {
+        "id": "DB-NEW",
+        "affected": [{"package": {"ecosystem": "npm", "name": "db"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}]}]}],
+    }  # fmt: skip
+    result = await join_usage(session, REPO, tmp_path, _write(tmp_path, [new]))
+    (db,) = result["matched"]
+    assert "advisories" not in db
+    assert db["not_affected"] == [{"id": "DB-NEW", "version": "1.0.0"}]
+
+
 async def test_scanner_matches_stand_and_carry_the_fix(session, tmp_path):  # noqa: F811
     scanner = {"results": [{"packages": [{
         "package": {"name": "requests", "version": "2.31.0", "ecosystem": "PyPI"},

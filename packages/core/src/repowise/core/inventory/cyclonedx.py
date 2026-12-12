@@ -105,8 +105,9 @@ async def cyclonedx_bom(
         name = d.package or d.name
         names.setdefault((d.ecosystem, lookup_key(d.ecosystem, name)), name)
     keys = sorted((eco, name) for (eco, _key), name in names.items())
+    queries = [(name, eco) for eco, name in keys]
     docs = await package_usages(
-        session, repository_id, repo_root, [(name, eco) for eco, name in keys], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     return {
         "bomFormat": "CycloneDX",

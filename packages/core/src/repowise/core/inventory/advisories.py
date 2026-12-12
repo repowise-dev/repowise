@@ -565,8 +565,9 @@ async def join_usage(
             session, repository_id, packages,
             format=document.format, sha256=document.sha256, source=location,
         )
+    queries = [(p.name, p.ecosystem) for p in packages]
     docs = await package_usages(
-        session, repository_id, repo_root, [(p.name, p.ecosystem) for p in packages], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     matched: list[dict[str, Any]] = []
     not_found: list[dict[str, Any]] = []
