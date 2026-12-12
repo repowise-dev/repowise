@@ -174,16 +174,23 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     return touched
 
 
-def _route_titles(run: UpdateRun) -> dict[str, str]:
+def _route_titles(run: UpdateRun, changed: set[str]) -> dict[str, str]:
     """Current route titles can change when a mount outside the walk moves."""
+    from pathlib import PurePosixPath
+
+    from networkx import NetworkXException
+
     from repowise.core.generation.flow_entries import ROUTE
     from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.ingestion.languages.registry import REGISTRY
 
-    if run.graph_builder is None:
+    if run.graph_builder is None or not any(
+        REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python" for path in changed
+    ):
         return {}
     try:
         plans = plans_for_index(run.graph_builder, run.parsed_files or [])
-    except Exception as exc:
+    except (AttributeError, KeyError, NetworkXException, TypeError, ValueError) as exc:
         # A failed selection still leaves the stored step files to check.
         run.degraded.append(f"Flow route titles: {exc}")
         return {}
@@ -195,12 +202,10 @@ async def _decay_flow_pages(
 ) -> tuple[int, set[str]]:
     """Return (affected count, keyless ids) and persist freshness on real updates."""
     import json
-    from pathlib import PurePosixPath
 
     from sqlalchemy import select
 
     from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.models import Page
@@ -219,12 +224,9 @@ async def _decay_flow_pages(
                     )
                 )
             ).all()
-            titles = {}
-            if rows and any(
-                REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python"
-                for path in changed
-            ):
-                titles = _route_titles(run)
+            if not rows:
+                return 0, set()
+            titles = _route_titles(run, changed)
             touched = {
                 (page_id, provider)
                 for page_id, provider, title, meta in rows
