@@ -175,6 +175,78 @@ def test_repetition_aggregates_fill_fields_without_duplicate_series() -> None:
     assert "cv" not in sort
 
 
+def test_a_plain_run_carries_its_one_timing_as_the_median() -> None:
+    # The readers take time per operation from ``median`` (the benchmark list,
+    # evidence compare), so a plain run's one timing fills it as go test -bench
+    # does; without it a plain run showed no numbers and never compared.
+    by_name = {e["name"]: e for e in _parse(PLAIN).entries}
+    assert (by_name["BM_Sort/1024"]["mean"], by_name["BM_Sort/1024"]["median"]) == (210.5, 210.5)
+    assert (by_name["BM_Copy"]["mean"], by_name["BM_Copy"]["median"]) == (5.75, 5.75)
+
+
+def test_a_benchmark_that_did_not_run_is_counted_not_stored_as_zero() -> None:
+    # ``SkipWithError`` and ``SkipWithMessage`` write a row with a zero time
+    # (Google Benchmark 1.9.5 output); repeated rows of one benchmark count once.
+    errored = {
+        "name": "BM_Broken",
+        "run_type": "iteration",
+        "repetitions": 2,
+        "threads": 1,
+        "error_occurred": True,
+        "error_message": "fixture missing",
+        "iterations": 1,
+        "real_time": 0.0,
+        "cpu_time": 0.0,
+        "time_unit": "ns",
+    }
+    skipped = {
+        "name": "BM_Gpu",
+        "run_type": "iteration",
+        "skipped": True,
+        "skip_message": "no device",
+        "iterations": 0,
+        "real_time": 0.0,
+        "cpu_time": 0.0,
+        "time_unit": "ns",
+    }
+    payload = {**PLAIN, "benchmarks": [*PLAIN["benchmarks"], errored, errored, skipped]}
+    doc = _parse(payload)
+    assert [e["name"] for e in doc.entries] == ["BM_Sort/1024", "BM_Copy"]
+    assert doc.skipped == {"failed": 1, "skipped": 1}
+
+
+def test_a_benchmark_with_some_timed_repetitions_is_stored_not_skipped() -> None:
+    # One repetition hit ``SkipWithError`` and the next ran: the benchmark has a
+    # timing, so it is stored and not also counted as one that did not run.
+    timed = {
+        "name": "BM_Flaky",
+        "run_type": "iteration",
+        "repetitions": 2,
+        "threads": 1,
+        "iterations": 1000,
+        "real_time": 42.0,
+        "cpu_time": 41.0,
+        "time_unit": "ns",
+    }
+    errored = {**timed, "error_occurred": True, "error_message": "timeout", "real_time": 0.0}
+    payload = {**PLAIN, "benchmarks": [*PLAIN["benchmarks"], errored, timed]}
+    doc = _parse(payload)
+    by_name = {e["name"]: e for e in doc.entries}
+    assert by_name["BM_Flaky"]["median"] == 42.0
+    assert not doc.skipped
+
+
+def test_a_not_run_row_without_a_name_is_refused() -> None:
+    # A row that ran no timing still has to name its benchmark, as a timed row
+    # does: a list or a missing name is a format error, not a TypeError.
+    for name in ([], {}, None, ""):
+        row = {"run_type": "iteration", "error_occurred": True, "real_time": 0.0}
+        if name is not None:
+            row["name"] = name
+        with pytest.raises(EvidenceFormatError):
+            _convert({"context": {}, "benchmarks": [row]})
+
+
 def test_a_file_without_a_benchmarks_list_is_refused() -> None:
     with pytest.raises(EvidenceFormatError):
         _convert({"context": {"num_cpus": 8}})
