@@ -152,7 +152,7 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     A walkthrough cites its steps by line. Its stored ``file_paths`` still
     identify edits to those lines when an entry has been renamed away.
     A Python edit can also change the route's public path from a mount
-    outside the walk, so compare selected route titles with the stored ones.
+    outside the walk, even if the route drops out of the selected flows.
 
     Queue keyless pages for a free render from the full graph. Model-written
     pages stay stale until ``repowise generate --stale``. Return how many
@@ -174,35 +174,38 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     return touched
 
 
-def _route_titles(run: UpdateRun, changed: set[str]) -> dict[str, str]:
+def _changed_routes(run: UpdateRun, changed: set[str], stored_titles: dict[str, str]) -> set[str]:
     """Current route titles can change when a mount outside the walk moves."""
     from pathlib import PurePosixPath
 
     from networkx import NetworkXException
 
-    from repowise.core.generation.flow_entries import ROUTE
-    from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.generation.flow_pages import changed_route_page_ids
     from repowise.core.ingestion.languages.registry import REGISTRY
 
     if run.graph_builder is None or not any(
         REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python" for path in changed
     ):
-        return {}
+        return set()
     try:
-        plans = plans_for_index(run.graph_builder, run.parsed_files or [])
+        return changed_route_page_ids(run.graph_builder, run.parsed_files or [], stored_titles)
     except (AttributeError, KeyError, NetworkXException, TypeError, ValueError) as exc:
         # A failed selection still leaves the stored step files to check.
         run.degraded.append(f"Flow route titles: {exc}")
-        return {}
-    return {plan.page_id: plan.title for plan in plans if plan.kind == ROUTE}
+        return set()
+
+
+def _changed_steps(metadata: str, changed: set[str]) -> bool:
+    """Stored steps still identify a page whose handler was removed or renamed."""
+    import json
+
+    return not changed.isdisjoint(json.loads(metadata or "{}").get("file_paths") or ())
 
 
 async def _decay_flow_pages(
     run: UpdateRun, changed: set[str], *, dry_run: bool
 ) -> tuple[int, set[str]]:
     """Return (affected count, keyless ids) and persist freshness on real updates."""
-    import json
-
     from sqlalchemy import select
 
     from repowise.cli.helpers import get_db_url_for_repo
@@ -226,12 +229,11 @@ async def _decay_flow_pages(
             ).all()
             if not rows:
                 return 0, set()
-            titles = _route_titles(run, changed)
+            moved = _changed_routes(run, changed, {row.id: row.title for row in rows})
             touched = {
                 (page_id, provider)
-                for page_id, provider, title, meta in rows
-                if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
-                or titles.get(page_id, title) != title
+                for page_id, provider, _, meta in rows
+                if page_id in moved or _changed_steps(meta, changed)
             }
             if not dry_run:
                 await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})

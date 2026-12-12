@@ -136,6 +136,14 @@ def _cli_public(program: str, command: str) -> str:
     return command if not program or command == program else f"{program} {command}"
 
 
+def has_empty_route(attrs: Mapping[str, Any]) -> bool:
+    """Whether a route on this handler gets its entire path from a prefix."""
+    return any(
+        (match := _ROUTE_DECO.match(text)) and not match["path"]
+        for text in attrs.get("decorators") or ()
+    )
+
+
 def _decorator_entry(
     node: str, attrs: Mapping[str, Any], program: str,
     route_path: Callable[[str, str, str], str],

@@ -70,6 +70,7 @@ from .flow_entries import (
     doc_mentions,
     doc_sections,
     file_paths,
+    has_empty_route,
     is_ui_path,
     line_reader,
     program_name,
@@ -83,6 +84,7 @@ __all__ = [
     "FLOW_PAGE_TYPE",
     "FlowPlan",
     "FlowStep",
+    "changed_route_page_ids",
     "plans_for_index",
     "select_flow_plans",
     "selected_flow_page_ids",
@@ -501,12 +503,19 @@ def flow_title(entry: FlowStep, *, with_path: bool = False) -> str:
     return f"How {entry.name} works"
 
 
+_ROUTE_TITLE_PREFIX = "How a request to "
+
+
+def _route_title(entry: Entry) -> str:
+    return f"{_ROUTE_TITLE_PREFIX}{entry.public} is handled"
+
+
 def _public_title(entry: Entry) -> str | None:
     """The title a declared entry reads by: what the user types or calls."""
     if entry.kind == TOOL:
         return f"How the {entry.public} tool answers a call"
     if entry.kind == ROUTE:
-        return f"How a request to {entry.public} is handled"
+        return _route_title(entry)
     if entry.kind in (CLI, API):
         return f"How {entry.public} works"
     return None
@@ -519,6 +528,12 @@ def _titles(entries: list[Entry], heads: list[FlowStep]) -> list[str]:
         t if plain.count(t) == 1 else (_public_title(e) or flow_title(h, with_path=True))
         for e, h, t in zip(entries, heads, plain, strict=True)
     ]
+
+
+@dataclass(frozen=True)
+class _FlowSelection:
+    plans: list[FlowPlan]
+    routes: dict[str, Entry]
 
 
 def select_flow_plans(
@@ -539,8 +554,31 @@ def select_flow_plans(
     cross-file mounts. Without *read*, entries come from the graph's decorators
     alone and every call counts as on the main path.
     """
+    return _select_flows(
+        graph,
+        package_roots=package_roots,
+        code_file_count=code_file_count,
+        read=read,
+        repo_root=repo_root,
+        program=program,
+        scripts=scripts,
+        docs=docs,
+    ).plans
+
+
+def _select_flows(
+    graph: Any,
+    *,
+    package_roots: Collection[str],
+    read: LineReader | None,
+    repo_root: Path | str | None,
+    program: str,
+    scripts: Mapping[str, str] | None,
+    docs: Collection[DocSection],
+    code_file_count: int | None = None,
+) -> _FlowSelection:
     if graph is None or graph.number_of_nodes() == 0:
-        return []
+        return _FlowSelection([], {})
     out_deg, in_deg = build_call_degree_maps(graph)
     roots = set(package_roots)
     index = _CallIndex(graph, out_deg, in_deg, roots)
@@ -554,7 +592,7 @@ def select_flow_plans(
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.entry.node, read) for c in picked]
     titles = _titles([c.entry for c in picked], [steps[0] for steps, _ in traced])
-    return [
+    plans = [
         FlowPlan(
             entry_id=c.entry.node,
             title=title,
@@ -567,6 +605,7 @@ def select_flow_plans(
         )
         for c, (steps, skipped), title in zip(picked, traced, titles, strict=True)
     ]
+    return _FlowSelection(plans, {e.node: e for e in entries if e.kind == ROUTE})
 
 
 def _no_lines(_path: str) -> list[str]:
@@ -574,7 +613,34 @@ def _no_lines(_path: str) -> list[str]:
 
 
 def plans_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
-    """:func:`select_flow_plans` over a built index: what generation and the cascade call.
+    """The selected walkthroughs for generation and the update cascade."""
+    return list(_selection_for_index(graph_builder, parsed_files).plans)
+
+
+def changed_route_page_ids(
+    graph_builder: Any, parsed_files: list[Any], stored_titles: Mapping[str, str]
+) -> set[str]:
+    """Compare stored pages with every declared route, even outside the selection budget."""
+    if not getattr(graph_builder, "_repo_path", None):
+        return set()
+    selection = _selection_for_index(graph_builder, parsed_files)
+    graph = graph_builder.graph()
+    changed = set()
+    for pid, title in stored_titles.items():
+        node = pid.removeprefix(f"{FLOW_PAGE_TYPE}:")
+        route = selection.routes.get(node)
+        if route is not None:
+            if _route_title(route) != title:
+                changed.add(pid)
+        # A handler whose only mount disappears can still have a function
+        # walkthrough. Only its former HTTP title is stale.
+        elif title.startswith(_ROUTE_TITLE_PREFIX) and has_empty_route(graph.nodes.get(node, {})):
+            changed.add(pid)
+    return changed
+
+
+def _selection_for_index(graph_builder: Any, parsed_files: list[Any]) -> _FlowSelection:
+    """Share route resolution and ranking between staleness checks and generation.
 
     Memoized on a built :class:`GraphBuilder` for the same parsed file objects
     and graph size; a build or patch clears it. Repo files (scripts, docs) are
@@ -589,10 +655,10 @@ def plans_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPla
         # The file list rides along so the ids in the key stay unique while cached.
         cached = (key, list(parsed_files), _select_for_index(graph_builder, parsed_files))
         graph_builder._flow_plan_cache = cached
-    return list(cached[2])
+    return cached[2]
 
 
-def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
+def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> _FlowSelection:
     from repowise.core.ingestion.package_roots import package_roots_from_paths
 
     from .page_generator.helpers import indexed_parsed_files
@@ -605,7 +671,7 @@ def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowP
         restore(parsed_files)
     repo_root = getattr(graph_builder, "_repo_path", None)
     graph = graph_builder.graph()
-    return select_flow_plans(
+    return _select_flows(
         graph,
         package_roots=package_roots_from_paths(paths),
         read=line_reader(repo_root, getattr(graph_builder, "_source_map", None)),
