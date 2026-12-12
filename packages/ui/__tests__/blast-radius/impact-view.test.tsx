@@ -1001,4 +1001,10 @@ describe("what a host adds to the view", () => {
     renderView(<ImpactView adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })} />);
     expect(await screen.findByText(/There is no uncommitted work/)).toBeInTheDocument();
   });
+
+  it("keeps its own empty state when the host passes false", async () => {
+    const listChanges = vi.fn(async () => ({ ...CHANGES, default_id: null, changes: [] }));
+    renderView(<ImpactView adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })} emptyState={false} />);
+    expect(await screen.findByText(/There is no uncommitted work/)).toBeInTheDocument();
+  });
 });
