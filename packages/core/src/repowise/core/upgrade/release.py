@@ -209,11 +209,17 @@ def check_latest_version_cached(
     file the CLI advisory uses, so the two share a single network call). On a
     miss it fetches live and persists the result. All cache I/O is best-effort.
     """
+    if update_check_disabled():
+        return ReleaseCheck(
+            current_version=current_version,
+            latest_version=None,
+            update_available=None,
+            error="update check disabled",
+        )
     latest, error = _read_cached_latest(ttl_hours)
     if latest is _MISS:
         latest, error = fetch_latest_version(timeout=timeout)
-        if latest is not None:
-            _write_cached_latest(latest, error)
+        _write_cached_latest(latest, error)
     update_available = is_newer_version(latest, current_version) if latest else None
     return ReleaseCheck(
         current_version=current_version,
@@ -231,8 +237,10 @@ def _read_cached_latest(ttl_hours: float):
     try:
         cached = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
         age = time.time() - float(cached["checked_at"])
-        if 0 <= age < ttl_hours * 3600:
-            return cached.get("latest_version"), cached.get("error")
+        latest = cached.get("latest_version")
+        effective_ttl = min(ttl_hours, _EMPTY_TTL_HOURS) if latest is None else ttl_hours
+        if 0 <= age < effective_ttl * 3600:
+            return latest, cached.get("error")
     except Exception:
         pass
     return _MISS, None
