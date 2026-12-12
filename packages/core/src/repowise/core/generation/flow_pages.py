@@ -40,7 +40,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -527,16 +527,17 @@ def select_flow_plans(
     package_roots: Collection[str] = (),
     code_file_count: int | None = None,
     read: LineReader | None = None,
+    repo_root: Path | str | None = None,
     program: str = "",
     scripts: Mapping[str, str] | None = None,
     docs: Collection[DocSection] = (),
 ) -> list[FlowPlan]:
     """The operations this repository's flow pages walk, best first.
 
-    A pure function of the graph, the checkout's text (*read*, *docs*) and the
-    package roots, so generation, cost estimation and the update cascade
-    compute the same plans. Without *read* the declared entries come from the
-    graph's decorators alone and every call counts as on the main path.
+    Generation, cost estimation and the update cascade use the same graph,
+    checkout and package roots. The checkout root lets declared routes resolve
+    cross-file mounts. Without *read*, entries come from the graph's decorators
+    alone and every call counts as on the main path.
     """
     if graph is None or graph.number_of_nodes() == 0:
         return []
@@ -545,7 +546,9 @@ def select_flow_plans(
     index = _CallIndex(graph, out_deg, in_deg, roots)
     if code_file_count is None:
         code_file_count = _code_file_count(graph)
-    entries = declared_entries(graph, read or _no_lines, program, scripts)
+    entries = declared_entries(
+        graph, read or _no_lines, program, scripts, repo_root=repo_root if read else None
+    )
     cands = _candidates(index, roots, entries, docs, program)
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
@@ -606,6 +609,7 @@ def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowP
         graph,
         package_roots=package_roots_from_paths(paths),
         read=line_reader(repo_root, getattr(graph_builder, "_source_map", None)),
+        repo_root=repo_root,
         program=program_name(repo_root, graph),
         scripts=python_scripts(repo_root),
         docs=doc_sections(repo_root),

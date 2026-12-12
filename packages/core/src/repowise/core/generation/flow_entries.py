@@ -28,8 +28,8 @@ import json
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass, replace
+from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -90,7 +90,8 @@ def line_reader(repo_root: Path | str | None, source_map: Mapping[str, bytes] | 
 _CLI_DECO = re.compile(r"^@(?:\w+\.)*(?:command|group)\s*\(\s*(?:name\s*=\s*)?(?:[\"']([\w-]+)[\"'])?")
 _TOOL_DECO = re.compile(r"^@(?:\w+\.)*tool\b")
 _ROUTE_DECO = re.compile(
-    r"^@\w+(?:\.\w+)*\.(?:route|get|post|put|delete|patch|websocket|api_route)\(\s*[\"']([^\"']+)"
+    r"^@(?P<receiver>\w+(?:\.\w+)*)\.(?:route|get|post|put|delete|patch|websocket|api_route)"
+    r"\(\s*[\"'](?P<path>[^\"']*)[\"']"
 )
 _GO_NAME = re.compile(r"^func \(\w+ \*?(\w+)\) Name\(\) string \{")
 _GO_RETURN = re.compile(r'\s*return "([\w-]+)"')
@@ -136,7 +137,10 @@ def _cli_public(program: str, command: str) -> str:
     return command if not program or command == program else f"{program} {command}"
 
 
-def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry | None:
+def _decorator_entry(
+    node: str, attrs: Mapping[str, Any], program: str,
+    route_path: Callable[[str, str, str], str],
+) -> Entry | None:
     """The entry a Python decorator declares on *node*, if any."""
     name = attrs.get("name") or ""
     for text in attrs.get("decorators") or ():
@@ -148,7 +152,9 @@ def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry
         if _TOOL_DECO.match(text):
             return Entry(node, TOOL, name)
         if m := _ROUTE_DECO.match(text):
-            return Entry(node, ROUTE, m.group(1))
+            public = route_path(attrs.get("file_path") or "", m["receiver"], m["path"])
+            if public:
+                return Entry(node, ROUTE, public)
     return None
 
 
@@ -256,13 +262,61 @@ def script_for(path: str, scripts: Mapping[str, str], default: str) -> str:
     return min(hits)[3] if hits else default
 
 
-def _decorated_entries(graph: Any, program: str, scripts: Mapping[str, str]) -> Iterable[Entry]:
+def _route_path_reader(
+    paths: list[str], read: LineReader, repo_root: Path | None,
+) -> Callable[[str, str, str], str]:
+    """Resolve FastAPI routes on first use. A mount may be in a file with no handlers."""
+    if repo_root is None:
+        return lambda path, receiver, literal: literal
+
+    @cache
+    def mounts() -> dict[str, str]:
+        from ..workspace.extractors.http import HttpExtractor
+        from ..workspace.extractors.http.fastapi import FastApiDialect
+
+        files = (
+            (path, suffix, "\n".join(read(path))) for path in paths
+            if (suffix := PurePosixPath(path).suffix.lower()) in FastApiDialect.extensions
+        )
+        return HttpExtractor.collect_mounts(files, "", repo_root, (FastApiDialect(),))
+
+    @cache
+    def prefixes(path: str) -> dict[str, str]:
+        from ..workspace.extractors.base import ScanContext
+        from ..workspace.extractors.http.fastapi import FastApiDialect, route_prefixes
+        from ..workspace.extractors.http.flask import flask_file
+
+        suffix = PurePosixPath(path).suffix.lower()
+        if suffix not in FastApiDialect.extensions:
+            return {}
+        ctx = ScanContext("", path, suffix, "\n".join(read(path)), repo_root=repo_root)
+        if not ctx.has_any(FastApiDialect.requires) or flask_file(ctx.content):
+            return {}
+        return route_prefixes(replace(ctx, mounts=mounts()))
+
+    def route_path(path: str, receiver: str, literal: str) -> str:
+        prefix = prefixes(path).get(receiver)
+        if not prefix:
+            return literal
+        from ..workspace.extractors.http.mounts import compose_prefix
+
+        # FastAPI distinguishes a collection at its prefix from its trailing-slash route.
+        return compose_prefix(prefix, literal) if literal else prefix.rstrip("/") or "/"
+
+    return route_path
+
+
+def _decorated_entries(
+    graph: Any, program: str, scripts: Mapping[str, str], route_path: Callable[[str, str, str], str],
+) -> Iterable[Entry]:
     for node, attrs in graph.nodes(data=True):
         if attrs.get("node_type") != "symbol" or attrs.get("kind") not in _CALLABLE:
             continue
         path = attrs.get("file_path") or ""
-        entry = _decorator_entry(node, attrs, script_for(path, scripts, program))
-        if entry and _production(path):
+        if not attrs.get("decorators") or not _production(path):
+            continue
+        entry = _decorator_entry(node, attrs, script_for(path, scripts, program), route_path)
+        if entry:
             yield entry
 
 
@@ -274,20 +328,23 @@ def _go_entries(
 
 
 def declared_entries(
-    graph: Any, read: LineReader, program: str = "", scripts: Mapping[str, str] | None = None
+    graph: Any, read: LineReader, program: str = "", scripts: Mapping[str, str] | None = None,
+    *, repo_root: Path | str | None = None,
 ) -> list[Entry]:
     """Every declared command, tool and route, plus a Python library's public API.
 
     *scripts* maps each console script to its entry module's package path, so a
     command is named after the script that reaches it; *program* is the fallback.
+    A checkout root also lets the FastAPI resolver follow cross-file router mounts.
     """
     by_file = _symbols_by_file(graph)
-    inits = sorted(p for p in file_paths(graph) if _production(p))
+    paths = sorted(p for p in file_paths(graph) if _production(p))
+    route_path = _route_path_reader(paths, read, Path(repo_root) if repo_root else None)
     out: dict[str, Entry] = {}
     for entry in (
-        *_decorated_entries(graph, program, scripts or {}),
+        *_decorated_entries(graph, program, scripts or {}, route_path),
         *_go_entries(by_file, graph, read, program),
-        *_python_public_api(inits, by_file, read),
+        *_python_public_api(paths, by_file, read),
     ):
         out.setdefault(entry.node, entry)
     return sorted(out.values(), key=lambda e: e.node)

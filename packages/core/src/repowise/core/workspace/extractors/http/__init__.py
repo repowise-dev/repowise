@@ -61,7 +61,7 @@ from .sinatra import SinatraDialect
 from .spring import SpringDialect
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
     from repowise.core.workspace.contracts import Contract
@@ -171,7 +171,9 @@ class HttpExtractor:
         these contracts states its own denominator.
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
-        mounts = self._collect_mounts(scanned, repo_alias, Path(repo_path))
+        mounts = self.collect_mounts(
+            scanned, repo_alias, Path(repo_path), self.provider_dialects + self.consumer_dialects
+        )
 
         from ..from_index import (
             CONSUMER_INDEX_SUFFIXES,
@@ -232,8 +234,10 @@ class HttpExtractor:
                 contracts.extend(found)
         return contracts
 
-    def _collect_mounts(
-        self, files: list[SourceFile], repo_alias: str, repo_root: Path
+    @staticmethod
+    def collect_mounts(
+        files: Iterable[SourceFile], repo_alias: str, repo_root: Path,
+        dialects: Sequence[ContractDialect],
     ) -> dict[str, str]:
         """Build the unambiguous repo-wide ``router-var -> mount-prefix`` map.
 
@@ -242,11 +246,7 @@ class HttpExtractor:
         Results are merged across every file, dropping any key two files
         disagree on (see :func:`merge_mount_maps`).
         """
-        collectors = [
-            d
-            for d in self.provider_dialects + self.consumer_dialects
-            if hasattr(d, "collect_mounts")
-        ]
+        collectors = [d for d in dialects if hasattr(d, "collect_mounts")]
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in files:
             ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=repo_root)
