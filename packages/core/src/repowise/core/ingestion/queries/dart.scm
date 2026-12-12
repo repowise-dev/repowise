@@ -37,20 +37,17 @@
   (formal_parameter_list) @symbol.params
 ) @symbol.def
 
-; Constructors: A(), A.named(), factory A.f(), const A.c(). A named one has
-; two identifiers and a const one leads with a keyword, so a signature can match
-; more than once; the parser names each ``A`` / ``A.named`` from the whole
-; signature (as the health layer does, #4782), which folds the extra matches.
+; Capture the last identifier before the parameters once per constructor.
 (constructor_signature
-  name: (identifier) @symbol.name
+  (identifier) @symbol.name . (formal_parameter_list)
 ) @symbol.def
 
 (factory_constructor_signature
-  (identifier) @symbol.name
+  (identifier) @symbol.name . (formal_parameter_list)
 ) @symbol.def
 
 (constant_constructor_signature
-  (identifier) @symbol.name
+  (identifier) @symbol.name . (formal_parameter_list)
 ) @symbol.def
 
 (getter_signature
