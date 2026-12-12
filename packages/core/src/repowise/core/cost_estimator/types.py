@@ -17,6 +17,9 @@ class PageTypePlan:
     # Of ``count``, the pages rendered from facts with no model call (an
     # onboarding slot marked deterministic). Structural types are free whole.
     free: int = 0
+    # Optional average file count per planned unit (e.g. module or repo)
+    # used to scale cold-start heuristics on small vs. large repositories.
+    avg_unit_files: float | None = None
 
     @property
     def model_count(self) -> int:

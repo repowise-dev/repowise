@@ -40,6 +40,25 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
 HEURISTIC_VARIANCE = 0.25
 
 
-def heuristic_tokens(page_type: str) -> tuple[int, int]:
-    """Return ``(input, output)`` tokens for *page_type*; safe default."""
-    return _TOKEN_HEURISTICS.get(page_type, (10_000, 3_000))
+_REFERENCE_UNIT_FILES = 30.0
+_MIN_SCALE = 0.2
+_MAX_SCALE = 1.5
+_SCALED_PAGE_TYPES = frozenset({"module_page", "repo_overview", "onboarding"})
+
+
+def heuristic_tokens(
+    page_type: str,
+    *,
+    avg_unit_files: float | None = None,
+) -> tuple[int, int]:
+    """Return ``(input, output)`` tokens for *page_type*; safe default.
+
+    When *avg_unit_files* is provided for size-sensitive page types, scale
+    the cold-start heuristic proportionally (clamped to ``[_MIN_SCALE, _MAX_SCALE]``)
+    so small repositories are not quoted at large-monorepo rates.
+    """
+    inp, out = _TOKEN_HEURISTICS.get(page_type, (10_000, 3_000))
+    if avg_unit_files is not None and page_type in _SCALED_PAGE_TYPES:
+        scale = max(_MIN_SCALE, min(_MAX_SCALE, avg_unit_files / _REFERENCE_UNIT_FILES))
+        return (int(round(inp * scale)), int(round(out * scale)))
+    return (inp, out)

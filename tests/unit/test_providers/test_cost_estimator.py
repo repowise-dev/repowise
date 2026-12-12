@@ -212,3 +212,28 @@ def test_corrupt_or_non_sqlite_db_degrades_cleanly(tmp_path):
     (repowise_dir / "wiki.db").write_text("not a valid sqlite file")
 
     assert load_telemetry_averages(tmp_path) == {}
+
+
+def test_cold_start_scales_with_module_size() -> None:
+    """Small modules estimate below large ones on cold start."""
+    small_plan = [
+        PageTypePlan(page_type="module_page", count=4, level=1, avg_unit_files=5),
+        PageTypePlan(page_type="repo_overview", count=1, level=0, avg_unit_files=5),
+        PageTypePlan(page_type="onboarding", count=2, level=0, avg_unit_files=5),
+        PageTypePlan(page_type="file_page", count=20, level=2),
+    ]
+    large_plan = [
+        PageTypePlan(page_type="module_page", count=4, level=1, avg_unit_files=30),
+        PageTypePlan(page_type="repo_overview", count=1, level=0, avg_unit_files=30),
+        PageTypePlan(page_type="onboarding", count=2, level=0, avg_unit_files=30),
+        PageTypePlan(page_type="file_page", count=20, level=2),
+    ]
+
+    small_est = estimate_cost(small_plan, provider_name="openai", model_name="gpt-5.6-luna")
+    large_est = estimate_cost(large_plan, provider_name="openai", model_name="gpt-5.6-luna")
+
+    assert small_est.is_calibrated is False
+    assert large_est.is_calibrated is False
+    assert small_est.estimated_input_tokens < large_est.estimated_input_tokens
+    assert small_est.estimated_output_tokens < large_est.estimated_output_tokens
+    assert small_est.estimated_cost_usd < large_est.estimated_cost_usd
