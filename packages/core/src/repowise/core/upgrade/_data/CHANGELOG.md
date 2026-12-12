@@ -246,6 +246,8 @@ Thank you to everyone who built this release with us.
 - A repository's `.repowise/.env` no longer sets proxy, certificate, TLS or process variables. Set them in your shell.
 - Database migrations 0157 to 0163 apply automatically.
 
+- **Path globs use gitignore semantics consistently.** Generation scopes and `workspace scan --exclude` no longer let `*` cross path separators; `**` can cross them, and a bare directory path still includes its descendants.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

@@ -366,14 +366,18 @@ def workspace_scan(
     ]
 
     if exclude_globs:
-        from fnmatch import fnmatchcase
+        from repowise.core.analysis.health.config import _compile_glob
+
+        exclude_matchers = tuple(
+            _compile_glob(pattern.replace("\\", "/")) for pattern in exclude_globs
+        )
 
         def _excluded(repo_path: Path) -> bool:
             try:
                 rel = repo_path.relative_to(ws_root).as_posix()
             except ValueError:
                 rel = repo_path.as_posix()
-            return any(fnmatchcase(rel, g) for g in exclude_globs)
+            return any(matcher.match_file(rel) for matcher in exclude_matchers)
 
         before = len(new_repos)
         new_repos = [r for r in new_repos if not _excluded(r.path)]

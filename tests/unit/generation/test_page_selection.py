@@ -105,6 +105,20 @@ def test_path_glob_matches_prefix_and_glob() -> None:
     assert result.page_ids == {"file_page:src/a.py", "file_page:src/b.py"}
 
 
+def test_path_globs_use_gitignore_path_semantics() -> None:
+    records = [
+        PageRecord("file_page:src/top.py", "file_page", "src/top.py", is_template=True),
+        PageRecord("file_page:src/a/b.py", "file_page", "src/a/b.py", is_template=True),
+        PageRecord("file_page:b.py", "file_page", "b.py", is_template=True),
+    ]
+
+    direct = resolve_page_selection(records, PageSelectionIntent(path_globs=("src/*.py",)))
+    recursive = resolve_page_selection(records, PageSelectionIntent(path_globs=("**/b.py",)))
+
+    assert direct.page_ids == {"file_page:src/top.py"}
+    assert recursive.page_ids == {"file_page:src/a/b.py", "file_page:b.py"}
+
+
 def test_explicit_ids_report_unknown() -> None:
     intent = PageSelectionIntent(page_ids=("file_page:src/a.py", "file_page:does/not/exist.py"))
     result = resolve_page_selection(_records(), intent)
