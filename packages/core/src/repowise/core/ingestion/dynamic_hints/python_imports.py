@@ -285,14 +285,7 @@ class PythonDynamicHints(DynamicHintExtractor):
     name = "python_dynamic_import"
 
     def extract(self, repo_root: Path) -> list[DynamicEdge]:
-        rel_by_abs: dict[Path, str] = {}
-        for py in self._rglob(repo_root, "*.py"):
-            try:
-                rel = py.relative_to(repo_root).as_posix()
-            except ValueError:
-                continue
-            rel_by_abs[py] = rel
-
+        rel_by_abs = self._python_files(repo_root)
         if not rel_by_abs:
             return []
 
@@ -307,17 +300,8 @@ class PythonDynamicHints(DynamicHintExtractor):
             blob = source_bytes(rel, abs_path, self._source_map)
             if not blob:
                 continue
-            refs = python_dynamic_refs(rel, blob, resolver) if module_index else {}
-            for target, names in sorted(refs.items()):
-                edges.append(
-                    DynamicEdge(
-                        source=rel,
-                        target=target,
-                        edge_type="dynamic_uses",
-                        hint_source=self.name,
-                        imported_names=names,
-                    )
-                )
+            if module_index:
+                edges.extend(self._module_string_edges(rel, blob, resolver))
             candidates = path_load_candidates(blob, rel, package_dir)
             if candidates and code_origin(rel) == "production":
                 loads[rel] = candidates
@@ -325,9 +309,31 @@ class PythonDynamicHints(DynamicHintExtractor):
             edges.extend(self._path_load_edges(repo_root, loads))
         return edges
 
+    def _python_files(self, repo_root: Path) -> dict[Path, str]:
+        rel_by_abs: dict[Path, str] = {}
+        for py in self._rglob(repo_root, "*.py"):
+            try:
+                rel_by_abs[py] = py.relative_to(repo_root).as_posix()
+            except ValueError:
+                continue
+        return rel_by_abs
+
+    def _module_string_edges(
+        self, rel: str, blob: bytes, resolver: ModuleStringResolver
+    ) -> list[DynamicEdge]:
+        return [
+            DynamicEdge(
+                source=rel,
+                target=target,
+                edge_type="dynamic_uses",
+                hint_source=self.name,
+                imported_names=names,
+            )
+            for target, names in sorted(python_dynamic_refs(rel, blob, resolver).items())
+        ]
+
     def _path_load_edges(self, repo_root: Path, loads: dict[str, list[str]]) -> list[DynamicEdge]:
-        indexed = _indexed_files(repo_root, self._rglob(repo_root, "*"))
-        live = self._walk_snapshot is None
+        indexed = _relative_paths(repo_root, self._rfiles(repo_root))
         return [
             DynamicEdge(
                 source=rel,
@@ -337,29 +343,21 @@ class PythonDynamicHints(DynamicHintExtractor):
             )
             for rel, candidates in sorted(loads.items())
             for target in candidates
-            if target != rel and target in indexed and (not live or (repo_root / target).is_file())
+            if target != rel and target in indexed
         ]
 
 
 PATH_LOAD_HINT = "python_path_load"
 
 
-def _indexed_files(repo_root: Path, found: Iterable[Path]) -> set[str]:
+def _relative_paths(repo_root: Path, found: Iterable[Path]) -> set[str]:
     paths: set[str] = set()
     for path in found:
         try:
             paths.add(path.relative_to(repo_root).as_posix())
         except ValueError:
             continue
-    directories = {rel.rsplit("/", 1)[0] for rel in paths if "/" in rel}
-    ancestors = set(directories)
-    for directory in directories:
-        while "/" in directory:
-            directory = directory.rsplit("/", 1)[0]
-            if directory in ancestors:
-                break
-            ancestors.add(directory)
-    return paths - ancestors
+    return paths
 
 
 class _PackageDirs:

@@ -721,3 +721,112 @@ def test_asset_stays_unreachable_when_no_module_reads_it(
     files = {**_REPRO, "app/debug.py": "x = 1\n"}
     graph = _graph(tmp_path, files)
     assert "app/templates/scripts.js" in _unreachable(graph)
+
+
+def test_empty_directory_read_through_full_walk_snapshot_yields_no_edge(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/loader.py": (
+            'from pathlib import Path\nx = (Path(__file__).parent / "templates").read_text()\n'
+        ),
+    }
+    _write(tmp_path, files)
+    (tmp_path / "app" / "templates").mkdir()
+    edges = [
+        e
+        for e in HintRegistry([PythonDynamicHints()]).extract_all(tmp_path)
+        if e.hint_source == _HINT
+    ]
+    assert edges == []
+
+
+def test_empty_directory_opened_through_full_walk_snapshot_yields_no_edge(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/loader.py": (
+            'from pathlib import Path\nx = open(Path(__file__).parent / "templates")\n'
+        ),
+    }
+    _write(tmp_path, files)
+    (tmp_path / "app" / "templates").mkdir()
+    edges = [
+        e
+        for e in HintRegistry([PythonDynamicHints()]).extract_all(tmp_path)
+        if e.hint_source == _HINT
+    ]
+    assert edges == []
+
+
+def test_full_walk_snapshot_still_links_real_files(tmp_path: Path) -> None:
+    _write(tmp_path, _REPRO)
+    edges = {
+        (e.source, e.target)
+        for e in HintRegistry([PythonDynamicHints()]).extract_all(tmp_path)
+        if e.hint_source == _HINT
+    }
+    assert ("app/debug.py", "app/templates/scripts.js") in edges
+    assert all((tmp_path / target).is_file() for _, target in edges)
+
+
+def test_method_named_open_does_not_shadow_module_level_open() -> None:
+    source = (
+        "from pathlib import Path\n"
+        "class C:\n"
+        "    def open(self, name):\n"
+        "        return name\n"
+        'x = open(Path(__file__).parent / "a.txt")\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == ["pkg/a.txt"]
+
+
+def test_method_named_files_does_not_shadow_module_level_files() -> None:
+    source = (
+        "from importlib.resources import files\n"
+        "class C:\n"
+        "    def files(self):\n"
+        "        pass\n"
+        'x = (files(__package__) / "a.txt").read_text()\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == ["pkg/a.txt"]
+
+
+def test_function_local_open_rebinding_blocks_the_link() -> None:
+    source = (
+        "from pathlib import Path\n"
+        "def f(something):\n"
+        "    open = something\n"
+        '    return open(Path(__file__).parent / "a.txt")\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == []
+
+
+def test_global_open_rebinding_in_function_blocks_module_level_link() -> None:
+    source = (
+        "from pathlib import Path\n"
+        "def f(s):\n"
+        "    global open\n"
+        "    open = s\n"
+        'x = open(Path(__file__).parent / "a.txt")\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == []
+
+
+def test_class_body_open_binding_blocks_call_in_class_body() -> None:
+    source = (
+        "from pathlib import Path\n"
+        "class C:\n"
+        "    open = 1\n"
+        '    x = open(Path(__file__).parent / "a.txt")\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == []
+
+
+def test_class_body_open_binding_does_not_block_call_in_method() -> None:
+    source = (
+        "from pathlib import Path\n"
+        "class C:\n"
+        "    open = 1\n"
+        "    def m(self):\n"
+        '        return open(Path(__file__).parent / "a.txt")\n'
+    )
+    assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == ["pkg/a.txt"]

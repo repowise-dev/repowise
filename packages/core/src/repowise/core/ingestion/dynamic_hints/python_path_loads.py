@@ -14,7 +14,8 @@ _PATH_CLASSES = frozenset({"pathlib.Path"})
 _FILES_FUNCS = frozenset({"importlib.resources.files"})
 _OWN_PACKAGE_NAMES = frozenset({"__package__", "__name__"})
 _READ_METHODS = frozenset({"read_text", "read_bytes", "open"})
-_NORMALIZING_METHODS = frozenset({"resolve", "absolute"})
+_PATH_METHODS = frozenset({"joinpath", "resolve", "absolute"})
+_NORMALIZING_OS_FUNCS = frozenset({"os.path.abspath", "os.path.realpath", "os.path.normpath"})
 
 _Loc = tuple[str, tuple[str, ...]]
 PackageDir = Callable[[str], str | None]
@@ -57,54 +58,155 @@ def _canonical(qualified: str) -> str:
     return qualified
 
 
-def _bindings(tree: ast.Module) -> tuple[Counter[str], dict[str, set[str]], Counter[str], bool]:
-    counts: Counter[str] = Counter()
-    imported: dict[str, set[str]] = {}
-    import_counts: Counter[str] = Counter()
-    star = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            counts[node.id] += 1
-        elif isinstance(node, ast.arg):
-            counts[node.arg] += 1
-        elif (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            or (isinstance(node, ast.ExceptHandler) and node.name)
-            or (isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name)
-        ):
-            counts[node.name] += 1
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            counts[node.rest] += 1
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                local = alias.asname or alias.name.split(".")[0]
-                counts[local] += 1
-                import_counts[local] += 1
-                imported.setdefault(local, set()).add(
-                    _canonical(alias.name if alias.asname else local)
-                )
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name == "*":
-                    star = True
-                    continue
-                local = alias.asname or alias.name
-                counts[local] += 1
-                import_counts[local] += 1
-                qualified = f"{node.module}.{alias.name}" if node.level == 0 and node.module else ""
-                imported.setdefault(local, set()).add(_canonical(qualified))
-    return counts, imported, import_counts, star
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_NAMED_BINDERS = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+    ast.MatchAs,
+    ast.MatchStar,
+)
+
+
+def _bound_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id if isinstance(node.ctx, (ast.Store, ast.Del)) else None
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, _NAMED_BINDERS):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _plain_import_bindings(node: ast.Import) -> list[tuple[str, str]]:
+    bound = []
+    for alias in node.names:
+        local = alias.asname or alias.name.split(".")[0]
+        bound.append((local, _canonical(alias.name if alias.asname else local)))
+    return bound
+
+
+def _from_import_bindings(node: ast.ImportFrom) -> list[tuple[str, str]]:
+    module = node.module if node.level == 0 and node.module else ""
+    return [
+        (alias.asname or alias.name, _canonical(f"{module}.{alias.name}") if module else "")
+        for alias in node.names
+        if alias.name != "*"
+    ]
+
+
+def _import_bindings(node: ast.AST) -> list[tuple[str, str]]:
+    if isinstance(node, ast.Import):
+        return _plain_import_bindings(node)
+    if isinstance(node, ast.ImportFrom):
+        return _from_import_bindings(node)
+    return []
+
+
+def _is_read_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr in _READ_METHODS
+    return isinstance(func, ast.Name) and func.id == "open"
+
+
+def _tagged(kind: str, parts: tuple[str, ...] | None) -> _Loc | None:
+    return None if parts is None else (kind, parts)
+
+
+def _os_path_unary(name: str, parts: tuple[str, ...]) -> _Loc | None:
+    if name == "os.path.dirname":
+        return (_STR, parts[:-1]) if parts else None
+    if name in _NORMALIZING_OS_FUNCS:
+        return _tagged(_STR, _normalize(parts))
+    return None
+
+
+class _Scope:
+    __slots__ = ("counts", "declared", "import_counts", "imported", "is_class")
+
+    def __init__(self, is_class: bool = False) -> None:
+        self.counts: Counter[str] = Counter()
+        self.imported: dict[str, set[str]] = {}
+        self.import_counts: Counter[str] = Counter()
+        self.declared: set[str] = set()
+        self.is_class = is_class
+
+
+_Chain = tuple[_Scope, ...]
+
+
+class _Bindings:
+    def __init__(self, tree: ast.Module) -> None:
+        self.module = _Scope()
+        self.total: Counter[str] = Counter()
+        self.star = False
+        self.read_calls: list[tuple[ast.Call, _Chain]] = []
+        self._views: dict[tuple[int, ...], _Scope] = {}
+        stack: list[tuple[ast.AST, _Chain]] = [(tree, (self.module,))]
+        while stack:
+            node, chain = stack.pop()
+            inner = self._record(node, chain)
+            stack.extend((child, inner) for child in reversed(list(ast.iter_child_nodes(node))))
+
+    def _note(self, node: ast.AST, chain: _Chain) -> None:
+        if _is_read_call(node):
+            self.read_calls.append((node, chain))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            chain[-1].declared.update(node.names)
+        elif isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            self.star = True
+
+    def _record(self, node: ast.AST, chain: _Chain) -> _Chain:
+        self._note(node, chain)
+        for local, qualified in _import_bindings(node):
+            self._bind(chain, local, qualified)
+        name = _bound_name(node)
+        if name:
+            self._bind(chain, name)
+        if isinstance(node, _SCOPE_NODES):
+            enclosing = tuple(scope for scope in chain if not scope.is_class)
+            return (*enclosing, _Scope(isinstance(node, ast.ClassDef)))
+        return chain
+
+    def _bind(self, chain: _Chain, name: str, qualified: str | None = None) -> None:
+        self.total[name] += 1
+        targets = chain if name in chain[-1].declared else chain[-1:]
+        for scope in targets:
+            scope.counts[name] += 1
+            if qualified is not None:
+                scope.import_counts[name] += 1
+                scope.imported.setdefault(name, set()).add(qualified)
+
+    def view(self, chain: _Chain) -> _Scope:
+        key = tuple(id(scope) for scope in chain)
+        merged = self._views.get(key)
+        if merged is None:
+            merged = _Scope()
+            for scope in chain:
+                merged.counts.update(scope.counts)
+                merged.import_counts.update(scope.import_counts)
+                for name, heads in scope.imported.items():
+                    merged.imported.setdefault(name, set()).update(heads)
+            self._views[key] = merged
+        return merged
 
 
 class _Reader:
     def __init__(self, tree: ast.Module, rel: str, package_dir: PackageDir) -> None:
         self._file = _parts(rel)
         self._package_dir = package_dir
-        self._counts, self._imported, self._import_counts, self._star = _bindings(tree)
+        self._bindings = _Bindings(tree)
+        self._scope = self._bindings.module
         self._env: dict[str, _Loc] = {}
         for stmt in tree.body:
             target, value = self._module_assignment(stmt)
-            if target is None or value is None or self._counts[target] != 1:
+            if target is None or value is None or self._bindings.total[target] != 1:
                 continue
             loc = self.eval(value)
             if loc is not None:
@@ -123,7 +225,11 @@ class _Reader:
         return None, None
 
     def _unbound(self, name: str) -> bool:
-        return self._counts[name] == 0 and name not in self._imported and not self._star
+        return (
+            self._scope.counts[name] == 0
+            and name not in self._scope.imported
+            and not self._bindings.star
+        )
 
     def _qualified(self, node: ast.expr) -> str | None:
         attrs: list[str] = []
@@ -132,8 +238,8 @@ class _Reader:
             node = node.value
         if not isinstance(node, ast.Name):
             return None
-        heads = self._imported.get(node.id, set())
-        if len(heads) != 1 or self._counts[node.id] != self._import_counts[node.id]:
+        heads = self._scope.imported.get(node.id, set())
+        if len(heads) != 1 or self._scope.counts[node.id] != self._scope.import_counts[node.id]:
             return None
         head = next(iter(heads))
         if not head:
@@ -150,87 +256,92 @@ class _Reader:
 
     def _call(self, node: ast.Call) -> _Loc | None:
         func = node.func
-        if isinstance(func, ast.Attribute) and func.attr in ("joinpath", *_NORMALIZING_METHODS):
-            base = self.eval(func.value)
-            if base is None or base[0] != _PATH or node.keywords:
-                return None
-            if func.attr == "joinpath":
-                joined = _join(base[1], node.args)
-                return None if joined is None else (_PATH, joined)
-            normal = None if node.args else _normalize(base[1])
-            return None if normal is None else (_PATH, normal)
+        if isinstance(func, ast.Attribute) and func.attr in _PATH_METHODS:
+            return self._path_method(func, node)
         name = self._qualified(func)
         if name is None or node.keywords or not node.args:
             return None
         if name in _FILES_FUNCS:
-            root = self._files_root(node.args[0]) if len(node.args) == 1 else None
-            return None if root is None else (_PATH, root)
-        inner = self.eval(node.args[0])
+            return _tagged(_PATH, self._files_root(node.args[0]) if len(node.args) == 1 else None)
+        return self._wrapping_call(name, node.args)
+
+    def _path_method(self, func: ast.Attribute, node: ast.Call) -> _Loc | None:
+        base = self._path_eval(func.value)
+        if base is None or node.keywords:
+            return None
+        if func.attr == "joinpath":
+            return _tagged(_PATH, _join(base, node.args))
+        return None if node.args else _tagged(_PATH, _normalize(base))
+
+    def _wrapping_call(self, name: str, args: list[ast.expr]) -> _Loc | None:
+        inner = self.eval(args[0])
         if inner is None:
             return None
         if name in _PATH_CLASSES:
-            return (_PATH, inner[1]) if len(node.args) == 1 else None
+            return (_PATH, inner[1]) if len(args) == 1 else None
         if name == "os.path.join":
-            joined = _join(inner[1], node.args[1:])
-            return None if joined is None else (_STR, joined)
-        if len(node.args) != 1:
-            return None
-        if name == "os.path.dirname":
-            return (_STR, inner[1][:-1]) if inner[1] else None
-        if name in ("os.path.abspath", "os.path.realpath", "os.path.normpath"):
-            normal = _normalize(inner[1])
-            return None if normal is None else (_STR, normal)
-        return None
+            return _tagged(_STR, _join(inner[1], args[1:]))
+        return _os_path_unary(name, inner[1]) if len(args) == 1 else None
 
-    def eval(self, node: ast.expr) -> _Loc | None:
-        if isinstance(node, ast.Name):
-            if node.id == "__file__" and self._unbound("__file__"):
-                return _STR, self._file
-            return self._env.get(node.id)
-        if isinstance(node, ast.Call):
-            return self._call(node)
-        if isinstance(node, ast.Attribute) and node.attr == "parent":
-            base = self.eval(node.value)
-            if base is None or base[0] != _PATH or not base[1]:
-                return None
-            return _PATH, base[1][:-1]
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Attribute)
+    def _path_eval(self, node: ast.expr) -> tuple[str, ...] | None:
+        loc = self.eval(node)
+        return loc[1] if loc is not None and loc[0] == _PATH else None
+
+    def _name(self, node: ast.Name) -> _Loc | None:
+        if node.id == "__file__" and self._unbound("__file__"):
+            return _STR, self._file
+        return self._env.get(node.id)
+
+    def _parent(self, node: ast.Attribute) -> _Loc | None:
+        base = self._path_eval(node.value)
+        return (_PATH, base[:-1]) if base else None
+
+    def _parents_index(self, node: ast.Subscript) -> _Loc | None:
+        if not (
+            isinstance(node.value, ast.Attribute)
             and node.value.attr == "parents"
             and isinstance(node.slice, ast.Constant)
             and type(node.slice.value) is int
         ):
-            base = self.eval(node.value.value)
-            up = node.slice.value + 1
-            if base is None or base[0] != _PATH or up < 1 or up > len(base[1]):
-                return None
-            return _PATH, base[1][:-up]
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            base = self.eval(node.left)
-            if base is None or base[0] != _PATH:
-                return None
-            joined = _join(base[1], [node.right])
-            return None if joined is None else (_PATH, joined)
+            return None
+        base = self._path_eval(node.value.value)
+        up = node.slice.value + 1
+        if base is None or up < 1 or up > len(base):
+            return None
+        return _PATH, base[:-up]
+
+    def _divide(self, node: ast.BinOp) -> _Loc | None:
+        base = self._path_eval(node.left) if isinstance(node.op, ast.Div) else None
+        return None if base is None else _tagged(_PATH, _join(base, [node.right]))
+
+    def eval(self, node: ast.expr) -> _Loc | None:
+        if isinstance(node, ast.Name):
+            return self._name(node)
+        if isinstance(node, ast.Call):
+            return self._call(node)
+        if isinstance(node, ast.Attribute):
+            return self._parent(node) if node.attr == "parent" else None
+        if isinstance(node, ast.Subscript):
+            return self._parents_index(node)
+        if isinstance(node, ast.BinOp):
+            return self._divide(node)
         return None
 
-    def loaded(self, tree: ast.Module) -> list[str]:
+    def _read_target(self, node: ast.Call) -> _Loc | None:
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            loc = self.eval(func.value)
+            return loc if loc is not None and loc[0] == _PATH else None
+        if node.args and self._unbound("open"):
+            return self.eval(node.args[0])
+        return None
+
+    def loaded(self) -> list[str]:
         found: set[str] = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            loc: _Loc | None = None
-            if isinstance(func, ast.Attribute) and func.attr in _READ_METHODS:
-                loc = self.eval(func.value)
-                if loc is not None and loc[0] != _PATH:
-                    loc = None
-            elif isinstance(func, ast.Name) and func.id == "open" and node.args:
-                if self._unbound("open"):
-                    loc = self.eval(node.args[0])
-            if loc is None:
-                continue
-            normal = _normalize(loc[1])
+        for node, chain in self._bindings.read_calls:
+            self._scope = self._bindings.view(chain)
+            loc = self._read_target(node)
+            normal = None if loc is None else _normalize(loc[1])
             if normal:
                 found.add("/".join(normal))
         return sorted(found)
@@ -243,7 +354,7 @@ def path_load_candidates(blob: bytes, rel: str, package_dir: PackageDir = _no_pa
         tree = parse_python(blob)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
-    return _Reader(tree, rel, package_dir).loaded(tree)
+    return _Reader(tree, rel, package_dir).loaded()
 
 
 def loaded_files(
