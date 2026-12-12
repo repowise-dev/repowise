@@ -73,6 +73,7 @@ from repowise.server.mcp_server._query_shape import (
     _canonical_symbol_query,
     _identifier_candidates,
     _qual_norm,
+    branch_needles,
     query_pattern,
     required_literal,
 )
@@ -466,10 +467,24 @@ def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, An
     return rows, reasons + scan_reasons
 
 
-def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
-    """The listed files to scan (those holding *needle* when git can say), source
-    first, and the reason excluded paths were left out."""
-    held = _files_holding(root, needle) if needle else None
+def _scan_files(root: Path, needles: str | tuple[str, ...] | None) -> tuple[list[str], list[str]]:
+    """The listed files to scan (those holding any of *needles* when git can
+    say), source first, and the reason excluded paths were left out."""
+    held: list[str] | None
+    if needles is None:
+        held = None
+    elif isinstance(needles, str):
+        held = _files_holding(root, needles)
+    else:
+        held = None
+        union: set[str] = set()
+        for needle in needles:
+            one = _files_holding(root, needle)
+            if one is None:
+                break
+            union.update(one)
+        else:
+            held = sorted(union)
     files = _listed_files(root) if held is None else held
     # Ordered so a scan that stops on a budget has read source before docs.
     files = sorted(files, key=lambda f: (_scan_rank(f), f))
@@ -594,11 +609,35 @@ def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[
     when it has one; without one every listed file is read, inside the scan's
     time budget, and the reasons say how far it got.
     """
+    """Lines matching a regex query in every listed file, declarations first.
+
+    git grep narrows the files to those holding the pattern's required text
+    when it has one; a top-level alternation narrows per branch, each through
+    its own required literal, the union covering every match. Without either,
+    every listed file is read, inside the scan's time budget, and the reasons
+    say how far it got — and name the branch without a literal.
+    """
     needle = required_literal(pattern)
-    files, reasons = _scan_files(root, needle)
     raw = needle.encode("utf-8") if needle else None
+    needles: str | tuple[str, ...] | None = needle
+    branch_reasons: list[str] = []
+    if needle is None:
+        branches = branch_needles(pattern)
+        if branches is not None:
+            bare = [text for text, one in branches if one is None]
+            if bare:
+                # A branch with no literal matches lines any file can hold, so
+                # only the full list can serve the query.
+                needles = None
+                quoted = ", ".join(f"'{text}'" for text in bare)
+                branch_reasons = [
+                    f"branch {quoted} has no required literal; every listed file is read"
+                ]
+            else:
+                needles = tuple(one for _text, one in branches if one is not None)
+    files, reasons = _scan_files(root, needles)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
-    return rows, reasons + scan_reasons
+    return rows, reasons + branch_reasons + scan_reasons
 
 
 def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:

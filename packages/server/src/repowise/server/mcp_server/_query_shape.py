@@ -591,6 +591,72 @@ def required_literal(pattern: re.Pattern[str]) -> str | None:
     return best
 
 
+def branch_needles(pattern: re.Pattern[str]) -> list[tuple[str, str | None]] | None:
+    """The branches of a regex whose top level is a bare alternation, with a
+    needle each.
+
+    One ``(branch, needle)`` per alternative, *needle* the branch's
+    :func:`required_literal` — the plain run every match of that branch holds,
+    read off the branch's own top level, so an alternation nested in a group
+    counts as one branch. ``None`` when the top level is not an alternation, or
+    the pattern is case-insensitive.
+    """
+    if pattern.flags & re.IGNORECASE:
+        return None
+    from re import _constants as c  # type: ignore[attr-defined]
+    from re import _parser  # type: ignore[attr-defined]
+
+    parsed = list(_parser.parse(pattern.pattern))
+    if len(parsed) != 1 or parsed[0][0] is not c.BRANCH:
+        return None
+    parts = _split_top_level_alternation(pattern.pattern)
+    if parts is None or len(parts) != len(parsed[0][1][1]):
+        return None
+    branches: list[tuple[str, str | None]] = []
+    for text in parts:
+        try:
+            needle = required_literal(re.compile(text, pattern.flags))
+        except re.error:
+            needle = None
+        branches.append((text, needle))
+    return branches
+
+
+def _split_top_level_alternation(source: str) -> list[str] | None:
+    """*source* split on its unescaped top-level ``|``; ``None`` when there is none."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\":
+            buf.append(source[i : i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            j = i + 1
+            if j < len(source) and source[j] in "]^":
+                j += 1
+            while j < len(source) and source[j] != "]":
+                j += 2 if source[j] == "\\" else 1
+            buf.append(source[i : j + 1])
+            i = j + 1
+            continue
+        if depth == 0 and ch == "|":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth:
+                depth -= 1
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+    return parts if len(parts) > 1 else None
+
+
 def query_pattern(query: str) -> tuple[str, Any] | None:
     """``("alternation", parts)`` or ``("regex", pattern)`` for a grep-shaped query."""
     if parts := alternation_parts(query):
