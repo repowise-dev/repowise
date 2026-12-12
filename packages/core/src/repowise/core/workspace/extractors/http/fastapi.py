@@ -181,23 +181,22 @@ def _prefix(
     value = next((kw.value for kw in call.keywords if kw.arg == keyword), None)
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         return value.value
-    if not isinstance(value, ast.Name) or strings is None:
-        return ""
-    if not _module_constant(code, value.id):
-        return ""
-    text = strings.text(value.id)
-    return text if text and "${" not in text else ""
+    if isinstance(value, ast.Name) and strings is not None:
+        return _constant_prefix(code, strings, value.id)
+    return ""
 
 
-def _module_constant(content: str, name: str) -> bool:
-    """Whether *name* is bound at module level and nowhere indented, so a
-    ``prefix=name`` anywhere in the file means that binding.
+def _constant_prefix(code: str, strings: FileStrings, name: str) -> str:
+    """Resolve a mount constant only if it is bound at module level and nowhere indented.
 
     Ceiling: a function parameter of the same name is not seen."""
     binding = rf"{re.escape(name)}\s*(?::[^=\n]+)?=(?!=)"
-    top = re.search(rf"^{binding}", content, re.MULTILINE)
-    nested = re.search(rf"^[ \t]+{binding}", content, re.MULTILINE)
-    return top is not None and nested is None
+    top = re.search(rf"^{binding}", code, re.MULTILINE)
+    nested = re.search(rf"^[ \t]+{binding}", code, re.MULTILINE)
+    if top is None or nested is not None:
+        return ""
+    text = strings.text(name)
+    return text if text and "${" not in text else ""
 
 
 def router_bindings(
