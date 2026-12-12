@@ -118,6 +118,12 @@ def _name_keys(ecosystem: str, name: str) -> tuple[str, ...]:
     return (key,)
 
 
+def _decl_keys(d: Declaration) -> tuple[str, ...]:
+    """The spellings *d* answers to: its manifest name's, and its registry package's."""
+    keys = _name_keys(d.ecosystem, d.name)
+    return keys + _name_keys(d.ecosystem, d.package) if d.package else keys
+
+
 def parse_query(query: str) -> tuple[str, str | None]:
     """``name`` or ``ecosystem:name`` (a package key) to ``(name, ecosystem)``."""
     head, sep, rest = query.partition(":")
@@ -139,6 +145,8 @@ class Declaration:
     version: str | None
     declared_in: str
     is_dev_dep: bool
+    #: Registry package of an npm alias or Cargo rename; ``None`` when ``name`` is it.
+    package: str | None = None
 
     @property
     def key(self) -> str:
@@ -163,7 +171,7 @@ class UsageIndex:
             self.by_target.setdefault(dst, []).append((src, names))
         self._decls_by_name: dict[str, list[Declaration]] = {}
         for d in self.declarations:
-            for key in _name_keys(d.ecosystem, d.name):
+            for key in _decl_keys(d):
                 self._decls_by_name.setdefault(key, []).append(d)
         self._nodes_by_decl: dict[int, list[str]] = {}
         self._unlinked_by_name: dict[str, list[str]] = {}
@@ -184,7 +192,7 @@ class UsageIndex:
             for key in dict.fromkeys((name.casefold(), dist_key(name)))
             for d in self._decls_by_name.get(key, ())
             if (ecosystem is None or d.ecosystem == ecosystem)
-            and lookup_key(d.ecosystem, name) in _name_keys(d.ecosystem, d.name)
+            and lookup_key(d.ecosystem, name) in _decl_keys(d)
         }
         mapped: dict[str, str] = {}
         for decl_id in found:
@@ -231,6 +239,7 @@ async def load_usage_index(session: Any, repository_id: str) -> UsageIndex:
                 ExternalSystem.version,
                 ExternalSystem.declared_in,
                 ExternalSystem.is_dev_dep,
+                ExternalSystem.package,
             ).where(ExternalSystem.repository_id == repository_id)
         )
     ).all()

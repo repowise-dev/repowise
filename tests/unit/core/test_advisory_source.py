@@ -152,3 +152,28 @@ async def test_join_passes_declared_packages_to_a_plugged_source(session, tmp_pa
         advisory_sources._impls.pop("test-feed")
     assert ("pypi", "requests") in seen["packages"]
     assert [r["name"] for r in result["matched"]] == ["requests"]
+
+
+async def test_join_asks_a_plugged_source_for_the_registry_package_of_an_alias(session, tmp_path):  # noqa: F811
+    from repowise.core.inventory.advisories import SourceDocument
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add(
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@^8.11.0", declared_in="web/package.json")
+    )  # fmt: skip
+    await session.commit()
+    seen = {}
+
+    class Feed:
+        def read(self, location, *, packages=()):
+            seen["packages"] = list(packages)
+            return SourceDocument("osv", ())
+
+    advisory_sources.register("test-feed", Feed())
+    try:
+        await join_usage(session, REPO, tmp_path, "ignored", source="test-feed")
+    finally:
+        advisory_sources._impls.pop("test-feed")
+    assert ("npm", "pg") in seen["packages"]
+    assert ("npm", "db") not in seen["packages"]

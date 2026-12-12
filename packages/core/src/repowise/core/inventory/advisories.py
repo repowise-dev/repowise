@@ -549,7 +549,7 @@ async def join_usage(
     from repowise.core.inventory.usage import load_usage_index, package_usages
 
     index = await load_usage_index(session, repository_id)
-    declared = sorted({(d.ecosystem, d.name) for d in index.declarations})
+    declared = sorted({(d.ecosystem, d.package or d.name) for d in index.declarations})
     document = advisory_sources.get(source).read(location, packages=declared)
     packages = merge_mentions(document.mentions)
     # An empty document says nothing: it leaves the stored one in place.
