@@ -25,7 +25,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from repowise.core.persistence.crud import upsert_repository
+from repowise.core.persistence.crud import keep_analysis_ran, upsert_repository
 from repowise.core.persistence.database import (
     create_engine,
     create_session_factory,
@@ -227,7 +227,9 @@ async def upsert_registry_row(
         existing.url = url
         existing.default_branch = default_branch
         if settings is not None:
-            existing.settings_json = _json.dumps(settings)
+            existing.settings_json = _json.dumps(
+                keep_analysis_ran(existing.settings_json, settings)
+            )
         await session.flush()
 
 

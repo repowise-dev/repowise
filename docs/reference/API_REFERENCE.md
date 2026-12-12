@@ -365,6 +365,12 @@ new row fills omitted values from git (the remote url without credentials, and
 the default branch), else `""` and `"main"`. Each index replaces both with what
 git reports.
 
+The `settings` object of `POST /api/repos` and `PATCH /api/repos/{id}` accepts
+`exclude_patterns` and `wiki_style`, which are written to the repo's
+`.repowise/config.yaml`. The server-owned keys a `GET` returns
+(`analysis_ran_at`, `unindexed_submodules`, `tech_stack`) are ignored if sent,
+and any other key is a `422`.
+
 ### 5.4 Pagination
 
 Most list routes take `limit` and `offset`, with a per-route maximum in the

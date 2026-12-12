@@ -283,14 +283,14 @@ async def test_update_repo_applies_each_field(client: AsyncClient) -> None:
     repo = await create_test_repo(client)
     resp = await client.patch(
         f"/api/repos/{repo['id']}",
-        json={"url": "https://example.com/r", "default_branch": "trunk", "settings": {"a": 1}},
+        json={"url": "https://example.com/r", "default_branch": "trunk", "settings": {"wiki_style": "caveman"}},
     )
     assert resp.status_code == 200
     body = resp.json()
     assert body["name"] == "test-repo"
     assert body["url"] == "https://example.com/r"
     assert body["default_branch"] == "trunk"
-    assert body["settings"] == {"a": 1}
+    assert body["settings"] == {"wiki_style": "caveman"}
 
     missing = await client.patch("/api/repos/nope", json={"name": "x"})
     assert missing.status_code == 404

@@ -125,9 +125,10 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
+    settings = None
     if body.settings is not None:
         # A style picked at registration lands in config.yaml like a PATCH.
-        body.settings = save_settings(body.local_path, body.settings, {})
+        settings = save_settings(body.local_path, body.settings.model_dump(exclude_unset=True), {})
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
         url, branch = _sent_metadata(body)
@@ -137,7 +138,7 @@ async def create_repo(
             local_path=body.local_path,
             url=url,
             default_branch=branch,
-            settings=body.settings,
+            settings=settings,
         )
         return repo_response(repo)
 
@@ -155,7 +156,7 @@ async def create_repo(
         name=body.name,
         url=url,
         default_branch=branch,
-        settings=body.settings,
+        settings=settings,
     )
 
     # Apply any metadata updates to the canonical row (registration itself
@@ -168,11 +169,11 @@ async def create_repo(
                 repo.url = sent_url
             if sent_branch is not None:
                 repo.default_branch = sent_branch
-            if body.settings is not None:
+            if settings is not None:
                 import json as _json
 
                 repo.settings_json = _json.dumps(
-                    crud.keep_analysis_ran(repo.settings_json, body.settings)
+                    crud.keep_analysis_ran(repo.settings_json, settings)
                 )
             await repo_session.flush()
             response = repo_response(repo)
@@ -189,7 +190,7 @@ async def create_repo(
             local_path=body.local_path,
             url=stored_url,
             default_branch=stored_branch,
-            settings=body.settings,
+            settings=settings,
         )
         await session.commit()
 
@@ -335,7 +336,9 @@ async def update_repo(
     row_settings = None
     if body.settings is not None:
         row_settings = save_settings(
-            repo.local_path, body.settings, stored_settings(repo.settings_json)
+            repo.local_path,
+            body.settings.model_dump(exclude_unset=True),
+            stored_settings(repo.settings_json),
         )
     if body.name is not None:
         repo.name = body.name

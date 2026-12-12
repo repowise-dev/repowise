@@ -24,7 +24,7 @@ async def test_surfaces_agree_on_the_sync_time(client: AsyncClient, app) -> None
         await session.commit()
 
     # Not a sync: must not make the index read as fresh.
-    patched = await client.patch(f"/api/repos/{repo_id}", json={"settings": {"k": 1}})
+    patched = await client.patch(f"/api/repos/{repo_id}", json={"settings": {"wiki_style": "caveman"}})
     assert patched.status_code == 200
 
     health = (await client.get(f"/api/repos/{repo_id}/health/overview")).json()
