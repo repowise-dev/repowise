@@ -186,6 +186,10 @@ class ProfilePlan:
     timed: tuple[str, ...]
     #: Where the py-spy wrapper writes the program's exit code; None otherwise.
     exit_file: str | None = None
+    #: Environment entries the profiled run sets: ``NODE_OPTIONS`` for ``node``,
+    #: so the ``node`` processes it starts write their profiles too. Applied over
+    #: the caller's environment by :func:`run_environment`.
+    env: tuple[tuple[str, str], ...] = ()
     notes: tuple[str, ...] = ()
     #: Files the run writes besides the profile, removed before it (Go's test binary,
     #: a JFR recording, ``perf.data``).
@@ -1089,7 +1093,10 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
     words = [_posix(script), *_name_words(args[args.index(script) + 1 :])] if script else []
     head = " ".join(["node", *words])
     # A directory: every process and worker thread writes its own file there,
-    # and ``evidence add`` merges them into one run.
+    # and ``evidence add`` merges them into one run. The flags go in
+    # ``NODE_OPTIONS`` as well, so a ``node`` child the program starts (a
+    # ``child_process`` fork or spawn) writes there too; the program's own
+    # process still writes one file.
     profile = f"{PROFILE_DIR}/{_slug(head)}"
     run = (rest[0], "--cpu-prof", f"--cpu-prof-dir={repo_root / profile}", *args)
     return ProfilePlan(
@@ -1102,7 +1109,32 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
         workload=head,
         workload_class="unit_test" if "--test" in args else "entry_point",
         timed=rest,
+        env=(("NODE_OPTIONS", f"--cpu-prof --cpu-prof-dir={_node_option(str(repo_root / profile))}"),),
     )
+
+
+def _node_option(value: str) -> str:
+    """*value* as one ``NODE_OPTIONS`` word, as Node splits the variable:
+    double-quoted, with backslashes and double quotes escaped, when it holds
+    whitespace or a double quote."""
+    if not re.search(r'[\s"]', value):
+        return value
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def run_environment(plan: ProfilePlan, environ: Mapping[str, str]) -> dict[str, str] | None:
+    """The entries *plan*'s profiled run sets over *environ*; None when it sets none.
+
+    ``NODE_OPTIONS`` keeps the options *environ* already holds, ahead of the
+    profiler's, so a ``--require`` or ``--import`` the program needs still loads.
+    """
+    if not plan.env:
+        return None
+    out: dict[str, str] = {}
+    for name, value in plan.env:
+        own = environ.get(name, "").strip() if name == "NODE_OPTIONS" else ""
+        out[name] = f"{own} {value}" if own else value
+    return out
 
 
 #: ``bun`` options whose value is the next word (``--preload setup.ts``).

@@ -86,7 +86,7 @@ with its install line, and nothing is installed.
 | Stack | Command to hand `perf profile` | Profiler it runs | Also read by `evidence add` |
 |---|---|---|---|
 | Python | `python script.py`, `python -m mod`, a console script, `pytest ...`, `gunicorn app:app` | pyinstrument in process for scripts, modules and console scripts, py-spy for other Python commands and every-thread runs | Speedscope, collapsed stacks, pstats, pytest-benchmark JSON |
-| Node | `node app.js`, `node script.ts` on Node 22.18 or later | `node --cpu-prof` | `.cpuprofile`, bundles through their source maps, Vitest benchmark JSON |
+| Node | `node app.js`, `node script.ts` on Node 22.18 or later | `node --cpu-prof`, also in `NODE_OPTIONS` so the `node` processes it starts write a profile too | `.cpuprofile`, bundles through their source maps, Vitest benchmark JSON |
 | Bun | `bun script.ts` | `bun --cpu-prof` | `.cpuprofile` |
 | Go | `go test ./pkg` (a benchmark or test) | `go test -cpuprofile` | pprof, `go test -bench` output, `go test -json` |
 | C# / .NET | `dotnet <bin>/<app>.dll <args>` | `dotnet-trace collect` (Speedscope). For a server, attach with the line `setup` prints | Speedscope from `dotnet-trace` |
