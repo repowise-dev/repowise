@@ -823,3 +823,103 @@ def test_a_linked_entry_resolves_to_the_parsers_symbol_for_other_declaration_sha
     location = _location(tmp_path, {"B.cs": source}, **bench)
     assert location is not None
     assert resolve_location(location, _cs_symbol_ids(tmp_path)) == (symbol, None)
+
+
+def test_a_repeated_full_name_keeps_the_first_case_and_counts_the_repeat() -> None:
+    raw = _convert_raw(_report(_bench("Work"), _bench("Work")), None)
+    assert len(raw["benchmarks"]) == 1
+    assert raw["skipped"] == {"duplicate": 1}
+    doc = parse_evidence(json.dumps(raw))
+    assert len(doc.entries) == 1
+    assert doc.skipped == {"duplicate": 1}
+
+
+def test_a_duplicate_without_statistics_counts_as_failed_and_the_other_as_duplicate() -> None:
+    raw = _convert_raw(_report(_bench("Work"), _bench("Work", statistics=None)), None)
+    assert len(raw["benchmarks"]) == 1
+    assert raw["skipped"] == {"failed": 1}
+    raw = _convert_raw(
+        _report(_bench("Work"), _bench("Work", statistics=None), _bench("Work")), None
+    )
+    assert len(raw["benchmarks"]) == 1
+    assert raw["skipped"] == {"failed": 1, "duplicate": 1}
+
+
+def test_a_method_declared_only_in_a_sibling_type_is_not_linked(tmp_path: Path) -> None:
+    source = (
+        "namespace Shop;\n"
+        "class Bench { void Other() { } }\n"
+        "class Helper { public void Work() { } }\n"
+    )
+    assert _location(tmp_path, {"B.cs": source}) is None
+
+
+def test_braces_in_strings_chars_and_comments_do_not_end_the_type_body(tmp_path: Path) -> None:
+    source = (
+        "namespace Shop;\n"
+        "class Helper { public void Work() { } }\n"
+        "public class Bench\n{\n"
+        "    [Benchmark]\n"
+        "    public void Work()\n"
+        "    {\n"
+        '        var s = "}";\n'
+        "        var c = '{';\n"
+        "        /* } */\n"
+        "    }\n"
+        "}\n"
+    )
+    assert _location(tmp_path, {"B.cs": source}) == {
+        "path": "B.cs", "function": "Bench::Work", "line": None, "exact": True,
+    }
+
+
+def test_a_nested_type_links_to_its_own_method_not_a_siblings(tmp_path: Path) -> None:
+    source = (
+        "namespace Shop;\n"
+        "public class Outer\n{\n"
+        "    class Other { void Work() { } }\n"
+        "    public class Inner { public void Work() { } }\n"
+        "}\n"
+    )
+    location = _location(
+        tmp_path, {"Outer.cs": source}, type_="Inner", full_name="Shop.Outer+Inner.Work"
+    )
+    assert location == {"path": "Outer.cs", "function": "Inner::Work", "line": None, "exact": True}
+
+
+def test_a_method_only_in_a_type_nested_inside_the_inner_type_is_not_linked(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "namespace Shop;\n"
+        "public class Outer\n{\n"
+        "    public class Inner { class Deep { void Work() { } } }\n"
+        "}\n"
+    )
+    assert (
+        _location(tmp_path, {"Outer.cs": source}, type_="Inner", full_name="Shop.Outer+Inner.Work")
+        is None
+    )
+
+
+def test_a_method_only_in_the_outer_type_is_not_linked_to_the_inner_type(tmp_path: Path) -> None:
+    source = (
+        "namespace Shop;\n"
+        "public class Outer\n{\n"
+        "    public class Inner { }\n"
+        "    void Work() { }\n"
+        "}\n"
+    )
+    assert (
+        _location(tmp_path, {"Outer.cs": source}, type_="Inner", full_name="Shop.Outer+Inner.Work")
+        is None
+    )
+
+
+def test_a_raw_string_literal_does_not_break_brace_matching(tmp_path: Path) -> None:
+    source = (
+        "namespace Shop;\n"
+        'class Bench { string s = """ { """; void Work() { } }\n'
+        "class Helper { public void Other() { } }\n"
+    )
+    assert _location(tmp_path, {"B.cs": source})["function"] == "Bench::Work"
