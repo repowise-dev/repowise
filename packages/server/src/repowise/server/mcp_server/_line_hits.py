@@ -73,6 +73,7 @@ from repowise.server.mcp_server._query_shape import (
     _canonical_symbol_query,
     _identifier_candidates,
     _qual_norm,
+    branch_needles,
     query_pattern,
     required_literal,
 )
@@ -310,7 +311,7 @@ _HOLDING_MEMO: ContextVar[dict[tuple[Any, ...], list[str] | None] | None] = Cont
 
 
 def _files_holding(
-    root: Path, needle: str, *, word: bool = False, globs: tuple[str, ...] = ()
+    root: Path, needle: str | tuple[str, ...], *, word: bool = False, globs: tuple[str, ...] = ()
 ) -> list[str] | None:
     """:func:`_git_files_holding`, answered once per key inside one line read."""
     memo = _HOLDING_MEMO.get()
@@ -323,22 +324,29 @@ def _files_holding(
 
 
 def _git_files_holding(
-    root: Path, needle: str, *, word: bool = False, globs: tuple[str, ...] = ()
+    root: Path, needle: str | tuple[str, ...], *, word: bool = False, globs: tuple[str, ...] = ()
 ) -> list[str] | None:
     """The files :func:`_listed_files` would list whose bytes hold *needle*, via git grep.
 
-    With *word*, only as a whole word; with *globs*, only files they match.
-    ``None`` when git cannot answer in time, for a needle that is not one plain
-    argument, or for a non-ASCII one, whose misses in non-UTF-8 files only the
-    Python scan can report.
+    A tuple asks for the union: files holding any one of its needles, in one
+    grep. With *word*, only as a whole word; with *globs*, only files they
+    match. ``None`` when git cannot answer in time, for a needle that is not
+    one plain argument, or for a non-ASCII one, whose misses in non-UTF-8 files
+    only the Python scan can report.
     """
-    if not needle.isascii() or "\n" in needle or "\0" in needle or needle.startswith("-"):
+    needles = (needle,) if isinstance(needle, str) else needle
+    if not needles or any(
+        not n.isascii() or "\n" in n or "\0" in n or n.startswith("-") for n in needles
+    ):
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
     # untracked files are listed once (see :func:`_untracked_files`) and read here.
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--no-color", "-F"]
-    args += ["-w", "-e", needle] if word else ["-e", needle]
+    args += ["-w"] if word else []
+    args += ["-e", needles[0]]
+    for n in needles[1:]:
+        args += ["-e", n]
     if globs:
         args += ["--", *globs]
     # Exit 1 is "no file matched".
@@ -350,19 +358,22 @@ def _git_files_holding(
 
 
 def _untracked_holding(
-    root: Path, needle: str, *, word: bool, globs: tuple[str, ...]
+    root: Path, needle: str | tuple[str, ...], *, word: bool, globs: tuple[str, ...]
 ) -> list[str] | None:
     """The untracked files git grep ``--untracked`` would add, matched in
-    Python; ``None`` when they cannot all be read in the grep's time budget."""
+    Python; ``None`` when they cannot all be read in the grep's time budget.
+    A tuple asks for the union: files holding any one of its needles."""
     untracked = _untracked_files(root)
     if untracked is None:
         return None
     if globs:
         untracked = [f for f in untracked if any(fnmatch.fnmatchcase(f, g) for g in globs)]
+    needles = (needle,) if isinstance(needle, str) else needle
+    one = rb"|".join(re.escape(n.encode()) for n in needles)
+    if len(needles) > 1:
+        one = rb"(?:" + one + rb")"
     held = re.compile(
-        rb"(?<![A-Za-z0-9_])" + re.escape(needle.encode()) + rb"(?![A-Za-z0-9_])"
-        if word
-        else re.escape(needle.encode())
+        rb"(?<![A-Za-z0-9_])" + one + rb"(?![A-Za-z0-9_])" if word else one
     )
     # One pass per repo at a time, so each budget measures its own work and not
     # the prefetched passes it would share the interpreter with.
@@ -466,10 +477,11 @@ def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, An
     return rows, reasons + scan_reasons
 
 
-def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
-    """The listed files to scan (those holding *needle* when git can say), source
-    first, and the reason excluded paths were left out."""
-    held = _files_holding(root, needle) if needle else None
+def _scan_files(root: Path, needles: str | tuple[str, ...] | None) -> tuple[list[str], list[str]]:
+    """The listed files to scan (those holding any of *needles* when git can
+    say), source first, and the reason excluded paths were left out."""
+    # One grep and one untracked pass answer a whole alternation of needles.
+    held = None if needles is None else _files_holding(root, needles)
     files = _listed_files(root) if held is None else held
     # Ordered so a scan that stops on a budget has read source before docs.
     files = sorted(files, key=lambda f: (_scan_rank(f), f))
@@ -591,14 +603,33 @@ def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
-    when it has one; without one every listed file is read, inside the scan's
-    time budget, and the reasons say how far it got.
+    when it has one; a top-level alternation narrows per branch, each through
+    its own required literal, one grep holding the union of them, which covers
+    every match. Without either, every listed file is read, inside the scan's
+    time budget, and the reasons say how far it got — and name the branch
+    without a literal.
     """
     needle = required_literal(pattern)
-    files, reasons = _scan_files(root, needle)
     raw = needle.encode("utf-8") if needle else None
+    needles: str | tuple[str, ...] | None = needle
+    branch_reasons: list[str] = []
+    if needle is None:
+        branches = branch_needles(pattern)
+        if branches is not None:
+            bare = [text for text, one in branches if one is None]
+            if bare:
+                # A branch with no literal matches lines any file can hold, so
+                # only the full list can serve the query.
+                needles = None
+                quoted = ", ".join(f"'{text}'" for text in bare)
+                branch_reasons = [
+                    f"branch {quoted} has no required literal; every listed file is read"
+                ]
+            else:
+                needles = tuple(one for _text, one in branches if one is not None)
+    files, reasons = _scan_files(root, needles)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
-    return rows, reasons + scan_reasons
+    return rows, reasons + branch_reasons + scan_reasons
 
 
 def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -336,6 +337,45 @@ def test_a_regex_query_compiles_with_its_required_text(query, needle) -> None:
     kind, pattern = query_pattern(query)
     assert kind == "regex"
     assert required_literal(pattern) == needle
+
+
+def test_a_top_level_alternation_names_a_needle_per_branch() -> None:
+    from repowise.server.mcp_server._query_shape import branch_needles, query_pattern
+
+    _kind, pattern = query_pattern(r"nothing to launch|is at .* but this CLI is|orphaned")
+
+    assert branch_needles(pattern) == [
+        ("nothing to launch", "nothing to launch"),
+        ("is at .* but this CLI is", " but this CLI is"),
+        ("orphaned", "orphaned"),
+    ]
+
+
+def test_a_regex_query_without_a_top_level_alternation_has_no_branches() -> None:
+    from repowise.server.mcp_server._query_shape import branch_needles, query_pattern
+
+    _kind, pattern = query_pattern(r"(?:nothing to launch|orphaned) needle")
+
+    assert branch_needles(pattern) is None
+    # A repeat of, or case-insensitivity over, an alternation is not one either.
+    assert branch_needles(re.compile(r"(nothing to launch|orphaned)*")) is None
+    assert branch_needles(re.compile(r"(?i)nothing to launch|orphaned")) is None
+
+
+@pytest.mark.parametrize(
+    "query, branches",
+    [
+        # A wildcard branch has no needle, alone or beside one that has it.
+        (r"x\d+|y\d+", [("x\d+", None), ("y\d+", None)]),
+        (r"needle|x\d+", [("needle", "needle"), ("x\d+", None)]),
+    ],
+)
+def test_a_branch_without_a_needle_is_named(query, branches) -> None:
+    from repowise.server.mcp_server._query_shape import branch_needles, query_pattern
+
+    _kind, pattern = query_pattern(query)
+
+    assert branch_needles(pattern) == branches
 
 
 @pytest.mark.parametrize(

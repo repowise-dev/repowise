@@ -1003,6 +1003,42 @@ async def test_a_regex_lists_declarations_first(tree):
     ]
 
 
+def test_a_regex_alternation_narrows_per_branch_and_serves_every_holder(
+    scan_repo, monkeypatch
+):
+    import re
+
+    asked: list[str] = []
+
+    def holding(root, needle):
+        asked.append(needle)
+        return _line_hits._git_files_holding(root, needle)
+
+    monkeypatch.setattr(_line_hits, "_files_holding", holding)
+    pattern = re.compile(r"retryLimit|no_such_token")
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+
+    # One grep and one untracked pass answer both branches at once, the union
+    # covering every holder.
+    assert asked == [("retryLimit", "no_such_token")]
+    assert reasons == []
+    plain, _ = _line_hits._scan_listed_regex(scan_repo, re.compile(r"retryLimit"))
+    assert rows == plain
+
+
+def test_a_regex_alternation_branch_without_a_literal_reads_every_file(
+    scan_repo, monkeypatch
+):
+    import re
+
+    _python_only(monkeypatch)
+    pattern = re.compile(r"retryLimit|x\d+")
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+
+    assert r"branch 'x\d+' has no required literal; every listed file is read" in reasons
+    assert rows
+
+
 def test_a_scan_out_of_time_names_what_it_did_not_read(scan_repo, monkeypatch):
     import re
 
