@@ -622,37 +622,26 @@ def branch_needles(pattern: re.Pattern[str]) -> list[tuple[str, str | None]] | N
     return branches
 
 
+# One escape, one character class (``]`` first, escapes inside) or one character:
+# the pieces a top-level ``|`` or group can never sit inside.
+_SOURCE_TOKEN = re.compile(r"\\[\s\S]|\[[^\]\\]*(?:\\.[^\]\\]*)*\]|[\s\S]")
+
+
 def _split_top_level_alternation(source: str) -> list[str] | None:
     """*source* split on its unescaped top-level ``|``; ``None`` when there is none."""
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
-    i = 0
-    while i < len(source):
-        ch = source[i]
-        if ch == "\\":
-            buf.append(source[i : i + 2])
-            i += 2
-            continue
-        if ch == "[":
-            j = i + 1
-            if j < len(source) and source[j] in "]^":
-                j += 1
-            while j < len(source) and source[j] != "]":
-                j += 2 if source[j] == "\\" else 1
-            buf.append(source[i : j + 1])
-            i = j + 1
-            continue
-        if depth == 0 and ch == "|":
+    for token in _SOURCE_TOKEN.findall(source):
+        if token == "|" and depth == 0:
             parts.append("".join(buf))
             buf = []
-        else:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth:
-                depth -= 1
-            buf.append(ch)
-        i += 1
+            continue
+        if token == "(":
+            depth += 1
+        elif token == ")" and depth:
+            depth -= 1
+        buf.append(token)
     parts.append("".join(buf))
     return parts if len(parts) > 1 else None
 
