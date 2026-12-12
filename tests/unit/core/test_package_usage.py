@@ -98,6 +98,37 @@ def test_a_maven_coordinate_answers_to_its_artifact_id():
     assert index.match("spring-boot-starter-web", "npm")[0] == []
 
 
+async def _add_aliases(db) -> None:
+    from repowise.core.persistence.models import ExternalSystem
+
+    db.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@^8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="pg", package="tokio-postgres",
+                       ecosystem="cargo", version="0.7", declared_in="api/Cargo.toml"),
+    ])  # fmt: skip
+    await db.commit()
+
+
+async def test_an_alias_answers_to_its_registry_package(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    pg, tokio_postgres, db = await package_usages(
+        session, REPO, tmp_path, [("pg", "npm"), ("tokio-postgres", "cargo"), ("db", "npm")]
+    )
+    assert [d["declared_in"] for d in pg["declared"]] == ["web/package.json"]
+    assert [d["declared_in"] for d in tokio_postgres["declared"]] == ["api/Cargo.toml"]
+    assert [d["declared_in"] for d in db["declared"]] == ["web/package.json"]
+
+
+async def test_an_alias_exports_its_registry_package_purl(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    bom = await cyclonedx_bom(session, REPO, tmp_path, "demo")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    assert "npm:db" not in by_ref and "cargo:pg" not in by_ref
+    assert by_ref["npm:pg"]["purl"] == "pkg:npm/pg"
+    assert by_ref["cargo:tokio-postgres"]["purl"] == "pkg:cargo/tokio-postgres"
+
+
 async def test_component_inventory(session, tmp_path):  # noqa: F811
     inv = await component_inventory(session, REPO, tmp_path)
     comps = {c["name"]: c for c in inv["components"]}
