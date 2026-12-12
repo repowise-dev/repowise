@@ -64,21 +64,20 @@ class Entry:
 
 
 def line_reader(repo_root: Path | str | None, source_map: Mapping[str, bytes] | None) -> LineReader:
-    """A memoised ``path -> lines`` over the bytes already read, else the disk."""
-    cache: dict[str, list[str]] = {}
+    """Read lines from the indexed bytes or disk, caching recently visited files."""
     root = Path(repo_root) if repo_root else None
     held = source_map or {}
 
+    # Traces revisit nearby files. A mount scan can visit every Python file once.
+    @lru_cache(maxsize=32)
     def read(path: str) -> list[str]:
-        if path not in cache:
-            raw = held.get(path)
-            if raw is None and root is not None:
-                try:
-                    raw = (root / path).read_bytes()
-                except OSError:
-                    raw = b""
-            cache[path] = (raw or b"").decode("utf-8", errors="replace").splitlines()
-        return cache[path]
+        raw = held.get(path)
+        if raw is None and root is not None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                return []
+        return (raw or b"").decode("utf-8", errors="replace").splitlines()
 
     return read
 
