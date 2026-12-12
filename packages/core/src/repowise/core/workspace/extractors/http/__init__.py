@@ -253,10 +253,11 @@ class HttpExtractor:
             for dialect in collectors:
                 # A collector may gate its repo-wide pass apart from extraction.
                 gate = getattr(dialect, "mount_requires", dialect.requires)
-                if ctx.suffix in dialect.extensions and ctx.has_any(gate):
-                    found = dialect.collect_mounts(ctx)
-                    if found:
-                        per_file.append(found)
+                if ctx.suffix not in dialect.extensions or not ctx.has_any(gate):
+                    continue
+                found = dialect.collect_mounts(ctx)
+                if found:
+                    per_file.append(found)
         return merge_mount_maps(per_file)
 
 
