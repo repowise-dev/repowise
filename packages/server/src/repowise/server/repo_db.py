@@ -154,6 +154,29 @@ async def ensure_repo_registration(
     return factory, rid
 
 
+async def canonical_settings_json(app_state, local_path: str) -> str | None:
+    from repowise.core.persistence.crud import get_repository_by_path
+
+    resolved = str(Path(local_path).resolve())
+    if is_primary_db_for(app_state, resolved):
+        factory = app_state.session_factory
+        engine = None
+    else:
+        db_file = repo_db_file(resolved)
+        if not db_file.is_file():
+            return None
+        engine = create_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine)
+        factory = create_session_factory(engine)
+    try:
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, resolved)
+            return repo.settings_json if repo is not None else None
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
 async def _ensure_repo_row(
     session,
     *,

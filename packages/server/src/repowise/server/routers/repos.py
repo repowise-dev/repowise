@@ -6,6 +6,7 @@ import asyncio
 import io
 import logging
 import zipfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -110,6 +111,20 @@ async def _new_row_metadata(
     )
 
 
+async def _primary_settings_json(session: AsyncSession, local_path: str) -> str | None:
+    repo = await crud.get_repository_by_path(session, local_path)
+    return repo.settings_json if repo is not None else None
+
+
+async def _settings_to_store(
+    body: RepoCreate, load_stored: Callable[[], Awaitable[str | None]]
+) -> dict[str, Any] | None:
+    if body.settings is None:
+        return None
+    sent = body.settings.model_dump(exclude_unset=True)
+    return save_settings(body.local_path, sent, stored_settings(await load_stored()))
+
+
 @router.post("", response_model=RepoResponse, status_code=201)
 async def create_repo(
     body: RepoCreate,
@@ -125,12 +140,11 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
-    settings = None
-    if body.settings is not None:
-        # A style picked at registration lands in config.yaml like a PATCH.
-        settings = save_settings(body.local_path, body.settings.model_dump(exclude_unset=True), {})
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
+        settings = await _settings_to_store(
+            body, lambda: _primary_settings_json(session, body.local_path)
+        )
         url, branch = _sent_metadata(body)
         repo = await crud.upsert_repository(
             session,
@@ -142,9 +156,16 @@ async def create_repo(
         )
         return repo_response(repo)
 
-    from repowise.server.repo_db import ensure_repo_registration, upsert_registry_row
+    from repowise.server.repo_db import (
+        canonical_settings_json,
+        ensure_repo_registration,
+        upsert_registry_row,
+    )
 
     app_state = request.app.state
+    settings = await _settings_to_store(
+        body, lambda: canonical_settings_json(app_state, body.local_path)
+    )
 
     sent_url, sent_branch = _sent_metadata(body)
     url, branch = await _new_row_metadata(session, body)

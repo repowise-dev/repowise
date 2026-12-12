@@ -2,17 +2,25 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import Repository
 from repowise.core.repo_config import load_repo_config
-from repowise.server.repo_db import upsert_registry_row
+from repowise.server import repo_db
+from repowise.server.repo_db import (
+    canonical_settings_json,
+    ensure_repo_registration,
+    repo_db_file,
+    upsert_registry_row,
+)
 from repowise.server.routers import repos as repos_module
 from repowise.server.schemas import RepoSettings
 from tests.unit.server.conftest import create_test_repo
@@ -485,3 +493,249 @@ def test_repo_settings_explicit_none_wiki_style_is_included() -> None:
 def test_repo_settings_rejects_unknown_keys(key: str) -> None:
     with pytest.raises(ValidationError):
         RepoSettings.model_validate({key: 1})
+
+
+LEGACY = {"exclude_patterns": ["dist/"], "wiki_style": "caveman"}
+
+
+async def _legacy_repo(client, app, session_factory, tmp_path: Path, *, index: bool):
+    repo_dir = _new_checkout(tmp_path)
+    first = await _create(client, repo_dir, index=index, settings=None)
+    repo_id = first.json()["id"]
+    factories = [session_factory]
+    if index:
+        factories.append(app.state.workspace_sessions[repo_id])
+    for factory in factories:
+        await _set_row_settings(factory, repo_id, {"legacy": 1, **SERVER_OWNED, **LEGACY})
+    return repo_dir, repo_id, factories
+
+
+async def _dispose(app) -> None:
+    for engine in getattr(app.state, "workspace_engines", []):
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [False, True])
+@pytest.mark.parametrize("settings", [{}, {"analysis_ran_at": {"security": "x"}}])
+async def test_repeat_post_without_file_keys_keeps_legacy_file_keys(
+    client: AsyncClient, app, session_factory, tmp_path: Path, no_job, index: bool, settings: dict
+) -> None:
+    repo_dir, repo_id, factories = await _legacy_repo(
+        client, app, session_factory, tmp_path, index=index
+    )
+
+    resp = await _create(client, repo_dir, index=index, settings=settings)
+
+    assert resp.status_code == 201
+    expected = {"legacy": 1, **SERVER_OWNED, **LEGACY}
+    for factory in factories:
+        assert await _row_settings(factory, repo_id) == expected
+    assert not _config_path(repo_dir).exists()
+    got = (await client.get(f"/api/repos/{repo_id}")).json()["settings"]
+    assert got["exclude_patterns"] == LEGACY["exclude_patterns"]
+    assert got["wiki_style"] == LEGACY["wiki_style"]
+    await _dispose(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [False, True])
+async def test_repeat_post_with_only_wiki_style_moves_legacy_into_config(
+    client: AsyncClient, app, session_factory, tmp_path: Path, no_job, index: bool
+) -> None:
+    repo_dir, repo_id, factories = await _legacy_repo(
+        client, app, session_factory, tmp_path, index=index
+    )
+
+    resp = await _create(client, repo_dir, index=index, settings={"wiki_style": "reference"})
+
+    assert resp.status_code == 201
+    for factory in factories:
+        assert await _row_settings(factory, repo_id) == {"legacy": 1, **SERVER_OWNED}
+    assert load_repo_config(repo_dir) == {
+        "exclude_patterns": ["dist/"],
+        "wiki_style": "reference",
+    }
+    got = (await client.get(f"/api/repos/{repo_id}")).json()["settings"]
+    assert got["exclude_patterns"] == ["dist/"]
+    assert got["wiki_style"] == "reference"
+    await _dispose(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [False, True])
+async def test_new_post_with_wiki_style_writes_config(
+    client: AsyncClient, app, session_factory, tmp_path: Path, no_job, index: bool
+) -> None:
+    repo_dir = _new_checkout(tmp_path)
+
+    resp = await _create(client, repo_dir, index=index, settings={"wiki_style": "caveman"})
+
+    assert resp.status_code == 201
+    assert await _row_settings(session_factory, resp.json()["id"]) == {}
+    assert load_repo_config(repo_dir) == {"wiki_style": "caveman"}
+    await _dispose(app)
+
+
+def _track_engines(monkeypatch) -> list:
+    created: list = []
+    real_create_engine = repo_db.create_engine
+    real_dispose = AsyncEngine.dispose
+
+    def tracking_create_engine(url, *args, **kwargs):
+        engine = real_create_engine(url, *args, **kwargs)
+        created.append({"engine": engine, "disposed": False})
+        return engine
+
+    async def tracking_dispose(self, *args, **kwargs):
+        for entry in created:
+            if entry["engine"] is self:
+                entry["disposed"] = True
+        return await real_dispose(self, *args, **kwargs)
+
+    monkeypatch.setattr(repo_db, "create_engine", tracking_create_engine)
+    monkeypatch.setattr(AsyncEngine, "dispose", tracking_dispose)
+    return created
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_reads_the_primary_db_row(
+    app, session_factory, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    resolved = str(repo_dir.resolve())
+    app.state.db_url = f"sqlite+aiosqlite:///{repo_db_file(resolved).as_posix()}"
+    async with session_factory() as s:
+        await crud.upsert_repository(
+            s, name="fresh", local_path=resolved, settings={"legacy": 1, **LEGACY}
+        )
+        await s.commit()
+    created = _track_engines(monkeypatch)
+
+    got = await canonical_settings_json(app.state, str(repo_dir))
+
+    assert json.loads(got) == {"legacy": 1, **LEGACY}
+    assert created == []
+    assert not (repo_dir / ".repowise").exists()
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_primary_db_without_a_row_is_none(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    app.state.db_url = f"sqlite+aiosqlite:///{repo_db_file(repo_dir).as_posix()}"
+
+    assert await canonical_settings_json(app.state, str(repo_dir)) is None
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_reads_an_existing_wiki_db_and_disposes(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    state = SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:")
+    await ensure_repo_registration(
+        state,
+        local_path=str(repo_dir),
+        name="fresh",
+        settings={"legacy": 1, **LEGACY},
+    )
+    for engine in state.workspace_engines:
+        await engine.dispose()
+    assert repo_db_file(repo_dir).is_file()
+    created = _track_engines(monkeypatch)
+
+    fresh_state = SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:")
+    got = await canonical_settings_json(fresh_state, str(repo_dir))
+
+    assert json.loads(got) == {"legacy": 1, **LEGACY}
+    assert len(created) == 1
+    assert created[0]["disposed"] is True
+    assert not hasattr(fresh_state, "workspace_sessions")
+    assert not hasattr(fresh_state, "workspace_engines")
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_existing_wiki_db_without_a_row_is_none_and_disposed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    db_file = repo_db_file(repo_dir)
+    db_file.parent.mkdir()
+    db_file.touch()
+    created = _track_engines(monkeypatch)
+
+    got = await canonical_settings_json(
+        SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:"), str(repo_dir)
+    )
+
+    assert got is None
+    assert len(created) == 1
+    assert created[0]["disposed"] is True
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_without_a_wiki_db_creates_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    created = _track_engines(monkeypatch)
+
+    got = await canonical_settings_json(
+        SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:"), str(repo_dir)
+    )
+
+    assert got is None
+    assert created == []
+    assert not (repo_dir / ".repowise").exists()
+    assert not repo_db_file(repo_dir).exists()
+
+
+@pytest.mark.asyncio
+async def test_canonical_settings_json_disposes_the_engine_when_the_read_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_dir = _new_checkout(tmp_path)
+    db_file = repo_db_file(repo_dir)
+    db_file.parent.mkdir()
+    db_file.touch()
+    created = _track_engines(monkeypatch)
+
+    async def boom(session, path):
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr("repowise.core.persistence.crud.get_repository_by_path", boom)
+
+    with pytest.raises(RuntimeError, match="read failed"):
+        await canonical_settings_json(
+            SimpleNamespace(db_url="sqlite+aiosqlite:///:memory:"), str(repo_dir)
+        )
+
+    assert len(created) == 1
+    assert created[0]["disposed"] is True
+
+
+@pytest.mark.asyncio
+async def test_new_post_index_true_for_a_missing_path_without_file_key_is_unchanged(
+    client: AsyncClient, session_factory, tmp_path: Path, no_job
+) -> None:
+    missing = tmp_path / "nope"
+
+    resp = await _create(client, missing, index=True, settings=None)
+
+    assert resp.status_code == 422
+    assert await _repo_count(session_factory) == 0
+    assert not missing.exists()
