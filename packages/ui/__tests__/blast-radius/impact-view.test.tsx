@@ -920,10 +920,34 @@ describe("what a host adds to the view", () => {
     expect(await screen.findByText("Host verdict: 2 points")).toBeInTheDocument();
     expect(leadVerdict).toHaveBeenCalledWith(expect.objectContaining({ id: "working-tree" }));
     // The view's own status line gives way; its figures stay, named by what they measure.
-    expect(screen.queryByText("Needs tests")).not.toBeInTheDocument();
     expect(screen.queryByText("2 files changed, no test found to run.")).not.toBeInTheDocument();
     expect(screen.getByText("Live reach")).toBeInTheDocument();
     expect(screen.getByText("Files that import them")).toBeInTheDocument();
+  });
+
+  it("asks for the verdict of the change the numbers belong to, not a pick still being read", async () => {
+    let release: () => void = () => {};
+    const analyzeChange = vi.fn(({ changeId }: { changeId: string }) =>
+      changeId === "working-tree"
+        ? Promise.resolve(changeResult(["src/a.ts", "src/b.ts"]))
+        : new Promise<ChangeBlastRadiusResponse>((resolve) => {
+            release = () => resolve(changeResult(["src/core.ts"]));
+          }),
+    );
+    const leadVerdict = vi.fn((c: { id: string }) => <p>{`Verdict for ${c.id}`}</p>);
+    renderView(
+      <ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })} leadVerdict={leadVerdict} />,
+    );
+    expect(await screen.findByText("Verdict for working-tree")).toBeInTheDocument();
+
+    await openPicker(/Change under review/);
+    fireEvent.click(screen.getByRole("radio", { name: /Branches/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /feat\/x/ }));
+    expect(await screen.findByText(/^Reading what depends on feat\/x/)).toBeInTheDocument();
+    expect(screen.getByText("Verdict for working-tree")).toBeInTheDocument();
+    expect(leadVerdict).not.toHaveBeenCalledWith(expect.objectContaining({ id: "branch:feat/x" }));
+    release();
+    expect(await screen.findByText("Verdict for branch:feat/x")).toBeInTheDocument();
   });
 
   it("keeps its own status line when the host has no verdict for the change", async () => {

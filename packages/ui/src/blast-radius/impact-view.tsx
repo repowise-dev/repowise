@@ -1226,7 +1226,7 @@ export function ImpactView({
    * Asked of the change the numbers belong to, never of a newer pick.
    */
   leadVerdict?: ((change: ChangeCandidate) => ReactNode) | undefined;
-  /** A mark beside each change in the picker (the host's verdict for it, say); null for none. */
+  /** A mark beside each change in the picker (the host's verdict for it, say); null for none. Text only: it sits inside the row's button. */
   changeBadge?: ChangeBadge | undefined;
   /** A line under the picker's list, such as a link to every change the host knows of. */
   pickerFooter?: ReactNode;
@@ -1292,7 +1292,11 @@ export function ImpactView({
   const empty =
     !selection &&
     !changesLoading &&
-    (emptyState ?? <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />);
+    (emptyState != null && emptyState !== false ? (
+      emptyState
+    ) : (
+      <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />
+    ));
   const lead = shownChange && leadVerdict ? leadVerdict(shownChange) : null;
 
   return (

@@ -59,7 +59,11 @@ function isRecent(c: ChangeCandidate, now: number): boolean {
   return !Number.isNaN(at) && now - at < RECENT_MS;
 }
 
-/** A host's mark for one change in the list (its own verdict, say); null for none. */
+/**
+ * A host's mark for one change in the list (its own verdict, say); null for
+ * none. Text or a mark only: it sits inside the row's button, so never a link
+ * or another control.
+ */
 export type ChangeBadge = (change: ChangeCandidate) => ReactNode;
 
 function ChangeRow({
