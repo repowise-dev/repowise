@@ -360,6 +360,8 @@ def _row_verify(row: Mapping[str, Any], stored: FixVerify) -> FixVerify:
             stored.basis,
             stored.prerequisite,
             stored.measure,
+            stored.command_tests,
+            stored.command_widened,
         )
     ran = row.get("tests_basis") == PER_TEST_MAP
     reason = "ran it in the per-test map" if ran else "nearest by call graph"

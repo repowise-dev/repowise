@@ -2762,6 +2762,8 @@ export interface FixVerify {
   basis: "measured" | "inferred" | "unknown";
   prerequisite?: string | null;
   measure?: Record<string, unknown> | null;
+  command_tests?: number | null;
+  command_widened?: boolean;
 }
 
 /** Optional per-call provider/model overrides, as chat accepts. */

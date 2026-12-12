@@ -144,16 +144,24 @@ def _verify(profile: Mapping[str, Any] | None) -> FixVerify:
     via = profile.get("via")
     how = text.TEST_VIA.get(via or "")
     reason = f"reaches the changed code {how}" if how else "covers it"
-    tests = tuple(FixTest(str(t), reason) for t in (profile.get("tests") or [])[:MAX_TESTS])
+    raw_tests = profile.get("tests") or []
+    tests = tuple(FixTest(str(t), reason) for t in raw_tests[:MAX_TESTS])
     commands = profile.get("commands") or []
     basis = profile.get("basis")
+    total = int(profile.get("total") or len(raw_tests))
+    command = commands[0] if commands else None
+    capped = bool(command and total > len(raw_tests))
+    command_tests = len(raw_tests) if capped else None
+    command_widened = bool(capped and any("::" in str(t) for t in raw_tests))
     return FixVerify(
         tests,
-        int(profile.get("total") or len(tests)),
-        commands[0] if commands else None,
+        total,
+        command,
         basis if basis in ("measured", "inferred") else "unknown",
         None if tests else profile.get("prerequisite"),
         profile.get("measure") or None,
+        command_tests,
+        command_widened,
     )
 
 

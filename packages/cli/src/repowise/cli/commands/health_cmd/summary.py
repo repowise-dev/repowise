@@ -6,6 +6,7 @@ badge, and the "does the score find the bugs?" defect-accuracy line.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 from repowise.cli.helpers import console
@@ -38,9 +39,52 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
         console.print(f"    [cyan]{escape(where)}[/cyan]")
         console.print(f"    {escape(item.why)}")
         if item.verify.command:
-            console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}")
+            note = _verify_count_note(item.verify)
+            console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}{note}")
         for line in _measure_lines(item.verify.measure):
             console.print(line)
+
+
+def _pytest_targets(command: str) -> list[str] | None:
+    """Non-flag targets of a ``pytest ...`` command, else ``None``."""
+    if not command.startswith("pytest "):
+        return None
+    try:
+        tokens = shlex.split(command)[1:]
+    except ValueError:
+        return None
+    return [tok for tok in tokens if not tok.startswith("-")]
+
+
+def _legacy_verify_count(verify: Any, total: int) -> tuple[int, bool]:
+    """Infer ``(ran, widened)`` for pre-``command_tests`` snapshots."""
+    listed_tests = getattr(verify, "tests", ()) or ()
+    listed = len(listed_tests)
+    if not listed or listed >= total:
+        return 0, False
+    targets = _pytest_targets(verify.command)
+    file_only_targets = bool(targets and all("::" not in tok for tok in targets))
+    if any("::" in getattr(t, "path", "") for t in listed_tests):
+        return listed, file_only_targets
+    if targets is not None and file_only_targets:
+        return min(len(targets), total), False
+    return listed, False
+
+
+def _verify_count_note(verify: Any) -> str:
+    """Disclosure appended to ``verify:`` when the command runs a capped slice."""
+    total = int(getattr(verify, "tests_total", 0) or 0)
+    if not verify.command or total <= 0:
+        return ""
+    ran = getattr(verify, "command_tests", None)
+    widened = bool(getattr(verify, "command_widened", False))
+    if ran is None:
+        ran, widened = _legacy_verify_count(verify, total)
+    if ran <= 0 or ran >= total:
+        return ""
+    if widened:
+        return f" [dim](runs containing files; {ran}+ of {total:,} tests that reach it)[/dim]"
+    return f" [dim](runs {ran} of {total:,} tests that reach it)[/dim]"
 
 
 def _render_agent_hidden_line(hidden: int) -> None:

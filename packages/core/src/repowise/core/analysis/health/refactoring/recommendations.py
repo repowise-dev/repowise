@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import json
 import math
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -28,7 +29,6 @@ from repowise.core.analysis.health.worth import (
     measure,
     worst_after,
 )
-from repowise.core.analysis.pr_blast import rank_tests_by_reach
 from repowise.core.analysis.test_reach.hubs import hub_files
 from repowise.core.analysis.test_reachability import (
     DEFAULT_CALL_DEPTH,
@@ -367,6 +367,7 @@ class ValidationEvidence:
     siblings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     test_runs: TestRuns | None = None
     timed: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    test_churn: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,15 +490,31 @@ def _near_key(path: str, hits: set[int], named: bool, shared: list[str]) -> tupl
 
 
 def _rank_by_name(
-    file_path: str, labels: set[str], covered: Mapping[str, set[int]], evidence: ValidationEvidence
+    file_path: str,
+    labels: set[str],
+    covered: Mapping[str, set[int]],
+    reached: ReachedBy | None,
+    evidence: ValidationEvidence,
 ) -> dict[str, RankedTest]:
-    """:func:`_rank_target_tests` without the graph evidence a rank-only pass skips."""
+    """:func:`_rank_target_tests` without symbol-level graph reads.
+
+    Uses the file-level call-graph reach already attached to *reached*
+    (fewer hops, then more callers) so equal-name/directory tests do not
+    collapse straight to path order.
+    """
     target = _Target.of(file_path, evidence)
+    file_reach = reached.reach if reached is not None and reached.reach else {}
     out: dict[str, RankedTest] = {}
     for label in labels:
         path = label.split("::", 1)[0]
         hits = covered.get(label) or set()
-        out[label] = (_near_key(path, hits, target.named(path), target.shared(path)), "")
+        reach = file_reach.get(path)
+        distance = reach.hops if reach is not None else _NO_PATH
+        callers = reach.callers if reach is not None else 0
+        out[label] = (
+            (*_near_key(path, hits, target.named(path), target.shared(path)), distance, -callers),
+            "",
+        )
     return out
 
 
@@ -795,6 +812,7 @@ def _validation_target(
     cap: int,
     rank: Callable[[set[str], Mapping[str, set[int]], ReachedBy | None], dict[str, RankedTest]],
     keep: set[str] | None = None,
+    test_churn: Mapping[str, int] | None = None,
 ) -> tuple[ValidationTarget, set[str], bool, dict[str, RankedTest]]:
     covered = _measured_hits(measured.get(file_path, []), lines)
     labels = set(covered)
@@ -810,7 +828,15 @@ def _validation_target(
             file_path, reached, keep
         )
     ranked = rank(labels, covered, reached)
-    ordered = sorted(labels, key=lambda label: (ranked[label][0], label))
+    churn = test_churn or {}
+    ordered = sorted(
+        labels,
+        key=lambda label: (
+            ranked[label][0],
+            -churn.get(label.split("::", 1)[0], 0),
+            label,
+        ),
+    )
     return (
         ValidationTarget(
             file_path=file_path,
@@ -863,8 +889,9 @@ def build_validation_plan(
             span: set[int] | None = lines,
         ) -> dict[str, RankedTest]:
             if not order_tests:
-                # A rank-only pass reads no graph evidence; name and directory still order.
-                return _rank_by_name(path, labels, covered, facts)
+                # A rank-only pass reads no symbol evidence; name, directory,
+                # and file-level call hops still order.
+                return _rank_by_name(path, labels, covered, reached, facts)
             return _rank_target_tests(
                 path,
                 span,
@@ -884,6 +911,7 @@ def build_validation_plan(
             cap,
             rank,
             _hub_tests(file_path, symbols[file_path], facts),
+            facts.test_churn,
         )
         by_file[file_path] = labels
         for test, scored in ranked.items():
@@ -901,8 +929,16 @@ def build_validation_plan(
     aggregate_via: ValidationVia | None = (
         None if not vias else next(iter(vias)) if len(vias) == 1 else "mixed"
     )
-    reach_order = {test: index for index, test in enumerate(rank_tests_by_reach(by_file))}
-    ordered_tests = sorted(best, key=lambda test: (best[test][0], reach_order[test]))
+    reach_count = Counter(test for tests in by_file.values() for test in tests)
+    ordered_tests = sorted(
+        best,
+        key=lambda test: (
+            best[test][0],
+            -reach_count[test],
+            -facts.test_churn.get(test.split("::", 1)[0], 0),
+            test,
+        ),
+    )
     aggregate_total = (
         len(ordered_tests)
         if identities_complete
