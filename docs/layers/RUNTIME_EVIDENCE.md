@@ -91,7 +91,7 @@ with its install line, and nothing is installed.
 | Go | `go test ./pkg` (a benchmark or test) | `go test -cpuprofile` | pprof, `go test -bench` output, `go test -json` |
 | C# / .NET | `dotnet <bin>/<app>.dll <args>` | `dotnet-trace collect` (Speedscope). For a server, attach with the line `setup` prints | Speedscope from `dotnet-trace` |
 | C / C++ | `./build/app <args>`, a Linux binary the checkout built with `-g` and `-fno-omit-frame-pointer` | gperftools `libprofiler.so`, symbolized by `pprof -proto` | pprof, collapsed stacks, Google Benchmark JSON |
-| JVM (Java, Kotlin) | `java -cp <classpath> <MainClass> ...` | async-profiler when `asprof` is on `PATH`, else JDK Flight Recorder | `jfr print` text, async-profiler collapsed stacks |
+| JVM (Java, Kotlin) | `java -cp <classpath> <MainClass> ...` | async-profiler when `asprof` is on `PATH`, else JDK Flight Recorder | `jfr print` text, async-profiler collapsed stacks, JMH JSON |
 | Rust | `cargo run`, `cargo test`, `cargo bench`, a binary under `target/` | Linux `perf record` | pprof (pprof-rs), collapsed stacks, Criterion estimates |
 
 Maven and Gradle builds get a Flight Recorder recipe from `evidence setup`,
