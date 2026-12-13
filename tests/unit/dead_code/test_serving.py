@@ -401,3 +401,36 @@ def test_the_cut_never_makes_a_finding_safe() -> None:
     for served in serve_findings(rows, _Lookup(), "api"):
         assert served.confidence <= served.row["confidence"]
         assert not is_safe(served) or is_safe(served.row)
+
+
+def test_coverage_line_names_what_no_pass_judges() -> None:
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    line = coverage_line(["rust"], private_listed=False, private_opt_in="--include-internals")
+    assert line == (
+        "Judged for rust: unreachable files, unused exports, zombie packages. "
+        "Not judged: methods, fields and constants; "
+        "other private symbols unless --include-internals (never rust)."
+    )
+    # A surface that never lists private symbols offers no switch for them.
+    withheld = coverage_line(["rust"], private_listed=False, private_opt_in=None)
+    assert withheld is not None
+    assert withheld.endswith("; other private symbols are withheld.")
+    # TS/JS judge top-level constants as exports; the qualifier names the rest.
+    mixed = coverage_line(
+        ["typescript", "python"], private_listed=True, private_opt_in="--include-internals"
+    )
+    assert mixed is not None
+    assert "Not judged: methods, fields and constants (python)." in mixed
+    assert "private" not in mixed
+
+
+def test_coverage_line_skips_languages_no_pass_judges() -> None:
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    assert coverage_line(["yaml", "cobol", "shell", "vue", "razor"], private_listed=False, private_opt_in=None) is None
+    many = coverage_line(
+        ["python", "go", "java", "ruby", "php", "toml"], private_listed=True, private_opt_in=None
+    )
+    assert many is not None
+    assert many.startswith("Judged for python, go, java, ruby and 1 more:")

@@ -19,9 +19,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from ...changelist import without_changelist_number
+from ...code_origin import path_origin
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
+from ...ingestion.git_indexer.records import _rename_sides
+from ...support_paths import DOC_EXTENSIONS
 from ..changed_lines import untracked_diffs
 
 # All but path_filter are re-exported: callers across the package import them from here.
@@ -62,6 +66,9 @@ class ChangeFeatures:
     # come from. Carried so fix-history attribution costs no extra git call.
     # Empty when the vector was rebuilt from stored metrics, which keep no paths.
     file_churn: tuple[tuple[str, int], ...] = ()
+    # ``(kind, lines)`` the size above leaves out (:func:`line_share`), so a
+    # README-only commit that reads "+0 -0" says why. Informational, not a feature.
+    lines_set_aside: tuple[tuple[str, int], ...] = ()
 
 
 def revspec_head(revspec: str | None) -> str:
@@ -70,39 +77,102 @@ def revspec_head(revspec: str | None) -> str:
     return parts[2] if parts else revspec or "HEAD"
 
 
-def _accumulate_numstat(
-    numstat: str, counts: Callable[[str], bool]
-) -> tuple[int, int, int, set[str], set[str], list[int], list[tuple[str, int]]]:
-    la = ld = nf = 0
+#: The share of a file's changed lines the diff size counts, by where the file
+#: comes from (:mod:`repowise.core.code_origin`). The model ranks diff size, and
+#: a README rewrite, a lockfile bump or a rebuilt docs site is size that ships
+#: nothing: ranked in full it put such commits above real feature work. Test
+#: lines count a quarter: a test change is code, but not code that ships.
+#: Prose docs, generated files (lockfiles too), vendored copies, docs examples
+#: and data count nothing. The files still count toward ``nf``/``nd``/``ns``, so
+#: a docs-only commit is a scored change of size zero, not "nothing to score".
+#: The live target and the baseline it ranks against read this one rule, so a
+#: rank stays like-with-like. Stored commit rows keep raw sizes (a ceiling: a
+#: stored score still counts every line, until the rows carry counted columns).
+_ORIGIN_LINE_SHARE: dict[str, float] = {
+    "production": 1.0,
+    "build": 1.0,
+    "tooling": 1.0,
+    "test": 0.25,
+}
+
+#: Prose, by suffix, wherever it sits: ``code_origin`` judges code and calls a
+#: root README production. ``.txt`` stays out: ``requirements.txt`` and
+#: ``CMakeLists.txt`` are build inputs.
+_PROSE_SUFFIXES = (DOC_EXTENSIONS - {".txt"}) | {".markdown"}
+
+
+def line_share(path: str) -> tuple[float, str | None]:
+    """``(share, kind)``: the share of *path*'s changed lines the diff size counts.
+
+    *kind* names why lines were left out (``docs``, ``test``, ``generated``,
+    ``vendored``, ``docs_example``, ``data``), ``None`` when all count.
+    """
+    # A moved file is judged where it lands: ``{src => tests}/foo.py``.
+    path = _rename_sides(path)[1] or path
+    if PurePosixPath(path).suffix.lower() in _PROSE_SUFFIXES:
+        return 0.0, "docs"
+    origin = path_origin(path)
+    share = _ORIGIN_LINE_SHARE.get(origin, 0.0)
+    return share, None if share == 1.0 else origin
+
+
+def _accumulate(
+    changes: Iterable[tuple[str, int, int]], *, by_origin: bool = True
+) -> tuple[int, int, int, set[str], set[str], list[float], list[tuple[str, int]], dict[str, int]]:
+    """Totals over ``(path, additions, deletions)`` rows, lines counted by origin.
+
+    Shares add up unrounded and round once per change, so ten one-line test
+    edits count as the 2.5 lines they are, not as zero. ``files`` keeps each
+    file's raw churn: fix-history attribution weighs a file by how much of it
+    changed, which is not the size question.
+    """
+    la = ld = 0.0
+    nf = 0
     dirs: set[str] = set()
     subs: set[str] = set()
-    per_file: list[int] = []
+    per_file: list[float] = []
     files: list[tuple[str, int]] = []
+    set_aside: dict[str, float] = {}
+    for path, additions, deletions in changes:
+        a = max(int(additions or 0), 0)
+        d = max(int(deletions or 0), 0)
+        share, kind = line_share(path) if by_origin else (1.0, None)
+        la += a * share
+        ld += d * share
+        nf += 1
+        if kind is not None and a + d:
+            set_aside[kind] = set_aside.get(kind, 0.0) + (a + d) * (1.0 - share)
+        if (a + d) * share:
+            per_file.append((a + d) * share)
+        if a + d:
+            files.append((path, a + d))
+        segs = path.split("/")
+        dirs.add("/".join(segs[:-1]))
+        subs.add(segs[0])
+    # Floored, so counted and set-aside lines never add up past the diff.
+    # (The epsilon keeps 7.4999... from float sums at 7.5's floor.)
+    floored = {kind: int(lines + 1e-9) for kind, lines in set_aside.items()}
+    aside = {kind: lines for kind, lines in floored.items() if lines}
+    return round(la), round(ld), nf, dirs, subs, per_file, files, aside
+
+
+def _numstat_changes(numstat: str, counts: Callable[[str], bool]) -> list[tuple[str, int, int]]:
+    """``git --numstat`` rows as ``(path, additions, deletions)``; binary counts 0."""
+    changes: list[tuple[str, int, int]] = []
     for row in numstat.strip().split("\n"):
-        if not row:
-            continue
         parts = row.split("\t")
         if len(parts) != 3:
             continue
         a_raw, d_raw, path = parts
         if not counts(path):
             continue
-        a = int(a_raw) if a_raw.isdigit() else 0
-        d = int(d_raw) if d_raw.isdigit() else 0
-        la += a
-        ld += d
-        nf += 1
-        churn = a + d
-        if churn:
-            per_file.append(churn)
-            files.append((path, churn))
-        segs = path.split("/")
-        dirs.add("/".join(segs[:-1]))
-        subs.add(segs[0])
-    return la, ld, nf, dirs, subs, per_file, files
+        changes.append(
+            (path, int(a_raw) if a_raw.isdigit() else 0, int(d_raw) if d_raw.isdigit() else 0)
+        )
+    return changes
 
 
-def _entropy(per_file: list[int]) -> float:
+def _entropy(per_file: list[float]) -> float:
     """Shannon entropy of the per-file churn distribution (diffusion)."""
     total = sum(per_file)
     if total <= 0 or len(per_file) < 2:
@@ -141,6 +211,7 @@ def features_from_file_changes(
     author: str = "",
     subject: str = "",
     ref: str = "",
+    by_origin: bool = False,
 ) -> ChangeFeatures:
     """Build :class:`ChangeFeatures` from a list of ``(path, additions, deletions)``.
 
@@ -149,25 +220,12 @@ def features_from_file_changes(
     walk. *exp* (author experience) cannot be derived from a diff, so the caller
     supplies it; leave it ``None`` when unknown (the scorer then treats it as a
     neutral feature rather than imputing inexperience).
+
+    *by_origin* counts lines by :func:`line_share`, as every live score and its
+    baseline do. Off, every line counts: the stored commit rows keep raw sizes,
+    since their columns are shown as lines and re-scored as they are.
     """
-    la = ld = nf = 0
-    dirs: set[str] = set()
-    subs: set[str] = set()
-    per_file: list[int] = []
-    files: list[tuple[str, int]] = []
-    for path, additions, deletions in changes:
-        a = max(int(additions or 0), 0)
-        d = max(int(deletions or 0), 0)
-        la += a
-        ld += d
-        nf += 1
-        churn = a + d
-        if churn:
-            per_file.append(churn)
-            files.append((path, churn))
-        segs = path.split("/")
-        dirs.add("/".join(segs[:-1]))
-        subs.add(segs[0])
+    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(changes, by_origin=by_origin)
     return ChangeFeatures(
         la=la,
         ld=ld,
@@ -181,6 +239,7 @@ def features_from_file_changes(
         subject=subject,
         ref=ref,
         file_churn=tuple(files),
+        lines_set_aside=tuple(sorted(set_aside.items())),
     )
 
 
@@ -297,8 +356,9 @@ def extract_worktree_features(
     rows = [f"{len(diff.new_lines)}\t0\t{path}" for path, diff in untracked.items()]
     if rows:
         numstat = numstat.rstrip("\n") + "\n" + "\n".join(rows)
-    la, ld, nf, dirs, subs, per_file, files = _accumulate_numstat(
-        numstat, path_filter(extensions, exclude_patterns, include_paths)
+    counts = path_filter(extensions, exclude_patterns, include_paths)
+    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(
+        _numstat_changes(numstat, counts)
     )
     author = _git(["config", "user.name"], root, check=False).strip()
     return ChangeFeatures(
@@ -310,6 +370,7 @@ def extract_worktree_features(
         entropy=_entropy(per_file),
         exp=_author_experience(root, author, "HEAD"),
         file_churn=tuple(files),
+        lines_set_aside=tuple(sorted(set_aside.items())),
         is_fix=False,
         author=author,
         subject="",
@@ -339,8 +400,9 @@ def extract_commit_features(
     # combined-diff defaults, which can drop every file that matches a parent.
     # No effect on a non-merge commit.
     numstat = _git(["show", sha, "--numstat", "--format=", "-m", "--first-parent"], repo_path)
-    la, ld, nf, dirs, subs, per_file, files = _accumulate_numstat(
-        numstat, path_filter(extensions, exclude_patterns, include_paths)
+    counts = path_filter(extensions, exclude_patterns, include_paths)
+    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(
+        _numstat_changes(numstat, counts)
     )
     # check=False: a root commit has no parent and that is not an error.
     parent = _git(["rev-parse", "--verify", "--quiet", f"{sha}^"], repo_path, check=False).strip()
@@ -358,6 +420,7 @@ def extract_commit_features(
         subject=subject,
         ref=sha,
         file_churn=tuple(files),
+        lines_set_aside=tuple(sorted(set_aside.items())),
     )
 
 
@@ -378,8 +441,9 @@ def extract_range_features(
     experience is the head author's prior commit count at *base*.
     """
     numstat = _git(["diff", "--numstat", f"{base}{sep}{head}"], repo_path)
-    la, ld, nf, dirs, subs, per_file, files = _accumulate_numstat(
-        numstat, path_filter(extensions, exclude_patterns, include_paths)
+    counts = path_filter(extensions, exclude_patterns, include_paths)
+    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(
+        _numstat_changes(numstat, counts)
     )
     meta = _git(["show", "-s", "--format=%an%x00%s", head], repo_path).strip("\n")
     author, _, subject = meta.partition("\x00")
@@ -401,4 +465,5 @@ def extract_range_features(
         subject=subject,
         ref=f"{base}{sep}{head}",
         file_churn=tuple(files),
+        lines_set_aside=tuple(sorted(set_aside.items())),
     )

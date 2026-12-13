@@ -362,8 +362,13 @@ def clr_module(frame: ProfileFrame) -> str | None:
 CHILD_PROCESS_PATHS = (
     "/multiprocessing/", "/concurrent/futures/process.py", "/subprocess.py",
     "node:child_process", "node:internal/child_process", "node:cluster",
-    "node:internal/cluster/", "node:worker_threads", "node:internal/worker",
+    "node:internal/cluster/", "node:worker_threads",
 )  # fmt: skip
+#: Node modules, matched whole, that create a worker thread or pass messages to
+#: one: ``Worker`` and its message ports. Other modules under
+#: ``node:internal/worker/`` run in the calling thread (``structuredClone`` is
+#: defined in ``js_transferable``), so a prefix match would misread them.
+NODE_WORKER_MODULES = frozenset({"node:internal/worker", "node:internal/worker/io"})
 CHILD_PROCESS_FUNCTIONS = frozenset(
     {
         "posix.fork", "os.fork", "posix.posix_spawn", "os.posix_spawn", "os.waitpid",
@@ -509,6 +514,8 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
     if frame.function in CHILD_PROCESS_FUNCTIONS or frame.function.startswith(
         _CHILD_PROCESS_PREFIXES
     ):
+        return True
+    if frame.path in NODE_WORKER_MODULES:
         return True
     path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):

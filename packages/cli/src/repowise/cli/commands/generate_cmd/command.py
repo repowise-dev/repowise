@@ -21,7 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
@@ -103,10 +103,11 @@ def _reject_structural_page_ids(page_ids: tuple[str, ...]) -> None:
 
     if bad:
         joined = ", ".join(bad)
-        raise click.ClickException(
-            f"These pages are built from code, not written by a model, so "
-            f"generate has nothing to write for them: {joined}. They refresh on "
-            "`repowise update`. generate writes the concept and overview pages."
+        raise reasoned_error(
+            f"These pages are built from code, not written by a model, so generate "
+            f"has nothing to write for them: {joined}. They refresh on update.",
+            reason="structural_page",
+            next_step="repowise update",
         )
 
 
@@ -303,6 +304,8 @@ def generate_command(
     .repowise/config.yaml once it has written a page.
 
     Examples:
+
+    
       repowise generate                 # write the unwritten concept pages
       repowise generate --unwritten     # same, explicitly
       repowise generate --all           # rewrite the prose on every concept page
@@ -386,37 +389,49 @@ def run_generate(
     embedder_name, embedder_upgraded = _announce_embedder(cfg, repo_path, provider)
 
     start = time.monotonic()
-    outcome = run_async(
-        run_scoped_generation(
-            repo_path,
-            provider,
-            config,
-            intent=intent,
-            cascade_mode=cascade_mode,  # type: ignore[arg-type]
-            exclude_patterns=exclude_patterns,
-            embedder_name=embedder_name,
-            yes=yes,
-            dry_run=dry_run,
-            gate_cost=_make_gate(dry_run, embedder_name or "mock"),
-            interactive=interactive,
+    from repowise.core.update_lock import holding_update_lock
+
+    with contextlib.nullcontext(True) if dry_run else holding_update_lock(repo_path) as locked:
+        if not locked:
+            raise reasoned_error(
+                "Another update is writing this index. Retry generate when it finishes.",
+                reason="update_running",
+            )
+        outcome = run_async(
+            run_scoped_generation(
+                repo_path,
+                provider,
+                config,
+                intent=intent,
+                cascade_mode=cascade_mode,  # type: ignore[arg-type]
+                exclude_patterns=exclude_patterns,
+                embedder_name=embedder_name,
+                yes=yes,
+                dry_run=dry_run,
+                gate_cost=_make_gate(dry_run, embedder_name or "mock"),
+                interactive=interactive,
+            )
         )
-    )
 
-    if outcome is None:
-        return None  # nothing generated, dry run, or declined — messaging already printed
+        if outcome is None:
+            return None  # nothing generated, dry run, or declined — messaging already printed
 
-    _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
-    # Telemetry never ends a run whose pages are already saved.
-    with contextlib.suppress(Exception):
-        _record_written(outcome)
+        _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
+        # Telemetry never ends a run whose pages are already saved.
+        with contextlib.suppress(Exception):
+            _record_written(outcome)
 
-    _report_outcome(outcome, time.monotonic() - start)
-    if embedder_upgraded:
-        _reembed_after_upgrade(repo_path, embedder_name)
+        _report_outcome(outcome, time.monotonic() - start)
+        if embedder_upgraded:
+            _reembed_after_upgrade(repo_path, embedder_name)
     if _wrote_nothing_and_failed(outcome):
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
-        raise SystemExit(1)
+        console.print(
+            "[red]No page was written: every planned page failed.[/red] Fix the cause "
+            "above, then run [cyan]repowise generate --unwritten[/cyan]."
+        )
+        raise failed_exit("all_pages_failed")
     return outcome
 
 

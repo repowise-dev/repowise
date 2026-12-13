@@ -34,8 +34,9 @@ _E = TypeVar("_E", bound=BaseException)
 #: Every ``failure_reason`` a command can end with, slug to one-line meaning.
 #:
 #: The CLI twin of the MCP ``ERROR_REASONS``: where a condition is the same on
-#: both sides the slug is the same (``no_index``, ``no_provider``,
-#: ``git_unavailable``, ``invalid_args``, ``index_behind``, ``not_found``).
+#: both sides the slug is the same. Every MCP reason is here too: the commands
+#: that run an MCP tool in process (``ask``, ``context``, ``symbol``, ``why``,
+#: ``search``, ``risk <file>``) end with the reason the tool noted.
 #: A guard test fails when a literal reason passed to :func:`reasoned_error` or
 #: :func:`failed_exit`, a refusal code, or a class-level ``reason`` is missing
 #: here. Some are built at run time and not listed one by one: a refused or
@@ -50,6 +51,11 @@ FAILURE_REASONS: dict[str, str] = {
     "invalid_args": "The arguments given cannot be used together or are malformed.",
     "index_behind": "The index is older than the code it is asked about.",
     "not_found": "The thing named (a ref, an id) does not exist here.",
+    "internal": "The tool failed unexpectedly while answering.",
+    "no_repository": "The path the tool serves is not inside a git repository.",
+    "timeout": "A bounded git read ran out of time.",
+    "server_stale": "The installed package changed while running or is half-installed.",
+    "tool_error": "The tool answered with an error and noted no reason for it.",
     # Index and store.
     "stale_index": "The index is too far behind the checkout to answer.",
     "store_unreadable": "The index store exists but could not be read.",
@@ -91,7 +97,11 @@ FAILURE_REASONS: dict[str, str] = {
     "refresh_git_conflicts_with_full": "--refresh-git and --full cannot be combined.",
     "refresh_git_needs_deferred_index": "--refresh-git needs an index whose git pass was deferred.",
     "refresh_git_needs_one_repo": "--refresh-git runs on one repo, not a workspace.",
-    "update_running": "An update is running on this repo, so init waits for it.",
+    "update_running": "An update is running on this repo and holds its write lock.",
+    "decision_vectors_unsettled": "An interrupted decision rekey could not be settled, so the command stopped before its own writes.",
+    "prompt_no_tty": "A question needs an answer and there is no terminal to give it.",
+    "structural_page": "--page names a page built from code, which generate does not write.",
+    "all_pages_failed": "Every page generate planned failed, so none was written.",
     # serve.
     "bad_host": "--host names an address this machine cannot bind.",
     "bind_failed": "The API server could not bind its host and port.",
@@ -107,14 +117,21 @@ FAILURE_REASONS: dict[str, str] = {
     "config_unreadable": "A config file does not parse.",
     "env_only": "The setting can only be set through its environment variable.",
     "invalid_value": "The value is not one the setting accepts.",
+    "not_a_repo_secret": "config set-secret was given a variable that is not a plugin secret or provider key.",
+    "not_a_variable_name": "config set-secret was given something other than a variable name.",
+    "needs_human": "The next step is a person's (typing a secret, running an install), so the command hands it over.",
+    "env_tracked": "Git tracks .repowise/.env, so a secret saved there would be committed.",
+    "unreadable_value": "The value holds a line break or ' #' that .repowise/.env would cut short.",
+    "env_unwritable": "The .repowise/.env file could not be read or written.",
     # Workspaces.
     "workspace_not_found": "No workspace at or above the folder.",
     "no_system_graph": "The workspace has no cross-repo graph yet.",
     "unknown_alias": "No repo in the workspace has the alias named.",
     "alias_exists": "A repo in the workspace already has that alias.",
+    "no_default_repo": "The workspace names no default repo and no --repo was given.",
     # Decisions.
     "decision_not_found": "No decision has the id named.",
-    "ambiguous_id": "The id prefix matches more than one decision.",
+    "ambiguous_id": "The id prefix matches more than one decision, finding or dismissal.",
     "already_accepted": "The decision is already in force.",
     "acceptance_refused": "The decision lacks what acceptance requires.",
     "supersede_refused": "The successor named cannot replace the decision.",
@@ -143,15 +160,25 @@ FAILURE_REASONS: dict[str, str] = {
     "base_not_found": "The base revision does not exist.",
     "baseline_unreadable": "The stored baseline could not be read.",
     "baseline_unwritable": "The baseline could not be written.",
+    "dismissals_invalid": "security-dismissals.yaml does not parse or holds an invalid entry.",
+    "dismissal_refused": "The dismissal breaks a rule: its reason, note or expiry.",
+    "agent_cannot_confirm": "Confirming a dismissal is a person's call, so an agent cannot do it.",
     "diff_failed": "git could not produce the diff.",
     "git_failed": "A git command failed.",
     "internal_error": "The evaluation failed unexpectedly.",
+    "index_predates_doc_drift": "The index was written before drift findings were stored.",
+    "no_report": "No coverage report was found or named.",
+    "report_misaligned": "Every mapped coverage file was dropped as not matching the code.",
+    "strict_unmapped": "--strict: some report files did not map to the repo tree.",
+    "no_per_test_map": "There is no per-test coverage map to export.",
     # Plugins and sources.
     "unknown_seam": "No plugin seam has the name given.",
     "bad_name": "The plugin name is not a valid package name.",
     "dir_not_empty": "The target folder is not empty.",
     "write_failed": "Files could not be written.",
     "unknown_source": "No issue source has the name given.",
+    "unknown_plugin": "No catalog plugin has the id given.",
+    "install_failed": "The plugin install command failed, or the plugin was not found after it.",
     # Evidence and perf.
     "ci_file_exists": "The CI file to write already exists.",
     "ci_needs_write": "--ci names a file that only --write writes.",

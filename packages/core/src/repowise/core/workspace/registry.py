@@ -386,9 +386,9 @@ class RepoRegistry:
         caller = caller_alias.get()
         if caller is not None and self._ws_config.get_repo(caller) is not None:
             return caller
-        return self._configured_default()
+        return self.configured_default_alias()
 
-    def _configured_default(self) -> str:
+    def configured_default_alias(self) -> str:
         """The configured default/primary repo, whichever session is calling."""
         primary = self._ws_config.get_primary()
         if primary:
@@ -504,7 +504,7 @@ class RepoRegistry:
             # Evict if at capacity.  The default repo is protected from eviction, so
             # only count non-default contexts against the cap — this prevents the
             # cap from being silently bypassed when the default is always loaded.
-            default_alias = self._configured_default()
+            default_alias = self.configured_default_alias()
             evictable = [a for a in self._contexts if a != default_alias]
             if len(evictable) >= self.MAX_LOADED:
                 await self._evict_lru()
@@ -647,8 +647,7 @@ class RepoRegistry:
     ) -> None:
         """Background task: open the repo's vector store (``.repowise/vectors``).
 
-        Opening loads it into memory (and converts, once, a store an earlier
-        version wrote with LanceDB). The store rereads its manifest on every
+        Opening loads it into memory. The store rereads its manifest on every
         search, so an ``update`` of this repo is picked up without reopening.
         """
         from repowise.core.persistence.vector_store.numpy_store import (
@@ -710,7 +709,7 @@ class RepoRegistry:
             return
         # Find the alias with the oldest access time
         # Never evict the default repo
-        default_alias = self._configured_default()
+        default_alias = self.configured_default_alias()
         candidates = {a: t for a, t in self._access_order.items() if a != default_alias}
         if not candidates:
             return  # Only default loaded, can't evict

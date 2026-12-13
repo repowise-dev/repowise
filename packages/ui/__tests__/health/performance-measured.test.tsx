@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PerformanceView } from "../../src/health/performance-view";
 import { buildMeasuredFunctionsPrompt } from "../../src/health/ai-prompts/measured-functions-prompt";
+import { rowLocation, rowSubject } from "../../src/health/performance/measured-format";
+import { symbolSubject } from "../../src/health/performance/presentation";
 import { adapter, opportunity, page, resolvedDetail } from "./fixtures/performance";
 import {
   evidenceAdapter,
@@ -27,6 +29,32 @@ beforeAll(async () => {
 const table = () => screen.findByRole("list", { name: "Measured in cli build" });
 
 describe("PerformanceView runtime evidence", () => {
+  it("shows capped test counts without overstating test coverage", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const testLists = [
+        ["test_a", "test_b", "test_c"],
+        ["test_a", "test_b"],
+        ["test_a"],
+        [],
+        null,
+      ];
+      const rows = res.measured?.rows.map((row, i) => ({
+        ...row,
+        tests: i < testLists.length ? testLists[i]! : row.tests,
+      }));
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    expect(within(rows[1]!).getByText("2 tests")).toBeTruthy();
+    expect(within(rows[2]!).getByText("1 test")).toBeTruthy();
+    expect(within(rows[3]!).getByText("no tests found")).toBeTruthy();
+    expect(within(rows[4]!).getByText("tests unknown")).toBeTruthy();
+    expect(within(rows[0]!).getByText("3+ tests")).toBeTruthy();
+  });
+
   it("shows the run's strip, its split in the lede and its ranked functions", async () => {
     render(<PerformanceView adapter={adapter(evidenceAdapter())} />);
     const rows = within(await table()).getAllByRole("listitem");
@@ -383,6 +411,10 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[0]!).getByText("setState, a closure defined in createStoreImpl (line 66)")).toBeTruthy();
     expect(within(rows[0]!).getByText(/^Closure: 99% of its time runs in the closure while/)).toBeTruthy();
     expect(within(rows[1]!).queryByText(/^Closure:/)).toBeNull();
+    // The location under the title points at the closure's line, not the defining function's start.
+    const location = rows[0]!.querySelector("a")!.textContent;
+    expect(location).toContain("markdown.py:66");
+    expect(location).not.toContain(":88");
   });
 
   it("shows a profile row's database time under it", async () => {
@@ -754,16 +786,17 @@ describe("buildMeasuredFunctionsPrompt", () => {
       closure: { share: 0.99, line: 66, name: "setState" },
     });
     const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [row] });
-    expect(prompt).toContain("1. `setState, a closure defined in createStoreImpl (line 66)` in ");
+    expect(prompt).toContain("1. `setState, a closure defined in createStoreImpl (line 66)` in `src/render/markdown.py:66`");
     expect(prompt).toContain(
-      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). The symbol id and location name the function that defines it; the time is in that closure's body.",
+      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). The symbol id names the function that defines it and the location is the closure's line; the time is in that closure's body.",
     );
     const several = buildMeasuredFunctionsPrompt({
       run: measuredRun(),
       rows: [{ ...row, label: "closures defined in createStoreImpl", closure: { share: 0.7, several: true } }],
     });
     expect(several).toContain("70% of its time runs in closures while");
-    expect(several).toContain("the time is in those closures' bodies.");
+    expect(several).toContain("The symbol id and location name the function that defines it; the time is in those closures' bodies.");
+    expect(several).toContain("` in `src/render/markdown.py:88`");
     // A label without a closure (a template line) keeps the symbol's name, as before.
     const plain = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ label: "template line 27" })] });
     expect(plain).not.toContain("template line 27");
@@ -807,5 +840,44 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain("`src/render/markdown.py:88`: rank 1");
     expect(prompt).toContain("no share is given");
     expect(prompt).not.toContain("Repo code itself explains");
+  });
+});
+
+describe("Measured row titles and locations", () => {
+  it("titles a constructor with its owner so two constructors can be told apart", () => {
+    const grammar = measuredRow({ symbol_id: "src/app/grammar.py::Grammar::__init__" });
+    const lexer = measuredRow({ symbol_id: "src/app/lexer.py::Lexer::__init__" });
+    expect(rowSubject(grammar)).toBe("Grammar.__init__");
+    expect(rowSubject(lexer)).toBe("Lexer.__init__");
+    expect(symbolSubject("src/store.ts::Store::constructor")).toBe("Store.constructor");
+  });
+
+  it("keeps every other name as it was", () => {
+    expect(symbolSubject("src/render/markdown.py::render_block")).toBe("render_block");
+    expect(symbolSubject("src/cli.py::Cli::serve")).toBe("serve");
+    expect(symbolSubject("src/app/grammar.py::__module__")).toBe("module scope of grammar.py");
+    // A constructor with no owner to name keeps its bare name.
+    expect(symbolSubject("src/app/odd.py::__init__")).toBe("__init__");
+    expect(symbolSubject("__init__")).toBe("__init__");
+  });
+
+  it("places a one-closure row at its closure's line", () => {
+    const row = measuredRow({
+      file_path: "src/store.ts",
+      lines: [1, 120],
+      label: "setState, a closure defined in createStoreImpl (line 66)",
+      closure: { share: 0.99, line: 66, name: "setState" },
+    });
+    expect(rowLocation(row)).toBe("src/store.ts:66");
+  });
+
+  it("places other rows at their function's first line", () => {
+    const base = { file_path: "src/store.ts", lines: [1, 120] };
+    expect(rowLocation(measuredRow(base))).toBe("src/store.ts:1");
+    // Several closures have no one line to point at.
+    expect(rowLocation(measuredRow({ ...base, closure: { share: 0.7, several: true } }))).toBe("src/store.ts:1");
+    // A closure the server could not place keeps the function's line.
+    expect(rowLocation(measuredRow({ ...base, closure: { share: 0.9, name: "setState" } }))).toBe("src/store.ts:1");
+    expect(rowLocation(measuredRow({ ...base, lines: null }))).toBe("src/store.ts");
   });
 });

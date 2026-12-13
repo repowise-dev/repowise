@@ -23,7 +23,7 @@ from repowise.core.components.resolve import (
 from repowise.core.components.rollup import rollup_component
 from repowise.core.persistence.crud import code_file_rows, indexed_file
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
-from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY
+from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY, failed_stage
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitCommit,
@@ -163,6 +163,18 @@ async def dead_code_ran(session: Any, repository_id: str) -> bool:
         select(DeadCodeFinding.id).where(DeadCodeFinding.repository_id == repository_id).limit(1)
     )
     return found is not None
+
+
+async def dead_code_failed(session: Any, repository_id: str) -> bool:
+    """Whether the last run that tried the dead-code pass raised.
+
+    Its stored findings are then missing or the previous run's. An index that
+    never stamped (written before stamps existed) reads as not failed.
+    """
+    raw = await session.scalar(
+        select(Repository.settings_json).where(Repository.id == repository_id)
+    )
+    return _stamped(raw, failed_stage("dead_code"))
 
 
 async def component_rollups(

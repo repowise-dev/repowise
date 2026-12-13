@@ -341,8 +341,99 @@ so `--base-dir` is the stronger check when a base checkout is at hand.
 CPU time, child processes included, sits next to wall time, and every saved run
 records the machine it ran on. `--check "<tests>"` runs a behaviour check on each
 side first: when the head fails it, the verdict is `behaviour_changed` and
-nothing is timed. A measured row's `verify` names its tests as that check. The rules are under
+nothing is timed. A measured row's `verify` names its tests as that check. Every flag:
 [`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command).
+
+### `perf measure` rules
+
+- The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
+  base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
+  `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
+- `--base-dir` (paired): each round runs the base, the head and an A/A control. Each pair of rounds
+  runs a random order, then the same order with head and base swapped, so whatever a slot does to a
+  run lands on head and base equally and a load that recurs with the rounds cannot line up with the
+  order. The control repeats the base in even rounds and the head in odd ones, so both checkouts run
+  equally often and a cache one checkout warms run by run favours neither. The speed is the median
+  of the per-round head/base ratios, shown with their Q1 and Q3; the interval resamples whole rounds and carries the run-to-run
+  noise. The band is the A/A band: how far the median ratio of each control to the run it repeats
+  sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
+  interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
+  session lands on all three runs of a round, so the per-round ratios cancel it.
+- `--base-dir` needs base and head side by side: the two run directories at the same depth,
+  differing in one path component (`/work/base` and `/work/head`, or `/w/a/pkg` and `/w/b/pkg`),
+  on one filesystem. The A/A control repeats a checkout in its own directory, so it cannot see what
+  the directory itself does to a run (another filesystem or image layer, a deeper path that module
+  lookups walk). Measured on a Node CLI: an identical, unpatched copy made at run time in `/work`
+  against its install in an image layer under `/usr/lib` ran about 2% apart (head/base 0.978,
+  95% interval 0.959 to 0.981, over 40 rounds) while the control's median read 1.000; on another
+  machine the same kind of comparison read `slower` (1.023, interval 1.022 to 1.046). Placed
+  apart, the verdict is `noise` whatever the interval says (`too_cheap` still comes first), the
+  result is never extended, a warning before the runs and a `placed` line after them (not under
+  `too_cheap`) say where to put the base, and the JSON carries `placed_apart` (the reason).
+  Siblings written differently (one in an image layer, one copied at run time) are taken as
+  equal: give both sides the same history, such as two copies made the same way.
+- A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
+  rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
+  first (a pair starts only when it fits at the pace so far), and is decided once more over every
+  round. That second look uses a 97.5% interval, so it adds about one false verdict in 200 sessions
+  of unchanged code. A noise whose estimate sits inside the band, and any clear verdict, stop at
+  `--runs`. The output says how many rounds ran.
+- `--save` then `--against` (unpaired): the two sides run in different sessions, and the output says
+  so. The speed is the ratio of the two medians, each side resampled on its own. Before every timed
+  run each session times a fixed pure-Python loop (about 20 ms), the same code in both sessions: how
+  far its median moved between the sessions is the machine drift. The band is that drift plus the
+  larger split-half lean (each side's later half of runs against its earlier half), never narrower
+  than twice that split-half noise, at least 5%, so a steady probe never narrows it.
+  On simulated sessions where the machine moves 11% between them, unchanged code read `faster` or
+  `slower` in 2 of 200 (twice the split-half alone: about 1 in 4). The probe sees CPU speed and
+  load; a command slowed by something it does not share (disk, network) can still drift past the
+  band, which `--base-dir` avoids.
+- An unpaired `noise` with a band of 10% or more prints a hint saying the two sessions cannot call a
+  smaller change and pointing to `--base-dir`; `--save` warns when its own runs moved 10% or more
+  between their first and second half. A baseline saved before the probe existed, or under another
+  Python version (the probe is Python bytecode), falls back to twice the larger split-half noise, at
+  least 5%, and the hint says why.
+- A baseline whose OS, architecture, logical CPU count or CPU model differs from this machine is
+  refused; another host with the same hardware, or a baseline that does not record its machine,
+  prints a warning.
+- Too cheap to time: each session times an empty shell (`exit 0`) 5 times. When a base run takes
+  under twice that, the run is mostly process start-up and its noise, so there is no speed verdict:
+  the verdict is `too_cheap` and the output asks for a larger workload. This is checked before
+  `slower` or `faster`. `--save` says so too.
+- CPU time (user plus system, every child process included) is shown next to wall time per side,
+  with the head/base CPU ratio. When runs use 1.5 CPU seconds or more per wall second the output
+  says they run in parallel, where CPU time can drop while wall time holds. The verdict is on wall
+  time. POSIX counts children once they are waited for; Windows counts the whole process tree
+  through a Job Object.
+- Wall time runs from spawn until the process is reaped, on a monotonic clock. On POSIX the run
+  blocks in `wait()` and a watchdog thread enforces `--timeout`, so the end of a run is seen when
+  it happens rather than at the next poll (`Popen.wait(timeout=)` polls in steps of up to 50 ms).
+  A baseline in format version 1 is refused with "save it again": its POSIX run times ended at a
+  poll and would read as a speedup next to a run timed this way.
+- Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
+  output lines; it is never reported as a timing.
+- Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when
+  nothing could be measured (a run failed, a missing or unreadable baseline, a baseline from other
+  hardware, a base that fails its check, a usage error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
+  `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
+  `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
+  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
+  `planned`, `extended`; paired only), `placed_apart` (paired, only when base and head are not side
+  by side), `threshold`, `threshold_rule`
+  (`aa_band`, `machine_drift` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
+  `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
+  `baseline_machine` and `baseline_measured_at`; unpaired only, `machine_drift` (`base_probe_s`,
+  `head_probe_s`, `ratio`, or `null` without a probe on both sides) and `hint` (a string or `null`);
+  an error is `{"error", "message"}`.
+- Wall time is noisy evidence. The exit code is informational, for an agent to branch on; do not
+  gate CI on it.
+
+### `evidence add` flag details
+
+- `--command` holds one program and its arguments on one line of up to 1,000 characters. Shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`) is refused outside quotes. A single-quoted argument holds any of them (`jq -c '.[] | select(.a)' data.json`), while inside double quotes `$`, backticks and `!` are still refused. The verify line that prints it assumes sh, bash or PowerShell quoting, not cmd.exe's. Without `--command`, a workload name that does not read as a command gets `<command that runs NAME>`.
+- `--measured-at` wins over the time the file records. The file's own time comes from pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, or a v1 window's end.
+- `--window` is stored with the run as a v1 file's `window` is, and its end dates a run whose file records no time. It is refused for a file that states its own window. Adding the same run again with another window corrects it.
+- Evidence measured at another commit joins only functions whose body is unchanged since, and such a row's freshness is `body_unchanged` (`get_context` reads `earlier commit, same body`).
 
 ## `evidence add`
 
@@ -521,14 +612,14 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
-| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
+| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
-| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, or a v1 document |
+| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, any other tracker's `errors-export`, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
+`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
@@ -692,6 +783,7 @@ migration.
 | `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
 
 | `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
+| `jest-json` | `jest --json --outputFile=jest.json`, `vitest run --reporter=json --outputFile=vitest.json` | each test's `ancestorTitles` and `title`, its `duration` in milliseconds and its `status`; a `pending`, `todo` or `skipped` test is stored as skipped with no duration |
 
 - A Maven or Gradle report directory, one file per test class, is one run:
   pass the directory (or several report files) as FILE. A multi-module build
@@ -700,6 +792,11 @@ migration.
   expands it from the current directory itself.
 - A run in which every test errored (a collection or session error) is
   refused: it timed no test.
+- **Jest and Vitest JSON.** A test is stored under `path::describe > title`
+  with its file, and is never linked to a function: an `it()` callback has no
+  name, so a title that matches a helper in the file would be a wrong link. It
+  keeps its timing and is counted under `unlinked`. A file outside the checkout
+  keeps its timings with no path.
 - **Go.** A test links to the `TestX` function in its package's `_test.go`
   file, found as for benchmarks; one outside the checkout keeps its timing
   under `<package>::<name>`. A `go test -json` file holding benchmark results
@@ -846,6 +943,59 @@ second line naming the groups whose release could not be checked and how to
 set it. Its JSON carries `errors: {groups, placed, unplaced}` (unplaced by
 reason) on that run only.
 
+#### Native and .NET frames in error stacks
+
+A sentry-native crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in
+the C and C++ runtimes and in system headers (libc, libstdc++, `ntdll.dll`,
+`/usr/include`) are passed over, so a crash inside `strlen` or
+`std::vector::at` names the repository function that called it. A lambda
+reads as the function it is written in, an inlined template as itself. Two
+kinds of frame place nothing: a frame with no file in any other module, and
+every frame Sentry recovered by scanning the stack. Sentry marks native
+frames in-app only through the project's stack trace rules. With no rules,
+each frame's file decides. A crash Sentry could not symbolicate places
+nothing.
+
+A C# frame is placed by the file and line its portable PDB gives it. With no
+release set, the .NET SDK reports `<assembly>@<version>`, which places
+nothing. A handler written inline in top-level statements and a property
+getter place nothing.
+
+These rules were measured on real apps with planted faults, reported by the
+real SDKs (Sentry and OpenTelemetry for Python, Java, Kotlin and C#,
+OpenTelemetry traces for Go, sentry-native for C and C++): 0 wrong functions
+and 0 wrong frames, and no frame placed when the release was unset, another
+commit, or not a SHA.
+
+#### New error groups
+
+A group is **new** when the newest run of its workload and environment holds
+it and no earlier stored run of that workload and environment does. Only an
+unhandled group at error or fatal level, with at least 5 events or 2 users,
+and placed on the function it was raised in counts. The first run of a
+workload and environment is a baseline, so nothing in it is new. A
+fingerprint version change re-keys every fingerprint group, so the first run
+at a new version is a baseline for those groups too. A group is remembered as
+far back as stored runs go (`history_runs`), and a group the tracker says it
+first saw before the oldest stored run is never new. When an earlier run kept
+only its first 500 groups, a group is new only if the tracker says it first
+saw it after that run started. Alerts read this one rule
+(`crud.new_error_groups`).
+
+#### When setup offers an error tracker
+
+`evidence setup` (under `errors`) and `repowise next` (rule
+`plugin_suggested`, `plugin: "sentry"`) offer the tracker connection when
+production code declares a Sentry SDK or an OpenTelemetry SDK and no error run
+is stored, whether or not profiles are on disk. A manifest counts only when
+its folder holds production code, so a test fixture's or an example's does
+not, and neither does a dev dependency or a `requirements-test.txt`. Manifests
+read: `pyproject.toml` and `requirements*.txt`, `package.json`, `go.mod`,
+Maven and Gradle builds, `.csproj`, `Cargo.toml`, `Gemfile`, `composer.json`
+and CMake's `find_package(sentry)`. OpenTelemetry's API-only packages
+(`opentelemetry-api`, `@opentelemetry/api`, `go.opentelemetry.io/otel`) do not
+count, since a library declares them and they send nothing by themselves.
+
 #### Error files as the tracker wrote them
 
 ```bash
@@ -857,7 +1007,8 @@ repowise evidence add traces.jsonl --runtime-root /app                          
 |---|---|---|
 | `sentry-event` | One Sentry event's JSON (the event page's JSON link, or `GET /api/0/organizations/{org}/issues/{id}/events/latest/`), an array of them, or JSON Lines; detected by `event_id` (or `eventID`) and a field every event has, or by the `exception.values` interface an SDK's own payload writes first | One group per event (an event id seen twice is read once; grouped by fingerprint at conversion); the type and `mechanism.handled` of the exception reported, `level`, `release`, `environment`, `transaction` and the request method |
 | `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
-| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+| `errors-export` | A plugin for any other error tracker: one tracker scope, environment and window, each issue with its window counts and one sample; detected by its `"repowise_errors_export": 1` marker. Spec below | The issue as one group (`<provider>:<instance>/<scope>:<id>`, the workload `<provider>:<instance>/<scope>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, `type`, `handled`, and the sample's frames (structured, or a printed stack read as `otlp-json` reads one), release, commit, method and route |
+| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object; also Grafana Tempo's trace-by-id responses, one per line: `/api/traces/<id>` (`{"batches": [...]}`, base64 ids, enums by name) and `/api/v2/traces/<id>` (`{"trace": {"resourceSpans": [...]}, "status": ...}`; a body with no trace adds nothing, and a `PARTIAL` one is counted as `partial_trace`); ids read as hex whichever way they are written, so a span in both counts once | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
 
 A reader only reads the file; the conversion (`evidence/error_convert.py`)
 joins it, the same way for every format:
@@ -917,7 +1068,8 @@ joins it, the same way for every format:
   is a path template whose dynamic segments are all parameters (`/users/{id}`,
   `GET /users/:id`, `/users/<int:id>`) and a stored route has that template, or
   is exactly a stored route with no parameter, as stored; a view name, a URL,
-  or a static path in another case is no route.
+  or a static path in another case is no route. An `errors-export` sample's
+  `route` is held to the same rule.
 - **Never read**: exception messages, URLs, query strings, users, request
   bodies, locals, breadcrumbs, log bodies.
 - **Caps**: 100,000 events (or issues) and 256 raw frames per sample are
@@ -925,7 +1077,85 @@ joins it, the same way for every format:
   the run's `skipped` (`events_dropped`, `frames_dropped`, `groups_truncated`,
   `duplicate_event`).
 
-#### Route latency from a Micrometer scrape
+#### Any other error tracker: the `errors-export` format
+
+`errors-export` is the contract a plugin for an error tracker other than
+Sentry or OpenTelemetry writes (Datadog Error Tracking, Rollbar, New Relic,
+Honeybadger, Bugsnag, Application Insights, Google Cloud Error Reporting).
+The plugin fetches the tracker's grouped errors for a window and maps fields
+onto this document. It never resolves paths, parses stack text or joins
+anything: paths stay as the runtime wrote them, a printed stack stays text,
+and core reads and places both as it does for Sentry and OpenTelemetry. A
+plugin's `EvidenceSource` returns it as
+`SourceBatch(kind="error_event", data=<the JSON bytes>, format="errors-export")`;
+the same file works offline with `repowise evidence add errors.json --runtime-root /srv/app`.
+
+```json
+{
+  "repowise_errors_export": 1,
+  "provider": "rollbar",
+  "instance": "api.rollbar.com",
+  "scope": "acme-api",
+  "environment": "production",
+  "window": {"start": "2026-12-05T00:00:00Z", "end": "2026-12-06T00:00:00Z"},
+  "issues": [
+    {
+      "id": "4211", "type": "KeyError", "handled": false, "level": "error", "status": "active",
+      "count": 812, "users": 97,
+      "first_seen": "2026-12-05T01:00:00Z", "last_seen": "2026-12-05T11:00:00Z", "seen_scope": "window",
+      "sample": {
+        "event": "occ-9001", "at": "2026-12-05T11:00:00Z",
+        "release": "2.4.0", "commit": "<full commit sha>",
+        "method": "GET", "route": "/api/users/{id}", "platform": "python",
+        "frames_order": "caller_first",
+        "frames": [
+          {"filename": "/srv/app/app/users.py", "function": "get_user", "lineno": 5},
+          {"filename": "/srv/app/app/db.py", "function": "load", "lineno": 2}
+        ]
+      }
+    }
+  ]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `repowise_errors_export` | yes, the first key | The integer `1`. Another value is refused, not misread. Only a document that opens with it is read as this format |
+| `provider` | yes | The tracker, lowercase letters, digits, `-` and `_` (`datadog`, `rollbar`, `newrelic`). Names the workload, the group key and the run's tool. `sentry`, `otel` and `opentelemetry` are refused: those trackers have their own formats |
+| `instance` | yes | The tracker's host or account, one segment of letters, digits and `._~-` (a port allowed): `api.rollbar.com`, `datadoghq.eu`. Lowercased |
+| `scope` | yes | The project, service or app the issues belong to, one or two `/`-separated segments of letters, digits and `._~-` |
+| `environment` | no | The environment every issue was filtered to; the run's environment |
+| `window.start`, `window.end` | yes | ISO 8601 with a UTC offset; the window the counts cover |
+| `issues` | yes | A list, `[]` for a window with no errors (stored as an empty run) |
+| `issues[].id` | yes | The tracker's group id, a string or integer of letters, digits and `._:~-`, up to 128. Unique in the file |
+| `issues[].type` | yes | The exception class (`KeyError`, `java.lang.IllegalStateException`), one token with no space or `@` |
+| `issues[].count` | yes | The group's events in the window, a whole number up to 2^53 |
+| `issues[].users` | no | Users affected in the window; `null` when the tracker does not say |
+| `issues[].handled`, `level`, `status` | no | As the tracker reports them |
+| `issues[].first_seen`, `last_seen` | no | ISO 8601 with a UTC offset; when either is given, `seen_scope` says whether they are the `window`'s or the group's `lifetime` |
+| `issues[].sample` | no | One event of the group: its stack, release and route. `null` when none was fetched |
+| `sample.event`, `sample.at` | no | The event's id (letters, digits and `-`, up to 64; any other is not kept) and time |
+| `sample.release`, `sample.commit` | no | The release as the SDK set it and an explicit commit; a frame joins only when one of them is a full commit SHA |
+| `sample.method`, `sample.route` | no | The request's method and the route it matched, as a path (`/users/{id}`, `GET /users/:id`). A route holding anything but path characters and parameter brackets (a query, a space, an `@`) is not kept, and the rest are held to the Sentry transaction rule above: kept only when it is a parameter template a stored route has, or exactly a stored parameterless route |
+| `sample.platform` | with `stacktrace` | The runtime: `python`, `node`, `javascript`, `java`, `csharp`, `go`, ... |
+| `sample.frames` | one of these two | Structured frames in Sentry's frame shape: `filename`, `abs_path`, `module`, `function`, `lineno`, `colno`, `in_app`, and `chain` (0 for the exception reported, 1 its cause, ...; default 0, below 64). A frame's own `platform` overrides the sample's |
+| `sample.frames_order` | with `frames` | `leaf_first` or `caller_first`: which end of the list raised. No default, so a reversed stack is never read |
+| `sample.stacktrace` | one of these two | The stack as the runtime printed it (a Python traceback, a JVM or .NET trace with `Caused by:`, a Node or Go trace), read by `stack_trace.parse_frames` as an OpenTelemetry `exception.stacktrace` is |
+
+- **Refused, with what to fix**: a missing or malformed required field, an
+  issue id repeated, `frames` with no `frames_order` (or an unknown one), a
+  `stacktrace` with no `platform`, a sample with both `frames` and `stacktrace`. A file is stored
+  whole or not at all.
+- **Ignored**: every other field, so a newer plugin's field never breaks an
+  older repowise. A window with no issue still stores an empty run under the
+  document's workload and environment. Messages, user ids and emails, request data, URLs, tags and
+  locals are never read, even when the file holds them.
+- **Placement** is the rule above for every reader: frames through
+  `frame_resolver` under `--runtime-root` (the plugin's `runtime_root`
+  setting), a provider's `in_app: false` is a library, a frame with no flag is
+  judged by where it is, and a sample with no full commit SHA joins no frame.
+
+#### Route latency from a Prometheus scrape
 
 A Spring Boot service with Actuator and Micrometer's Prometheus registry
 already times every request by the route template Spring matched. One scrape
@@ -938,7 +1168,7 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 
 | Format | Written by | What a route carries |
 |---|---|---|
-| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`), detected by its opening `# HELP` or `# TYPE` line | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones |
+| `micrometer-prometheus` | A Prometheus text scrape holding Micrometer's `http_server_requests_seconds` (`/actuator/prometheus`), or OpenTelemetry's `http_server_request_duration_seconds` (or without the unit suffix) or, before semantic conventions 1.21, `http_server_duration` (milliseconds; `_milliseconds` or `_ms` suffixed), the dotted names Prometheus 3 keeps included; detected by its opening `# HELP` or `# TYPE` line. The first of the three the scrape holds is read | The method and route labels (`method` and `uri`; `http_request_method` and `http_route`; `http_method` and `http_route`); `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones; `p50_ms` and `p95_ms` from the cumulative `_bucket` series when a route's buckets are complete |
 
 - A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
   `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a
@@ -946,7 +1176,18 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
   serves `/**` as often as a controller does.
 - The counters run since the service started, so the window is unknown and a
   scrape covers everything the process served: scrape right after the load,
-  or from a fresh process. p50 and p95 are not read.
+  or from a fresh process. p50 and p95 are interpolated inside the bucket
+  that holds the rank, as Prometheus' `histogram_quantile`; client-side
+  percentile gauges are not read.
+- OpenTelemetry names a route only in `http_route`; a series without it (a
+  request no route matched) is skipped as `no_route`, and `http_target` and
+  `url_*` are never read. A route that reads as a URL is refused as
+  `not_a_route_template`.
+- A scrape whose series name more than one service (`job` or
+  `service_name`, under any of the three timers) is refused, since their
+  routes would add up into one. A `_count` and a `_sum` pair only under one
+  metric name, and a route whose series do not share one set of bucket bounds
+  gets no p50 or p95.
 - A Spring route's template carries the controller's class-level
   `@RequestMapping` prefix, as the stored route does, so a row joins the
   annotated method.
@@ -988,8 +1229,8 @@ span. To store a window at a time instead, install the
 read-only role's URL:
 
 ```bash
-pip install repowise-postgres
-export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise plugins add postgres
+repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
 
@@ -1528,8 +1769,7 @@ function imports itself. A library the module body calls (`re.compile` at
 its top level) stays in `libraries`. On aws-cli v2, `aws --version` reads
 "libraries 13%" and names start-up and imports; with the top-level imports
 of `urllib3`, `awscrt` and `docutils` counted as `libraries` it would read
-"libraries 76%" with a note to call them less. A run stored by 0.62 or earlier counts the standard
-library in `repo_self`: add the profile again, or let CI upload the next run.
+"libraries 76%" with a note to call them less.
 `add` prints the three shares beside the skip rate, the share of repo frame
 time that did not join, broken down by reason. Library time on stacks with
 no repo frame at all (work a library resumes after an `await`, its own
@@ -1941,6 +2181,23 @@ column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
 
+### TypeORM
+
+In TypeScript and JavaScript, a decorated `@Entity` supplies the table and
+column names for repository and entity manager calls. A repository can come
+from `getRepository(User)`, a `Repository<User>` annotation or NestJS's
+`@InjectRepository(User)`. A find reads the selected columns and possible
+filter columns. A count has a computed projection. An insert can include
+`DEFAULT` for fields omitted in code. A `save` with a primary key can check
+for an existing row before it inserts or updates.
+
+The reader follows an inline `createQueryBuilder` through simple `where` and
+`andWhere` predicates to a terminal read. An escaped builder, an unsupported
+step or dynamic options leave open sites on the entity and its reachable
+relations. These sites prevent a competing function from getting credit for
+the same SQL. Resolution uses unique class names across the checkout. It does
+not trace repository values through arbitrary helpers or custom naming strategies.
+
 ### Prisma
 
 In a repo with a Prisma schema (a `.prisma` file that declares a model), the
@@ -2177,7 +2434,7 @@ rows leave it out (the `statements` group already lists the function's row).
 A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
-its `unattributed` split shows on the Performance tab, the REST route and MCP.
+its `unattributed` split shows on the Production page, the REST route and MCP.
 
 ### Route rows
 
@@ -2221,7 +2478,7 @@ rank. The rules for each field follow.
 
 ### Measured rows
 
-`repowise health`, the Performance tab and its REST view show one
+`repowise health`, the Production page and its REST view show one
 row per ranked function, built by `repowise.core.evidence.action_row`. It leads
 with the `next_step` from what the run measured inside the function (the same
 rule as the `functions` route), then the callers that drove it, the
@@ -2728,3 +2985,92 @@ A profile joins frames of a language only once the frame resolver has a join
 for it, and a unit gets test timings only once its stack names a JUnit report.
 The recipe for both, with the fixtures and the acceptance bar:
 [runtime-evidence-languages.md](runtime-evidence-languages.md).
+
+## Measured evidence in the performance queue
+
+User guide: [PERFORMANCE.md](../layers/PERFORMANCE.md#how-measured-evidence-creates-and-orders-work).
+
+Only a *leading* run counts: the newest run of an entry point, load test or
+production workload. A unit-test run says what the tests cost, not the
+product. It never creates or keeps work, and it confirms or orders a static
+cause only as `measured_in_tests` (its loop owner ranked above the lead bar in
+a unit-test run), when neither a leading run nor growing query counts confirm
+it. A benchmark profile gives each benchmark about the same time, so a
+function's share of it tracks how many benchmarks target it. It creates,
+keeps, confirms and orders nothing, and nor does a tracer's run (cProfile
+gives an order, no share) or a stale one.
+
+**1. A measured function becomes work.** A function a leading run measured
+above the lead bar, with no static cause inside it, becomes a measured
+hotspot. Its title is "Speed up `<function>`", its first step is the row's
+next step, its why is what the run measured inside the function, its gain is
+its self share of the run (`up to 13% of the "repowise status" run`), its
+facts name the callers that drove the time, and its verify block holds the
+row's tests and its verify command. The lead bar is a share of the run that
+clears `evidence.lead_min_share` and `evidence.lead_min_lower_bound`, or a
+rank in `evidence.lead_min_runs` runs, each the run of its workload that
+decides its measured line (the newest run that ranks any function, unless
+that run had uncommitted changes or was capped and does not hold the
+function). A module body's import-time row never becomes an item.
+
+**2. A measured hotspot with a next step leads Fix first.** Of several, the
+largest self share leads and the others follow by self share. Each goes ahead
+of every static item, and ahead of a measured item with no step only when its
+run measured it larger. Without a next step (an `investigate` verdict) the
+item's one step is what its run says the time is, or "Profile it to find the
+repeated work" when the run says nothing more. The web list shows it as "Look
+first". It is listed by value and never lifted, since on the labelled corpus
+half of those rows had no fix to make. `repowise health`, the web UI and the
+REST queue label it `investigate` instead of a `now` tier. It is not counted
+as due and does not become a Do next action. The agent surfaces (`get_health`'s
+Fix first, performance list and counts, and `get_overview`'s Do next) carry
+only the measured hotspots that have a next step, and the generated CLAUDE.md
+and AGENTS.md list none. With no such hotspot, a database loop cause a
+production statement row confirmed with its N+1 step leads instead, the
+largest share of its window's statement time first. With one, those causes
+follow the hotspots that have a step, ahead of static items. `evidence add`
+rebuilds the causes as soon as it stores a profile, a query count or a
+statement window. A measured hotspot whose function issues statements a
+production window joined to it adds their share of that window's statement
+time as a `database time` fact. Its place and gain stay its profile's.
+
+**3. Evidence confirms a static cause.** A cause carries `confirmed` when
+`query_count` evidence shows its query counts grow with the items, or
+`measured` when a leading run measured its loop owner above the lead bar, or
+when a production statement window counted the loop's per-item statement (the
+`statement_per_item` step on the cause's own database loop, which then carries
+that row, its step first and the next window as its verify). A function that
+is only ranked confirms nothing. The `queries` facet reads the newest complete
+`query_count` run of each workload at the cause's loop owner and along its
+call path. Sizes are compared only within one run and one scope kind (tests or
+requests). `grows` means the larger of two item counts issued more statements
+(confirmed). `flat` means at least two item counts issued the same count
+(counter-evidence). `ran` is anything else and confirms nothing. Telling
+`grows` from `flat` needs the scope's `items` in the evidence document.
+
+**4. Evidence keeps a measured cause in the queue.** It overrides `cold_path`
+and `cold_role`. When a leading run ranks a cause's loop owner among its
+costliest functions, the cause stays in the queue and its `measured` facet
+names that workload. Such a cause is still never the one Fix first, Do next
+or the queue's lead name.
+
+**5. Evidence orders the queue.** Confirmed causes first, then causes a
+leading workload measured, then the rest in their static order. A cause with
+flat query counts, and a cause measured against its cold name, stay among the
+rest. Each queue row's `runtime_evidence` is `confirmed`, `measured` (with the
+workload, and `basis: measured_in_tests` when only a unit-test run ranks it),
+`counter_evidence`, `ran`, or `not_exercised` with the leading workloads that
+ran and never reached it. A function a run sampled too rarely to rank reads as
+not exercised. The marks reflect the evidence stored when the causes were last
+built (an index, an update, or an `evidence add`).
+
+**Counting an `investigate` hotspot.** A measured hotspot with no next step is
+not in `now`. `repowise health`, the Overview card and the Code Health page
+count it apart (`0 causes worth fixing now · 3 to investigate`), and the
+summary's `investigate` field holds that count when it is not 0. Its stored
+state is `investigate`, so the default queue leaves it out as `no_strategy`
+while Fix first lists it. The Production page lists it under All production,
+marked "Needs investigation", with no fix offered, and the REST queue's
+`scopes.investigate` and the row's `investigate` say so. `production` and
+`all` count it. The agent surfaces leave it out, so their counts carry no
+`investigate`.

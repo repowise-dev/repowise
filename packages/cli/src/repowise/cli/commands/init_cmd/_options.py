@@ -142,6 +142,8 @@ class InitRun:
     #: The finish panel's findings (StoodOut) and its first question for the agent.
     stood_out: Any = None
     first_prompt: str | None = None
+    #: The onboarding step the finish panel led with, as ``next --format json`` serves it.
+    onboarding: dict[str, Any] | None = None
     #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
     first_look: Any = None
 

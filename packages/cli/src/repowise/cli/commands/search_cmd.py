@@ -248,16 +248,8 @@ def search_command(
         assert target.ws_root is not None and target.ws_config is not None
         if search_all:
             repo_paths = [(target.ws_root / e.path).resolve() for e in target.ws_config.repos]
-        elif target.repo_filter is not None:
-            picked = target.resolve_repo_alias(target.repo_filter)
-            if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {target.repo_filter}")
-            repo_paths = [picked]
         else:
-            primary = target.primary_path()
-            if primary is None:
-                raise click.ClickException("Workspace has no primary repo configured.")
-            repo_paths = [primary]
+            repo_paths = [target.single_repo_path()]
     else:
         assert target.repo_path is not None
         repo_paths = [target.repo_path]
@@ -299,6 +291,11 @@ def search_command(
         return
 
     _fan_out(repo_paths, query, limit, mode, tool_mode, fmt, full, notices)
+
+
+def _first_reason(raw: dict, failures: list[str]) -> str | None:
+    """The reason the first failed repo's tool gave, for a fan-out where all failed."""
+    return next((getattr(raw[name], "error_reason", None) for name in failures), None)
 
 
 def _run_search(repo_path, query: str, limit: int, tool_mode: str) -> dict:
@@ -417,7 +414,7 @@ def _fan_out(
         out: dict = {"repos": raw}
         if not payloads:
             out["error"] = f"search failed in every repo: {', '.join(failures)}"
-        _ta.emit_full(out)
+        _ta.emit_full(out, reason=_first_reason(raw, failures))
         return
 
     merged.sort(key=lambda pair: 1.0 / (pair[0] + _WORKSPACE_RRF_K), reverse=True)
@@ -453,6 +450,7 @@ def _fan_out(
             {"error": f"search failed in every repo: {', '.join(failures)}"},
             fmt,
             extra={"query": query, "mode": tool_mode},
+            reason=_first_reason(raw, failures),
         )
     projected = project(fused, query, multi=True)
     if fmt == "json":

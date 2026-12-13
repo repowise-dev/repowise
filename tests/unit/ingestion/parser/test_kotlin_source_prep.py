@@ -16,6 +16,8 @@ from repowise.core.ingestion.sfc_source import prepare_source
             b'} catch (\n    @Suppress("X", "Y") t: Throwable  // why\n) {',
         ),
         (b"} catch (\r\n    e: E,\r\n) {", b"} catch (\r\n    e: E \r\n) {"),
+        (b'catch (@Suppress(")") e: E,) {}', b'catch (@Suppress(")") e: E ) {}'),
+        (b"catch (e: E, /* why */) {}", b"catch (e: E  /* why */) {}"),
     ],
 )
 def test_only_the_trailing_comma_is_blanked(source: bytes, expected: bytes) -> None:
@@ -35,6 +37,7 @@ def test_only_the_trailing_comma_is_blanked(source: bytes, expected: bytes) -> N
         b'val r = """catch (e: E,)"""',
         b"val c = '\"'; val s = \"catch (x,)\"",
         b"} catch (e: E // a note,\n) {",
+        b"catch (e: E /* a note, */) {}",
         b"",
     ],
 )

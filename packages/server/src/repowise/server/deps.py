@@ -14,10 +14,13 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
+from starlette.requests import HTTPConnection
 
 from repowise.core.persistence.database import get_session
 from repowise.server.auth import (
@@ -133,7 +136,7 @@ def cross_repo_cut_inputs(request: Request, repo_id: str) -> dict:
     }
 
 
-def client_is_local(request: Request) -> bool:
+def client_is_local(request: HTTPConnection) -> bool:
     """True when the request's peer address is a loopback address.
 
     The keyless-access decision is taken from the peer, not from
@@ -157,9 +160,71 @@ def client_is_local(request: Request) -> bool:
         return False
 
 
-def auth_is_open(request: Request) -> bool:
+def auth_is_open(request: HTTPConnection) -> bool:
     """True when no credential is required (none configured, local caller)."""
     return not get_authenticator().configured() and client_is_local(request)
+
+
+_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _loopback_port(value: str) -> int | None:
+    """The port of an http(s) origin on a loopback name, else ``None``."""
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or parts.hostname not in _LOOPBACK_NAMES:
+        return None
+    try:
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def ui_ports(request: HTTPConnection) -> set[int]:
+    """The API's own port, and the UI's when ``repowise serve`` started one.
+
+    Nothing else on the usual UI port is trusted by default; a UI started some
+    other way sets ``REPOWISE_UI_PORT`` for the API.
+    """
+    ports = {request.url.port or (443 if request.url.scheme == "https" else 80)}
+    raw = os.environ.get("REPOWISE_UI_PORT", "")
+    if raw.isdigit():
+        ports.add(int(raw))
+    return ports
+
+
+def _hosts_are_loopback(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both name loopback."""
+    forwarded = headers.get("x-forwarded-host")
+    return _loopback_port(f"http://{headers.get('host') or ''}") is not None and (
+        forwarded is None or _loopback_port(f"http://{forwarded}") is not None
+    )
+
+
+def from_other_page(request: HTTPConnection) -> bool:
+    """True when a browser sent this request for a page that is not this
+    server's own UI on loopback.
+
+    A request with neither ``Origin`` nor ``Sec-Fetch-Site`` is not from a
+    browser (the CLI, the VS Code extension, scripts) and returns False. A page
+    cannot forge either header. ``Host`` and the ``X-Forwarded-Host`` the UI's
+    proxy sets must name loopback, which turns away a DNS-rebound name on the
+    API port and on the UI port. A same-origin GET carries no ``Origin``.
+
+    Ceiling: a browser without Fetch Metadata (pre-2020) sends no browser header
+    on a no-cors load or a same-origin GET, so DNS rebinding there reads as a
+    tool; every cross-origin fetch it makes still carries ``Origin``.
+    """
+    headers = request.headers
+    origin = headers.get("origin")
+    site = headers.get("sec-fetch-site")
+    if origin is None and site is None:
+        return False
+    if not _hosts_are_loopback(headers) or site not in (None, "same-origin", "none"):
+        return True
+    if origin is None:
+        return False
+    port = _loopback_port(origin)
+    return port is None or port not in ui_ports(request)
 
 
 #: Routes a repo-scoped principal may call without naming a repo in the path,

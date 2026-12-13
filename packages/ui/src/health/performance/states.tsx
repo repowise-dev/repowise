@@ -133,19 +133,40 @@ export function ConnectEvidenceState({
 }
 
 /**
+ * Setup steps the host already asks for on the page (in its step band, say),
+ * so the view leaves out its own ask for the same step. `connect`: runtime
+ * evidence is not connected yet. `stale`: the stored runs were measured at
+ * another commit.
+ */
+export interface StepAsks {
+  connect?: boolean | undefined;
+  stale?: boolean | undefined;
+}
+
+/** The view asks for runtime evidence itself: the host knows none is connected and does not ask. */
+export function asksForEvidence(
+  runtimeEvidence: { connected: boolean } | null,
+  stepAsks: StepAsks | undefined,
+): boolean {
+  return Boolean(runtimeEvidence && !runtimeEvidence.connected && !stepAsks?.connect);
+}
+
+/**
  * The slim connect row above a queue that has causes, shown only when the
- * host knows no runtime evidence is connected.
+ * host knows no runtime evidence is connected and does not ask for it itself.
  */
 export function ConnectEvidenceRow({
   runtimeEvidence,
   hasCauses,
   prompt,
+  stepAsks,
 }: {
   runtimeEvidence: { connected: boolean } | null;
   hasCauses: boolean;
   prompt?: (() => string) | undefined;
+  stepAsks?: StepAsks | undefined;
 }) {
-  if (!runtimeEvidence || runtimeEvidence.connected || !hasCauses) return null;
+  if (!hasCauses || !asksForEvidence(runtimeEvidence, stepAsks)) return null;
   return <ConnectEvidenceState variant="row" prompt={prompt} />;
 }
 

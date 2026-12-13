@@ -73,6 +73,26 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("/files/*") == "/files/{param}"
         assert normalize_http_path("/**") == "/**"
 
+    def test_express_param_inline_regex_is_not_path(self) -> None:
+        assert normalize_http_path(r"/users/:id(\d+)") == "/users/{param}"
+        assert normalize_http_path("/posts/:slug([a-z-]+)/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name((a|b)+)/raw") == "/files/{param}/raw"
+
+    def test_express_param_inline_regex_with_question_mark(self) -> None:
+        assert normalize_http_path(r"/api/items/:id(\d?)/edit") == "/api/items/{param}/edit"
+        assert normalize_http_path("/api/tags/:t((?:a|b))/list") == "/api/tags/{param}/list"
+
+    def test_param_constraint_with_braces_is_stripped_whole(self) -> None:
+        assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
+        assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
+
+    def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
+        # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
+        assert normalize_http_path("httpchecks/{id}") == "/httpchecks/{param}"
+        assert normalize_http_path("HttpLogs") == "/httplogs"
+        assert normalize_http_path("http://host/api") == "http://host/api"
+        assert normalize_http_path("https://host/api") == "https://host/api"
+
 
 # ---------------------------------------------------------------------------
 # HttpExtractor

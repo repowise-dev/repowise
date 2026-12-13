@@ -14,6 +14,11 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
 
+from repowise.core.analysis.dead_code.constants import (
+    _DEAD_CODE_EXEMPT_LANGUAGES,
+    _RUN_NOT_IMPORTED_LANGUAGES,
+    _UNJUDGED_INTERNAL_LANGUAGES,
+)
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
 from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
@@ -21,6 +26,7 @@ from repowise.core.analysis.dead_code.risk_factors import (
     SAFE_CONFIDENCE_THRESHOLD,
     path_risk_factors,
 )
+from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
     split_gated,
     verification_label,
@@ -28,6 +34,7 @@ from repowise.core.analysis.finding_registry import (
 )
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -219,6 +226,73 @@ def safe_only_note(total: int, safe: int) -> str | None:
         f"{total} finding(s), none deletion-ready: a finding is deletion-ready only "
         "when missing imports are evidence for its language. Review the ranked list "
         "without the safe-only filter."
+    )
+
+
+#: Symbol kinds no pass judges at any visibility, by the word the coverage line
+#: uses: the export pass skips what :func:`_non_importable_kinds` names (reached
+#: through a container), and the internal pass judges private symbols only and
+#: skips the same kinds.
+_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("methods", frozenset({"method"})),
+    ("fields", frozenset({"field", "property"})),
+    ("constants", frozenset({"constant", "variable"})),
+)
+
+#: The languages a coverage line names: code that is imported, not run (a shell
+#: script is entered by whatever runs it) nor entered by a runtime the graph
+#: cannot see; ``external:`` package nodes carry no code language at all.
+_IMPORTED_CODE_LANGUAGES: frozenset[str] = (
+    REGISTRY.code_languages()
+    - _DEAD_CODE_EXEMPT_LANGUAGES
+    - _RUN_NOT_IMPORTED_LANGUAGES
+    # A single-file component's exports are its props, so the export pass
+    # judges almost none of them; Razor pages are never flagged at all. The
+    # line makes no claim about these.
+    - _SFC_LANGUAGES
+    - {"razor"}
+)
+
+#: Languages a coverage line names before it counts the rest.
+_COVERAGE_LANGUAGES_SHOWN = 4
+
+
+def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
+    """What the coverage line says of the private symbols the kind skip leaves."""
+    never = ", ".join(lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
+    if listed:
+        return f"other private {never} symbols" if never else ""
+    if not opt_in:
+        return "other private symbols are withheld"
+    return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
+
+
+def coverage_line(
+    languages: Iterable[str], *, private_listed: bool, private_opt_in: str | None
+) -> str | None:
+    """Which kinds were judged for the repo's *languages* and what no pass
+    judges, so a short or empty list never reads as a clean bill for code the
+    analysis never looked at. *languages* most files first; *private_listed*
+    says whether this reply lists unused private symbols, and *private_opt_in*
+    names the switch that would, or ``None`` when the surface never lists them.
+    ``None`` with no judged language.
+    """
+    judged = [lang for lang in dict.fromkeys(languages) if lang in _IMPORTED_CODE_LANGUAGES]
+    if not judged:
+        return None
+    named = ", ".join(judged[:_COVERAGE_LANGUAGES_SHOWN])
+    if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
+        named += f" and {extra} more"
+    groups = []
+    for word, kinds in _MEMBER_GROUPS:
+        langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
+        if langs:
+            groups.append(word if len(langs) == len(judged) else f"{word} ({', '.join(langs)})")
+    members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
+    private = _private_clause(judged, private_listed, private_opt_in)
+    return (
+        f"Judged for {named}: unreachable files, unused exports, zombie packages. "
+        f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
 
 

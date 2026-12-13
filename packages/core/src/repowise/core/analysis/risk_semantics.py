@@ -29,8 +29,17 @@ ABSOLUTE_CHANGE_SCORE_HIGH = 7.0
 
 STRUCTURAL_IMPACT_MODERATE = 4.0
 STRUCTURAL_IMPACT_BROAD = 7.0
+#: Transitive dependent counts past which the band reads at least moderate and
+#: broad, whatever the score. The score's reach term saturates at 20
+#: dependents, so a file of low centrality with 900 dependents scored as
+#: "localized". The same counts the review verdict calls small and wide
+#: (``review_markdown`` and ``review-status.ts``).
+STRUCTURAL_REACH_MODERATE_DEPENDENTS = 25
+STRUCTURAL_REACH_BROAD_DEPENDENTS = 200
 
-CHANGE_RISK_SCORE_MEASURES = "diff size and spread; not where the change lands"
+CHANGE_RISK_SCORE_MEASURES = (
+    "diff size and spread of shipped code (test lines at a quarter); not where the change lands"
+)
 CHANGE_RISK_SCORE_UNIT = "per-commit"
 STRUCTURAL_IMPACT_MEASURES = (
     "indexed structural exposure: centrality of the changed files plus bounded "
@@ -67,11 +76,15 @@ def compact_scale(row: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-def structural_impact_band(score: float) -> str:
-    """Classify the uncalibrated 0-10 structural heuristic."""
-    if score >= STRUCTURAL_IMPACT_BROAD:
+def structural_impact_band(score: float, dependents: int = 0) -> str:
+    """Classify the uncalibrated 0-10 structural heuristic.
+
+    *dependents* (the transitive dependent count) floors the band, so it never
+    calls a change localized next to hundreds of files that may break.
+    """
+    if score >= STRUCTURAL_IMPACT_BROAD or dependents > STRUCTURAL_REACH_BROAD_DEPENDENTS:
         return "broad"
-    if score >= STRUCTURAL_IMPACT_MODERATE:
+    if score >= STRUCTURAL_IMPACT_MODERATE or dependents > STRUCTURAL_REACH_MODERATE_DEPENDENTS:
         return "moderate"
     return "localized"
 
@@ -246,11 +259,13 @@ def change_risk_scales() -> list[dict[str, Any]]:
     ]
 
 
-def structural_impact_contract(score: float, *, full_scale: bool = False) -> dict[str, Any]:
+def structural_impact_contract(
+    score: float, *, dependents: int = 0, full_scale: bool = False
+) -> dict[str, Any]:
     """Typed additive contract plus exact legacy alias for PR blast responses."""
     contract: dict[str, Any] = {
         "structural_impact_score": score,
-        "structural_impact_band": structural_impact_band(score),
+        "structural_impact_band": structural_impact_band(score, dependents),
         "structural_impact_scale": {
             "field": "structural_impact_score",
             "kind": "heuristic_structural_score",
@@ -265,6 +280,10 @@ def structural_impact_contract(score: float, *, full_scale: bool = False) -> dic
             "band_thresholds": {
                 "moderate": STRUCTURAL_IMPACT_MODERATE,
                 "broad": STRUCTURAL_IMPACT_BROAD,
+            },
+            "band_dependent_floors": {
+                "moderate": STRUCTURAL_REACH_MODERATE_DEPENDENTS,
+                "broad": STRUCTURAL_REACH_BROAD_DEPENDENTS,
             },
             "component_fields": {
                 "direct_risks.structural_score": {

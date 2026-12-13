@@ -632,6 +632,7 @@ def _persist_index_only_update(
     unchecked_repair: dict | None = None,
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
+    dead_code_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -689,6 +690,7 @@ def _persist_index_only_update(
             dead_code_report,
             partial_health_report,
             changed_paths,
+            dead_code_failed=dead_code_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -833,7 +835,22 @@ def _persist_index_only_update(
         template_wiki=template_wiki,
         changed_paths=changed_paths,
         upgrade_command=upgrade_command(new_state.get("index_scope")),
+        ladder_step=_ladder_step(repo_path),
     )
+
+
+def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
+    """The setup ladder's next step as a ``(command, what it does)`` row; None unread."""
+    from repowise.cli.commands.next_cmd import next_pointer
+
+    pointer = next_pointer(Path(repo_path))
+    if pointer is None:
+        return None
+    if pointer["command"] is None:  # restart the configured agent and ask it
+        return pointer["title"] or "", pointer["impact"] or ""
+    title = pointer["title"] or ""
+    # A gloss beside a command, lower case like the serve row under it.
+    return pointer["command"], title[:1].lower() + title[1:]
 
 
 class PageCheckpointer:
@@ -934,6 +951,7 @@ def _persist_full_update(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -979,6 +997,7 @@ def _persist_full_update(
             provider=provider,
             partial_health_report=partial_health_report,
             dead_code_report=dead_code_report,
+            dead_code_failed=dead_code_failed,
             graph_builder=graph_builder,
             knowledge_graph_result=knowledge_graph_result,
             degraded=degraded,
@@ -1015,6 +1034,7 @@ async def _persist_full_update_async(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -1043,6 +1063,7 @@ async def _persist_full_update_async(
         provider=provider,
         partial_health_report=partial_health_report,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         graph_builder=graph_builder,
         knowledge_graph_result=knowledge_graph_result,
         doc_drift_report=doc_drift_report,

@@ -640,3 +640,51 @@ def test_live_reads_follow_the_served_checkout_of_a_moved_index(monkeypatch, tmp
             return {"root": served_root(await session.get(Repository, "r1"))}
 
     assert tool_bridge.call_tool(served, _tool, "get_context")["root"] == str(served)
+
+
+@pytest.fixture
+def mcp_events(monkeypatch) -> list:
+    """Every telemetry event recorded during the test, by name."""
+    from repowise.core.platform import telemetry
+
+    events: list = []
+    monkeypatch.setattr(telemetry, "record_event", lambda name, *a, **k: events.append(name))
+    return events
+
+
+def test_the_reason_a_tool_notes_rides_out_beside_its_reply(wired, mcp_events):
+    """What the MCP call reports as ``error_reason`` is what the command ends with."""
+    from repowise.server.mcp_server._savings.interaction import current, error_reply
+
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return error_reply("not_found", {"error": "Symbol not found: 'x'."})
+
+    result = tool_bridge.call_tool(repo, _tool, "get_symbol")
+    assert result.error_reason == "not_found"
+    # The document a JSON consumer reads is the tool's, nothing added.
+    assert _answer_only(result) == {"error": "Symbol not found: 'x'."}
+    # Only the invocation's context opened: no mcp_tool_call from a CLI command.
+    assert mcp_events == []
+    assert current() is None
+
+
+def test_a_shaped_exception_carries_the_shields_reason(wired, mcp_events):
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        raise LookupError("No repositories found in the database")
+
+    result = tool_bridge.call_tool(repo, _tool, "get_context")
+    assert result.error_reason == "no_index"
+    assert mcp_events == []
+
+
+def test_an_answer_carries_no_reason(wired):
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return {"ok": True}
+
+    assert tool_bridge.call_tool(repo, _tool, "get_symbol").error_reason is None

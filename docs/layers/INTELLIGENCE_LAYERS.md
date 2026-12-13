@@ -22,7 +22,7 @@ few optional extras, and never switches a layer on.
 ## The five layers
 
 **1. Graph: what is connected to what.** Every file, symbol, import and call, parsed
-to an AST in 30 languages (44 on the support ladder). Each call edge says how it was
+to an AST in 31 languages (45 on the support ladder). Each call edge says how it was
 resolved (one of 40 resolution origins) across 18 edge types, with communities,
 centrality, cycles and execution flows on top. Dead code, inferred test links and
 cross-repo contracts are built on it. Read [GRAPH.md](GRAPH.md),

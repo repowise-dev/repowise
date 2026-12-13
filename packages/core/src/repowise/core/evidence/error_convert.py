@@ -160,7 +160,7 @@ def select_series(
         if len(kept) < len(groups):
             cut[f"other_{attr}"] = len(groups) - len(kept)
         groups = kept
-    named = {g.environment for g in groups if g.environment is not None}
+    named = {g.environment for g in groups if g.environment is not None} or {run.environment}
     return groups, (next(iter(named)) if len(named) == 1 else None), cut
 
 
@@ -187,7 +187,7 @@ def file_workload(run: ErrorRun) -> str | None:
     the caller names none; None when they name none. Raises, as
     :func:`select_series` does, when they name several."""
     kept = _one_series(list(run.groups), "workload", None, "--workload")
-    return next((g.workload for g in kept if g.workload is not None), None)
+    return next((g.workload for g in kept if g.workload is not None), run.workload)
 
 
 def sample_commit(sample: ErrorSample) -> str | None:
@@ -564,11 +564,6 @@ async def convert_errors(
     gets). *workload* / *environment* pick one series of a file that holds
     several.
     """
-    if run.window is None:
-        raise EvidenceFormatError(
-            f"the {run.format} file records no time, so its window is unknown",
-            "export events with their timestamps",
-        )
     groups, env, skipped = select_series(run, workload, environment)
     keyed, no_group = group_events(groups, runtime_root)
     grouped, truncated = cap_groups(keyed)
@@ -598,10 +593,13 @@ async def convert_errors(
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "error_event",
-        "window": {"start": run.window[0].isoformat(), "end": run.window[1].isoformat()},
-        "tool": {"name": _TOOLS.get(run.format, run.format)},
+        "tool": {"name": run.tool or _TOOLS.get(run.format, run.format)},
         "errors": entries,
     }
+    if run.window is not None:
+        # None for a file with no time (a batch with no event): ``--window``, or
+        # the window a source read, covers it, else the run is refused.
+        document["window"] = {"start": run.window[0].isoformat(), "end": run.window[1].isoformat()}
     if counts:
         document["skipped"] = dict(sorted(counts.items()))
     return ErrorConversion(document, env, {"groups": len(entries), "groups_truncated": truncated})

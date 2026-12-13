@@ -58,7 +58,12 @@ from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.test_reachability import (
@@ -92,6 +97,7 @@ from ...read_snapshots import (
     snapshot_key,
 )
 from ._notes import KEEP, next_note
+from .dead_code import finding_origins
 from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
 
 logger = logging.getLogger(__name__)
@@ -433,7 +439,9 @@ async def _dead(
     alias: str | None,
 ) -> dict:
     served = serve_findings(await _stored_safe_dead(session, repo_id), lookup, alias)
-    return build_dead(served, files)
+    # Production code only, as the Dead code page lists it.
+    production, _outside = split_production(served, await finding_origins(session, repo_id, served))
+    return build_dead(production, files)
 
 
 async def _stored_dead_overstated(
@@ -721,8 +729,9 @@ def _view(
     states: dict[str, ActionStateRecord],
     now: datetime,
     setup: SetupFacts | None = None,
+    keep_setup: bool = False,
 ) -> dict:
-    view = rank_actions(ruled, states, now=now, setup=setup)
+    view = rank_actions(ruled, states, now=now, setup=setup, keep_setup=keep_setup)
     view["unavailable"] = dict(ruled["unavailable"])
     return view
 
@@ -732,6 +741,7 @@ def _stored_view(
     states: dict[str, ActionStateRecord],
     now: datetime,
     setup: SetupFacts | None = None,
+    keep_setup: bool = False,
 ) -> dict[str, Any] | None:
     """The view from the stored rules' output; ``None`` when there is none or
     the ranking cannot read it. Fields the ranking does not read pass through
@@ -740,7 +750,7 @@ def _stored_view(
     if ruled is None:
         return None
     try:
-        return _view(ruled, states, now, setup)
+        return _view(ruled, states, now, setup, keep_setup)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         logger.info("stored actions no longer fit the model: %s", exc)
         return None
@@ -755,6 +765,7 @@ async def load_actions_view(
     alias: str | None = None,
     setup: SetupFacts | None = None,
     record: bool = True,
+    keep_setup: bool = False,
 ) -> dict[str, Any]:
     """The one entry point: the rules' output, the person's answers, and the ranked view.
 
@@ -763,7 +774,8 @@ async def load_actions_view(
     the checkout's ``.repowise/setup.json`` for the readers that cannot afford
     this read (``analysis.actions.setup``). ``record=False`` leaves that store
     to the caller, for a background read that must first check its answer is
-    still current.
+    still current. ``keep_setup`` keeps every setup step in each horizon's
+    list, past the cap (:func:`rank_actions`), for a reader that lists them all.
 
     The rules' output is the stored snapshot while it is current, else built
     from the facts here. While a finding stored deletion-ready reads not safe
@@ -778,7 +790,7 @@ async def load_actions_view(
     except Exception:
         states = {}
     when = now or datetime.now(UTC)
-    view = await _ranked_view(session, repo_id, states, when, lookup, alias, setup)
+    view = await _ranked_view(session, repo_id, states, when, lookup, alias, setup, keep_setup)
     if record and setup is not None and "setup" in view:
         record_setup(setup.root, view["setup"])
     return view
@@ -792,18 +804,19 @@ async def _ranked_view(
     lookup: CrossRepoLookup | None,
     alias: str | None,
     setup: SetupFacts | None,
+    keep_setup: bool = False,
 ) -> dict[str, Any]:
     stored = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
     if stored is None and lookup is None and alias is None:
         ruled = await build_and_store(
             session, repo_id, SNAPSHOT_KIND, _KEY, lambda s: _ruled(s, repo_id)
         )
-        return _view(ruled, states, when, setup)
+        return _view(ruled, states, when, setup, keep_setup)
     if stored is not None and await _stored_dead_overstated(session, repo_id, lookup, alias):
         stored = None
-    view = _stored_view(stored, states, when, setup)
+    view = _stored_view(stored, states, when, setup, keep_setup)
     if view is None:
-        view = _view(await _ruled(session, repo_id, lookup, alias), states, when, setup)
+        view = _view(await _ruled(session, repo_id, lookup, alias), states, when, setup, keep_setup)
     return view
 
 

@@ -487,7 +487,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "csharp"
   },
   "csharp/classes.cs": {
     "file_info": {
@@ -913,7 +914,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "csharp"
   },
   "csharp/nested.cs": {
     "file_info": {
@@ -1046,7 +1048,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "csharp"
   },
   "csharp/PerfIoInLoop.cs": {
     "file_info": {
@@ -1100,7 +1103,7 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "csharp",
         "parent_name": "PerfIoInLoop",
@@ -1127,7 +1130,7 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "csharp",
         "parent_name": "PerfIoInLoop",
@@ -1154,7 +1157,7 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "csharp",
         "parent_name": "PerfIoInLoop",
@@ -1256,7 +1259,7 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "csharp",
         "parent_name": "PerfIoInLoop",
@@ -1308,7 +1311,7 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "csharp",
         "parent_name": "PerfIoInLoop",
@@ -1654,6 +1657,7 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "csharp"
   }
 }

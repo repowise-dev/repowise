@@ -2388,3 +2388,305 @@ async def test_block_greps_the_name_once_for_its_files_and_documents(
     assert calls == ["fetch_rows"]
     # No grep answer outlives the block.
     assert _line_hits._HOLDING_MEMO.get() is None
+
+
+def _edits(out, path):
+    return {e["line"]: (e["old"], e["new"]) for e in out["files"][path].get("edits", [])}
+
+
+@pytest.mark.asyncio
+async def test_rename_to_previews_each_listed_line_with_its_indentation(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+    plain = await edit_set_block(session, repo_id, tmp_path, node)
+    rows = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert _edits(out, _DEF) == {
+        2: ('    return backend_of("x")', '    return engine_of("x")'),
+        5: ("def backend_of(name):", "def engine_of(name):"),
+    }
+    assert _edits(out, _USER) == {
+        3: ("    backend_of,", "    engine_of,"),
+        9: ('        self.b = backend_of("m")', '        self.b = engine_of("m")'),
+        10: ('        self.label = "backend_of"', '        self.label = "engine_of"'),
+    }
+    assert out["complete"] is True, out.get("reasons")
+    assert not any("edits" in kinds for kinds in plain["files"].values())
+    assert not any({"cols", "source"} & set(s) for s in rows["sites"])
+
+
+@pytest.mark.asyncio
+async def test_rename_to_leaves_the_module_path_and_alias_uses(session, repo_id, tmp_path):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[
+            ("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'}),
+            ("app/mod.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'}),
+        ],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of as pick_backend\n\nx = pick_backend(1)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "mod.py").write_text(
+        "from pkg.backend_of import backend_of\n", encoding="utf-8"
+    )
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert _edits(out, "app/api.py") == {
+        1: (
+            "from pkg.catalog import backend_of as pick_backend",
+            "from pkg.catalog import engine_of as pick_backend",
+        )
+    }
+    assert _edits(out, "app/mod.py") == {
+        1: ("from pkg.backend_of import backend_of", "from pkg.backend_of import engine_of")
+    }
+
+
+@pytest.mark.asyncio
+async def test_rename_to_skips_same_name_lines_and_edits_every_doc_line(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "other.py").write_text("def backend_of():\n    pass\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "use.md").write_text(
+        "Call `backend_of`.\n\nThen backend_of again.\n", encoding="utf-8"
+    )
+    other = GraphNode(
+        id="ref_other",
+        repository_id=repo_id,
+        node_id="lib/other.py::backend_of",
+        node_type="symbol",
+        name="backend_of",
+        file_path="lib/other.py",
+        kind="function",
+        language="python",
+        start_line=1,
+        end_line=2,
+        created_at=_NOW,
+    )
+    session.add(other)
+    await session.flush()
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert out["files"]["lib/other.py"] == {"same_name": [1]}
+    assert _edits(out, "docs/use.md") == {
+        1: ("Call `backend_of`.", "Call `engine_of`."),
+        3: ("Then backend_of again.", "Then engine_of again."),
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_context_rename_to_alone_serves_references_with_edits(
+    setup_mcp, session, tmp_path
+):
+    from repowise.server.mcp_server import get_context
+
+    await _seed(session, setup_mcp, tmp_path)
+    await session.commit()
+
+    resp = await get_context([_SYM], rename_to="engine_of")
+    refs = resp["targets"][_SYM]["references"]
+
+    assert refs["files"][_DEF]["edits"][0] == {
+        "line": 2,
+        "old": '    return backend_of("x")',
+        "new": '    return engine_of("x")',
+    }
+    assert "ignored_arguments" not in resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "targets"),
+    [("", [_SYM]), ("engine of", [_SYM]), ("backend_of", [_SYM]), ("engine_of", [_SYM, _DEF])],
+)
+async def test_get_context_ignores_a_rename_to_that_names_nothing_new(
+    setup_mcp, session, tmp_path, value, targets
+):
+    from repowise.server.mcp_server import get_context
+
+    await _seed(session, setup_mcp, tmp_path)
+    await session.commit()
+
+    resp = await get_context(targets, rename_to=value)
+
+    [entry] = resp["ignored_arguments"]
+    assert entry["argument"] == "rename_to"
+    assert entry["values"] == [value]
+    assert "references" not in resp["targets"][_SYM]
+
+
+@pytest.mark.asyncio
+async def test_rename_to_keeps_a_module_that_shares_the_name(session, repo_id, tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "slugify.py").write_text("def slugify(s):\n    pass\n", encoding="utf-8")
+    (tmp_path / "test_s.py").write_text(
+        "from pkg.slugify import slugify\n\n"
+        '@patch("pkg.slugify.slugify")\n'
+        "def test_x(m):\n    slugify(m)\n    pkg.slugify(m)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "s.md").write_text("See pkg/slugify.py for `slugify`.\n", encoding="utf-8")
+    node = GraphNode(
+        id="slug_sym",
+        repository_id=repo_id,
+        node_id="pkg/slugify.py::slugify",
+        node_type="symbol",
+        name="slugify",
+        file_path="pkg/slugify.py",
+        kind="function",
+        language="python",
+        start_line=1,
+        end_line=2,
+        created_at=_NOW,
+    )
+    imp = _edge(
+        1, repo_id, "test_s.py", "pkg/slugify.py", "imports", imported_names_json='["slugify"]'
+    )
+    session.add_all([node, imp])
+    await session.flush()
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine")
+
+    assert _edits(out, "test_s.py") == {
+        1: ("from pkg.slugify import slugify", "from pkg.slugify import engine"),
+        3: ('@patch("pkg.slugify.slugify")', '@patch("pkg.slugify.engine")'),
+        5: ("    slugify(m)", "    engine(m)"),
+        6: ("    pkg.slugify(m)", "    pkg.engine(m)"),
+    }
+    assert _edits(out, "docs/s.md") == {
+        1: ("See pkg/slugify.py for `slugify`.", "See pkg/slugify.py for `engine`.")
+    }
+
+
+@pytest.mark.asyncio
+async def test_rename_to_edits_never_cost_a_file_its_lines(
+    session, repo_id, tmp_path, monkeypatch
+):
+    body = "export function pick(x) { return x }\n" + "".join(
+        f"const value_{i:03} = pick({i}) // a fairly long trailing comment\n" for i in range(150)
+    )
+    files = {"web/a.ts": body, "web/u.ts": "import { pick } from './a'\npick(1)\n"}
+    node = await _seed_js(session, repo_id, tmp_path, files)
+    monkeypatch.setattr(_edit_sites, "effective_char_budget", lambda: 4000)
+    collector = _collector(tmp_path)
+
+    plain = await edit_set_block(session, repo_id, tmp_path, node)
+    out = await edit_set_block(session, repo_id, tmp_path, node, collector, rename_to="choose")
+
+    lines_only = {p: {k: v for k, v in f.items() if k != "edits"} for p, f in out["files"].items()}
+    assert lines_only == plain["files"]
+    assert out["complete"] == plain["complete"] and out.get("reasons") == plain.get("reasons")
+    assert "edits" not in out["files"]["web/a.ts"]
+    assert out["edits_omitted"] == ["web/a.ts"]
+    assert _edits(out, "web/u.ts") == {
+        1: ("import { pick } from './a'", "import { choose } from './a'"),
+        2: ("pick(1)", "choose(1)"),
+    }
+    response: dict = {}
+    collector.attach(response)
+    assert response["_meta"]["omitted"]["refs"]
+
+
+@pytest.mark.parametrize(
+    ("def_path", "name", "new_name", "old", "new"),
+    [
+        ("web/Button.tsx", "Button", "Ok", "<Button f={f}>Go</Button>", "<Ok f={f}>Go</Ok>"),
+        ("pkg/s/__init__.py", "s", "eng", 'p("pkg.s.s")', 'p("pkg.s.eng")'),
+        ("slugify.py", "slugify", "eng", 'p("slugify.slugify")', 'p("slugify.eng")'),
+        ("src/response.js", "response", "reply", "return response.json()", "return reply.json()"),
+        ("src/count.ts", "count", "n", "x = total/count", "x = total/n"),
+        ("scripts/deploy", "deploy", "ship", "deploy()", "ship()"),
+        ("web/pick.ts", "pick", "go", "jest.mock('./pick'); pick(1)", "jest.mock('./pick'); go(1)"),
+        ("Button.tsx", "Button", "Ok", "<Button>Go</Button>", "<Ok>Go</Ok>"),
+        ("count.py", "count", "n", "x = total/count", "x = total/n"),
+        ("pkg/name.py", "name", "new", "from pkg.name import name", "from pkg.name import new"),
+        ("pkg/name.py", "name", "new", "from .name import name", "from .name import new"),
+        ("p/nm.py", "nm", "n", "import p.nm; p.nm.nm()", "import p.nm; p.nm.n()"),
+        # A Java class is its file: a dotted path names the class, not a module.
+        ("com/foo/B.java", "B", "Ok", "import com.foo.B; foo.B.X", "import com.foo.Ok; foo.Ok.X"),
+        ("views/index.py", "index", "home", "views.index.index", "views.index.home"),
+    ],
+)
+def test_rename_edits_keep_only_the_definition_module_path(
+    tmp_path, def_path, name, new_name, old, new
+):
+    site = {"path": "x", "line": 1, "kind": "reference", "source": old}
+    node = GraphNode(node_id=f"{def_path}::{name}", name=name, file_path=def_path)
+
+    out = _edit_sites._rename_edits(tmp_path, [site], node, new_name)
+
+    assert out["x"] == [{"line": 1, "old": old, "new": new}]
+
+
+@pytest.mark.asyncio
+async def test_get_context_rename_to_takes_one_target_across_repos(monkeypatch):
+    from repowise.server.mcp_server.tool_context import context as ctx_mod
+
+    routed = ctx_mod.get_context
+    passed = []
+
+    async def one_repo(local, **kw):
+        passed.append(kw["rename_to"])
+        return {"targets": {}}
+
+    async def run_grouped(routes, call):
+        await call("b", ["y.py::bar"])
+        return {"targets": {}}
+
+    async def route_targets(targets):
+        return targets
+
+    monkeypatch.setattr(ctx_mod, "route_targets", route_targets)
+    monkeypatch.setattr(ctx_mod, "needs_routing", lambda routes: True)
+    monkeypatch.setattr(ctx_mod, "run_grouped", run_grouped)
+    monkeypatch.setattr(ctx_mod, "get_context", one_repo)
+
+    resp = await routed(["a:x.py::foo", "b:y.py::bar"], rename_to="baz")
+
+    assert passed == [None]
+    [entry] = resp["ignored_arguments"]
+    assert entry["argument"] == "rename_to"
+
+
+@pytest.mark.parametrize("target", ["A.java::A::m#1", "a.cs::Foo::m`1"])
+def test_rename_target_reads_the_name_past_an_overload_or_generic_mark(target):
+    from repowise.server.mcp_server.tool_context.context import _rename_target
+
+    ignored: list = []
+
+    assert _rename_target("m", [target], ignored) is None
+    assert ignored[0]["reason"] == "it is the target's own name"
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "reason"),
+    [
+        ("a.b", "x.py::foo", "it is not an identifier"),
+        ("1x", "x.ts::foo", "it is not an identifier"),
+        ("", "x.py::foo", "it is not an identifier"),
+        ("class", "x.py::foo", "it is a Python keyword"),
+        ("class", "parse_config", "it is a Python keyword"),
+        ("class", "x.ts::foo", None),  # only Python keywords are checked
+        ("ok?", "user.rb::valid?", None),
+    ],
+)
+def test_rename_target_refuses_a_name_that_is_not_an_identifier(name, target, reason):
+    from repowise.server.mcp_server.tool_context.context import _rename_target
+
+    ignored: list = []
+
+    if reason is None:
+        assert _rename_target(name, [target], ignored) == name
+        assert ignored == []
+    else:
+        assert _rename_target(name, [target], ignored) is None
+        assert ignored[0]["reason"] == reason

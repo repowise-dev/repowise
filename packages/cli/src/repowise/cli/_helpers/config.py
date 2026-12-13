@@ -206,7 +206,9 @@ def save_config(
     ensure_repowise_dir(repo_path)
 
     # Round-trip: preserve any existing keys (e.g. exclude_patterns set via CLI).
-    existing = record_index_selection(load_config_for_write(repo_path), repo_path, provider, model)
+    loaded = load_config_for_write(repo_path)
+    stored_before = loaded.get("provider")
+    existing = record_index_selection(loaded, repo_path, provider, model)
     existing["embedder"] = embedder
     if embedding_model:
         existing["embedding_model"] = embedding_model
@@ -224,6 +226,10 @@ def save_config(
 
     save_repo_config(repo_path, existing)
     _trust_configured_base_url(repo_path, existing, provider)
+    if existing.get("provider") and existing.get("provider") != stored_before:
+        from repowise.cli.platform.telemetry import record_provider_configured
+
+        record_provider_configured(str(existing["provider"]), "init")
 
     if save_key:
         _persist_provider_key(repo_path, provider)

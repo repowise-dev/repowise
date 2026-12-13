@@ -55,7 +55,29 @@ def test_why_reads_an_unquoted_question_as_one_query(tmp_path, monkeypatch, reco
     assert asked[0]["query"] == "why is auth like this"
     # A failed lookup exits 1 and says it was the tool's answer, not a crash.
     assert result.exit_code == 1
+    # A reply that noted no reason falls back to the one catalog slug for it.
     assert recorded["failure_reason"] == "tool_error"
+
+
+def test_a_tool_error_ends_with_the_reason_the_tool_noted(tmp_path, monkeypatch, recorded):
+    """The same reason the MCP call reports as ``error_reason``."""
+    import json
+
+    from repowise.cli.commands import _tool_adapters
+    from repowise.cli.tool_bridge import ToolReply
+
+    def fake_run(repo_path, factory, tool, *, arguments):
+        reply = ToolReply({"error": "Symbol not found: 'x'."})
+        reply.error_reason = "not_found"
+        return reply
+
+    monkeypatch.setattr(_tool_adapters, "run", fake_run)
+    repo = _indexed_repo(tmp_path)
+    result = CliRunner().invoke(cli, ["symbol", "x", "--path", str(repo), "--full"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {"error": "Symbol not found: 'x'."}
+    assert recorded["failure_reason"] == "not_found"
 
 
 def test_a_failed_health_gate_is_an_intended_exit(monkeypatch):

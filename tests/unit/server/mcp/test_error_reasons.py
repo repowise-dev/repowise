@@ -41,6 +41,7 @@ _NOT_A_CALL_ANSWER = {
     ("_components.py", "component_cards"),
     ("_packages.py", "package_cards"),
     ("_changes.py", "_change_miss"),
+    ("_submodules.py", "submodule_miss"),
     ("tool_context/resolution.py", "_excluded_error"),
     ("tool_context/resolution.py", "_git_metadata"),
     ("tool_context/resolution.py", "_legacy_community_id"),

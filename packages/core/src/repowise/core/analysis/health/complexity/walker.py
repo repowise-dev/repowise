@@ -241,7 +241,11 @@ def walk_file(
         fc = FunctionComplexity(
             name=name,
             start_line=function_start_line(fn_node),
-            end_line=fn_node.end_point[0] + 1,
+            end_line=(
+                scan.lines.last_code_line(fn_node) or fn_node.end_point[0] + 1
+                if language == "fsharp"
+                else fn_node.end_point[0] + 1
+            ),
             ccn=ccn,
             max_nesting=max_nest,
             cognitive=cognitive,

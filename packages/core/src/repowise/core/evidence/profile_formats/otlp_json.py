@@ -2,7 +2,12 @@
 
 What the collector's ``file`` exporter writes: one ``ExportTraceServiceRequest``
 (``resourceSpans``) or ``ExportLogsServiceRequest`` (``resourceLogs``) per line,
-or one such object. An error is a span event named ``exception`` or a log
+or one such object. Grafana Tempo's trace-by-id responses read the same: the
+v1 ``/api/traces/<id>`` body names its ``resourceSpans`` ``batches``, and the v2
+``/api/v2/traces/<id>`` body wraps the trace as ``{"trace": {...}, "status": ...}``
+(its ``resourceSpans``, or ``batches`` as some versions write it). Several
+traces are one response body per line (JSON Lines); a v2 body with no trace
+(not found) adds nothing. An error is a span event named ``exception`` or a log
 record with ``exception.type`` or ``exception.stacktrace``; each becomes one
 raw group (exact duplicates merged), and the converter groups them by
 fingerprint, since OpenTelemetry names no group.
@@ -23,6 +28,7 @@ file with no error still says when it found none.
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -44,8 +50,11 @@ from .error_run import (
 )
 from .model import epoch_time
 
-_HEAD = re.compile(rb'\{\s*"resource(?:Spans|Logs)"\s*:')
-_HINT = "export OTLP/JSON with the OpenTelemetry Collector's file exporter (traces or logs)"
+_HEAD = re.compile(rb'\{\s*(?:"trace"\s*:\s*\{\s*)?"(?:resourceSpans|resourceLogs|batches)"\s*:')
+_HINT = (
+    "export OTLP/JSON with the OpenTelemetry Collector's file exporter (traces or logs), "
+    "or save Tempo trace-by-id responses (/api/traces/<id>), one per line"
+)
 #: ``telemetry.sdk.language`` -> the platform name error frames carry.
 _PLATFORMS = {"nodejs": "node", "webjs": "javascript", "dotnet": "csharp"}
 _SPAN_KIND_SERVER = (2, "SPAN_KIND_SERVER")
@@ -87,21 +96,41 @@ def read(data: bytes) -> ErrorRun:
     state = _Read([], {}, [])
     found = False
     traced: list[tuple[_Resource, Mapping[str, Any]]] = []
-    for request in json_records(data, _HINT, state.skipped):
-        for resource in _list(request.get("resourceSpans")):
+    for record in json_records(data, _HINT, state.skipped):
+        if record.get("status") == "PARTIAL":
+            # Tempo returned part of the trace: an error in the rest is not in the file.
+            state.skipped["partial_trace"] = state.skipped.get("partial_trace", 0) + 1
+        request = _request(record)
+        # An empty list is an export of nothing (an empty window); odd elements
+        # alone are not, and are refused, never read as "no errors".
+        found = found or any(request.get(k) == [] for k in ("resourceSpans", "resourceLogs"))
+        for resource in _mappings(request.get("resourceSpans")):
             found = True
             traced.extend(_index_spans(resource, state))
-        for resource in _list(request.get("resourceLogs")):
+        for resource in _mappings(request.get("resourceLogs")):
             found = True
             _read_logs(resource, state)
     for resource, span in traced:
         _read_span(resource, span, state)
     if not found:
-        raise EvidenceFormatError("the file holds no OTLP resourceSpans or resourceLogs", _HINT)
+        raise EvidenceFormatError(
+            "the file holds no OTLP resourceSpans or resourceLogs (or Tempo trace batches)", _HINT
+        )
     window = (min(state.times), max(state.times)) if state.times else None
     return ErrorRun(
         "otlp-json", merge_duplicates(state.groups), window, state.skipped, state.dropped
     )
+
+
+def _request(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """*record* as an OTLP export request: Tempo's v2 ``trace`` wrapper taken off,
+    and its legacy ``batches`` read as ``resourceSpans``."""
+    trace = record.get("trace")
+    if isinstance(trace, Mapping) and not {"resourceSpans", "resourceLogs"} & record.keys():
+        record = trace
+    if "resourceSpans" not in record and isinstance(record.get("batches"), list):
+        return {"resourceSpans": record["batches"]}
+    return record
 
 
 @dataclass(frozen=True)
@@ -135,7 +164,7 @@ def _index_spans(raw: Mapping[str, Any], state: _Read) -> list[tuple[_Resource, 
     for scope in _scopes(raw, "Spans"):
         for span in _list(scope.get("spans")):
             if isinstance(span, Mapping):
-                key = (resource.workload, _str(span.get("traceId")), _str(span.get("spanId")))
+                key = (resource.workload, _id(span.get("traceId")), _id(span.get("spanId")))
                 state.spans.setdefault(key, span)
                 out.append((resource, span))
     return out
@@ -152,7 +181,7 @@ def _read_span(resource: _Resource, span: Mapping[str, Any], state: _Read) -> No
         return
     route, method = _span_route(resource.workload, span, state.spans)
     level = "error" if _status_code(span) in _STATUS_ERROR else None
-    ids = (_str(span.get("traceId")), _str(span.get("spanId")))
+    ids = (_id(span.get("traceId")), _id(span.get("spanId")))
     for i, event in enumerate(events):
         at = _time(event.get("timeUnixNano"))
         group = _group(_attributes(event), resource, at, level, route, method)
@@ -175,8 +204,8 @@ def _read_logs(raw: Mapping[str, Any], state: _Read) -> None:
             key = (
                 "log",
                 resource.workload,
-                _str(record.get("traceId")),
-                _str(record.get("spanId")),
+                _id(record.get("traceId")),
+                _id(record.get("spanId")),
                 record.get("timeUnixNano"),
                 record.get("observedTimeUnixNano"),
                 attrs.get("exception.type"),
@@ -254,7 +283,7 @@ def _span_route(
         if current.get("kind") in _SPAN_KIND_SERVER:
             # The request's own span names no route: none above it is this request's.
             return None, None
-        key = (workload, _str(current.get("traceId")), _str(current.get("parentSpanId")))
+        key = (workload, _id(current.get("traceId")), _id(current.get("parentSpanId")))
         if not key[2] or key in seen:
             return None, None
         seen.add(key)
@@ -331,6 +360,29 @@ def _str(value: Any) -> str:
 
 def _list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def _mappings(value: Any) -> list[Mapping[str, Any]]:
+    return [v for v in _list(value) if isinstance(v, Mapping)]
+
+
+_HEX_ID = re.compile(r"[0-9a-fA-F]{16}(?:[0-9a-fA-F]{16})?")
+
+
+def _id(value: Any) -> str:
+    """A trace or span id as lowercase hex: the Collector writes hex, Tempo
+    base64, and the same span read from both is one span."""
+    text = _str(value)
+    if _HEX_ID.fullmatch(text):
+        return text.lower()
+    if len(text) in (12, 24):
+        try:
+            raw = base64.b64decode(text, validate=True)
+        except ValueError:
+            return text
+        if len(raw) in (8, 16):
+            return raw.hex()
+    return text
 
 
 __all__ = ["read", "sniff"]

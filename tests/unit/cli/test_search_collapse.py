@@ -714,10 +714,16 @@ def test_every_repo_failing_is_an_error_not_an_empty_result(monkeypatch, tmp_pat
     and the second one is a failure the exit code has to carry."""
     import click
 
-    per_repo = {"api": {"error": "no index yet"}, "web": {"error": "no index yet"}}
+    from repowise.cli.tool_bridge import ToolReply
+
+    failed = ToolReply({"error": "no index yet"})
+    failed.error_reason = "no_index"
+    per_repo = {"api": failed, "web": {"error": "no index yet"}}
     with pytest.raises(click.exceptions.Exit) as excinfo:
         _fan(monkeypatch, tmp_path, per_repo, fmt="json")
     assert excinfo.value.exit_code == 1
+    # The reason the first failed repo's tool gave, as a one-repo search records.
+    assert excinfo.value.reason == "no_index"
 
 
 def test_a_hint_survives_only_when_every_repo_agrees(monkeypatch, tmp_path, capsys):

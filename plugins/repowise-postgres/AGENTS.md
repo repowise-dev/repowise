@@ -8,12 +8,15 @@ agent that sets it up or changes it.
 
 ## Set it up for a user
 
-1. `pip install repowise-postgres` in the environment repowise runs from,
+1. `repowise plugins add postgres --yes` (it installs into the environment
+   repowise runs from; exit 3 means a person runs the command it prints),
    then `repowise plugins check` must list `pass` for `evidence-source:postgres`.
+   Ask the user to restart your MCP server so it loads the plugin.
 2. Ask the user (or their database administrator) to create the read-only
    role in README.md. Never create roles, grant privileges or change the
    database yourself, and never ask for a superuser's URL.
-3. The user exports `REPOWISE_PLUGIN_POSTGRES_URL` with that role's URL. Do
+3. The user runs `repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL` in
+   their own terminal and pastes that role's URL. Do
    not write the URL into any file, command history you keep, or message.
 4. In an indexed repository (`repowise init` first if there is no
    `.repowise` folder): `repowise sources sync --source postgres`. The first

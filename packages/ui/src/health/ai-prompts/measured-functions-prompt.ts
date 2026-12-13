@@ -69,12 +69,21 @@ function callersText(row: MeasuredRow): string {
     .join(", ");
 }
 
-/** Where a closure row's time runs. The symbol id names the defining function; the time is in the closure's body. */
+/**
+ * Where a closure row's time runs. The symbol id names the defining function;
+ * the location is the closure's own line when `rowLocation` could place it;
+ * the time is in the closure's body.
+ */
 function closureLine(row: MeasuredRow): string | null {
   const closure = closureText(row);
   if (!closure) return null;
-  const body = row.closure?.several ? "those closures' bodies" : "that closure's body";
-  return `   - Closure: ${closure}. The symbol id and location name the function that defines it; the time is in ${body}.`;
+  const several = Boolean(row.closure?.several);
+  const body = several ? "those closures' bodies" : "that closure's body";
+  const names =
+    !several && row.closure?.line != null
+      ? "The symbol id names the function that defines it and the location is the closure's line"
+      : "The symbol id and location name the function that defines it";
+  return `   - Closure: ${closure}. ${names}; the time is in ${body}.`;
 }
 
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {

@@ -8,7 +8,7 @@ import { AiPromptButton } from "../ai-prompt-button";
 import { buildConnectEvidencePrompt } from "../ai-prompts/setup-prompt";
 import { commitPosition, skippedText } from "./run-signal";
 import type { RuntimeEvidenceView } from "./runtime";
-import { Notice } from "./states";
+import { Notice, type StepAsks } from "./states";
 
 /**
  * Why stored runtime evidence ranks nothing, or ranks less than it could.
@@ -52,6 +52,15 @@ function newestProfile(view: RuntimeEvidenceView) {
   const position = commitPosition(newest, runs, indexed);
   if (position !== "ahead" && position !== "older") return null;
   return { position, commits: { measured: newest.commit_sha, indexed } };
+}
+
+/**
+ * The notices a view carries, minus the stale one while the host asks for a
+ * refresh itself, so the page says it once.
+ */
+export function noticesFor(view: RuntimeEvidenceView, stepAsks: StepAsks | undefined): RuntimeNotice[] {
+  const notices = runtimeNotices(view);
+  return stepAsks?.stale ? notices.filter((n) => n.kind !== "stale") : notices;
 }
 
 /** The notices a view carries, in reading order. Empty when there is nothing to say. */
@@ -129,9 +138,12 @@ function PartialNotice({ run }: { run: EvidenceRunSummary }) {
 function NoticeFor({
   notice,
   connectPrompt = buildConnectEvidencePrompt,
+  askedByHost = false,
 }: {
   notice: RuntimeNotice;
   connectPrompt?: (() => string) | undefined;
+  /** The host asks for runtime evidence itself, so the tests-only notice carries no prompt. */
+  askedByHost?: boolean | undefined;
 }) {
   switch (notice.kind) {
     case "tests_only":
@@ -147,12 +159,14 @@ function NoticeFor({
             : ""}
           , so
           the queue keeps its code-shape order. Profile a benchmark or the CLI to rank by real work.
-          <span className="mt-2 block">
-            <AiPromptButton
-              label="Copy prompt for your agent"
-              copyText={() => connectPrompt()}
-            />
-          </span>
+          {askedByHost ? null : (
+            <span className="mt-2 block">
+              <AiPromptButton
+                label="Copy prompt for your agent"
+                copyText={() => connectPrompt()}
+              />
+            </span>
+          )}
         </Notice>
       );
     case "ahead":
@@ -226,10 +240,13 @@ function NoticeFor({
 export function RuntimeEvidenceNotices({
   notices,
   connectPrompt,
+  askedByHost,
 }: {
   notices: RuntimeNotice[];
   /** The text a notice that asks for more evidence copies. Omitted, the setup prompt. */
   connectPrompt?: (() => string) | undefined;
+  /** The host asks for runtime evidence itself; no notice repeats the ask. */
+  askedByHost?: boolean | undefined;
 }) {
   if (notices.length === 0) return null;
   return (
@@ -239,6 +256,7 @@ export function RuntimeEvidenceNotices({
           key={notice.kind === "partial" ? `partial:${notice.run.run_id}` : notice.kind}
           notice={notice}
           connectPrompt={connectPrompt}
+          askedByHost={askedByHost}
         />
       ))}
     </div>

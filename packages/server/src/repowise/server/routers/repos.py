@@ -15,10 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GraphNode,
     Page,
@@ -468,16 +467,11 @@ async def get_repo_stats(
     )
     # The page figures Overview shows, from the same reader.
     docs = await docs_split(session, repo_id)
-    dead_export_count = await _scalar_or(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
-        0,
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
+    dead_export_count = len(unused_exports)
 
     return RepoStatsResponse(
         file_count=file_count,
@@ -911,6 +905,32 @@ async def _is_indexed_file(session: AsyncSession, repo_id: str, file_path: str) 
     return bool(await crud.get_health_metrics(session, repo_id, file_paths=[file_path]))
 
 
+# Credential-bearing file names refused wherever they appear in the path
+# (not just the first segment): indexed or not, the file-content endpoint must
+# never hand these out. Ordinary source and config files stay readable.
+_CREDENTIAL_FILE_NAMES = frozenset(
+    {
+        ".env",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "secrets.yml",
+        "secrets.yaml",
+        "secrets.json",
+    }
+)
+
+
+def _is_credential_file_name(name: str) -> bool:
+    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
+
+    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
+    """
+    folded = name.casefold()
+    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
+
+
 @router.get("/{repo_id}/file-content")
 async def get_file_content(
     repo_id: str,
@@ -929,7 +949,12 @@ async def get_file_content(
     # Backs up the index membership test below. Only credential directories are
     # named; other dot-paths (e.g. `.github/`) are indexed and readable.
     segments = file_path.replace("\\", "/").split("/")
-    if segments and segments[0] in (".git", ".repowise"):
+    if segments and segments[0].casefold() in (".git", ".repowise"):
+        raise HTTPException(status_code=400, detail="Invalid file path")
+
+    # Credential-bearing names are refused in any directory, not only at the
+    # root: ``config/.env`` or ``deploy/id_rsa`` is as sensitive as ``.env``.
+    if any(_is_credential_file_name(segment) for segment in segments if segment):
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     # Cheap containment first: an out-of-tree probe shouldn't cost three queries.

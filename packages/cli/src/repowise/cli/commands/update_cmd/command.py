@@ -86,6 +86,7 @@ from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
+    _ladder_step,
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
@@ -1296,6 +1297,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         log.debug("self_heal_skipped", reason="another update holds the lock")
         return
     try:
+        _recover_decision_vectors(repo_path)
         if opts.defer_docs and run.renderer_changed:
             from .stale_targets import defer_renderer_pages
 
@@ -1414,6 +1416,16 @@ def _tombstone_missing_stale_pages(run: UpdateRun) -> None:
     ]
     if absent:
         console.print(f"Stale pages for deleted files: [cyan]{len(absent)}[/cyan]")
+
+
+def _recover_decision_vectors(repo_path: Path) -> None:
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
+
+    try:
+        run_async(recover_pending_decision_vectors(repo_path))
+    except DecisionVectorRecoveryError as exc:
+        raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
 
 
 def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
@@ -1955,6 +1967,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+    dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
         run.graph_builder,
@@ -1966,9 +1979,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         timings=run.timings,
-        dead_code=not _dead_code_unchanged(run),
+        dead_code=dead_code,
         base_ref=run.base_ref,
     )
+    run.dead_code_failed = dead_code and run.dead_code_report is None
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -2249,6 +2263,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         unchecked_repair=run.unchecked_repair,
         content_snapshot=run.content_snapshot,
         content_docs_pending=pages.docs_mode == "llm" and not pages.docs_deferred,
+        dead_code_failed=run.dead_code_failed,
         # Only a history-window change invalidates mined decisions.
         history_window_changed=config.git_changed,
         reconcile_full_scope=config.traversal_changed,
@@ -2511,6 +2526,7 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
             provider=docs.provider,
             partial_health_report=run.partial_health_report,
             dead_code_report=run.dead_code_report,
+            dead_code_failed=run.dead_code_failed,
             graph_builder=run.graph_builder,
             knowledge_graph_result=run.knowledge_graph_result,
             degraded=run.degraded,
@@ -2725,6 +2741,7 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
         tokens=docs.cost_tracker.session_tokens,
         elapsed=elapsed,
         degraded=run.degraded,
+        ladder_step=_ladder_step(run.repo_path),
     )
     _render_update_report(
         docs.generated_pages, run.affected, docs.new_decision_markers, elapsed, detail=opts.verbose
@@ -2875,9 +2892,14 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     deferred = _acquire_update_lock(run)
     if deferred is not None:
         return deferred
-    # Temp files killed cache writes left; the age guard spares one in flight.
     if not opts.dry_run:
+        # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))
+        try:
+            _recover_decision_vectors(run.repo_path)
+        except BaseException:
+            release_update_lock(run.repo_path)
+            raise
     _prepare_locked_run(opts, run)
 
     _stage(run, "detect_changes")
