@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import re
 
-from ..extractors.synthetic_symbols.cpp_macros import _FAST_REJECT_TOKENS as _SYNTHESIZED_MACROS
+from ..extractors.synthetic_symbols.cpp_macros import (
+    _FAST_REJECT_TOKENS,
+    _UNREAL_MACRO_PREFIXES,
+)
 from .preproc_arms import _TOKEN_RE, blank_unbalanced_preproc_arms
 
-_SYNTHESIZED_MACRO_BYTES = tuple(token.encode() for token in _SYNTHESIZED_MACROS)
+_SYNTHESIZED_MACROS = _FAST_REJECT_TOKENS
+_UNREAL_MACRO_BYTES = tuple(token.encode() for token in _UNREAL_MACRO_PREFIXES)
 
 _PASCAL_USES_IN_CLAUSE_RE = re.compile(rb"\bin\b[ \t]*'(?:[^'\r\n]|'')*'")
 
@@ -596,7 +600,7 @@ def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:
 
 def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """First-member macro lines, less a constructor of a class the file names
-    and the registration macros the synthetic-symbol pass reads."""
+    and the Unreal registration macros the synthetic-symbol pass reads."""
     matches = list(_CPP_FIRST_MEMBER_MACRO_RE.finditer(source))
     if not matches:
         return []
@@ -605,7 +609,7 @@ def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
         m.span(1)
         for m in matches
         if m.group(2) not in types
-        and not m.group(2).startswith(_SYNTHESIZED_MACRO_BYTES)
+        and not m.group(2).startswith(_UNREAL_MACRO_BYTES)
     ]
 
 

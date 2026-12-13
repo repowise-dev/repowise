@@ -80,6 +80,19 @@ _UNREAL_MODULE_RE = re.compile(
 )
 
 
+# Prefixes of the Unreal macros whose lines the sanitizer must leave in
+# place so the patterns above can read them. Kept narrower than
+# ``_FAST_REJECT_TOKENS``: the bare ``DEFINE_`` prefix there must not
+# spare unrelated first-member macros from the class-recovery blanking.
+_UNREAL_MACRO_PREFIXES = (
+    "DECLARE_LOG_CATEGORY",
+    "DEFINE_LOG_CATEGORY",
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
+)
+
+
 # Tokens that, if absent from the source, mean none of the patterns
 # above can match — cheap reject path before running every regex.
 # ``source_prep`` also uses this list to keep these macro lines out of
@@ -90,10 +103,7 @@ _FAST_REJECT_TOKENS = (
     "NAPI_MODULE",
     "DEFINE_",
     "ABSL_FLAG",
-    "DECLARE_LOG_CATEGORY",
-    "IMPLEMENT_MODULE",
-    "IMPLEMENT_GAME_MODULE",
-    "IMPLEMENT_PRIMARY_GAME_MODULE",
+    *_UNREAL_MACRO_PREFIXES,
 )
 
 
@@ -116,7 +126,30 @@ def _in_preprocessor_directive(src: str, offset: int) -> bool:
         if not src[previous_start:previous].rstrip().endswith("\\"):
             break
         start = previous_start
-    return src[start:].lstrip().startswith("#")
+    while start < len(src) and src[start] in " \t":
+        start += 1
+    return src.startswith("#", start)
+
+
+def _symbol(
+    src: str,
+    offset: int,
+    name: str,
+    kind: str,
+    signature: str,
+    file_info: FileInfo,
+) -> Symbol:
+    """A synthetic symbol at *offset*'s line."""
+    line = _line_of(src, offset)
+    return build_synthetic_symbol(
+        name=name,
+        kind=kind,
+        signature=signature,
+        start_line=line,
+        end_line=line,
+        file_info=file_info,
+        parent_name=None,
+    )
 
 
 def cpp_macro_synthetic_symbols(
@@ -126,116 +159,96 @@ def cpp_macro_synthetic_symbols(
     # Cheap reject — vast majority of C/C++ TUs don't use any of these.
     if not any(tok in src for tok in _FAST_REJECT_TOKENS):
         return []
-
     out: list[Symbol] = []
+    out += _module_symbols(src, file_info)
+    out += _flag_symbols(src, file_info)
+    out += _unreal_log_category_symbols(src, file_info)
+    out += _unreal_module_symbols(src, file_info)
+    return out
 
-    for m in _PYBIND11_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"PYBIND11_MODULE({name}, ...)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
+
+def _module_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
+    """Python-binding and NAPI module entry points."""
+    out: list[Symbol] = []
+    catalog = (
+        (_PYBIND11_MODULE_RE, "PYBIND11_MODULE({name}, ...)"),
+        (_BOOST_PY_MODULE_RE, "BOOST_PYTHON_MODULE({name})"),
+        (_NAPI_MODULE_RE, "NAPI_MODULE({name}, ...)"),
+    )
+    for pattern, signature in catalog:
+        for match in pattern.finditer(src):
+            name = match.group(1)
+            out.append(
+                _symbol(
+                    src,
+                    match.start(),
+                    name,
+                    "module",
+                    signature.format(name=name),
+                    file_info,
+                )
             )
-        )
+    return out
 
-    for m in _BOOST_PY_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"BOOST_PYTHON_MODULE({name})",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
+
+def _flag_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
+    """gflags / Abseil flags, materialised as ``FLAGS_*`` globals."""
+    out: list[Symbol] = []
+    catalog = (
+        (_GFLAGS_DEFINE_RE, "DEFINE_*({name}, …)"),
+        (_ABSL_FLAG_RE, "ABSL_FLAG(…, {name}, …)"),
+    )
+    for pattern, signature in catalog:
+        for match in pattern.finditer(src):
+            flag = match.group(1)
+            out.append(
+                _symbol(
+                    src,
+                    match.start(),
+                    f"FLAGS_{flag}",
+                    "variable",
+                    signature.format(name=flag),
+                    file_info,
+                )
             )
-        )
+    return out
 
-    for m in _NAPI_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"NAPI_MODULE({name}, ...)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
 
-    for m in _GFLAGS_DEFINE_RE.finditer(src):
-        flag_name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=f"FLAGS_{flag_name}",
-                kind="variable",
-                signature=f"DEFINE_*({flag_name}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
-
-    for m in _ABSL_FLAG_RE.finditer(src):
-        flag_name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=f"FLAGS_{flag_name}",
-                kind="variable",
-                signature=f"ABSL_FLAG(…, {flag_name}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
-
-    for m in _UNREAL_LOG_CATEGORY_RE.finditer(src):
-        if _in_preprocessor_directive(src, m.start()):
+def _unreal_log_category_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
+    """Unreal log categories, named by the macro's first argument."""
+    out: list[Symbol] = []
+    for match in _UNREAL_LOG_CATEGORY_RE.finditer(src):
+        if _in_preprocessor_directive(src, match.start()):
             continue
-        macro, category = m.group(1), m.group(2)
-        line = _line_of(src, m.start())
+        macro, name = match.group(1), match.group(2)
         out.append(
-            build_synthetic_symbol(
-                name=category,
-                kind="variable",
-                signature=f"{macro}({category}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
+            _symbol(
+                src,
+                match.start(),
+                name,
+                "variable",
+                f"{macro}({name}, …)",
+                file_info,
             )
         )
+    return out
 
-    for m in _UNREAL_MODULE_RE.finditer(src):
-        if _in_preprocessor_directive(src, m.start()):
+
+def _unreal_module_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
+    """Unreal module implementations, named by the macro's second argument."""
+    out: list[Symbol] = []
+    for match in _UNREAL_MODULE_RE.finditer(src):
+        if _in_preprocessor_directive(src, match.start()):
             continue
-        macro, module = m.group(1), m.group(2)
-        line = _line_of(src, m.start())
+        macro, name = match.group(1), match.group(2)
         out.append(
-            build_synthetic_symbol(
-                name=module,
-                kind="module",
-                signature=f"{macro}(…, {module}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
+            _symbol(
+                src,
+                match.start(),
+                name,
+                "module",
+                f"{macro}(…, {name}, …)",
+                file_info,
             )
         )
-
     return out

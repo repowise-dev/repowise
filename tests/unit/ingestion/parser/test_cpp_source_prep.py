@@ -362,6 +362,33 @@ class TestClassBodyRecovery:
         assert {(None, "Settings", "class"), ("Settings", "Init", "method")} <= symbols
         assert ("Settings", "Weight", "struct") in symbols or (None, "Weight", "struct") in symbols
 
+    def test_non_unreal_define_first_member_is_still_blanked(self) -> None:
+        """Only the Unreal names are exempt; other ``DEFINE_*`` macros still go."""
+        source = b"""class FFoo
+{
+    DEFINE_PROPERTY(Bar)
+public:
+    void Tick();
+};
+"""
+        out = prepare_cpp_source(source)
+
+        assert b"DEFINE_PROPERTY" not in out
+        assert b"void Tick();" in out
+
+    @pytest.mark.parametrize(
+        "macro",
+        [
+            b"DECLARE_LOG_CATEGORY_CLASS(LogFoo, Log, All)",
+            b"DEFINE_LOG_CATEGORY(LogFoo)",
+            b"DEFINE_LOG_CATEGORY_STATIC(LogFoo, Log, All)",
+        ],
+    )
+    def test_unreal_log_first_member_is_preserved(self, macro: bytes) -> None:
+        source = b"class FFoo\n{\n    " + macro + b"\npublic:\n    void Tick();\n};\n"
+
+        assert macro in prepare_cpp_source(source)
+
     def test_member_macro_with_a_string_argument_keeps_the_class(self, parser: ASTParser) -> None:
         symbols = _symbols(parser, MEMBER_MACROS)
         assert {(None, "Widget", "class"), ("Widget", "Draw", "method")} <= symbols

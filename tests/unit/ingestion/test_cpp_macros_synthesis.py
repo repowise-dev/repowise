@@ -193,6 +193,27 @@ IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, ShooterGame, "ShooterGame"
         # name may come from the grammar.
         assert "name" not in {s.name for s in pf.symbols}
 
+    def test_macro_defined_across_continuation_lines_is_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        src = """\
+#define MY_LOG(name) \\
+    DECLARE_LOG_CATEGORY_EXTERN(name, Log, All)
+#define MY_MODULE(name) \\
+    IMPLEMENT_MODULE(FDefaultModuleImpl, name)
+"""
+        pf = _parse(tmp_path, "ContinuedMacros.h", src, lang="cpp")
+
+        assert "name" not in {s.name for s in pf.symbols}
+
+    def test_indented_define_is_skipped(self, tmp_path: Path) -> None:
+        src = """\
+    #define MY_LOG(name) DECLARE_LOG_CATEGORY_EXTERN(name, Log, All)
+"""
+        pf = _parse(tmp_path, "IndentedMacros.h", src, lang="cpp")
+
+        assert "name" not in {s.name for s in pf.symbols}
+
     def test_computed_argument_is_skipped(self, tmp_path: Path) -> None:
         src = """\
 DECLARE_LOG_CATEGORY_EXTERN(LOG_NAME(LogShooter), Log, All);
