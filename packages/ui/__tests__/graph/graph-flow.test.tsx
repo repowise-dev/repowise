@@ -104,7 +104,7 @@ describe("GraphFlow shell", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("keeps the toolbar mounted across the load and puts the banner in the canvas cell", () => {
+  it("keeps the toolbar mounted across the load and puts the banner below the map", () => {
     const banner = <p>Showing the 1,500 most-connected files.</p>;
     const { rerender } = render(
       <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
@@ -122,9 +122,10 @@ describe("GraphFlow shell", () => {
       />,
     );
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
-    // A sibling of the canvas, inside the cell, so the cell itself never moves.
+    // Below the canvas, so arriving with the graph pushes nothing down.
     const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
-    expect(canvas.parentElement!.textContent).toContain("Showing the 1,500 most-connected files.");
+    const caption = screen.getByText("Showing the 1,500 most-connected files.");
+    expect(canvas.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // Uses "language" as the controlled value because it is the one that is not

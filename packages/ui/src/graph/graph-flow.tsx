@@ -1551,6 +1551,12 @@ export function GraphFlow(props: GraphFlowProps) {
       titleActions={titleActions}
       rail={railContent}
       footer={
+        // The status lines (truncation, slice, path) open the key row rather
+        // than sitting above the map. They arrive with the graph, and a row
+        // above the canvas pushed the map down after the skeleton had painted;
+        // below it they push nothing.
+        <div className="space-y-2">
+        {bannerSlot}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <GraphLegend
             nodeCount={displayGraph?.order ?? 0}
@@ -1629,6 +1635,7 @@ export function GraphFlow(props: GraphFlowProps) {
             </div>
           )}
         </div>
+        </div>
       }
       overlay={
         <>
@@ -1650,14 +1657,8 @@ export function GraphFlow(props: GraphFlowProps) {
         </>
       }
     >
-      {/* The banner sits in the canvas cell, not in the shell's banner slot.
-          The cell then keeps its place when the skeleton gives way to the map,
-          even though the banner only arrives with the map: a slot above the
-          cell pushed it down after it had painted. */}
-      <div className="flex h-full flex-col">
-      {bannerSlot && <div className="shrink-0 px-4 pb-3 sm:px-6">{bannerSlot}</div>}
       <div
-        className="relative min-h-0 w-full flex-1"
+        className="relative h-full w-full"
         style={{ touchAction: "none", ...(graphTheme === "dark" ? { background: "var(--color-bg-root)" } : {}) }}
         aria-label="Dependency graph"
       >
@@ -1701,7 +1702,6 @@ export function GraphFlow(props: GraphFlowProps) {
           />
         </div>
       ) : null}
-      </div>
       </div>
     </GraphCanvasShell>
     </CommunityColorContext.Provider>
