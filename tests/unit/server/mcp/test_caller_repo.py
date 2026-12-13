@@ -297,11 +297,11 @@ async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
     assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
-async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
-    reply = await served("get_overview", [], {"repo": "backend"}, http={"repo": "nope"})
-    refusal = "Fix the server URL's ?repo="
-    assert refusal not in reply.content[0].text, reply.content
-    assert refusal in (await served("get_overview", [], http={"repo": "nope"})).content[0].text
+@pytest.mark.parametrize("args", [{}, {"repo": "backend"}, {"repo": "all"}])
+async def test_a_bad_url_repo_refuses_every_call(served, args):
+    """A server URL mistake is reported on the first call, whatever it names."""
+    reply = await served("get_overview", [], args, http={"repo": "nope"})
+    assert "Fix the server URL's ?repo=" in reply.content[0].text, reply.content
 
 
 async def test_a_scoped_credential_is_checked_against_the_callers_repo(
@@ -412,18 +412,28 @@ def test_a_worktree_callers_own_member_is_one_of_the_other_roots(registry, monke
     assert dict(other_repo_roots()) == {"frontend": tmp_path / "frontend"}
 
 
-async def test_repo_all_reads_the_sessions_default(served, monkeypatch):
-    """The workspace overview's is_default must be the repo a repo-less call answers about."""
-    from repowise.server.mcp_server.tool_overview import tool
+async def test_a_call_that_names_a_repo_still_reads_the_sessions_default(served, monkeypatch):
+    """default_repo and is_default must name the repo a repo-less call answers about."""
+    from repowise.server.mcp_server._server import _RepowiseMCP
 
     seen: list[tuple] = []
+    real = _RepowiseMCP._authorized_call
 
-    async def overview(*_args, **_kwargs):
-        seen.append((_state._registry.get_default_alias(), _caller_repo.current()))
-        return {"workspace": True}
+    async def probe(self, principal, name, arguments, tool):
+        seen.append((arguments.get("repo"), _state._registry.get_default_alias()))
+        seen.append(_caller_repo.current())
+        return await real(self, principal, name, arguments, tool)
 
-    monkeypatch.setattr(tool, "_workspace_overview", overview)
-    await served("get_overview", [], {"repo": "all"}, http={"repo": "frontend"})
-    await served("get_overview", [], {"repo": "all"}, http={})  # falls back: no note on "all"
+    monkeypatch.setattr(_RepowiseMCP, "_authorized_call", probe)
     bound = _caller_repo.Binding
-    assert seen == [("frontend", bound("frontend")), ("backend", bound(None))]
+    for repo in ("backend", "all"):
+        await served("get_overview", [], {"repo": repo}, http={"repo": "frontend"})
+        assert seen[-2:] == [(repo, "frontend"), bound("frontend")]
+        # Fallen back to the default: a named repo carries no reason, so no note.
+        await served("get_overview", [], {"repo": repo}, http={})
+        assert seen[-2:] == [(repo, "backend"), bound(None)]
+
+
+async def test_an_empty_repo_is_a_call_without_one(served):
+    reply = await served("get_overview", [], {"repo": ""}, http={})
+    assert "default_repo_note" in _meta(reply), reply.content
