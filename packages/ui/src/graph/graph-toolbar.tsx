@@ -115,6 +115,9 @@ interface GraphToolbarProps {
   onTogglePathFinder: () => void;
   /** Hosts without a path-finder implementation hide the toggle entirely. */
   pathFinderAvailable?: boolean;
+  /** Shown but inert while the graph loads: a trace panel needs the graph,
+   *  and one opened early would land beside it and squeeze the map. */
+  traceDisabled?: boolean | undefined;
   showFlows: boolean;
   onToggleFlows: () => void;
   searchQuery: string;
@@ -297,6 +300,7 @@ export const GraphToolbar = memo(function GraphToolbar({
   showPathFinder,
   onTogglePathFinder,
   pathFinderAvailable = true,
+  traceDisabled,
   showFlows,
   onToggleFlows,
   searchQuery,
@@ -330,7 +334,8 @@ export const GraphToolbar = memo(function GraphToolbar({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className={`${itemClass} ${traceActive ? itemActiveClass : itemIdleClass}`}
+              disabled={traceDisabled}
+              className={`${itemClass} ${traceActive ? itemActiveClass : itemIdleClass} disabled:pointer-events-none disabled:opacity-50`}
               title={pathFinderAvailable ? c.traceTitle : c.traceTitleFlowsOnly}
               // Not colour alone. The two buttons this replaced each carried
               // their own `aria-pressed`; without this a reader who cannot see

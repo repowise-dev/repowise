@@ -1349,6 +1349,8 @@ export function GraphFlow(props: GraphFlowProps) {
     return `${parts.join(", ")}.`;
   })();
 
+  const showSkeleton = (isLoading || isAwaitingAsyncBuild || isBuildingGraph) && !displayGraph;
+
   // The title row is the same in the skeleton and on the canvas. The toolbar
   // used to arrive with the graph, filling an empty row (or wrapping a full
   // one) and pushing the map down after it had painted.
@@ -1367,6 +1369,7 @@ export function GraphFlow(props: GraphFlowProps) {
         viewMode={viewMode}
         showPathFinder={showPathFinder}
         pathFinderAvailable={Boolean(renderPathFinder)}
+        traceDisabled={showSkeleton}
         onTogglePathFinder={() => {
           setShowPathFinder((s) => !s);
           setShowFlows(false);
@@ -1409,10 +1412,7 @@ export function GraphFlow(props: GraphFlowProps) {
   // the page reads as this page. The wait itself says what it is waiting for:
   // a bare full-bleed placeholder here looked like an empty page for as long
   // as a large repository took to fetch and lay out.
-  if (
-    (isLoading || isAwaitingAsyncBuild || isBuildingGraph) &&
-    !displayGraph
-  )
+  if (showSkeleton)
     // Same provider, shell and title-row wrapper as the loaded return below,
     // so React keeps the header controls mounted across the switch and a
     // focused scope button keeps its focus when the graph lands.

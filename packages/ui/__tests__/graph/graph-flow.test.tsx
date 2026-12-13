@@ -113,6 +113,9 @@ describe("GraphFlow shell", () => {
     // row late; the banner waits for the map it describes.
     const search = screen.getByRole("textbox", { name: "Search graph nodes" });
     expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
+    // Trace stays inert until there is a graph to trace: a panel opened early
+    // would land beside the map and squeeze it.
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(true);
     rerender(
       <GraphFlow
         {...baseProps}
@@ -122,6 +125,7 @@ describe("GraphFlow shell", () => {
       />,
     );
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(false);
     // Below the canvas, so arriving with the graph pushes nothing down.
     const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
     const caption = screen.getByText("Showing the 1,500 most-connected files.");
