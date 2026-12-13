@@ -394,3 +394,36 @@ async def test_restoring_an_omission_ref_adds_no_note(served, tmp_path, holder):
     reply = await served("get_symbol", [], {"symbol_id": f"repowise#{ref}"}, http={})
     assert json.loads(reply.content[0].text)["content"] == "payload", reply.content
     assert "default_repo_note" not in _meta(reply), reply.content
+
+
+def test_a_worktree_callers_own_member_is_one_of_the_other_roots(registry, monkeypatch, tmp_path):
+    """Its store holds what an explicit repo=<alias> call cut: a restore must look there."""
+    from repowise.server.mcp_server._workspace_routing import other_repo_roots
+
+    monkeypatch.setattr(_state, "_registry", registry)
+    tokens = _caller_repo.bind(_caller_repo.Binding("frontend", tmp_path / "frontend-wt"))
+    try:
+        assert dict(other_repo_roots()) == {
+            "backend": tmp_path / "backend",
+            "frontend": tmp_path / "frontend",
+        }
+    finally:
+        _caller_repo.unbind(tokens)
+    assert dict(other_repo_roots()) == {"frontend": tmp_path / "frontend"}
+
+
+async def test_repo_all_reads_the_sessions_default(served, monkeypatch):
+    """The workspace overview's is_default must be the repo a repo-less call answers about."""
+    from repowise.server.mcp_server.tool_overview import tool
+
+    seen: list[tuple] = []
+
+    async def overview(*_args, **_kwargs):
+        seen.append((_state._registry.get_default_alias(), _caller_repo.current()))
+        return {"workspace": True}
+
+    monkeypatch.setattr(tool, "_workspace_overview", overview)
+    await served("get_overview", [], {"repo": "all"}, http={"repo": "frontend"})
+    await served("get_overview", [], {"repo": "all"}, http={})  # falls back: no note on "all"
+    bound = _caller_repo.Binding
+    assert seen == [("frontend", bound("frontend")), ("backend", bound(None))]

@@ -834,12 +834,17 @@ class _RepowiseMCP(FastMCP):
             except (OSError, OperationalError):
                 _log.warning("repowise MCP: could not read repository ids", exc_info=True)
         binding = None
+        named = arguments.get("repo")
         # Only a repo-less call reads the binding; an explicit repo is auth-checked itself.
-        if _state._registry is not None and not arguments.get("repo"):
+        if _state._registry is not None and (not named or named == "all"):
             with contextlib.suppress(LookupError):  # no request in flight
                 binding = await _caller_repo.caller_binding(
                     self._mcp_server.request_context, _state._registry, _readable(principal)
                 )
+            if named == "all" and binding is not None:
+                # Every repo answers: the binding only says which one is this
+                # session's default (is_default), with no worktree and no note.
+                binding = _caller_repo.Binding(binding.alias)
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
         try:

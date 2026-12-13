@@ -395,17 +395,30 @@ def default_repo_in_scope() -> bool:
 
 
 def other_repo_roots() -> list[tuple[str, Path]]:
-    """The non-default workspace repos and their checkouts; empty outside workspace mode."""
+    """The non-default workspace repos and their checkouts; empty outside workspace mode.
+
+    Where the caller's worktree answers in place of its member, the member's
+    own checkout is one of the others.
+    """
     registry = _state._registry
     if registry is None:
         return []
     default = registry.get_default_alias()
     allowed = _allowed_aliases()
-    return [
+    others = [
         (alias, root)
         for alias, root in _repo_roots().items()
         if alias != default and (allowed is None or alias in allowed)
     ]
+    binding = _caller_repo.current()
+    if binding is not None and binding.checkout is not None and binding.alias == default:
+        base = Path(registry.workspace_root)
+        others += [
+            (e.alias, Path(os.path.normpath(base / e.path)))
+            for e in registry.ws_config.repos
+            if e.alias == default
+        ]
+    return others
 
 
 # -- internals ---------------------------------------------------------------
