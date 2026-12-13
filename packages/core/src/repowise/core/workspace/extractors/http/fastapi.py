@@ -11,6 +11,8 @@ import ast
 import posixpath
 import re
 import textwrap
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ....ingestion.source_mask import mask_source
@@ -24,7 +26,7 @@ from .flask import flask_file
 from .mounts import add_mounts, compose_prefix, declare_module_mount, module_prefix
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
     from pathlib import Path
 
     from repowise.core.workspace.contracts import Contract
@@ -67,6 +69,60 @@ _ROUTE_PLACING = frozenset(
 _NAMESPACE = "fastapi"
 
 
+def _scope_at(scopes: Iterable[tuple[int, int]], line: int) -> tuple[int, int] | None:
+    """The enclosing body with the latest start is the innermost one."""
+    return max((span for span in scopes if span[0] <= line <= span[1]), default=None)
+
+
+@dataclass
+class RouterBindings:
+    """Keep same-named routers in different scopes separate, including their mounts."""
+
+    prefixes: dict[str, str] = field(default_factory=dict)
+    scopes: dict[str, set[tuple[int, int]]] = field(default_factory=dict)
+
+    def key(self, name: str, line: int) -> str:
+        """Innermost enclosing binding, falling back to the module."""
+        scope = _scope_at(self.scopes[name], line) if name in self.scopes else None
+        return f"{name}@{scope[0]}" if scope else name
+
+    def prefix_at(self, name: str, line: int) -> str | None:
+        return self.prefixes.get(self.key(name, line))
+
+
+def _local_scopes(content: str) -> list[tuple[int, int]]:
+    """Only function and class bodies introduce a scope, unlike if and try suites."""
+    try:
+        tree = parse_python(textwrap.dedent(content))
+    except (SyntaxError, ValueError):
+        return []
+    return [
+        (node.body[0].lineno, node.end_lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.end_lineno is not None
+    ]
+
+
+def _scoped_bindings(content: str, sites: list[tuple[str, int, str | None]]) -> RouterBindings:
+    """Disambiguate reused receivers. A unique name keeps its file-wide mount key,
+    including a router returned from a factory and mounted under the same name.
+    """
+    counts = Counter(name for name, _, _ in sites)
+    if len(counts) == len(sites):
+        return RouterBindings({name: prefix for name, _, prefix in sites if prefix is not None})
+
+    scopes = _local_scopes(content)
+    out = RouterBindings()
+    for name, offset, prefix in sites:
+        line = line_at(content, offset)
+        if counts[name] > 1 and (scope := _scope_at(scopes, line)):
+            out.scopes.setdefault(name, set()).add(scope)
+        if prefix is not None:
+            out.prefixes[out.key(name, line)] = prefix
+    return out
+
+
 class FastApiDialect:
     name = "fastapi"
     extensions = PYTHON
@@ -88,7 +144,7 @@ class FastApiDialect:
         if flask_file(ctx.content):
             return {}
         imports: dict[str, tuple[str, str | None]] | None = None
-        own: dict[str, str] = {}
+        own = RouterBindings()
         out: dict[str, str] = {}
         code = mask_source(ctx.content, ".py", strings=True)
         strings = FileStrings(ctx.content, PYTHON_SYNTAX, code)
@@ -99,16 +155,17 @@ class FastApiDialect:
             if imports is None:
                 imports = _python_imports(ctx.content)
                 own = router_bindings(ctx, imports, "APIRouter")
-            target = _router_identity(ctx, ast.unparse(router), imports)
+            line = line_at(code, m.start())
+            target = _router_identity(ctx, own.key(ast.unparse(router), line), imports)
             if target is None:
                 continue
             prefix = _prefix(call, strings, code)
-            receiver = m.group(1)
+            receiver = own.key(m.group(1) or "", line)
             parent = ""
-            if receiver in own:
+            if receiver in own.prefixes:
                 # Mounted on an in-file APIRouter: that router's own prefix
                 # comes first, then wherever the router itself is mounted.
-                prefix = compose_prefix(own[receiver], prefix)
+                prefix = compose_prefix(own.prefixes[receiver], prefix)
                 parent = _router_key(ctx.rel_path, receiver)
             elif receiver and receiver in imports:
                 # Ceiling: an imported parent router's own APIRouter(prefix=)
@@ -129,31 +186,32 @@ class FastApiDialect:
         code = mask_source(ctx.content, ".py", strings=False)
         for m in _FASTAPI_RE.finditer(code):
             var, method = m.groups()
-            if var not in prefixes:
+            line = line_at(code, m.start())
+            prefix = prefixes.prefix_at(var, line)
+            if prefix is None:
                 continue
             path_raw = route_literal(ctx.content, m.end() - 1, code)
             if path_raw is None:
                 continue
-            path = compose_prefix(prefixes[var], path_raw)
+            path = compose_prefix(prefix, path_raw)
             c = build_provider_contract(
                 ctx,
                 method=method.upper(),
                 path_raw=path,
                 framework="fastapi",
-                line=line_at(ctx.content, m.start()),
+                line=line,
             )
             if c is not None:
                 out.append(c)
         return out
 
 
-def route_prefixes(ctx: ScanContext) -> dict[str, str]:
+def route_prefixes(ctx: ScanContext) -> RouterBindings:
     """Public prefix of each known receiver in a FastAPI file, including its mount."""
     bindings = router_bindings(ctx, None, "APIRouter|FastAPI")
-    return {
-        var: compose_prefix(mount_prefix(ctx, var), bindings.get(var, ""))
-        for var in bindings.keys() | _DEFAULT_ROUTER_NAMES
-    }
+    for var in bindings.prefixes.keys() | _DEFAULT_ROUTER_NAMES:
+        bindings.prefixes[var] = compose_prefix(mount_prefix(ctx, var), bindings.prefixes.get(var, ""))
+    return bindings
 
 
 def _router_key(rel_path: str, var: str) -> str:
@@ -231,7 +289,7 @@ def router_bindings(
     ctx: ScanContext,
     imports: dict[str, tuple[str, str | None]] | None,
     ctors: str,
-) -> dict[str, str]:
+) -> RouterBindings:
     """``var -> prefix`` for the file's router bindings.
 
     The *ctors* themselves and fastapi-utils' ``InferringRouter``, plus a
@@ -240,7 +298,7 @@ def router_bindings(
     it unchanged (see :func:`_router_subclass`).
     """
     known = {*ctors.split("|"), "InferringRouter"}
-    out: dict[str, str] = {}
+    sites: list[tuple[str, int, str | None]] = []
     code = mask_source(ctx.content, ".py", strings=True)
     for m, call in _router_calls(ctx.content, code, _ROUTER_CTOR_RE):
         var, ctor = m.group(1), m.group(2)
@@ -248,7 +306,12 @@ def router_bindings(
             ctor = ctor.rsplit(".", 1)[-1]
         if ctor in known:
             # The index-backed provider pass also reads Flask blueprints here.
-            out[var] = _prefix(call, keyword="url_prefix" if ctor == "Blueprint" else "prefix")
+            prefix = _prefix(call, keyword="url_prefix" if ctor == "Blueprint" else "prefix")
+            sites.append((var, m.start(1), prefix))
+            continue
+        if ctor == "FastAPI":
+            # During mount collection an app can shadow a router, but is not its parent.
+            sites.append((var, m.start(1), None))
             continue
         # A positional argument may be the prefix itself: not read.
         if call.args or not ctor.endswith("Router"):
@@ -256,8 +319,8 @@ def router_bindings(
         if imports is None:
             imports = _python_imports(ctx.content)
         if _router_subclass(ctx, ctor, imports):
-            out[var] = _prefix(call)
-    return out
+            sites.append((var, m.start(1), _prefix(call)))
+    return _scoped_bindings(ctx.content, sites)
 
 
 def _router_subclass(

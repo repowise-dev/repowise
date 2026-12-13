@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.fs_walk import walk_repo
@@ -39,8 +39,12 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_
 from repowise.core.support_paths import DOC_EXTENSIONS, is_support_path
 from repowise.core.test_paths import is_test_path
 
+if TYPE_CHECKING:
+    from ..workspace.extractors.http.fastapi import RouterBindings
+
 #: ``path -> lines`` of a repository file, empty when it cannot be read.
 LineReader = Callable[[str], list[str]]
+RoutePath = Callable[[str, int, str, str], str]
 
 CLI = "CLI command"
 TOOL = "Agent tool"
@@ -156,7 +160,7 @@ def has_empty_route(attrs: Mapping[str, Any]) -> bool:
 
 def _decorator_entry(
     node: str, attrs: Mapping[str, Any], program: str,
-    route_path: Callable[[str, str, str], str],
+    route_path: RoutePath,
 ) -> Entry | None:
     """The entry a Python decorator declares on *node*, if any."""
     name = attrs.get("name") or ""
@@ -169,7 +173,9 @@ def _decorator_entry(
         if _TOOL_DECO.match(text):
             return Entry(node, TOOL, name)
         if route := _route_decorator(text):
-            public = route_path(attrs.get("file_path") or "", *route)
+            # A decorator sees the enclosing scope, even for a one-line handler.
+            line = (attrs.get("start_line") or 1) - 1
+            public = route_path(attrs.get("file_path") or "", line, *route)
             if public:
                 return Entry(node, ROUTE, public)
     return None
@@ -281,10 +287,10 @@ def script_for(path: str, scripts: Mapping[str, str], default: str) -> str:
 
 def _route_path_reader(
     paths: list[str], read: LineReader, repo_root: Path | None,
-) -> Callable[[str, str, str], str]:
+) -> RoutePath:
     """Resolve FastAPI routes on first use. A mount may be in a file with no handlers."""
     if repo_root is None:
-        return lambda path, receiver, literal: literal
+        return lambda path, line, receiver, literal: literal
 
     @cache
     def mounts() -> dict[str, str]:
@@ -298,21 +304,22 @@ def _route_path_reader(
         return HttpExtractor.collect_mounts(files, "", repo_root, (FastApiDialect(),))
 
     @cache
-    def prefixes(path: str) -> dict[str, str]:
+    def prefixes(path: str) -> RouterBindings | None:
         from ..workspace.extractors.base import ScanContext
         from ..workspace.extractors.http.fastapi import FastApiDialect, route_prefixes
         from ..workspace.extractors.http.flask import flask_file
 
         suffix = PurePosixPath(path).suffix.lower()
         if suffix not in FastApiDialect.extensions:
-            return {}
+            return None
         ctx = ScanContext("", path, suffix, "\n".join(read(path)), repo_root=repo_root)
         if not ctx.has_any(FastApiDialect.requires) or flask_file(ctx.content):
-            return {}
+            return None
         return route_prefixes(replace(ctx, mounts=mounts()))
 
-    def route_path(path: str, receiver: str, literal: str) -> str:
-        prefix = prefixes(path).get(receiver)
+    def route_path(path: str, line: int, receiver: str, literal: str) -> str:
+        bindings = prefixes(path)
+        prefix = bindings.prefix_at(receiver, line) if bindings is not None else None
         if not prefix:
             return literal
         from ..workspace.extractors.http.mounts import compose_prefix
@@ -324,7 +331,7 @@ def _route_path_reader(
 
 
 def _decorated_entries(
-    graph: Any, program: str, scripts: Mapping[str, str], route_path: Callable[[str, str, str], str],
+    graph: Any, program: str, scripts: Mapping[str, str], route_path: RoutePath,
 ) -> Iterable[Entry]:
     for node, attrs in graph.nodes(data=True):
         if attrs.get("node_type") != "symbol" or attrs.get("kind") not in _CALLABLE:

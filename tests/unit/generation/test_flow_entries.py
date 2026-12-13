@@ -79,6 +79,22 @@ def users(): pass
     assert _routes(tmp_path, _graph(tmp_path, files)) == {"users.py::users": expected}
 
 
+@pytest.mark.parametrize("body", ["pass", 'router = APIRouter(prefix="/private")'])
+def test_factory_router_cannot_change_a_mounted_flow_title(tmp_path, body):
+    files = {"api.py": f'''from fastapi import APIRouter, FastAPI
+router = APIRouter(prefix="/api")
+@router.get("/status")
+def status(): {body}
+app = FastAPI()
+app.include_router(router, prefix="/v1")
+
+def make_admin_router():
+    router: APIRouter = APIRouter(prefix="/admin")
+    return router
+'''}
+    assert _routes(tmp_path, _graph(tmp_path, files)) == {"api.py::status": "/v1/api/status"}
+
+
 def test_partial_mount_prefix_keeps_only_the_router_path(tmp_path):
     files = {
         "users.py": '''from fastapi import APIRouter

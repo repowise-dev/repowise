@@ -90,6 +90,14 @@ class TestFastApiFromDecorators:
         ids = _ids(_extract(self.PRELUDE, ("chat_message", ['@router.post("")'])))
         assert ids == {"http::POST::/snapshots/{param}/chat"}
 
+    def test_class_router_cannot_replace_the_module_router(self) -> None:
+        prelude = '''router = APIRouter(prefix="/api")
+class Admin:
+    router: APIRouter = APIRouter(prefix="/admin")'''
+        assert _ids(_extract(prelude, ("status", ['@router.get("/status")']))) == {
+            "http::GET::/api/status"
+        }
+
     def test_only_a_complete_literal_can_supply_the_route_path(self) -> None:
         from repowise.core.workspace.extractors.http.fastapi import FastApiDialect
 
