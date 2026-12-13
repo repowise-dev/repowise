@@ -1316,6 +1316,93 @@ export function GraphFlow(props: GraphFlowProps) {
     return { members, boundary: communitySlice.nodes.length - members };
   }, [communitySlice]);
 
+  // Inside a community the host's own description describes the wrong thing:
+  // it was written for "every file in the repo". The scoped one is stated here
+  // because only this component knows the drill-down happened.
+  // The slice is capped server-side (SLICE_MEMBER_CAP), and the boundary stubs
+  // are drawn but are not members. Both make the drawn node count disagree with
+  // "the files in X", and the repo-wide truncation banner is deliberately off
+  // in this scope, so the honest sentence has to come from here.
+  const sliceNotice = (() => {
+    if (!isInsideCommunity || !communitySlice) return null;
+    const drawn = communitySlice.nodes.filter((n) => !n.is_boundary).length;
+    const stubs = communitySlice.nodes.length - drawn;
+    const parts: string[] = [];
+    if (communitySlice.truncated && communitySlice.member_count > drawn) {
+      parts.push(
+        `Showing the ${drawn} most connected of ${communitySlice.member_count} files in this group`,
+      );
+    } else {
+      parts.push(`Showing all ${drawn} files in this group`);
+    }
+    if (stubs > 0) {
+      // Where the faded ring is explained. It used to be said twice: here as a
+      // count and again in the description as prose about "faded nodes".
+      parts.push(
+        `plus ${stubs} faded file${stubs === 1 ? "" : "s"} outside it that they reach`,
+      );
+    }
+    const hidden = communitySlice.hidden_member_count ?? 0;
+    if (hidden > 0) {
+      parts.push(`${hidden} more hidden by the file filter`);
+    }
+    return `${parts.join(", ")}.`;
+  })();
+
+  // The title row is the same in the skeleton and on the canvas. The toolbar
+  // used to arrive with the graph, filling an empty row (or wrapping a full
+  // one) and pushing the map down after it had painted.
+  const titleActions = (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {headerActions}
+      {population && onPopulationChange && (isConstellation || isInsideCommunity) && (
+        <GraphPopulationControl
+          population={population}
+          breakdown={constellationGraph?.population}
+          onChange={onPopulationChange}
+          copy={copy.population}
+        />
+      )}
+      <GraphToolbar
+        viewMode={viewMode}
+        showPathFinder={showPathFinder}
+        pathFinderAvailable={Boolean(renderPathFinder)}
+        onTogglePathFinder={() => {
+          setShowPathFinder((s) => !s);
+          setShowFlows(false);
+          setActiveFlowIdx(null);
+        }}
+        showFlows={showFlows}
+        onToggleFlows={() => {
+          setShowFlows((s) => !s);
+          setActiveFlowIdx(null);
+          setShowPathFinder(false);
+        }}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchMatchCount={searchResults.length}
+        searchTotalCount={displayGraph?.order ?? 0}
+        onSearchKeyDown={handleSearchKeyDown}
+        copy={copy.toolbar}
+      />
+    </div>
+  );
+  const bannerSlot =
+    banner || sliceNotice || pathNotice ? (
+      <div className="space-y-2">
+        {banner}
+        {(sliceNotice || pathNotice) && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="text-[11px] text-[var(--color-text-secondary)]"
+          >
+            {[sliceNotice, pathNotice].filter(Boolean).join(" ")}
+          </p>
+        )}
+      </div>
+    ) : undefined;
+
   // No hooks below this line.
   //
   // The header stays up while the graph loads, so the scope switcher works and
@@ -1333,9 +1420,7 @@ export function GraphFlow(props: GraphFlowProps) {
       <CommunityColorContext.Provider value={colorSlots}>
         <GraphCanvasShell
           description={description}
-          titleActions={
-            <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
-          }
+          titleActions={titleActions}
         >
           <CanvasSkeleton
             title={copy.loading ?? LOADING}
@@ -1438,39 +1523,6 @@ export function GraphFlow(props: GraphFlowProps) {
             )
             : undefined;
 
-  // Inside a community the host's own description describes the wrong thing:
-  // it was written for "every file in the repo". The scoped one is stated here
-  // because only this component knows the drill-down happened.
-  // The slice is capped server-side (SLICE_MEMBER_CAP), and the boundary stubs
-  // are drawn but are not members. Both make the drawn node count disagree with
-  // "the files in X", and the repo-wide truncation banner is deliberately off
-  // in this scope, so the honest sentence has to come from here.
-  const sliceNotice = (() => {
-    if (!isInsideCommunity || !communitySlice) return null;
-    const drawn = communitySlice.nodes.filter((n) => !n.is_boundary).length;
-    const stubs = communitySlice.nodes.length - drawn;
-    const parts: string[] = [];
-    if (communitySlice.truncated && communitySlice.member_count > drawn) {
-      parts.push(
-        `Showing the ${drawn} most connected of ${communitySlice.member_count} files in this group`,
-      );
-    } else {
-      parts.push(`Showing all ${drawn} files in this group`);
-    }
-    if (stubs > 0) {
-      // Where the faded ring is explained. It used to be said twice: here as a
-      // count and again in the description as prose about "faded nodes".
-      parts.push(
-        `plus ${stubs} faded file${stubs === 1 ? "" : "s"} outside it that they reach`,
-      );
-    }
-    const hidden = communitySlice.hidden_member_count ?? 0;
-    if (hidden > 0) {
-      parts.push(`${hidden} more hidden by the file filter`);
-    }
-    return `${parts.join(", ")}.`;
-  })();
-
   const activeCommunityLabel =
     activeCommunity !== null
       ? (communityLabels?.get(activeCommunity) ?? copy.communityFallback(activeCommunity))
@@ -1496,57 +1548,7 @@ export function GraphFlow(props: GraphFlowProps) {
           ? `${copy.insideCommunity}${onNodeViewDocs ? ` ${copy.openFileHint}` : ""}`
           : description
       }
-      titleActions={
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {headerActions}
-          {population && onPopulationChange && (isConstellation || isInsideCommunity) && (
-            <GraphPopulationControl
-              population={population}
-              breakdown={constellationGraph?.population}
-              onChange={onPopulationChange}
-              copy={copy.population}
-            />
-          )}
-          <GraphToolbar
-            viewMode={viewMode}
-            showPathFinder={showPathFinder}
-            pathFinderAvailable={Boolean(renderPathFinder)}
-            onTogglePathFinder={() => {
-              setShowPathFinder((s) => !s);
-              setShowFlows(false);
-              setActiveFlowIdx(null);
-            }}
-            showFlows={showFlows}
-            onToggleFlows={() => {
-              setShowFlows((s) => !s);
-              setActiveFlowIdx(null);
-              setShowPathFinder(false);
-            }}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            searchMatchCount={searchResults.length}
-            searchTotalCount={displayGraph?.order ?? 0}
-            onSearchKeyDown={handleSearchKeyDown}
-            copy={copy.toolbar}
-          />
-        </div>
-      }
-      banner={
-        banner || sliceNotice || pathNotice ? (
-          <div className="space-y-2">
-            {banner}
-            {(sliceNotice || pathNotice) && (
-              <p
-                role="status"
-                aria-live="polite"
-                className="text-[11px] text-[var(--color-text-secondary)]"
-              >
-                {[sliceNotice, pathNotice].filter(Boolean).join(" ")}
-              </p>
-            )}
-          </div>
-        ) : undefined
-      }
+      titleActions={titleActions}
       rail={railContent}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -1648,8 +1650,14 @@ export function GraphFlow(props: GraphFlowProps) {
         </>
       }
     >
+      {/* The banner sits in the canvas cell, not in the shell's banner slot.
+          The cell then keeps its place when the skeleton gives way to the map,
+          even though the banner only arrives with the map: a slot above the
+          cell pushed it down after it had painted. */}
+      <div className="flex h-full flex-col">
+      {bannerSlot && <div className="shrink-0 px-4 pb-3 sm:px-6">{bannerSlot}</div>}
       <div
-        className="relative h-full w-full"
+        className="relative min-h-0 w-full flex-1"
         style={{ touchAction: "none", ...(graphTheme === "dark" ? { background: "var(--color-bg-root)" } : {}) }}
         aria-label="Dependency graph"
       >
@@ -1693,6 +1701,7 @@ export function GraphFlow(props: GraphFlowProps) {
           />
         </div>
       ) : null}
+      </div>
       </div>
     </GraphCanvasShell>
     </CommunityColorContext.Provider>

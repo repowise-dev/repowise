@@ -176,6 +176,21 @@ describe("GraphNarrowingSelect", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("holds its place, disabled, while no modules have arrived yet", () => {
+    render(
+      <GraphNarrowingSelect
+        modules={[]}
+        communities={[]}
+        activeModule={null}
+        activeCommunity={null}
+        onChange={vi.fn()}
+      />,
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("");
+  });
+
   it("still renders when activeCommunity is set even if modules < 2 and communities is empty", () => {
     const { container } = render(
       <GraphNarrowingSelect

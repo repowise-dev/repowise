@@ -104,6 +104,29 @@ describe("GraphFlow shell", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("keeps the toolbar mounted across the load and puts the banner in the canvas cell", () => {
+    const banner = <p>Showing the 1,500 most-connected files.</p>;
+    const { rerender } = render(
+      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
+    );
+    // The toolbar is there from the first paint, so it never fills the title
+    // row late; the banner waits for the map it describes.
+    const search = screen.getByRole("textbox", { name: "Search graph nodes" });
+    expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
+    rerender(
+      <GraphFlow
+        {...baseProps}
+        viewMode="full"
+        fullGraph={{ nodes: [], links: [] } as never}
+        banner={banner}
+      />,
+    );
+    expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
+    // A sibling of the canvas, inside the cell, so the cell itself never moves.
+    const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
+    expect(canvas.parentElement!.textContent).toContain("Showing the 1,500 most-connected files.");
+  });
+
   // Uses "language" as the controlled value because it is the one that is not
   // the default. There is no colour control in the header any more, but the
   // mode still arrives from the URL and the 1/2 keys, and the key row reports
