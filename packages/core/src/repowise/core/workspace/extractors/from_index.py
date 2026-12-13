@@ -262,15 +262,17 @@ def extract_http_providers(
     if not routes:
         return []
 
-    prefixes = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
-    known = set(prefixes) | {"app", "router", "bp", "blueprint"}
+    bindings = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
+    known = set(bindings.prefixes) | {"app", "router", "bp", "blueprint"}
 
     out: list[Contract] = []
     seen: set[tuple[str, str]] = set()
     for symbol, decorator, (var, method, raw_path) in routes:
+        # A decorator runs outside the handler's own scope.
+        var = bindings.key(var, symbol.start_line - 1)
         if var not in known:
             continue
-        path = compose_prefix(prefixes.get(var, ""), raw_path)
+        path = compose_prefix(bindings.prefixes.get(var, ""), raw_path)
         path = compose_prefix(mount_prefix(ctx, var), path)
         key = (method, path)
         if key in seen:
