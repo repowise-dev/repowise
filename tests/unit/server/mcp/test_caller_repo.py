@@ -84,7 +84,8 @@ async def test_a_windows_drive_root_is_read(uri, monkeypatch):
     monkeypatch.setattr(_caller_repo, "url2pathname", nturl2path.url2pathname)
     asked: list[str] = []
     await _caller_repo._client_roots(_Session([uri]), "req-1", _recorder(asked))
-    assert asked == ["C:\\Users\\me\\proj"]
+    # Since 3.13 url2pathname keeps the drive's case; the registry match is case-blind there.
+    assert [path.lower() for path in asked] == ["c:\\users\\me\\proj"]
 
 
 async def test_a_malformed_windows_root_is_skipped(monkeypatch):
