@@ -349,3 +349,35 @@ async def test_roots_spanning_members_are_noted(served, tmp_path):
 async def test_no_note_where_the_default_was_not_silently_used(served, tool, args, http):
     reply = await served(tool, [], args, http=http)
     assert "default_repo_note" not in _meta(reply), reply.content
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("get_symbol", {"symbol_id": "src/fe.py::f"}),  # a path only frontend has
+        ("get_symbol", {"symbol_id": "frontend:src/fe.py::f"}),
+        ("get_risk", {"changed_files": ["src/fe.py", "gone.py"]}),  # the deleted file follows
+        ("get_risk", {"targets": ["src/fe.py", "be.py"]}),  # refused: two repos
+        ("get_health", {"targets": ["src/fe.py", "be.py"]}),
+        ("get_health", {"targets": ["src/fe.py"]}),
+    ],
+)
+async def test_no_note_when_the_default_did_not_answer_a_routed_call(served, tmp_path, tool, args):
+    (tmp_path / "frontend" / "src" / "fe.py").write_text("")
+    (tmp_path / "backend").mkdir(exist_ok=True)
+    (tmp_path / "backend" / "be.py").write_text("")
+    reply = await served(tool, [], args, http={})
+    assert "default_repo_note" not in _meta(reply), reply.content
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("get_symbol", {"symbol_id": "nope.py::f"}),
+        ("get_risk", {"targets": ["nope.py"]}),
+        ("get_health", {"targets": ["nope.py"]}),
+    ],
+)
+async def test_a_target_no_repo_has_is_noted_as_the_defaults(served, tool, args):
+    reply = await served(tool, [], args, http={})
+    assert "default_repo_note" in _meta(reply), reply.content

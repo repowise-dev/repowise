@@ -150,17 +150,26 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
             else r
             for r in routes
         ]
-    # Callers route only repo-less calls, and a routed call names its repo, so a
-    # target the default answers unnamed is marked here for default_repo_note.
-    # After the denial pass: a target refused for scope (repo=None) adds no note.
-    if any(r.repo == default and not r.routed for r in routes):
-        _checkout.note_default()
     return routes
 
 
 def needs_routing(routes: list[Route] | None) -> bool:
     """True when any target needs more than the default repo's plain path."""
     return routes is not None and any(r.routed or r.missed or r.repo is None for r in routes)
+
+
+def note_unnamed_default(routes: list[Route]) -> None:
+    """Mark the call for ``default_repo_note`` when the default answers a target that did not name it.
+
+    Called with the final routes once the call goes on to answer them: a
+    refusal, or a batch another repo answers alone, adds no note.
+    """
+    registry = _state._registry
+    if registry is None:
+        return
+    default = registry.get_default_alias()
+    if any(r.repo == default and not r.routed for r in routes):
+        _checkout.note_default()
 
 
 def repo_arg(alias: str) -> str:
@@ -323,6 +332,7 @@ async def run_grouped(
     A repo other than the caller's worktree runs in its own call slot.
     Cards carry their own freshness, so no repo-level check runs.
     """
+    note_unnamed_default(routes)
     groups = _group([r for r in routes if r.repo is not None])
     local_targets = {
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()

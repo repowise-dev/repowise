@@ -26,6 +26,7 @@ from repowise.server.mcp_server._workspace_routing import (
     default_repo_in_scope,
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     other_repo_roots,
     repo_arg,
     route_targets,
@@ -80,6 +81,7 @@ async def _routed_read(
     route = routes[0]
     if route.repo is None:
         return {"symbol_id": symbol_id, **route.card(), "_meta": _build_meta()}
+    note_unnamed_default(routes)
     routed = await get_symbol(
         route.local,
         context_lines=context_lines,
@@ -170,7 +172,6 @@ async def get_symbol(
     symbol_id, repo = _reference_arguments(reference, symbol_id, id, repo)
     if repo == "all":
         return _unsupported_repo_all("get_symbol")
-    ctx = await _pkg._resolve_repo_context(repo)
 
     t0 = time.perf_counter()
     symbol_id, query = _requested_id(symbol_id, id, query)
@@ -190,6 +191,7 @@ async def get_symbol(
     omission_ref = _extract_omission_ref(symbol_id)
     if omission_ref is not None:
         canonical_omission = omission_reference(symbol_id) or symbol_id
+        ctx = await _pkg._resolve_repo_context(repo)
         default_root = ctx.path if repo is not None or default_repo_in_scope() else None
         return _resolve_omission_ref(
             canonical_omission,
@@ -204,6 +206,8 @@ async def get_symbol(
         routed = await _routed_read(symbol_id, context_lines, query, depth)
         if routed is not None:
             return routed
+    # After routing: resolving a repo-less call marks the default as the one that answered.
+    ctx = await _pkg._resolve_repo_context(repo)
     symbol_id = _repo_relative_id(symbol_id, ctx.path)
     # A "path:line" id reads as the symbol holding that line, or the lines around it.
     symbol_id = await _line_id_target(symbol_id, ctx) or symbol_id
