@@ -238,6 +238,23 @@ mount_admin()
         providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
         assert sorted(providers) == ["http::GET::/v1/api/status", "http::GET::/v2/admin/status"]
 
+    def test_fastapi_incomplete_file_keeps_a_route_when_bindings_agree(self, tmp_path: Path) -> None:
+        # A repeated name triggers scope resolution, but the unfinished function
+        # prevents a whole-file parse. Both constructors still have the same prefix.
+        self._write_file(tmp_path, "api.py", """
+if debug:
+    router = APIRouter(prefix="/api", tags=["debug"])
+else:
+    router = APIRouter(prefix="/api")
+
+@router.get("/status")
+def status(): ...
+
+def unfinished(
+""")
+        providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
+        assert providers == ["http::GET::/api/status"]
+
     def test_fastapi_local_app_does_not_mount_under_an_unrelated_router(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "api.py", """
 from fastapi import APIRouter, FastAPI
