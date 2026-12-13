@@ -34,6 +34,7 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
+    from ...cost_estimator.types import ModuleSize
     from ..concept_tree.vocabulary import HouseTerm
     from .orchestrate import _GenerationRun
 
@@ -388,12 +389,37 @@ def written_module_groups(groups: list[Any], file_has_material: dict[str, bool])
     this, so the plan and the run skip the same groups.
     """
     heads = _heads(groups)
-    written = []
+    return [mg for mg in groups if _is_written(mg, groups, heads, file_has_material)]
+
+
+def _is_written(
+    group: Any, groups: list[Any], heads: set[str], file_has_material: dict[str, bool]
+) -> bool:
+    flags = [file_has_material[fp] for fp in _group_material(group) if fp in file_has_material]
+    return bool(flags) and not _is_empty_module(flags, _has_parts(group, groups, heads))
+
+
+def written_module_sizes(
+    groups: list[Any], file_has_material: dict[str, bool], size_bytes: dict[str, int]
+) -> list[ModuleSize]:
+    from repowise.core.cost_estimator.types import ModuleSize
+
+    heads = _heads(groups)
+    sizes = []
     for mg in groups:
-        flags = [file_has_material[fp] for fp in _group_material(mg) if fp in file_has_material]
-        if flags and not _is_empty_module(flags, _has_parts(mg, groups, heads)):
-            written.append(mg)
-    return written
+        if not _is_written(mg, groups, heads, file_has_material):
+            continue
+        files = [fp for fp in _group_material(mg) if fp in file_has_material]
+        roots = tuple(g.key.rstrip("/") + "/" for g in _part_pages(mg, groups, heads) if g.key)
+        own = [fp for fp in files if not fp.startswith(roots)] if roots else files
+        sizes.append(
+            ModuleSize(
+                files=len(files),
+                own_files=len(own),
+                own_source_bytes=sum(size_bytes.get(fp, 0) for fp in own),
+            )
+        )
+    return sizes
 
 
 def module_waves(groups: list[Any]) -> list[list[Any]]:

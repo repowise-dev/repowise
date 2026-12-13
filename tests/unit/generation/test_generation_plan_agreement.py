@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from repowise.core.cost_estimator import build_generation_plan, estimate_cost
+from repowise.core.cost_estimator import ModuleSize, build_generation_plan, estimate_cost
 from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.models import GenerationConfig
 from repowise.core.generation.onboarding import iter_specs
@@ -78,6 +78,12 @@ async def test_the_plan_counts_the_pages_generation_writes() -> None:
     assert len(gen.selection.module_groups) > written["module_page"]
     assert planned == dict(written)
 
+    module_plan = next(
+        p for p in build_generation_plan(parsed, builder, config) if p.page_type == "module_page"
+    )
+    assert len(module_plan.sizes) == module_plan.count == written["module_page"]
+    assert all(isinstance(s, ModuleSize) and 0 < s.own_files <= s.files for s in module_plan.sizes)
+
 
 def test_a_deterministic_onboarding_slot_whose_gate_fails_is_not_planned() -> None:
     """With no git activity the active-landscape slot is skipped, and it never cost tokens."""
@@ -99,3 +105,27 @@ def test_free_onboarding_pages_are_not_priced() -> None:
 
     onboarding.free = onboarding.count
     assert estimate_cost(plans, "openai", "gpt-5.6-luna").estimated_cost_usd < priced
+
+
+def test_only_module_pages_carry_sizes_and_they_are_priced_below_the_flat_estimate() -> None:
+    parsed = _repo_files()
+    plans = build_generation_plan(parsed, _builder(parsed), GenerationConfig())
+    assert {p.page_type for p in plans if p.sizes} == {"module_page"}
+
+    sized = estimate_cost(plans, "openai", "gpt-5.6-luna")
+    module_plan = next(p for p in plans if p.page_type == "module_page")
+    module_plan.sizes = []
+    flat = estimate_cost(plans, "openai", "gpt-5.6-luna")
+    assert sized.estimated_input_tokens < flat.estimated_input_tokens
+    assert sized.total_pages == flat.total_pages
+
+
+def test_sizes_count_the_bytes_of_the_files_each_module_owns() -> None:
+    parsed = _repo_files()
+    plans = build_generation_plan(parsed, _builder(parsed), GenerationConfig())
+    module_plan = next(p for p in plans if p.page_type == "module_page")
+    total_files = sum(s.files for s in module_plan.sizes)
+    assert total_files <= len(parsed)
+    assert sum(s.own_source_bytes for s in module_plan.sizes) <= sum(
+        p.file_info.size_bytes for p in parsed
+    )

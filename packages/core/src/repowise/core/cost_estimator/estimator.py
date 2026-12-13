@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from .calibration import load_telemetry_averages
-from .heuristics import HEURISTIC_VARIANCE, heuristic_tokens
+from .heuristics import (
+    HEURISTIC_VARIANCE,
+    heuristic_tokens,
+    model_profile,
+    sized_tokens,
+)
 from .pricing import lookup_cost, lookup_embedding_cost
 from .types import CostEstimate, CostRange, PageTypePlan
 
@@ -62,9 +67,23 @@ def estimate_cost(
     total_pages = sum(p.count for p in plans)
     total_input = 0.0
     total_output = 0.0
+    in_factor, out_factor = model_profile(model_name)
 
     for plan in plans:
+        if (
+            plan.sizes
+            and plan.page_type not in STRUCTURAL_PAGE_TYPES
+            and plan.page_type not in telemetry
+        ):
+            for size in plan.sizes:
+                size_in, size_out = sized_tokens(plan.page_type, size)
+                total_input += size_in * in_factor
+                total_output += size_out * out_factor
+            continue
         inp, out = _tokens_per_page(plan.page_type, telemetry=telemetry)
+        if plan.page_type not in STRUCTURAL_PAGE_TYPES and plan.page_type not in telemetry:
+            inp *= in_factor
+            out *= out_factor
         total_input += inp * plan.model_count
         total_output += out * plan.model_count
 

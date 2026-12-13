@@ -9,6 +9,7 @@ working for existing callers.
 from repowise.core.cost_estimator import (
     CostEstimate,
     CostRange,
+    ModuleSize,
     PageTypePlan,
     build_generation_plan,
     estimate_cost,
@@ -18,6 +19,7 @@ from repowise.core.cost_estimator import (
 __all__ = [
     "CostEstimate",
     "CostRange",
+    "ModuleSize",
     "PageTypePlan",
     "build_generation_plan",
     "estimate_cost",
