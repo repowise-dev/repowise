@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
 
+from repowise.core.ingestion.extractors.synthetic_symbols.cpp_macros import _symbol
 from repowise.core.ingestion.graph_warmups import (
     _CPP_ENTRY_MARKERS,
     _mark_cpp_entry_point_files,
@@ -269,3 +271,9 @@ class TestUnrealEntryMarkers:
         _mark_cpp_entry_point_files(parsed, graph, {rel: src.encode()})
 
         assert "is_reachability_root" not in graph.nodes[rel]
+
+
+class TestMacroHelperSignature:
+    def test_symbol_helper_stays_below_long_parameter_threshold(self) -> None:
+        """Five parameters would trip the ``primitive_obsession`` threshold."""
+        assert len(inspect.signature(_symbol).parameters) < 5

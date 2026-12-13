@@ -28,7 +28,7 @@ records the parser appends to its symbol list.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ...models import FileInfo, Symbol
 from ._helpers import build_synthetic_symbol
@@ -131,20 +131,23 @@ def _in_preprocessor_directive(src: str, offset: int) -> bool:
     return src.startswith("#", start)
 
 
+class _SymbolSpec(NamedTuple):
+    """Name, kind and signature of one synthetic symbol."""
+
+    name: str
+    kind: str
+    signature: str
+
+
 def _symbol(
-    src: str,
-    offset: int,
-    name: str,
-    kind: str,
-    signature: str,
-    file_info: FileInfo,
+    src: str, offset: int, spec: _SymbolSpec, file_info: FileInfo
 ) -> Symbol:
     """A synthetic symbol at *offset*'s line."""
     line = _line_of(src, offset)
     return build_synthetic_symbol(
-        name=name,
-        kind=kind,
-        signature=signature,
+        name=spec.name,
+        kind=spec.kind,
+        signature=spec.signature,
         start_line=line,
         end_line=line,
         file_info=file_info,
@@ -182,9 +185,7 @@ def _module_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
                 _symbol(
                     src,
                     match.start(),
-                    name,
-                    "module",
-                    signature.format(name=name),
+                    _SymbolSpec(name, "module", signature.format(name=name)),
                     file_info,
                 )
             )
@@ -205,9 +206,9 @@ def _flag_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
                 _symbol(
                     src,
                     match.start(),
-                    f"FLAGS_{flag}",
-                    "variable",
-                    signature.format(name=flag),
+                    _SymbolSpec(
+                        f"FLAGS_{flag}", "variable", signature.format(name=flag)
+                    ),
                     file_info,
                 )
             )
@@ -225,9 +226,7 @@ def _unreal_log_category_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
             _symbol(
                 src,
                 match.start(),
-                name,
-                "variable",
-                f"{macro}({name}, …)",
+                _SymbolSpec(name, "variable", f"{macro}({name}, …)"),
                 file_info,
             )
         )
@@ -245,9 +244,7 @@ def _unreal_module_symbols(src: str, file_info: FileInfo) -> list[Symbol]:
             _symbol(
                 src,
                 match.start(),
-                name,
-                "module",
-                f"{macro}(…, {name}, …)",
+                _SymbolSpec(name, "module", f"{macro}(…, {name}, …)"),
                 file_info,
             )
         )
