@@ -10,7 +10,7 @@ from repowise.core.persistence.database import get_session
 from repowise.core.registry import mcp_tool_registry as mcp
 
 # Patchable names are read off the package at call time so patches reach them.
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _checkout, _state
 from repowise.server.mcp_server import tool_symbol as _pkg
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
@@ -191,7 +191,14 @@ async def get_symbol(
     omission_ref = _extract_omission_ref(symbol_id)
     if omission_ref is not None:
         canonical_omission = omission_reference(symbol_id) or symbol_id
-        ctx = await _pkg._resolve_repo_context(repo)
+        # A ref names its content, whichever repo's store holds it. In its own
+        # call slot, a repo-less restore marks no repo as the one that answered.
+        token = _checkout.open_call() if repo is None else None
+        try:
+            ctx = await _pkg._resolve_repo_context(repo)
+        finally:
+            if token is not None:
+                _checkout.close_call(token)
         default_root = ctx.path if repo is not None or default_repo_in_scope() else None
         return _resolve_omission_ref(
             canonical_omission,

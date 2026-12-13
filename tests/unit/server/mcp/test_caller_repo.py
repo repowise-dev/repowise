@@ -381,3 +381,16 @@ async def test_no_note_when_the_default_did_not_answer_a_routed_call(served, tmp
 async def test_a_target_no_repo_has_is_noted_as_the_defaults(served, tool, args):
     reply = await served(tool, [], args, http={})
     assert "default_repo_note" in _meta(reply), reply.content
+
+
+@pytest.mark.parametrize("holder", ["frontend", "backend"])
+async def test_restoring_an_omission_ref_adds_no_note(served, tmp_path, holder):
+    """The ref names its content: no repo was picked for the caller."""
+    from repowise.core.distill.store import OmissionStore, default_store_path
+
+    store = OmissionStore(default_store_path(tmp_path / holder))
+    ref = store.put("payload", source="mcp:get_context", original_tokens=9, kept_tokens=1)
+    store.close()
+    reply = await served("get_symbol", [], {"symbol_id": f"repowise#{ref}"}, http={})
+    assert json.loads(reply.content[0].text)["content"] == "payload", reply.content
+    assert "default_repo_note" not in _meta(reply), reply.content
