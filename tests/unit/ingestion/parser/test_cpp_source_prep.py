@@ -379,15 +379,27 @@ public:
     @pytest.mark.parametrize(
         "macro",
         [
+            b"DECLARE_LOG_CATEGORY_EXTERN(LogFoo, Log, All)",
             b"DECLARE_LOG_CATEGORY_CLASS(LogFoo, Log, All)",
             b"DEFINE_LOG_CATEGORY(LogFoo)",
             b"DEFINE_LOG_CATEGORY_STATIC(LogFoo, Log, All)",
         ],
     )
-    def test_unreal_log_first_member_is_preserved(self, macro: bytes) -> None:
+    def test_unreal_first_member_is_preserved(self, macro: bytes) -> None:
         source = b"class FFoo\n{\n    " + macro + b"\npublic:\n    void Tick();\n};\n"
 
         assert macro in prepare_cpp_source(source)
+
+    def test_macro_sharing_an_unreal_prefix_is_still_blanked(self) -> None:
+        """Only the exact names are kept; a prefix-alike is not synthesized."""
+        source = (
+            b"class FFoo\n{\n    DEFINE_LOG_CATEGORY_EXTRA(Bar)\n"
+            b"public:\n    void Tick();\n};\n"
+        )
+        out = prepare_cpp_source(source)
+
+        assert b"DEFINE_LOG_CATEGORY_EXTRA" not in out
+        assert b"void Tick();" in out
 
     def test_member_macro_with_a_string_argument_keeps_the_class(self, parser: ASTParser) -> None:
         symbols = _symbols(parser, MEMBER_MACROS)

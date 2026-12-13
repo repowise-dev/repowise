@@ -80,16 +80,33 @@ _UNREAL_MODULE_RE = re.compile(
 )
 
 
-# Prefixes of the Unreal macros whose lines the sanitizer must leave in
-# place so the patterns above can read them. Kept narrower than
-# ``_FAST_REJECT_TOKENS``: the bare ``DEFINE_`` prefix there must not
-# spare unrelated first-member macros from the class-recovery blanking.
+# Prefixes of the Unreal macros, for the cheap-reject token list and the
+# class-head guard in ``source_prep``. The first-member sanitizer matches
+# the exact names below instead, so the bare ``DEFINE_`` prefix in
+# ``_FAST_REJECT_TOKENS`` cannot spare an unrelated first-member macro
+# from the class-recovery blanking.
 _UNREAL_MACRO_PREFIXES = (
     "DECLARE_LOG_CATEGORY",
     "DEFINE_LOG_CATEGORY",
     "IMPLEMENT_MODULE",
     "IMPLEMENT_GAME_MODULE",
     "IMPLEMENT_PRIMARY_GAME_MODULE",
+)
+
+# The exact names the Unreal patterns read. ``source_prep`` keeps only
+# these first-member lines: a macro that merely shares a prefix (say
+# ``DEFINE_LOG_CATEGORY_EXTRA``) is not synthesized, so blanking it is
+# still safe for the class-recovery pass.
+_UNREAL_MACRO_NAMES = frozenset(
+    {
+        "DECLARE_LOG_CATEGORY_EXTERN",
+        "DECLARE_LOG_CATEGORY_CLASS",
+        "DEFINE_LOG_CATEGORY",
+        "DEFINE_LOG_CATEGORY_STATIC",
+        "IMPLEMENT_PRIMARY_GAME_MODULE",
+        "IMPLEMENT_GAME_MODULE",
+        "IMPLEMENT_MODULE",
+    }
 )
 
 

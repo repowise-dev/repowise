@@ -6,12 +6,12 @@ import re
 
 from ..extractors.synthetic_symbols.cpp_macros import (
     _FAST_REJECT_TOKENS,
-    _UNREAL_MACRO_PREFIXES,
+    _UNREAL_MACRO_NAMES,
 )
 from .preproc_arms import _TOKEN_RE, blank_unbalanced_preproc_arms
 
 _SYNTHESIZED_MACROS = _FAST_REJECT_TOKENS
-_UNREAL_MACRO_BYTES = tuple(token.encode() for token in _UNREAL_MACRO_PREFIXES)
+_UNREAL_MACRO_NAME_BYTES = frozenset(name.encode() for name in _UNREAL_MACRO_NAMES)
 
 _PASCAL_USES_IN_CLAUSE_RE = re.compile(rb"\bin\b[ \t]*'(?:[^'\r\n]|'')*'")
 
@@ -608,8 +608,7 @@ def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
     return [
         m.span(1)
         for m in matches
-        if m.group(2) not in types
-        and not m.group(2).startswith(_UNREAL_MACRO_BYTES)
+        if m.group(2) not in types and m.group(2) not in _UNREAL_MACRO_NAME_BYTES
     ]
 
 
