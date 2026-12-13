@@ -220,6 +220,29 @@ class TestClassNamedPairing:
     def test_near_misses(self, source: str, test: str) -> None:
         assert not _has_paired_test_file(source, _path_basenames({source, test}))
 
+    @pytest.mark.parametrize(
+        ("candidate", "expected"),
+        [("src/main/java/a/AUDIT.java", False), ("src/it/java/a/AUDIT.java", True)],
+    )
+    def test_java_it_suffix_on_an_acronym_needs_a_test_path(
+        self, candidate: str, expected: bool
+    ) -> None:
+        from repowise.core.analysis.test_reachability import files_with_paired_tests
+        from repowise.core.test_paths import is_test_path, names_test_for
+
+        source = "src/main/java/a/AUD.java"
+        paths = {source, candidate}
+        tests = {path for path in paths if is_test_path(path)}
+        assert names_test_for(candidate, source) is expected
+        assert _has_paired_test_file(source, _path_basenames(paths)) is expected
+        assert (source in files_with_paired_tests(None, paths, tests)) is expected
+
+    def test_java_it_pairing_respects_an_already_classified_test(self) -> None:
+        from repowise.core.analysis.test_reachability import files_with_paired_tests
+
+        source = "src/main/java/a/API.java"
+        assert files_with_paired_tests(None, {source}, {"custom/a/APIIT.java"}) == {source}
+
     @pytest.mark.parametrize("test", ["src/test/java/a/FooTest.java", "src/it/java/a/FooIT.java"])
     def test_name_match_tier_finds_a_java_test(self, test: str) -> None:
         from repowise.core.analysis.test_reachability import tests_matching_by_name
