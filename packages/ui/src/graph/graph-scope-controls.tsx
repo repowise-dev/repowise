@@ -220,8 +220,10 @@ export function GraphNarrowingSelect({
   const hasCommunities = (communities?.length ?? 0) > 0;
   const nothingElse = !hasCommunities && activeCommunity === null && !activeModule;
   // One module is nothing to narrow. No modules means the graph has not landed
-  // yet: the control is held in place, disabled, at the width it will have.
-  // It used to appear with the graph and push the map down after it painted.
+  // yet (groups come from the unfiltered payload, so any file makes one): the
+  // control is held in place, disabled, at the width it will have. It used to
+  // appear with the graph and push the map down after it painted. A graph with
+  // no files at all keeps the disabled control beside its empty state.
   if (modules.length === 1 && nothingElse) return null;
   const pending = modules.length === 0 && nothingElse;
 
