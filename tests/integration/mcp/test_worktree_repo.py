@@ -282,11 +282,12 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
         ]
     ).save(root)
     calc = ("get_context", {"targets": ["pkg/calc.py"]})
+    reference = {"id": "pkg/calc.py:1-2", "repository": "repo"}
     try:
         (in_other,) = asyncio.run(
             _call(repo, [("get_context", {"targets": ["x.py"]})], workspace=True, roots=[other])
         )
-        by_root, routed, repos, risk, mixed, mixed_reversed, by_reference = asyncio.run(
+        by_root, routed, repos, risk, mixed, mixed_reversed, by_reference, by_alias = asyncio.run(
             _call(
                 repo,
                 [
@@ -296,8 +297,10 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
                     ("get_risk", {"targets": ["repo:pkg/calc.py"]}),
                     ("get_context", {"targets": ["pkg/calc.py", "other:x.py"]}),
                     ("get_context", {"targets": ["other:x.py", "pkg/calc.py"]}),
-                    # What a cut answer hands back: the alias, casefolded, and no repo.
-                    ("get_symbol", {"reference": {"id": "pkg/calc.py:1-2", "repository": "repo"}}),
+                    # What a cut answer hands back, with no repo: from the worktree
+                    # (marked with it), and from an explicit repo="repo" call.
+                    ("get_symbol", {"reference": {**reference, "checkout": str(wt)}}),
+                    ("get_symbol", {"reference": reference}),
                 ],
                 workspace=True,
                 roots=[wt],
@@ -324,8 +327,10 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
     # A batch spanning repos keeps the worktree's, whichever repo answers last.
     for batch in (mixed, mixed_reversed):
         assert batch["_meta"].get("served_checkout") == by_root["_meta"]["served_checkout"], batch
-    # A follow-up by reference is served for the caller's worktree again, not as repo=<alias>.
+    # A follow-up by a reference the worktree's answer built is served for it again;
+    # one an explicit repo="repo" answer built stays on the member's own checkout.
     for key in ("served_checkout", "stale_warning"):
         assert by_reference["_meta"].get(key) == by_root["_meta"][key], by_reference
+        assert key not in by_alias["_meta"], by_alias
     # A routed alias:path for the caller's own member reaches its worktree in every tool.
     assert _same(risk["_meta"]["served_checkout"], repo), risk

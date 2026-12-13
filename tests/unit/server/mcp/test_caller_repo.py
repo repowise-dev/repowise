@@ -437,3 +437,30 @@ async def test_a_call_that_names_a_repo_still_reads_the_sessions_default(served,
 async def test_an_empty_repo_is_a_call_without_one(served):
     reply = await served("get_overview", [], {"repo": ""}, http={})
     assert "default_repo_note" in _meta(reply), reply.content
+
+
+def test_a_reference_is_marked_with_the_worktree_that_answered(tmp_path):
+    """Only a marked reference sends its follow-up back to the worktree."""
+    from repowise.server.mcp_server import _checkout
+    from repowise.server.mcp_server._references import source_reference
+    from repowise.server.mcp_server._workspace_routing import reference_repo
+
+    fields = {"verification_basis": "live", "source_kind": "file"}
+    worktree = tmp_path / "frontend-wt"
+    token = _checkout.open_call()
+    try:
+        plain = source_reference("Frontend", "src/a.py", **fields)
+        _checkout._note(_checkout.CallerCheckout(worktree, tmp_path / "frontend"))
+        marked = source_reference("Frontend", "src/a.py", **fields)
+    finally:
+        _checkout.close_call(token)
+    assert "checkout" not in plain and marked == {**plain, "checkout": str(worktree)}
+
+    tokens = _caller_repo.bind(_caller_repo.Binding("Frontend", worktree))
+    try:
+        assert reference_repo(marked) == str(worktree)
+        assert reference_repo(plain) == "frontend"  # built by the member's own checkout
+        assert reference_repo({**plain, "checkout": str(tmp_path / "other-wt")}) == "frontend"
+    finally:
+        _caller_repo.unbind(tokens)
+    assert reference_repo(marked) == "frontend"  # the session left the worktree

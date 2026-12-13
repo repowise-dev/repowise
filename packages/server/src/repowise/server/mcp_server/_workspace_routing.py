@@ -189,6 +189,19 @@ def repo_arg(alias: str) -> str:
     return alias
 
 
+def reference_repo(reference: dict[str, Any]) -> str:
+    """The ``repo=`` value a follow-up by *reference* reads, from its ``repository``.
+
+    The caller's worktree only for a reference an answer from that worktree
+    built (its ``checkout`` mark); else the alias, the repository's own
+    checkout. The path comes from the session, never from the reference.
+    """
+    alias = reference["repository"]
+    worktree = repo_arg(alias)
+    mark = reference.get("checkout")
+    return worktree if isinstance(mark, str) and Path(mark) == Path(worktree) else alias
+
+
 def single_repo(routes: list[Route]) -> str | None:
     """The one repo every route resolved to, or None."""
     repos = {r.repo for r in routes}

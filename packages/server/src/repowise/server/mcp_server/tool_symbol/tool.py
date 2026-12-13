@@ -28,6 +28,7 @@ from repowise.server.mcp_server._workspace_routing import (
     needs_routing,
     note_unnamed_default,
     other_repo_roots,
+    reference_repo,
     repo_arg,
     route_targets,
 )
@@ -54,8 +55,7 @@ def _reference_arguments(
     if not symbol_id and not id and isinstance(reference.get("id"), str):
         symbol_id = reference["id"]
     if repo is None and _pkg._is_workspace_mode() and isinstance(reference.get("repository"), str):
-        # The follow-up names no repo itself: the caller's worktree answers again.
-        repo = repo_arg(reference["repository"])
+        repo = reference_repo(reference)
     return symbol_id, repo
 
 
