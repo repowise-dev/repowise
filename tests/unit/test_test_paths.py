@@ -749,3 +749,19 @@ def test_a_js_module_file_pairs_with_its_mjs_and_cjs_test_spellings(source: str)
     names = paired_test_names(source)
     assert {"util.test.mjs", "util.spec.mjs", "util.test.cjs", "util.spec.cjs"} <= names
     assert names_test_for(f"src/lib/util.test{source[-4:]}", source)
+
+
+def test_java_integration_test_pairs_with_its_source_class() -> None:
+    # #7362: RouterIT.java is recognized as a test via java.py's test_camel_suffixes
+    # and must pair with Router.java (including qualified names like RouterRetryIT.java).
+    source = "src/main/java/com/acme/Router.java"
+    assert is_test_path("src/test/java/com/acme/RouterIT.java")
+    assert "RouterIT.java" in paired_test_names(source)
+    assert names_test_for("src/test/java/com/acme/RouterIT.java", source)
+    assert names_test_for("src/test/java/com/acme/RouterRetryIT.java", source)
+    assert not names_test_for(
+        "src/test/java/com/acme/RouterRetryIT.java",
+        source,
+        ("src/main/java/com/acme/RouterRetry.java",),
+    )
+    assert not names_test_for("src/test/java/com/acme/Routerit.java", source)

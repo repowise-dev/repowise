@@ -367,6 +367,16 @@ class LanguageRegistry:
         """Union of declaration-descriptor filenames (module-info.java, …)."""
         return frozenset(f for s in self._specs.values() for f in s.descriptor_filenames)
 
+    def camel_test_suffixes_by_extension(self) -> dict[str, tuple[str, ...]]:
+        """Per-extension case-sensitive camel-boundary test suffixes."""
+        result: dict[str, tuple[str, ...]] = {}
+        for spec in self._specs.values():
+            if not spec.test_camel_suffixes:
+                continue
+            for ext in spec.extensions:
+                result.setdefault(ext, spec.test_camel_suffixes)
+        return result
+
     def camel_test_res_by_extension(self) -> dict[str, re.Pattern[str]]:
         """Per-extension case-sensitive camel-boundary test-suffix regexes.
 

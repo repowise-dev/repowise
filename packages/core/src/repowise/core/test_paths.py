@@ -277,6 +277,7 @@ class _Conventions:
     test_exts: frozenset[str]
     source_exts: frozenset[str]
     exact_stem_exts: frozenset[str]
+    camel_suffixes: dict[str, tuple[str, ...]]
     camel_res: dict[str, re.Pattern[str]]
     camel_prefix_res: dict[str, re.Pattern[str]]
     support_stems: frozenset[str]
@@ -313,6 +314,7 @@ def _conventions() -> _Conventions:
         test_exts=REGISTRY.test_extensions(),
         source_exts=REGISTRY.all_code_extensions(),
         exact_stem_exts=REGISTRY.extensions_for(("python", "rust")),
+        camel_suffixes=REGISTRY.camel_test_suffixes_by_extension(),
         camel_res=REGISTRY.camel_test_res_by_extension(),
         camel_prefix_res=REGISTRY.camel_test_prefix_res_by_extension(),
         support_stems=REGISTRY.test_fixture_stems(),
@@ -1058,14 +1060,10 @@ def dotted_name_file(
 
 _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
-# JVM and .NET tests are a PascalCase class named for the class under test.
-_CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
-    ".java": ("Test", "Tests"),
-    ".cs": ("Test", "Tests"),
-    ".kt": ("Test", "Tests", "Spec"),
-    ".scala": ("Spec", "Suite", "Test"),
-    # Apex names are case-insensitive and the corpora write all of these.
-    ".cls": ("Test", "Tests", "_Test", "_Tests", "_TEST"),
+# Apex names are case-insensitive and the corpora also write underscore-prefixed
+# forms alongside the registry's camel suffixes (Test/Tests).
+_EXTRA_CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
+    ".cls": ("_Test", "_Tests", "_TEST"),
 }
 
 
@@ -1095,14 +1093,20 @@ def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
     The ``.test.ts`` family is for JS-family files only: ``constants.test.ts``
     does not test ``constants.py``.
     """
+    ext = p.suffix.lower()
     test_suffix = ".exs" if p.suffix == ".ex" else p.suffix
-    js_tails = _JS_TEST_TAILS if p.suffix.lower() in _conventions().js_family_exts else ()
+    rules = _conventions()
+    js_tails = _JS_TEST_TAILS if ext in rules.js_family_exts else ()
+    class_suffixes = (
+        *rules.camel_suffixes.get(ext, ()),
+        *_EXTRA_CLASS_TEST_SUFFIXES.get(ext, ()),
+    )
     return [
         ("test_", test_suffix),
         ("", f"_test{test_suffix}"),
         ("", f"_spec{test_suffix}"),
         *(("", tail) for tail in js_tails),
-        *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
+        *(("", f"{suffix}{p.suffix}") for suffix in class_suffixes),
     ]
 
 
