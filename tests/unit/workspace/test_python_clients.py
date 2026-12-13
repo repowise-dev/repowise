@@ -63,3 +63,32 @@ def fetch_users():
 )
 def test_an_unconfirmed_or_rebound_alias_is_not_a_client(binding: str) -> None:
     assert _ids(f'{binding}\napi_requests.get("/cache")\n') == []
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "def lookup(http):",
+        "try:\n    fetch()\nexcept ResponseError as http:",
+        'match payload:\n    case {"client": http}:',
+        "match payload:\n    case {**http}:",
+    ],
+)
+def test_local_bindings_shadow_only_the_reused_client_alias(binding: str) -> None:
+    source = f'''import httpx as http
+import requests as api
+{binding}
+        http.get("/cache")
+api.get("/users")
+'''
+    assert _ids(source) == ["http::GET::/users"]
+
+
+def test_incomplete_source_keeps_direct_calls_but_cannot_confirm_aliases() -> None:
+    source = '''import requests
+import httpx as http
+requests.get("/users")
+http.get("/cache")
+def unfinished(
+'''
+    assert _ids(source) == ["http::GET::/users"]

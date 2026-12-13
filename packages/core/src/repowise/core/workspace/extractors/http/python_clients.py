@@ -46,6 +46,11 @@ def _bindings(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
                 yield name.asname or name.name, None
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             yield node.id, None
+        # Exception targets and pattern captures store their names as strings.
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            yield node.name, None
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            yield node.rest, None
         elif isinstance(node, ast.arg):
             yield node.arg, None
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
