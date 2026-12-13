@@ -14,6 +14,7 @@ from repowise.server.mcp_server._helpers import (
     attach_ignored_arguments,
     resolve_enum_argument,
 )
+from repowise.server.mcp_server._workspace_routing import repo_arg
 from repowise.server.mcp_server.tool_why.basis import _stamp_answer_basis
 from repowise.server.mcp_server.tool_why.dashboard import _why_health_dashboard
 from repowise.server.mcp_server.tool_why.loading import _named_file
@@ -178,5 +179,6 @@ def _reference_coordinates(
         and _is_workspace_mode()
         and isinstance(reference.get("repository"), str)
     ):
-        repo = reference["repository"]
+        # The follow-up names no repo itself: the caller's worktree answers again.
+        repo = repo_arg(reference["repository"])
     return decision_id, repo

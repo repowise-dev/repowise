@@ -176,9 +176,15 @@ def repo_arg(alias: str) -> str:
     """The ``repo=`` value that serves routed *alias*: the caller's worktree for its own member.
 
     The bare alias would serve the member's main checkout, not the worktree.
+    A source reference carries the alias casefolded, so case is not compared.
     """
     binding = _caller_repo.current()
-    if binding is not None and binding.checkout is not None and alias == binding.alias:
+    if (
+        binding is not None
+        and binding.checkout is not None
+        and binding.alias is not None
+        and alias.casefold() == binding.alias.casefold()
+    ):
         return str(binding.checkout)
     return alias
 
@@ -201,7 +207,7 @@ def one_repo_refusal(tool: str, routes: list[Route]) -> dict[str, Any]:
     else:
         groups = _group(routes)
         calls = "; ".join(
-            f'{tool}(targets={[r.local for r in rs]!r}, repo="{alias}")'
+            f'{tool}(targets={[r.local for r in rs]!r}, repo="{repo_arg(alias)}")'
             for alias, rs in groups.items()
         )
         error = f"The targets span several workspace repos; {tool} reads one per call: {calls}."

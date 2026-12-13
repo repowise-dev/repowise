@@ -54,7 +54,8 @@ def _reference_arguments(
     if not symbol_id and not id and isinstance(reference.get("id"), str):
         symbol_id = reference["id"]
     if repo is None and _pkg._is_workspace_mode() and isinstance(reference.get("repository"), str):
-        repo = reference["repository"]
+        # The follow-up names no repo itself: the caller's worktree answers again.
+        repo = repo_arg(reference["repository"])
     return symbol_id, repo
 
 

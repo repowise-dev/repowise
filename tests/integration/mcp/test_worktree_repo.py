@@ -286,7 +286,7 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
         (in_other,) = asyncio.run(
             _call(repo, [("get_context", {"targets": ["x.py"]})], workspace=True, roots=[other])
         )
-        by_root, routed, repos, risk, mixed, mixed_reversed = asyncio.run(
+        by_root, routed, repos, risk, mixed, mixed_reversed, by_reference = asyncio.run(
             _call(
                 repo,
                 [
@@ -296,6 +296,8 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
                     ("get_risk", {"targets": ["repo:pkg/calc.py"]}),
                     ("get_context", {"targets": ["pkg/calc.py", "other:x.py"]}),
                     ("get_context", {"targets": ["other:x.py", "pkg/calc.py"]}),
+                    # What a cut answer hands back: the alias, casefolded, and no repo.
+                    ("get_symbol", {"reference": {"id": "pkg/calc.py:1-2", "repository": "repo"}}),
                 ],
                 workspace=True,
                 roots=[wt],
@@ -322,5 +324,8 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
     # A batch spanning repos keeps the worktree's, whichever repo answers last.
     for batch in (mixed, mixed_reversed):
         assert batch["_meta"].get("served_checkout") == by_root["_meta"]["served_checkout"], batch
+    # A follow-up by reference is served for the caller's worktree again, not as repo=<alias>.
+    for key in ("served_checkout", "stale_warning"):
+        assert by_reference["_meta"].get(key) == by_root["_meta"][key], by_reference
     # A routed alias:path for the caller's own member reaches its worktree in every tool.
     assert _same(risk["_meta"]["served_checkout"], repo), risk
