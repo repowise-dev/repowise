@@ -27,7 +27,7 @@ import { LanguageSwitcher } from "./language-switcher";
 import { SetupProgressMark, useSetupEntry } from "@/components/setup/setup-entry";
 import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
 import { cn } from "@/lib/utils/cn";
-import { GLOBAL_NAV, WORKSPACE_NAV, isNavItemActive, repoNavGroups } from "./nav-items";
+import { GLOBAL_NAV, WORKSPACE_NAV, isSidebarItemActive, repoNavGroups } from "./nav-items";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
 import type { RepoResponse, WorkspaceResponse } from "@/lib/api/types";
 
@@ -119,7 +119,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
               <nav className="space-y-0.5">
                 {GLOBAL_NAV.map((item) => {
                   const Icon = item.icon;
-                  const isActive = isNavItemActive(item, pathname);
+                  const isActive = isSidebarItemActive(item, pathname, setup.href);
                   return (
                     <Link
                       key={item.href}
@@ -220,8 +220,9 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                                 groups={navGroups}
                                 pathname={pathname}
                                 idPrefix={`mobile-repo-${repo.id}`}
-                                renderItem={(item, isActive) => {
+                                renderItem={(item) => {
                                     const Icon = item.icon;
+                                    const isActive = isSidebarItemActive(item, pathname, setup.href);
                                     return (
                                       <Link
                                         href={item.href}

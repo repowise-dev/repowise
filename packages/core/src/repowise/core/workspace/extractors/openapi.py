@@ -23,10 +23,13 @@ from repowise.core.workspace.contract_schema import (
     SchemaField,
     SchemaIssue,
 )
-from repowise.core.workspace.origins import ContractOrigin, origin_confidence
+from repowise.core.workspace.origins import (
+    EXTRACTION_LAYER_KEY,
+    ContractOrigin,
+    origin_confidence,
+)
 
 from .base import SourceFile, select_files
-from .from_index import EXTRACTION_LAYER_KEY
 from .http.paths import normalize_http_path
 
 OPENAPI_SCHEMA_SOURCE = "openapi"

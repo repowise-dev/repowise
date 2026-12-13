@@ -39,6 +39,16 @@ def test_ruby_special_filenames(filename: str) -> None:
     assert REGISTRY.from_filename(filename) == "ruby"
 
 
+@pytest.mark.parametrize("filename", ["SConstruct", "SConscript"])
+def test_python_special_filenames(filename: str) -> None:
+    assert REGISTRY.from_filename(filename) == "python"
+
+
+def test_scons_near_miss_names_are_not_python() -> None:
+    assert REGISTRY.from_filename("SConstruct.bak") is None
+    assert REGISTRY.from_filename("sconstruct") is None
+
+
 # ---------------------------------------------------------------------------
 # Parity goldens — derived unions == historical literals
 # ---------------------------------------------------------------------------
@@ -172,6 +182,10 @@ class TestParityGoldens:
 # ---------------------------------------------------------------------------
 
 _FULL = {
+    # arkts sanitizes struct declarations and declarative ArkUI blocks into
+    # byte-identical TypeScript, resolving relative .ets/.ts imports and local
+    # oh-package.json5 file: dependencies.
+    "arkts",
     # astro projects its frontmatter and <script> bodies to TypeScript
     # through the same SFC pass as svelte, so its imports are ordinary ESM.
     # Markup <script src>/<link href> are imports too, via resolvers/astro.py:

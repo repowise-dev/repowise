@@ -32,6 +32,9 @@ export interface SettingsRegistryLabels {
   unset: string;
   /** An empty list or mapping. */
   none: string;
+  /** What an empty mapping's row says in place of a value. Optional so a
+   *  host's own labels keep working; the default is used without it. */
+  empty?: string;
   listPlaceholder: string;
   /** Section titles by area; an area without one shows its name. */
   areaTitles: Record<string, string>;
@@ -58,7 +61,7 @@ export const DEFAULT_SETTINGS_REGISTRY_LABELS: SettingsRegistryLabels = {
     user_file: "User file",
   },
   envOverride: (name) => `${name} is set in the environment and wins over the file.`,
-  envOnly: (name) => `Read from ${name} in the server's environment.`,
+  envOnly: (name) => `Changed where the server runs, through the ${name} environment variable.`,
   userSetting: (key) =>
     `Saved for your user, not this repository. Change it with repowise config set ${key} in a terminal.`,
   lockedReason: "Set above this repository, so it cannot be changed here.",
@@ -71,6 +74,7 @@ export const DEFAULT_SETTINGS_REGISTRY_LABELS: SettingsRegistryLabels = {
   saveFailed: "Could not save",
   unset: "unset",
   none: "(none)",
+  empty: "Nothing set yet.",
   listPlaceholder: "a, b",
   areaTitles: {
     account: "Account",

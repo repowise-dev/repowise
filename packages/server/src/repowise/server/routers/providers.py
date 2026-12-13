@@ -15,10 +15,16 @@ from repowise.server.provider_config import (
     PROVIDER_CATALOG,
     _redact_key,
     list_provider_status,
+    resolve_for_repo,
     set_active_provider,
     set_api_key,
 )
 from repowise.server.provider_models import list_provider_models
+from repowise.server.provider_security import (
+    enforce_base_url_ssrf,
+    enforce_body_repo_scope,
+    enforce_key_isolation,
+)
 from repowise.server.schemas import (
     ProviderModelsResponse,
     ProviderStatusResponse,
@@ -89,9 +95,7 @@ async def get_providers(request: Request, repo_id: str | None = None, detect: bo
 _generate_calls: dict[str, int] = {}
 
 
-async def _plan_route(
-    request: Request, repo_id: str | None, repo_path: str | None
-) -> dict | None:
+async def _plan_route(request: Request, repo_id: str | None, repo_path: str | None) -> dict | None:
     """The plan-billed sign-in the keyless upgrade line names, timed by ``generate``'s calls.
 
     Same rule and count as the MCP reply, ``status`` and ``doctor``; the time
@@ -132,10 +136,21 @@ async def set_active(body: SetActiveProviderRequest, request: Request):
     server-wide default is set. ``base_url`` left out of the body keeps the
     current endpoint; ``""`` or ``null`` clears it.
     """
+    await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     if body.repo_id and repo_path is None:
         raise HTTPException(404, f"Repository {body.repo_id} has no local checkout.")
-    extra = {"base_url": body.base_url} if "base_url" in body.model_fields_set else {}
+    extra: dict[str, str | None] = {}
+    if "base_url" in body.model_fields_set:
+        try:
+            validated_url = validate_base_url(body.base_url)
+            if validated_url is not None:
+                await enforce_base_url_ssrf(request, validated_url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if validated_url is not None:
+            enforce_key_isolation(request, body.provider, validated_url, body.repo_id, repo_path)
+        extra["base_url"] = validated_url
     try:
         set_active_provider(
             body.provider, body.model, repo_id=body.repo_id, repo_path=repo_path, **extra
@@ -153,6 +168,7 @@ async def add_provider_key(provider_id: str, body: SetApiKeyRequest, request: Re
     With ``repo_id`` in the body, the key is also written to that repo's
     ``.repowise/.env`` so a subsequent CLI run in the repo uses it.
     """
+    await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     try:
         set_api_key(provider_id, body.api_key, repo_path=repo_path)
@@ -202,6 +218,10 @@ async def validate_provider(
     model_name: str | None = None
     llm_client = None
     try:
+        selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
+        if selection.base_url:
+            await enforce_base_url_ssrf(request, selection.base_url)
+
         from repowise.server.provider_config import get_chat_provider_instance
 
         llm_client = get_chat_provider_instance(
@@ -242,11 +262,15 @@ async def get_provider_models(
     """
     if provider_id not in {p["id"] for p in PROVIDER_CATALOG}:
         raise HTTPException(404, f"Unknown provider: {provider_id}")
+    repo_path = await _repo_path_for(request, repo_id)
     try:
         probe_url = validate_base_url(base_url)
+        target_url = probe_url
+        if target_url is None:
+            selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
+            target_url = selection.base_url
+        if target_url is not None:
+            await enforce_base_url_ssrf(request, target_url)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    repo_path = await _repo_path_for(request, repo_id)
-    return await list_provider_models(
-        provider_id, repo_path, base_url=probe_url, refresh=refresh
-    )
+    return await list_provider_models(provider_id, repo_path, base_url=probe_url, refresh=refresh)

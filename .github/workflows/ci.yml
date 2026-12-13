@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # uv's default 30 s read timeout fails large wheel downloads (lancedb) on a
+  # uv's default 30 s read timeout fails large wheel downloads (numpy) on a
   # slow connection, most often on the Windows runner.
   UV_HTTP_TIMEOUT: "120"
 
@@ -1242,7 +1242,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: package-lock.json
 

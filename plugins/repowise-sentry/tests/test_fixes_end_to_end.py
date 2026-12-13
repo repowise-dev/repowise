@@ -139,8 +139,11 @@ def _sync(root: Path) -> Any:
 
 
 def _issue_line(output: str) -> str:
-    """The issue source's line, unwrapped: the console wraps at the terminal's width."""
-    text = " ".join(output.split())
+    """The issue source's line, unwrapped: the console wraps at the terminal's width.
+
+    The sync's last line points at the next setup step, so it is left out.
+    """
+    text = " ".join(output.rstrip().rsplit("\n", 1)[0].split())
     return "issue-source" + text.split("issue-source", 1)[1]
 
 

@@ -17,6 +17,8 @@ should be proposed for removal.
 2. Run `repowise dead-code` (with any filters from `$ARGUMENTS`).
 3. Present findings grouped by confidence. Mark which are `safe_to_delete`. For
    lower-confidence ones, frame them as "candidates to investigate," not deletions.
+   If it says the dead-code pass did not finish on the last index run, the
+   findings were computed live. Suggest `repowise init` to rerun the pass.
 
 ## Filters from `$ARGUMENTS`
 

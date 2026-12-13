@@ -1,4 +1,4 @@
-"""NumpyVectorStore: persistence, readers following writers, locking, conversion.
+"""NumpyVectorStore: persistence, readers following writers, locking, old stores.
 
 The search contract shared with the other stores is in ``test_vector_store.py``.
 """
@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import random
 import subprocess
 import sys
@@ -419,239 +418,81 @@ def test_a_second_process_waits_for_the_writer_lock(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Conversion from LanceDB
+# A LanceDB store from before 0.63
 # ---------------------------------------------------------------------------
 
 
-def _make_lance(repowise_dir: Path, rows: list[tuple[str, list[float], str]]) -> Path:
-    lancedb = pytest.importorskip("lancedb")
-    import pyarrow as pa
-
-    dim = len(rows[0][1])
-    schema = pa.schema(
-        [
-            pa.field("page_id", pa.string()),
-            pa.field("vector", pa.list_(pa.float32(), dim)),
-            pa.field("title", pa.string()),
-            pa.field("page_type", pa.string()),
-            pa.field("target_path", pa.string()),
-            pa.field("content_snippet", pa.string()),
-        ]
-    )
-    data = pa.Table.from_pylist(
-        [
-            {
-                "page_id": pid,
-                "vector": vec,
-                "title": f"title {pid}",
-                "page_type": "file_page",
-                "target_path": path,
-                "content_snippet": f"snippet of {pid}",
-            }
-            for pid, vec, path in rows
-        ],
-        schema=schema,
-    )
+def _make_legacy(repowise_dir: Path, dim: int | None = 16) -> Path:
+    """A LanceDB table directory as repowise before 0.63 left it (never read)."""
     lance_dir = repowise_dir / "lancedb"
-    db = lancedb.connect(str(lance_dir))
-    db.create_table("wiki_pages", data=data)
-    (lance_dir / "wiki_pages.vector_dim").write_text(str(dim))
+    (lance_dir / "wiki_pages.lance").mkdir(parents=True)
+    (lance_dir / "wiki_pages.lance" / "data.lance").write_bytes(b"old rows")
+    if dim is not None:
+        (lance_dir / "wiki_pages.vector_dim").write_text(str(dim))
     return lance_dir
-
-
-def _lance_rows(n: int, dim: int, seed: int = 0) -> list[tuple[str, list[float], str]]:
-    rng = np.random.default_rng(seed)
-    out = []
-    for i in range(n):
-        vec = rng.normal(size=dim)
-        vec = (vec / np.linalg.norm(vec)).astype(np.float32).tolist()
-        out.append((f"page{i}", vec, f"src/m{i}.py"))
-    return out
 
 
 def _tree(path: Path) -> dict[str, int]:
     return {str(p.relative_to(path)): p.stat().st_size for p in path.rglob("*") if p.is_file()}
 
 
-async def test_a_lancedb_store_is_converted_once_with_no_embedding(tmp_path):
+@pytest.mark.parametrize("dim", [1536, None])
+async def test_a_legacy_store_alone_asks_for_reindex_and_writes_nothing(tmp_path, dim):
     repowise_dir = tmp_path / ".repowise"
-    rows = _lance_rows(200, 32)
-    lance_dir = _make_lance(repowise_dir, rows)
+    lance_dir = _make_legacy(repowise_dir, dim)
     before = _tree(lance_dir)
+    store_dir = repowise_dir / "vectors"
+    assert numpy_store.legacy_store_needs_reindex(store_dir)
+    assert numpy_store.store_on_disk(store_dir)
 
-    class NoCalls:
-        dimensions = 32
-
-        async def embed(self, texts, kind="document"):
-            raise AssertionError("conversion must not embed")
-
-    store = NumpyVectorStore(repowise_dir / "vectors", NoCalls())
-    assert await store.list_page_ids() == {pid for pid, _, _ in rows}
-    manifest = read_vector_manifest(repowise_dir / "vectors")
-    assert manifest["converted_from"] == "lancedb"
-    assert manifest["rows"] == 200 and manifest["dim"] == 32
-    assert _tree(lance_dir) == before  # the old store is left untouched
-
-    model = {pid: vec for pid, vec, _ in rows}
-    for pid, vec, path in rows[:20]:
-        hits = await store.search_by_vector(vec, limit=10)
-        assert [h.page_id for h in hits] == [p for p, _ in _brute_top(model, vec, 10)]
-        assert hits[0].target_path == path
-        assert hits[0].title == f"title {pid}"
-    summary = await store.get_page_summary_by_path("src/m3.py")
-    assert summary["summary"] == "snippet of page3"
-    assert await store.holds_current_vectors() is True
-
-
-async def test_conversion_matches_lancedb_search(tmp_path):
-    lancedb = pytest.importorskip("lancedb")
-    repowise_dir = tmp_path / ".repowise"
-    rows = _lance_rows(300, 24, seed=4)
-    lance_dir = _make_lance(repowise_dir, rows)
-    store = _store(repowise_dir / "vectors", dim=24)
-    table = lancedb.connect(str(lance_dir)).open_table("wiki_pages")
-    for _pid, vec, _ in rows[::15]:
-        ours = await store.search_by_vector(vec, limit=10)
-        theirs = table.search(vec).distance_type("cosine").limit(10).to_list()
-        assert [r.page_id for r in ours] == [r["page_id"] for r in theirs]
-        for a, b in zip(ours, theirs, strict=True):
-            assert abs(a.score - (1.0 - b["_distance"])) < 1e-6
-
-
-async def test_conversion_keeps_the_last_row_of_a_page_written_twice(tmp_path):
-    repowise_dir = tmp_path / ".repowise"
-    rows = _lance_rows(10, 16)
-    rows.append(("page3", rows[3][1], "src/moved.py"))
-    _make_lance(repowise_dir, rows)
-    store = _store(repowise_dir / "vectors")
-    assert len(await store.list_page_ids()) == 10
-    assert await store.get_page_summary_by_path("src/moved.py") is not None
-    assert await store.get_page_summary_by_path("src/m3.py") is None
-
-
-async def test_a_mock_lancedb_store_is_dropped_not_converted(tmp_path, monkeypatch):
-    repowise_dir = tmp_path / ".repowise"
-    mock_rows = [(pid, [abs(v) for v in vec], path) for pid, vec, path in _lance_rows(5, 8)]
-    _make_lance(repowise_dir, mock_rows)
-    store = NumpyVectorStore(repowise_dir / "vectors", MockEmbedder())
-    assert await store.list_page_ids() == set()
-    manifest = read_vector_manifest(repowise_dir / "vectors")
-    assert manifest["segments"] == [] and "mock" in manifest["converted_from"]
-
-    # Recorded once: a later open does not go back to LanceDB.
-    monkeypatch.setitem(sys.modules, "lancedb", None)
-    assert await NumpyVectorStore(repowise_dir / "vectors", MockEmbedder()).list_page_ids() == set()
-
-
-async def test_an_unreadable_lancedb_store_asks_for_reindex_and_writes_nothing(tmp_path):
-    repowise_dir = tmp_path / ".repowise"
-    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
-    table_dir.mkdir(parents=True)
-    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
-    store = _store(repowise_dir / "vectors")
-    with pytest.raises(VectorStoreUnreadableError) as caught:
-        await store.search_by_vector([1.0] * 16)
+    store = _store(store_dir)
+    with pytest.raises(VectorStoreUnreadableError, match=r"before 0.63") as caught:
+        await store.open()
     assert "reindex" in store_open_fix_hint(caught.value)
-    assert not (repowise_dir / "vectors" / MANIFEST_NAME).exists()
+    with pytest.raises(VectorStoreUnreadableError, match=r"before 0.63"):
+        await store.upsert_vectors(_rows(2, 16))
+    assert not (store_dir / MANIFEST_NAME).exists()
+    assert _tree(lance_dir) == before
+
+
+async def test_a_delete_on_a_legacy_store_is_a_no_op(tmp_path):
+    """Nothing in the new store to delete, and no store is created for it."""
+    repowise_dir = tmp_path / ".repowise"
+    _make_legacy(repowise_dir)
+    await _store(repowise_dir / "vectors").delete_many(["page0"])
+    assert not (repowise_dir / "vectors").exists()
+
+
+async def test_a_keyless_legacy_store_needs_nothing(tmp_path):
+    """Mock-width vectors carried no signal: the index is simply keyless."""
+    repowise_dir = tmp_path / ".repowise"
+    _make_legacy(repowise_dir, MockEmbedder.dimensions)
+    store_dir = repowise_dir / "vectors"
+    assert not numpy_store.legacy_store_needs_reindex(store_dir)
+    assert not numpy_store.store_on_disk(store_dir)
+    store = NumpyVectorStore(store_dir, MockEmbedder())
     assert await store.list_page_ids() == set()
+    await store.upsert_vectors(_rows(2, 8))
+    assert len(await store.list_page_ids()) == 2
 
 
-async def test_without_lancedb_the_store_asks_for_reindex(tmp_path, monkeypatch):
+async def test_reindex_builds_a_fresh_store_beside_a_legacy_one(tmp_path):
     repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(5, 16))
-    monkeypatch.setitem(sys.modules, "lancedb", None)
-    with pytest.raises(VectorStoreUnreadableError, match="lancedb could not be imported") as caught:
-        await _store(repowise_dir / "vectors").open()
-    assert "reindex" in store_open_fix_hint(caught.value)
-
-
-async def test_reindex_skips_conversion_and_builds_a_fresh_store(tmp_path, monkeypatch):
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(5, 16))
-    monkeypatch.setitem(sys.modules, "lancedb", None)
+    _make_legacy(repowise_dir)
     store = NumpyVectorStore(
         repowise_dir / "vectors",
         _VecEmbedder({"q": [1.0] + [0.0] * 15}),
-        convert_legacy=False,
+        refuse_legacy=False,
     )
     assert await store.list_page_ids() == set()
     await store.upsert_vectors(_rows(3, 16, prefix="fresh"))
-    assert await store.list_page_ids() == {"fresh0", "fresh1", "fresh2"}
-    # Once a store exists, no later open converts over it.
-    monkeypatch.undo()
+    # Once a store exists, the old one no longer matters to any reader.
+    assert not numpy_store.legacy_store_needs_reindex(repowise_dir / "vectors")
     assert await _store(repowise_dir / "vectors").list_page_ids() == {
         "fresh0",
         "fresh1",
         "fresh2",
     }
-
-
-async def test_an_interrupted_conversion_is_restarted(tmp_path, monkeypatch):
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(40, 16))
-    real = numpy_store._write_file_atomic
-
-    def crash(path, writer):
-        if path.suffix == ".json":
-            raise OSError("killed")
-        real(path, writer)
-
-    monkeypatch.setattr(numpy_store, "_write_file_atomic", crash)
-    with pytest.raises(OSError):
-        await _store(repowise_dir / "vectors").open()
-    assert not (repowise_dir / "vectors" / MANIFEST_NAME).exists()
-    monkeypatch.undo()
-
-    assert len(await _store(repowise_dir / "vectors").list_page_ids()) == 40
-    names = {s["name"] for s in read_vector_manifest(repowise_dir / "vectors")["segments"]}
-    on_disk = {p.name.split(".", 1)[0] for p in (repowise_dir / "vectors").glob("seg-*")}
-    assert on_disk == names
-
-
-async def test_a_write_to_an_unconverted_store_converts_first(tmp_path):
-    """Deletes and upserts land on the converted rows, never beside them."""
-    repowise_dir = tmp_path / ".repowise"
-    rows = _lance_rows(10, 16)
-    _make_lance(repowise_dir, rows)
-    store = _store(repowise_dir / "vectors")
-    await store.delete_many(["page0"])
-    assert await _store(repowise_dir / "vectors").list_page_ids() == {
-        f"page{i}" for i in range(1, 10)
-    }
-
-
-def test_a_converted_store_is_read_without_lancedb(tmp_path):
-    """The conversion imports lancedb; every later process never does."""
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(10, 16))
-    asyncio.run(_store(repowise_dir / "vectors").open())
-    script = textwrap.dedent(
-        """
-        import asyncio, sys
-        from pathlib import Path
-        from repowise.core.persistence.vector_store import NumpyVectorStore
-        from repowise.core.providers.embedding.base import MockEmbedder
-
-        store = NumpyVectorStore(Path(sys.argv[1]), MockEmbedder())
-        hits = asyncio.run(store.search_by_vector([1.0] * 16, limit=3))
-        assert len(hits) == 3, hits
-        assert "lancedb" not in sys.modules and "pyarrow" not in sys.modules, sorted(
-            m for m in sys.modules if m.startswith(("lance", "pyarrow"))
-        )
-        """
-    )
-    env = dict(os.environ)
-    subprocess.run(
-        [sys.executable, "-c", script, str(repowise_dir / "vectors")], check=True, env=env
-    )
-
-
-async def test_real_eight_wide_vectors_are_converted_not_dropped(tmp_path):
-    """Only non-negative 8-wide hash vectors are mock; a real 8-d model has signs."""
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(12, 8, seed=2))
-    store = _store(repowise_dir / "vectors", dim=8)
-    assert len(await store.list_page_ids()) == 12
 
 
 async def test_reset_replaces_an_unreadable_store(tmp_path):
@@ -770,23 +611,6 @@ async def test_a_missing_segment_file_asks_for_reindex(tmp_path):
     assert await fresh.list_page_ids() == {"r0", "r1"}
 
 
-async def test_a_lancedb_store_without_metadata_columns_converts(tmp_path):
-    """An older table with only page_id and vector converts, metadata empty."""
-    lancedb = pytest.importorskip("lancedb")
-    import pyarrow as pa
-
-    rows = _lance_rows(6, 16)
-    lance_dir = tmp_path / ".repowise" / "lancedb"
-    schema = pa.schema(
-        [pa.field("page_id", pa.string()), pa.field("vector", pa.list_(pa.float32(), 16))]
-    )
-    data = pa.Table.from_pylist([{"page_id": p, "vector": v} for p, v, _ in rows], schema=schema)
-    lancedb.connect(str(lance_dir)).create_table("wiki_pages", data=data)
-    store = _store(tmp_path / ".repowise" / "vectors")
-    hits = await store.search_by_vector(rows[2][1], limit=1)
-    assert hits[0].page_id == "page2" and hits[0].title == "" and hits[0].snippet == ""
-
-
 async def test_ties_across_segments_go_to_the_earliest_row(tmp_path):
     """Every row tied at a segment's cut-off reaches the global position sort."""
     store = _store(tmp_path / "vectors", dim=4)
@@ -821,31 +645,6 @@ async def test_a_width_change_rebuilds_without_reading_the_old_segments(tmp_path
     assert await _store(tmp_path / "vectors", dim=16).list_page_ids() == {"w0", "w1"}
 
 
-async def test_a_lancedb_row_with_no_vector_asks_for_reindex(tmp_path):
-    lancedb = pytest.importorskip("lancedb")
-    import pyarrow as pa
-
-    lance_dir = tmp_path / ".repowise" / "lancedb"
-    schema = pa.schema(
-        [pa.field("page_id", pa.string()), pa.field("vector", pa.list_(pa.float32(), 16))]
-    )
-    rows = [{"page_id": "p0", "vector": [0.5] * 16}, {"page_id": "p0", "vector": None}]
-    lancedb.connect(str(lance_dir)).create_table(
-        "wiki_pages", data=pa.Table.from_pylist(rows, schema=schema), on_bad_vectors="null"
-    )
-    with pytest.raises(VectorStoreUnreadableError, match="no vector"):
-        await _store(tmp_path / ".repowise" / "vectors").open()
-    assert not (tmp_path / ".repowise" / "vectors" / MANIFEST_NAME).exists()
-
-
-async def test_a_mock_lancedb_store_is_dropped_without_copying_it(tmp_path):
-    repowise_dir = tmp_path / ".repowise"
-    mock_rows = [(pid, [abs(v) for v in vec], path) for pid, vec, path in _lance_rows(5, 8)]
-    _make_lance(repowise_dir, mock_rows)
-    await NumpyVectorStore(repowise_dir / "vectors", MockEmbedder()).open()
-    assert not list((repowise_dir / "vectors").glob("seg-*"))
-
-
 async def test_a_merge_keeps_the_path_summary_and_tie_order(tmp_path):
     store = _store(tmp_path / "vectors", dim=4)
     await store.upsert_vectors(
@@ -874,22 +673,6 @@ async def test_a_non_finite_vector_does_not_hide_other_hits(tmp_path):
     )
     hits = await store.search_by_vector([1.0, 0, 0, 0], limit=3)
     assert [h.page_id for h in hits][:2] == ["ok1", "ok2"]
-
-
-async def test_a_failed_conversion_leaves_no_copy_behind(tmp_path, monkeypatch):
-    from repowise.core.persistence.vector_store import lancedb_convert
-
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(20, 16))
-
-    def broken(*args, **kwargs):
-        raise VectorStoreUnreadableError("parity check failed")
-
-    monkeypatch.setattr(lancedb_convert, "_check_parity", broken)
-    for _ in range(3):
-        with pytest.raises(VectorStoreUnreadableError):
-            await _store(repowise_dir / "vectors").open()
-    assert not list((repowise_dir / "vectors").glob("seg-*"))
 
 
 async def test_ties_break_the_same_way_before_and_after_a_merge(tmp_path):
@@ -942,37 +725,6 @@ async def test_a_failed_publication_leaves_no_segment_behind(tmp_path, monkeypat
     assert len(await _store(store_dir, dim=8).list_page_ids()) == 4
 
 
-async def test_a_failed_conversion_keeps_a_segment_another_store_committed(tmp_path):
-    repowise_dir = tmp_path / ".repowise"
-    store_dir = repowise_dir / "vectors"
-    await _store(store_dir).upsert_vectors(_rows(3, 16))
-    (store_dir / MANIFEST_NAME).unlink()
-    committed = {p.name for p in store_dir.glob("seg-*")}
-    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
-    table_dir.mkdir(parents=True)
-    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
-    for _ in range(2):
-        with pytest.raises(VectorStoreUnreadableError):
-            await _store(store_dir).open()
-    assert {p.name for p in store_dir.glob("seg-*")} == committed
-
-
-async def test_running_out_of_memory_converting_asks_for_reindex(tmp_path, monkeypatch):
-    pytest.importorskip("lancedb")
-    from repowise.core.persistence.vector_store import lancedb_convert
-
-    repowise_dir = tmp_path / ".repowise"
-    _make_lance(repowise_dir, _lance_rows(20, 16))
-
-    def oom(*args, **kwargs):
-        raise MemoryError
-
-    monkeypatch.setattr(lancedb_convert, "_copy_table", oom)
-    with pytest.raises(VectorStoreUnreadableError, match="out of memory") as caught:
-        await _store(repowise_dir / "vectors").open()
-    assert "reindex" in store_open_fix_hint(caught.value)
-
-
 async def test_huge_identical_vectors_still_tie_by_first_write(tmp_path):
     """A float32 sum of squares overflows on a huge component; the norm must not."""
     store = _store(tmp_path / "vectors", dim=2)
@@ -987,21 +739,3 @@ async def test_a_query_with_no_direction_returns_nothing(tmp_path):
     await store.upsert_vectors(_rows(5, 4))
     assert await store.search_by_vector([0.0] * 4, limit=3) == []
     assert await store.search_by_vector([float("nan")] * 4, limit=3) == []
-
-
-async def test_a_failed_conversion_removes_only_its_own_files(tmp_path, monkeypatch):
-    """Even a segment sharing the attempt's generation and store-id prefix stays."""
-    repowise_dir = tmp_path / ".repowise"
-    store_dir = repowise_dir / "vectors"
-    store_dir.mkdir(parents=True)
-    neighbour = store_dir / "seg-00000001-abcdef12-000000.npy"
-    neighbour.write_bytes(b"x")
-    monkeypatch.setattr(
-        numpy_store, "_segment_name", lambda sid, gen, suffix="": f"seg-{gen:08d}-abcdef12-111111{suffix}"
-    )
-    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
-    table_dir.mkdir(parents=True)
-    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
-    with pytest.raises(VectorStoreUnreadableError):
-        await _store(store_dir).open()
-    assert neighbour.exists()

@@ -12,6 +12,7 @@ import {
   type AiPromptFlavor,
   type SetupPromptRow,
 } from "@repowise-dev/ui/health/ai-prompt-builder";
+import { hasPlaceholder } from "@repowise-dev/ui/shared/command-line";
 import type { ActionRule } from "@repowise-dev/types/actions";
 import type { NextAction, SetupAgent } from "@repowise-dev/types/generated/http";
 import type { SetupResponse } from "@/lib/api/setup";
@@ -35,6 +36,7 @@ export type SetupAction =
 
 export interface SetupRow {
   id: string;
+  /** Neutral: a step that is ready, or optional; never a warning on its own. */
   tone: SetupTone;
   status: SetupMsg;
   title: SetupMsg;
@@ -53,19 +55,66 @@ export interface SetupRow {
   anchors?: ActionRule[];
   /** A prompt of its own, used instead of building one from `prompt`. */
   buildPrompt?: (flavor?: AiPromptFlavor) => string;
+  /** A plugin row's brand mark (the catalog's `mark`), drawn by `PluginMark`. */
+  mark?: string;
+  /**
+   * A plugin row's steps in the order they are taken (install, settings, the
+   * secret, the first sync), shown in place of `command`.
+   */
+  steps?: PluginStep[];
+}
+
+/**
+ * One step a plugin row has left. `run` copies and runs as printed; `fill`
+ * holds a placeholder such as `<value>` the person fills in; `secret` is
+ * `repowise config set-secret`, which only the person runs, in their own
+ * terminal, so the value never passes through the browser or an agent.
+ */
+export type PluginStep =
+  | { kind: "run" | "fill"; command: string }
+  | { kind: "secret"; command: string; key: string };
+
+/** The ladder's rungs, by core's keys (`model.RUNGS`). */
+export const RUNG_KEYS = {
+  1: "map",
+  2: "agent",
+  3: "answers",
+  4: "coverage",
+  5: "running_system",
+  6: "team",
+  7: "depth",
+} as const;
+
+export type RungKey = (typeof RUNG_KEYS)[keyof typeof RUNG_KEYS];
+
+/** The rungs a person completes here, in order. Team is hosted; depth is tuning, never "done". */
+export const LADDER_RUNGS = [1, 2, 3, 4, 5] as const;
+
+export interface RungGroup {
+  rung: number;
+  key: RungKey;
+  /** Null when the server could not say (setup steps unreadable). */
+  done: boolean | null;
+  rows: SetupRow[];
 }
 
 export interface SetupView {
-  attention: SetupRow[];
-  /** Doctor could not run, so an empty "Needs attention" proves nothing. */
+  /** Rungs 1 to 5, then depth when it has rows, each with its rows in order. */
+  rungs: RungGroup[];
+  /** Doctor checks on the index itself (vector store, orphans, plugin versions): kept below the ladder. */
+  maintenance: SetupRow[];
+  /** Doctor could not run, so an empty maintenance list proves nothing. */
   checksUnreadable: boolean;
-  essentials: SetupRow[];
-  optional: SetupRow[];
   /** Rows usage has unlocked (Claude Code calls, synced commits). */
   depth: SetupRow[];
-  /** Index up to date, an agent has called, sync on. */
-  doneCount: number;
+  /** Rungs done of the ladder's rungs; null when setup steps could not be read. */
+  progress: LadderProgress | null;
   allDone: boolean;
+}
+
+/** Every row of a view, ladder first. */
+export function allRows(view: SetupView): SetupRow[] {
+  return [...view.rungs.flatMap((r) => r.rows), ...view.maintenance];
 }
 
 export interface DeriveOptions {
@@ -77,13 +126,12 @@ export interface DeriveOptions {
   /** When this browser first saw each agent connected, by agent id. */
   agentSeenAt?: Record<string, string>;
   /**
-   * Whether runtime evidence is stored; null or absent when it could not be
-   * read. Feeds the performance evidence row.
+   * The evidence status (`/evidence/status`: `measured`, `no_runtime_data`,
+   * `stale`, ...); null or absent when it could not be read. Feeds the
+   * running-system row.
    */
-  evidenceConnected?: boolean | null;
+  evidenceStatus?: string | null;
 }
-
-export const ESSENTIALS_TOTAL = 3;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -276,87 +324,111 @@ function coreToolsNote(agents: SetupAgent[]): { note?: SetupMsg } {
   return names.length ? { note: msg("agent.coreTools", { agents: names.join(", "), count: names.length }) } : {};
 }
 
-function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {
-  const agents = s.agents ?? [];
-  const connected = agents.filter((a) => a.connected);
-  const offer = agents.find((a) => a.installed && !a.connected) ?? null;
-  const connectAction: SetupAction | null = offer
-    ? { kind: "connect", agentId: offer.id, agentName: offer.display_name }
-    : null;
-  const base = { id: "agent", title: msg("agent.title"), command: connectCommand(offer?.id ?? null) };
-  const prompt = (state: string, fix = false): SetupPromptRow => ({
-    repoName: o.repoName,
-    title: "Coding agent",
-    state,
-    command: base.command,
-    verify: "doctor",
-    fix,
-  });
+/** What every agent row state shares: its id, title, command and prompt shape. */
+interface AgentCtx {
+  agents: SetupAgent[];
+  offer: SetupAgent | null;
+  connectAction: SetupAction | null;
+  base: Pick<SetupRow, "id" | "title" | "command">;
+  prompt: (state: string, fix?: boolean) => SetupPromptRow;
+}
 
+function agentCtx(s: SetupResponse, o: DeriveOptions): AgentCtx {
+  const agents = s.agents ?? [];
+  const offer = agents.find((a) => a.installed && !a.connected) ?? null;
+  const command = connectCommand(offer?.id ?? null);
+  return {
+    agents,
+    offer,
+    connectAction: offer ? { kind: "connect", agentId: offer.id, agentName: offer.display_name } : null,
+    base: { id: "agent", title: msg("agent.title"), command },
+    prompt: (state, fix = false) => ({ repoName: o.repoName, title: "Coding agent", state, command, verify: "doctor", fix }),
+  };
+}
+
+/** An agent has called (the ledger, or the server's agent fact). */
+function agentCalledRow(c: AgentCtx, firstCall: string | null, o: DeriveOptions): SetupRow {
+  const caller = firstCaller(c.agents);
+  const when = firstCall ? o.relative(firstCall) : null;
+  let detail = msg("agent.detailCalledSome");
+  if (when) detail = caller ? msg("agent.detailCalled", { agent: caller.display_name, when }) : msg("agent.detailCalledAnon", { when });
+  return {
+    ...c.base,
+    command: "repowise status",
+    tone: "done",
+    status: msg("agent.statusConnected"),
+    detail,
+    action: null,
+    prompt: { ...c.prompt("An agent has called this repository's index."), command: "repowise status", verify: "status" },
+  };
+}
+
+/** Configured, not called: restart it and ask it one question. */
+function agentWaitingRow(c: AgentCtx, configured: SetupAgent[]): SetupRow {
+  const names = configured.map((a) => a.display_name).join(", ");
+  const { offer } = c;
+  return {
+    ...c.base,
+    tone: "waiting",
+    status: msg("agent.statusWaiting"),
+    detail: offer
+      ? msg("agent.detailWaitingOther", { agents: names, count: configured.length, other: offer.display_name })
+      : msg("agent.detailWaiting", { agents: names, count: configured.length }),
+    ...coreToolsNote(offer ? [...configured, offer] : configured),
+    action: c.connectAction,
+    prompt: c.prompt(
+      `${names} is registered and has not called the index yet. Restart it so it loads the repowise tools, then ask it one question about this repository.`,
+    ),
+  };
+}
+
+function agentOffRow(c: AgentCtx): SetupRow {
+  const { offer } = c;
+  return {
+    ...c.base,
+    tone: "off",
+    status: msg("agent.statusOff"),
+    detail: offer ? msg("agent.detailInstalled", { agent: offer.display_name }) : msg("agent.detailNone"),
+    ...coreToolsNote(offer ? [offer] : []),
+    action: c.connectAction,
+    prompt: c.prompt(
+      offer ? `${offer.display_name} is installed but not connected to repowise.` : "No coding agent is connected to repowise.",
+    ),
+  };
+}
+
+function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {
+  const c = agentCtx(s, o);
+  const connected = c.agents.filter((a) => a.connected);
   if (!s.agents_available) {
     return {
-      ...base,
+      ...c.base,
       ...unreadable("repowise agents"),
       action: null,
-      prompt: prompt("repowise could not list the coding agents on this machine.", true),
+      prompt: c.prompt("repowise could not list the coding agents on this machine.", true),
     };
   }
   if (!s.calls_available && connected.length) {
     // Calls unreadable: a registered agent is not counted as failing.
     return {
-      ...base,
+      ...c.base,
       command: "repowise status",
       tone: "done",
       status: msg("agent.statusConnected"),
       detail: msg("unreadable.detail", { command: "repowise status" }),
       action: null,
-      prompt: { ...prompt("An agent is registered; its calls could not be read here."), command: "repowise status", verify: "status" },
+      prompt: { ...c.prompt("An agent is registered; its calls could not be read here."), command: "repowise status", verify: "status" },
     };
   }
-  if (s.calls.first_call_at) {
-    const caller = firstCaller(agents);
-    const when = o.relative(s.calls.first_call_at);
-    return {
-      ...base,
-      command: "repowise status",
-      tone: "done",
-      status: msg("agent.statusConnected"),
-      detail: caller
-        ? msg("agent.detailCalled", { agent: caller.display_name, when })
-        : msg("agent.detailCalledAnon", { when }),
-      action: null,
-      prompt: { ...prompt("An agent has called this repository's index."), command: "repowise status", verify: "status" },
-    };
-  }
-  if (connected.length) {
-    const names = connected.map((a) => a.display_name).join(", ");
-    return {
-      ...base,
-      tone: "waiting",
-      status: msg("agent.statusWaiting"),
-      detail: offer
-        ? msg("agent.detailWaitingOther", { agents: names, count: connected.length, other: offer.display_name })
-        : msg("agent.detailWaiting", { agents: names, count: connected.length }),
-      ...coreToolsNote(offer ? [...connected, offer] : connected),
-      action: connectAction,
-      prompt: prompt(`${names} is registered and has not called the index yet.`),
-    };
-  }
-  let detail = msg("agent.detailNone");
-  if (offer) detail = msg("agent.detailInstalled", { agent: offer.display_name });
-  return {
-    ...base,
-    tone: "off",
-    status: msg("agent.statusOff"),
-    detail,
-    ...coreToolsNote(offer ? [offer] : []),
-    action: connectAction,
-    prompt: prompt(
-      offer
-        ? `${offer.display_name} is installed but not connected to repowise.`
-        : "No coding agent is connected to repowise.",
-    ),
-  };
+  const fact = s.setup?.agent ?? null;
+  const firstCall = s.calls.first_call_at ?? fact?.first_call_at ?? null;
+  if (firstCall || fact?.state === "called") return agentCalledRow(c, firstCall, o);
+  // The server's agent fact names the agents whose config reaches the index,
+  // which a registration read here may miss.
+  const configured = connected.length
+    ? connected
+    : c.agents.filter((a) => fact?.state === "configured" && (fact.configured ?? []).includes(a.id));
+  return configured.length ? agentWaitingRow(c, configured) : agentOffRow(c);
 }
 
 // -- sync, model, coverage, rewrite -------------------------------------------
@@ -398,21 +470,27 @@ function modelRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   // it takes the detail line; it is a note only beside a provider in use.
   const readyLine = ready ? msg("model.ready", { source: ready }) : null;
   const readyAsDetail = readyLine !== null && s.model_available && !s.model.active_provider;
+  // The rung's served step names the command `repowise next` gives for it
+  // (set a provider when nothing here can write); generate is the fallback.
+  const step = (["docs_model_ready", "provider_missing", "provider_none"] as const)
+    .map((rule) => setupStep(s, rule))
+    .find((a) => a?.command);
+  const command = step?.command ?? "repowise generate";
   return {
     id: "model",
-    anchors: ["docs_model_ready"],
+    anchors: ["docs_model_ready", "provider_missing", "provider_none"],
     tone: "model",
     status,
     title: msg("model.title"),
     detail: readyAsDetail ? readyLine : detail,
     ...(readyLine && !readyAsDetail ? { note: readyLine } : {}),
     action: { kind: "model", hasModel: llm },
-    command: "repowise generate",
+    command,
     prompt: {
       repoName: o.repoName,
       title: "A model for docs, chat and answers",
       state: modelPromptState(s, llm),
-      command: "repowise generate",
+      command,
       verify: "status",
     },
   };
@@ -438,7 +516,18 @@ function modelPromptState(s: SetupResponse, llm: boolean): string {
 }
 
 function coverageRow(s: SetupResponse, o: DeriveOptions): SetupRow {
-  return { ...coverageState(s, o), anchors: ["coverage_found"] };
+  const row = { ...coverageState(s, o), anchors: ["coverage_found", "coverage_missing", "coverage_stale"] as ActionRule[] };
+  const stale = setupStep(s, "coverage_stale");
+  // Stored but measured long before the latest commit: it needs a look, not a green dot.
+  if (!stale || row.tone !== "done") return row;
+  return {
+    ...row,
+    tone: "attention",
+    status: msg("coverage.statusStale"),
+    detail: { text: stale.impact },
+    command: stale.command ?? row.command,
+    prompt: { ...row.prompt, state: stale.impact, command: stale.command ?? row.command, fix: true },
+  };
 }
 
 function coverageState(s: SetupResponse, o: DeriveOptions): SetupRow {
@@ -543,78 +632,185 @@ function rewriteRow(s: SetupResponse, o: DeriveOptions): SetupRow {
 
 const EVIDENCE_COMMAND = "repowise evidence setup";
 
+
 /**
- * Profiles and benchmark results. Found when the `evidence_found` step names
- * files on disk; on once a run is stored. Its prompt is the connect-evidence
- * pass, the same one the Performance page hands over.
+ * The running system: profiles, benchmarks and every stored run from
+ * production. Stale when a run is stored but no longer counts (measured at
+ * another commit, or the `runtime_stale` step), so it never reads green over
+ * data that ranks nothing. Its prompt is the connect-evidence pass, the same
+ * one the Production page hands over. The plugin rows sit under it.
  */
 function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const step = setupStep(s, "evidence_found");
+  const stale = setupStep(s, "runtime_stale");
   const base = {
     id: "evidence",
-    anchors: ["evidence_found", "runtime_missing"] as ActionRule[],
+    anchors: ["evidence_found", "runtime_missing", "runtime_stale", "plugin_suggested"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
     buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
     prompt: {
       repoName: o.repoName,
-      title: "Performance evidence",
+      title: "The running system",
       state: "",
       command: EVIDENCE_COMMAND,
       verify: "status" as const,
     },
   };
+  // Only runs measured at another commit need a refresh; a run that ranks
+  // nothing at this commit, or waits on the index, is a different fix.
+  if (stale || o.evidenceStatus === "stale") {
+    return {
+      ...base,
+      tone: "attention",
+      status: msg("evidence.statusStale"),
+      detail: stale ? { text: stale.impact } : msg("evidence.detailStale"),
+      action: { kind: "prompt" },
+      command: stale?.command ?? EVIDENCE_COMMAND,
+    };
+  }
   if (step) {
-    // A step with no files is the error tracker the code reports to; core's impact says which.
     const files = (step.details ?? []).map((d) => d.path);
     return {
       ...base,
       tone: "found",
       status: msg("evidence.statusFound"),
-      detail: files.length ? msg("evidence.detailFound") : { text: step.impact },
+      detail: msg("evidence.detailFound"),
       action: { kind: "prompt" },
       files,
     };
   }
   // A stored run counts once the `runtime_missing` step is gone: while it is open, only
   // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
-  if (o.evidenceConnected && !setupStep(s, "runtime_missing")) {
+  if (runningSystemConnected(s, o) && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };
 }
 
-/** The depth rules a usage threshold unlocks, in the order they show. */
-const DEPTH_RULES: { rule: ActionRule; id: string }[] = [
-  { rule: "always_load_suggested", id: "always-load" },
-  { rule: "settings_suggested", id: "settings" },
-];
+/**
+ * Runs are stored, or the server counts the running system done (a synced
+ * source such as an error tracker ranks no profile, so the status alone
+ * would read "no runtime data").
+ */
+function runningSystemConnected(s: SetupResponse, o: DeriveOptions): boolean {
+  if (o.evidenceStatus && o.evidenceStatus !== "no_runtime_data") return true;
+  const facts = ladderFacts(s);
+  return facts !== null && rungDone(facts, 5) === true;
+}
+
+/** `repowise config set-secret <VAR>`: the one step only the person can take. */
+const SET_SECRET = /^repowise config set-secret (\S+)$/;
+
+/** Core's steps for a plugin, in core's order, each marked by who takes it. */
+function pluginSteps(commands: readonly string[]): PluginStep[] {
+  return commands.map((command) => {
+    const secret = SET_SECRET.exec(command);
+    if (secret) return { kind: "secret", command, key: secret[1]! };
+    return { kind: hasPlaceholder(command) ? "fill" : "run", command };
+  });
+}
 
 /**
- * Rows usage has unlocked: loading the read tools up front and the settings
- * that fit this repo. Each comes from its live setup step, so it leaves once
- * done; the title and impact are core's words.
+ * A plugin step's prompt, from core's ordered steps: the agent runs every step
+ * but the secret, in order, asks once for a `<value>`, and waits for the
+ * person to set the secret in their own terminal. The Setup row and the page
+ * band (Production, Commits) both copy this, so the agent sees the whole list.
  */
-function depthRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
-  return DEPTH_RULES.flatMap(({ rule, id }) => {
-    const step = setupStep(s, rule);
-    if (!step) return [];
-    const title = plainTitle(step.title);
-    const command = step.command ?? "repowise next";
+export function pluginPrompt(
+  repoName: string,
+  step: { title: string; impact: string; command?: string | null },
+  clis: readonly string[],
+): { steps: PluginStep[]; command: string; prompt: SetupPromptRow } {
+  // A server that sends only the lead command still gets the same treatment.
+  const steps = pluginSteps(clis.length > 0 ? clis : step.command ? [step.command] : []);
+  const secret = steps.find((s): s is Extract<PluginStep, { kind: "secret" }> => s.kind === "secret");
+  // The secret is the person's to set: the agent runs the other steps and waits for it.
+  const agentSteps = steps.filter((s) => s.kind !== "secret").map((s) => s.command);
+  const command = agentSteps[0] ?? step.command ?? "repowise plugins";
+  const waitLine = secret
+    ? ` I set ${secret.key} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
+    : "";
+  return {
+    steps,
+    command,
+    prompt: {
+      repoName,
+      title: plainTitle(step.title),
+      state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
+      command,
+      verify: "status",
+      items: agentSteps,
+    },
+  };
+}
+
+/**
+ * One row per plugin the repo gives a reason for (`plugin_suggested`), by
+ * its structured `plugin` id: the catalog's title, payoff and mark from the
+ * Setup payload, the reason it was suggested, and every step it has left in
+ * its prompt. The row shows those steps in the order they are taken.
+ */
+function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
+  const catalog = s.setup?.plugins ?? {};
+  return (s.setup?.actions ?? []).flatMap((step) => {
+    if (step.rule !== "plugin_suggested" || !step.plugin) return [];
+    const item = catalog[step.plugin];
+    const title = item?.title ?? plainTitle(step.title);
+    const found = whyValue(step, "found");
+    const clis = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
+    const { steps, command, prompt } = pluginPrompt(o.repoName, step, clis);
     return [
       {
-        id,
-        anchors: [rule],
+        id: `plugin-${step.plugin}`,
         tone: "found",
-        status: msg("depth.statusSuggested"),
+        status: msg("plugin.status"),
         title: { text: title },
-        detail: { text: step.impact },
+        // The catalog's full sentence; without it, core's short payoff, then its full account.
+        detail: { text: item?.unlocks ?? step.payoff ?? step.impact },
+        ...(found ? { note: msg("plugin.found", { found }) } : {}),
         action: { kind: "prompt" },
         command,
-        prompt: { repoName: o.repoName, title, state: step.impact, command, verify: "status" },
+        ...(item ? { mark: item.mark } : {}),
+        ...(steps.length > 0 ? { steps } : {}),
+        prompt,
       } satisfies SetupRow,
     ];
   });
+}
+
+/**
+ * Rows core words in full: the title and impact are its own, the command its
+ * step's. `sources_unsynced` (rung 5) and the depth rules a usage threshold
+ * unlocks, each from its live step, so it leaves once done.
+ */
+function stepRow(s: SetupResponse, o: DeriveOptions, rule: ActionRule, id: string): SetupRow | null {
+  const step = setupStep(s, rule);
+  if (!step) return null;
+  const title = plainTitle(step.title);
+  const command = step.command ?? "repowise next";
+  return {
+    id,
+    anchors: [rule],
+    tone: "found",
+    status: msg("depth.statusSuggested"),
+    title: { text: title },
+    detail: { text: step.impact },
+    action: { kind: "prompt" },
+    command,
+    prompt: { repoName: o.repoName, title, state: step.impact, command, verify: "status" },
+  };
+}
+
+/** The depth rules, in the order they show. */
+const DEPTH_RULES: { rule: ActionRule; id: string }[] = [
+  { rule: "always_load_suggested", id: "always-load" },
+  { rule: "settings_suggested", id: "settings" },
+  { rule: "decisions_unchecked", id: "decisions" },
+];
+
+function depthRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
+  return DEPTH_RULES.map(({ rule, id }) => stepRow(s, o, rule, id)).filter((r): r is SetupRow => r !== null);
 }
 
 /** A trailing "(run X)" or "(run: X)" in doctor text, with X captured. */
@@ -654,82 +850,102 @@ function checkRow(check: NonNullable<SetupResponse["checks"]>[number], o: Derive
 
 /** An agent has called; with calls unreadable, one being registered is enough. */
 function agentDone(s: SetupResponse): boolean {
+  const fact = s.setup?.agent?.state;
+  if (fact) return fact === "called";
   if (!s.calls_available) return (s.agents ?? []).some((a) => a.connected);
   return Boolean(s.calls.first_call_at);
 }
 
+/** What the ladder count reads, from one repo's Setup payload or a workspace member. */
+export interface LadderFacts {
+  indexUpToDate: boolean;
+  /** Null when neither calls nor agents could be read. */
+  agentCalled: boolean | null;
+  rungsDone: readonly number[];
+  rungsOpen: readonly number[];
+}
+
+export interface LadderProgress {
+  done: number;
+  total: number;
+}
+
 /**
- * Where this repo stands on the setup ladder (index, agent, sync, docs, ...)
- * for Overview, which offers the two essentials in its next-step card and the
- * optional docs step on the documentation figure: whether the agent rung is
- * done (null when neither calls nor agents could be read), whether an agent
- * is connected but has not called yet (the step then asks for a restart and
- * a question, as core's `onboarding_step` words it), whether sync is open
- * (the `sync_hook_missing` row, or the hook read as off), and whether the
- * `docs_model_ready` row is open.
- *
- * Mirrors core's `onboarding_step` from the Setup rows rather than reading
- * it. Upgrade path (0.64): serve `onboarding_step` in the Setup payload and
- * read the step from there, so this copy of the ladder's order goes.
+ * Whether one rung is done. The map needs a current index as well as no
+ * step left; the agent rung is done at the first call (the one meaning of
+ * connected); the others follow core's `rungs_done`, less a rung a step has
+ * opened again.
  */
-export function ladderPosition(s: SetupResponse): {
-  agentDone: boolean | null;
-  agentWaiting: boolean;
-  syncOpen: boolean;
-  docsOpen: boolean;
-} {
-  const open = new Set((s.setup?.actions ?? []).map((a) => a.rule));
-  const done = !s.calls_available && !s.agents_available ? null : agentDone(s);
+export function rungDone(f: LadderFacts, rung: number): boolean | null {
+  const open = f.rungsOpen.includes(rung);
+  if (rung === 1) return f.indexUpToDate && !open;
+  if (rung === 2) return f.agentCalled;
+  return f.rungsDone.includes(rung) && !open;
+}
+
+/**
+ * The one setup count every surface shows (sidebar, Setup, Overview,
+ * workspace): rungs done of the ladder's rungs.
+ */
+export function ladderProgress(f: LadderFacts): LadderProgress {
+  return { done: LADDER_RUNGS.filter((r) => rungDone(f, r) === true).length, total: LADDER_RUNGS.length };
+}
+
+/** The ladder facts of a repo's Setup payload; null while its steps could not be read. */
+export function ladderFacts(s: SetupResponse): LadderFacts | null {
+  if (!s.setup) return null;
   return {
-    agentDone: done,
-    agentWaiting: done === false && (s.agents ?? []).some((a) => a.connected),
-    syncOpen: open.has("sync_hook_missing") || s.sync.installed === false,
-    docsOpen: open.has("docs_model_ready"),
+    indexUpToDate: s.index.state === "up_to_date",
+    agentCalled: !s.calls_available && !s.agents_available && !s.setup.agent ? null : agentDone(s),
+    rungsDone: s.setup.rungs_done ?? [],
+    // The onboarding step (connect an agent, build the docs) is not a ranked
+    // row, so its rung is open while core leads with it.
+    rungsOpen: [...(s.setup.rungs_open ?? []), ...(s.setup.onboarding_step ? [s.setup.onboarding_step.rung] : [])],
   };
 }
 
-export function deriveSetup(s: SetupResponse, o: DeriveOptions): SetupView {
-  const attention: SetupRow[] = [];
-  const essentials: SetupRow[] = [];
-
-  // An essential with a problem moves up into "Needs attention".
-  const indexProblems = [
+/** Rung 1: the index (or what is wrong with it) and the sync hook that keeps it fresh. */
+function mapRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
+  const problems = [
     s.index.state === "behind" ? indexBehindRow(s, o) : null,
     (s.index.parse_error_count ?? 0) > 0 ? indexParseRow(s, o) : null,
   ].filter((r): r is SetupRow => r !== null);
-  attention.push(...indexProblems);
-  if (!indexProblems.length || s.index.state === "incomplete") essentials.push(indexRow(s, o));
+  const index = !problems.length || s.index.state === "incomplete" ? [indexRow(s, o)] : [];
+  return [...problems, ...index, syncRow(s, o)];
+}
 
+export function deriveSetup(s: SetupResponse, o: DeriveOptions): SetupView {
   const silent = silentAgents(s, o);
-  if (silent.length) attention.push(...silent.map((a) => agentSilentRow(a, o)));
-  else essentials.push(agentRow(s, o));
-
-  essentials.push(syncRow(s, o));
-
-  for (const check of s.checks ?? []) {
-    if (check.level !== "ok" && !CHECKS_SHOWN_AS_ROWS.has(check.id)) {
-      attention.push(checkRow(check, o));
-    }
-  }
-
-  const done = [
-    s.index.state === "up_to_date",
-    agentDone(s),
-    s.sync.installed === true,
-  ].filter(Boolean).length;
-
-  // Distill joins "Suggested from your usage" once usage suggests it, as on
-  // Agents & editors; until then it is a quiet optional row.
+  // Distill joins "Suggested from your usage" once usage suggests it; until
+  // then it is a quiet row at the end of the depth rung.
   const rewrite = rewriteRow(s, o);
   const suggested = rewrite.tone === "found";
+  const unlocked = [...depthRows(s, o), ...(suggested ? [rewrite] : [])];
+  const sources = stepRow(s, o, "sources_unsynced", "sources");
+  const rows: Record<number, SetupRow[]> = {
+    1: mapRows(s, o),
+    2: silent.length ? silent.map((a) => agentSilentRow(a, o)) : [agentRow(s, o)],
+    3: [modelRow(s, o)],
+    4: [coverageRow(s, o)],
+    5: [evidenceRow(s, o), ...pluginRows(s, o), ...(sources ? [sources] : [])],
+    7: [...unlocked, ...(suggested ? [] : [rewrite])],
+  };
+  const facts = ladderFacts(s);
+  const progress = facts ? ladderProgress(facts) : null;
   return {
-    attention,
+    rungs: [...LADDER_RUNGS, 7].map((rung) => ({
+      rung,
+      key: RUNG_KEYS[rung as keyof typeof RUNG_KEYS],
+      done: facts && rung !== 7 ? rungDone(facts, rung) : null,
+      rows: rows[rung] ?? [],
+    })),
+    maintenance: (s.checks ?? [])
+      .filter((check) => check.level !== "ok" && !CHECKS_SHOWN_AS_ROWS.has(check.id))
+      .map((check) => checkRow(check, o)),
     checksUnreadable: !s.checks_available,
-    essentials,
-    optional: [modelRow(s, o), coverageRow(s, o), evidenceRow(s, o), ...(suggested ? [] : [rewrite])],
-    depth: [...depthRows(s, o), ...(suggested ? [rewrite] : [])],
-    doneCount: done,
-    allDone: done === ESSENTIALS_TOTAL,
+    depth: unlocked,
+    progress,
+    allDone: progress !== null && progress.done === progress.total,
   };
 }
 

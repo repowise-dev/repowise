@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from repowise.core.analysis.security.patterns import RULE_KINDS
 from repowise.core.settings.areas._common import factory
 from repowise.core.settings.model import Setting
 
@@ -79,6 +80,14 @@ SETTINGS: tuple[Setting, ...] = (
         "list",
         [],
         "Your own secret shapes for security check, each {name, regex, severity}.",
+        on_invalid="error",
+    ),
+    _s(
+        "security.ignore_kinds",
+        "list",
+        [],
+        "Built-in finding kinds that security check lists as suppressed and never fails on.",
+        choices=tuple(sorted(RULE_KINDS)),
         on_invalid="error",
     ),
     _s(

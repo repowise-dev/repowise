@@ -65,7 +65,7 @@ describe("AffectedByModule", () => {
     fireEvent.click(screen.getAllByRole("button", { expanded: false })[0]!);
     expect(screen.getByText("a.py")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter files that depend on the change" }), { target: { value: "web" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter files that import the change" }), { target: { value: "web" } });
     expect(screen.queryByText("src/api")).toBeNull();
     expect(screen.getByText("x.ts")).toBeInTheDocument();
   });

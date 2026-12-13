@@ -21,7 +21,13 @@ from repowise.core.analysis.next_call import ActionCommand
 #: when its run is an entry point, load test or production run and a rule named
 #: its next step (the largest self share leads); without a next step it is
 #: listed, never first.
-FIX_FIRST_MODEL_VERSION = 4
+#:
+#: 5 (0.64): every measured hotspot with a next step lifts by its measured share
+#: (#6946), a production statement row's N+1 step leads through the loop it
+#: confirms (#6912), a measured hotspot with no next step is labelled and counted
+#: ``investigate``, not ``now`` (#6951, #6954), and a measured item carries its
+#: database time (#7012).
+FIX_FIRST_MODEL_VERSION = 5
 
 #: The tier a measured hotspot with no next step is labelled (``perf_units._perf_unit``):
 #: no rule names what its time is, so a person reads the function before

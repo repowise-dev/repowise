@@ -160,6 +160,7 @@ _CHAIN_SELF: dict[str, str | None] = {
     "typescript": "this",
     "go": None,
     "dart": "this",
+    "java": "this",
     "kotlin": "this",
     "rust": "self",
 }
@@ -1446,10 +1447,7 @@ class ReceiverTypingMixin(
         member type seen from *scope_id* answers first.
         """
         if scope_id is not None and self._language_of(file_path) == "java":
-            type_id = self._java_written_type(file_path, scope_id, type_name)
-            if type_id is not None:
-                return self._located(file_path, type_id)
-            type_name = bare_type_name(type_name)
+            return self._java_class_named(file_path, scope_id, type_name)
         # A chain hop asks for the type by its written name, arity aside.
         type_name = id_segment_name(type_name)
         bound = self._import_names.get(file_path, {}).get(type_name)
@@ -1674,6 +1672,24 @@ class ReceiverTypingMixin(
             return False, None
         return True, next(iter(hits.values())) if len(hits) == 1 else None
 
+    def _csharp_static_extension_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """``AssetLoader.ReadAllText()`` on a static member a C# 14 ``extension(AssetLoader)`` block adds.
+
+        Reached only once the type itself declares no such member. The receiver
+        must be a repository type: a static member is called on the type, never
+        on a value, so no receiver typing is involved.
+        """
+        receiver = call.receiver_name
+        if not receiver or self._language_of(file_path) != "csharp":
+            return None
+        if receiver not in self._csharp_type_keys:
+            return None
+        return self._typed_extension_call(
+            file_path, call, caller_id, receiver, "csharp", static=True
+        )
+
     def _ancestor_names(self, type_name: str, language: str) -> list[str]:
         """The names of the repo ancestors of the one *language* type *type_name* names.
 
@@ -1695,7 +1711,9 @@ class ReceiverTypingMixin(
         caller_id: str,
         type_name: str,
         language: str,
+        static: bool = False,
     ) -> ResolvedCall | None:
+        """*static* asks for a static member of a C# ``extension`` block, else an instance one."""
         if language not in _EXTENSION_LANGUAGES:
             return None
         if language == "kotlin" and _kotlin_member_applies(type_name, call):
@@ -1705,7 +1723,12 @@ class ReceiverTypingMixin(
         spelled = type_name if language == "csharp" else id_segment_name(type_name)
         key = (spelled, call.target_name)
         extension = self._extension_target(file_path, key, call.argument_count)
-        if extension is None or self._symbols_by_id[extension[0]].language != language:
+        if extension is None:
+            return None
+        symbol = self._symbols_by_id[extension[0]]
+        if symbol.language != language:
+            return None
+        if language == "csharp" and (symbol.extension_receiver is not None) != static:
             return None
         library = language == "csharp" and spelled not in self._csharp_type_keys
         if library and not self._takes_library_extension(extension[0], spelled, call):

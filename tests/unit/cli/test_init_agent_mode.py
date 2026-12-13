@@ -37,6 +37,7 @@ _SUMMARY_KEYS = {
     "connect",
     "long_running",
     "first_prompt",
+    "onboarding",
 }
 
 _KEYS = (
@@ -211,6 +212,14 @@ def test_json_init_writes_only_events_and_ends_with_a_ready_summary(repo, monkey
     assert set(findings) == {"health", "dead_code", "hotspot", "decision_candidates"}
     assert isinstance(findings["decision_candidates"], int)
     assert findings["dead_code"]["unreachable_files"] >= 0
+    # The step the panel leads with, shaped as `next --format json` serves it.
+    assert summary["onboarding"] == {
+        "stage": "connect_agent",
+        "rung": 2,
+        "title": "Connect your coding agent",
+        "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "command": "repowise agents add",
+    }
     # The human screen still happens, on stderr.
     assert TITLE_BUILT_FROM_CODE in result.stderr
 

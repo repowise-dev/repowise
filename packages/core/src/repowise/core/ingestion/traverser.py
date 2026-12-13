@@ -480,16 +480,12 @@ class FileTraverser:
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
-        self._extra_ignore = load_extra_ignore_spec(self.repo_root, extra_ignore_filename)
+        # Read once: the root file's lines feed both the spec and its re-includes.
+        root_ignore_lines = repowise_ignore_lines(self.repo_root, extra_ignore_filename)
+        self._extra_ignore = _compile_gitignore(root_ignore_lines)
         self._blocked_patterns = _BLOCKED_FILENAME_SPEC
         patterns = extra_exclude_patterns or []
         self._extra_exclude = _compile_gitignore(patterns)
-        root_ignore_lines: list[str] = []
-        root_ignore_file = self.repo_root / extra_ignore_filename
-        if root_ignore_file.exists():
-            root_ignore_lines = root_ignore_file.read_text(
-                encoding="utf-8", errors="ignore"
-            ).splitlines()
         self._reincluded_patterns: tuple[re.Pattern[str], ...] = _compile_reincluded_patterns(
             (*root_ignore_lines, *patterns)
         )
@@ -1407,6 +1403,34 @@ def _typescript_language(abs_path: Path, source: bytes | None = None) -> Languag
     return "typescript"
 
 
+# DTrace scripts and USDT provider definitions share ``.d`` with the D language.
+# Any one of these in the head marks DTrace: a ``dtrace`` shebang, a
+# ``#pragma D`` option, a ``provider name {`` block, or a probe description
+# (``provider:module:function:name``) opening a clause. None is valid D.
+_DTRACE_HEAD_RE = re.compile(
+    rb"\A#!.*\bdtrace\b"
+    rb"|^[ \t]*#pragma[ \t]+D\b"
+    rb"|^[ \t]*provider[ \t]+\w+[ \t]*\{"
+    rb"|^[ \t]*[\w*?\-$.]*:[\w*?\-$.]*:[\w*?\-$.]*:[\w*?\-$.]+[ \t]*(?:[/{,]|\r?$)",
+    re.MULTILINE,
+)
+
+_DTRACE_SNIFF_BYTES = 4096
+
+
+def _dtrace_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``dlang``, or ``None`` for a ``.d`` file that is a DTrace script or provider.
+
+    Only the first few KB of a ``.d`` file are read.
+    """
+    if abs_path.suffix.lower() != ".d":
+        return "dlang"
+    head = _head(abs_path, source, _DTRACE_SNIFF_BYTES)
+    if head is not None and _DTRACE_HEAD_RE.search(head):
+        return None
+    return "dlang"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1453,6 +1477,8 @@ def _content_language(
         return _objc_header_language(abs_path, source) or language
     if language == "typescript":
         return _typescript_language(abs_path, source)
+    if language == "dlang":
+        return _dtrace_language(abs_path, source)
     return language or _dclgen_language(abs_path, source) or _tcltest_language(abs_path, source)
 
 
@@ -2131,9 +2157,7 @@ def _resolve_root_reincluded_patterns(
     """Compile root negation patterns from ignore file and exclude patterns."""
     lines: list[str] | tuple[str, ...] = ()
     if repo_root is not None:
-        root_ignore = repo_root / extra_ignore_filename
-        if root_ignore.exists():
-            lines = root_ignore.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = repowise_ignore_lines(repo_root, extra_ignore_filename)
     return _compile_reincluded_patterns((*lines, *(extra_exclude_patterns or ())))
 
 
@@ -2366,10 +2390,19 @@ def load_gitignore_spec(repo_root: Path) -> pathspec.PathSpec:
     return _compile_gitignore(lines)
 
 
+def repowise_ignore_lines(root: Path, filename: str = REPOWISE_IGNORE_FILENAME) -> list[str]:
+    """The lines of the ignore file *filename* at *root*; [] when absent or unreadable.
+
+    The one reader of a root ``.repowiseIgnore``: the traverser, the git
+    indexer, query-time exclusion and the health reads all take its rules from
+    here, so a file the walk skips never comes back through another surface.
+    """
+    try:
+        return (root / filename).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+
+
 def load_extra_ignore_spec(repo_root: Path, filename: str) -> pathspec.PathSpec:
     """The ignore file *filename* at *repo_root* as a spec; empty when absent."""
-    ignore_file = repo_root / filename
-    lines: list[str] = []
-    if ignore_file.exists():
-        lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-    return _compile_gitignore(lines)
+    return _compile_gitignore(repowise_ignore_lines(repo_root, filename))

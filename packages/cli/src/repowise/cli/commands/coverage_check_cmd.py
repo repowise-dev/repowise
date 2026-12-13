@@ -159,6 +159,7 @@ def coverage_check(
 
     Examples:
 
+    
         repowise coverage check origin/main...HEAD --report coverage/lcov.info --fail-under 80
         repowise coverage check --report coverage.out --format github
         repowise coverage check --report 'artifacts/**/lcov.info' --min-coverable-lines 5
