@@ -30,6 +30,7 @@ import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
 import { getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { workspaceDocFreshness } from "./doc-freshness";
+import { workspaceRepoPath } from "./repo-path";
 import { WorkspaceWelcomeMoment, type WorkspaceWelcomeFacts } from "@/components/welcome/workspace-welcome";
 
 const WORKSPACE_DOCS_HREF =
@@ -119,7 +120,11 @@ export default async function WorkspaceDashboardPage() {
   const docs = workspaceDocFreshness(repos);
   const docFreshness = docs.pct;
 
-  const rows = repos.slice().sort(byAttention).map(toRow);
+  const workspaceRoot = workspace?.workspace_root ?? null;
+  const rows = repos
+    .slice()
+    .sort(byAttention)
+    .map((repo) => toRow(repo, workspaceRoot));
   const lowest = lowestRepoHealth(rows);
   // The file pair that shared the most work sessions: its count is a floor on
   // how often the two repositories changed together (summing pairs would count
@@ -307,11 +312,11 @@ function byAttention(a: WorkspaceRepoEntry, b: WorkspaceRepoEntry): number {
   return ha - hb;
 }
 
-function toRow(repo: WorkspaceRepoEntry): RepoRow {
+function toRow(repo: WorkspaceRepoEntry, workspaceRoot: string | null): RepoRow {
   return {
     id: repo.alias,
     name: repo.alias,
-    localPath: repo.path,
+    localPath: workspaceRepoPath(repo.path, workspaceRoot),
     href: repo.repo_id ? `/repos/${repo.repo_id}/overview` : "/workspace",
     status: statusOf(repo),
     // The wire carries 0-100; RepoRows reads 0-10.
