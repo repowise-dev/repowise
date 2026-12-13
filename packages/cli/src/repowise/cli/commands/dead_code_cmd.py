@@ -22,6 +22,7 @@ from repowise.cli.helpers import (
     silence_logs_for_machine_output_until_close,
 )
 from repowise.cli.output import notice_console
+from repowise.core.analysis.dead_code.analyzer import fold_unreachable_file_symbols
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeReport
 from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
 from repowise.core.analysis.dead_code.serving import (
@@ -250,6 +251,14 @@ def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
     )
 
 
+def _folded(report: DeadCodeReport) -> DeadCodeReport:
+    """The report with each unreachable file's unused symbols folded into its finding."""
+    return DeadCodeReport.from_findings(
+        fold_unreachable_file_symbols(report.findings),
+        hidden_below_threshold=report.hidden_below_threshold,
+    )
+
+
 def _cut_cross_repo(
     report: DeadCodeReport, lookup: CrossRepoLookup | None, alias: str | None, floor: float
 ) -> tuple[DeadCodeReport, int]:
@@ -400,6 +409,10 @@ def dead_code_command(
         report = _analyze_live(repo_path, config, notices)
     else:
         _notice_stored(repo_path, notices)
+    # After the kind and confidence filters, for both paths: the stored rows keep
+    # every symbol, so folding them earlier would hide symbols --kind or
+    # --no-unreachable asked for.
+    report = _folded(report)
     cut = cross_repo_cut_inputs(repo_path, None if no_workspace else target.ws_root)
     report, touched = _cut_cross_repo(report, cut["lookup"], cut["alias"], min_confidence)
     if touched:

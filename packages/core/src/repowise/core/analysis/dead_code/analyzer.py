@@ -898,6 +898,47 @@ class DeadCodeAnalyzer:
         return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
+_FOLDABLE_SYMBOL_KINDS: frozenset[DeadCodeKind] = frozenset(
+    {DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL}
+)
+
+
+def fold_unreachable_file_symbols(
+    findings: list[DeadCodeFindingData],
+) -> list[DeadCodeFindingData]:
+    """Fold ``unused_export`` and ``unused_internal`` findings into their file's finding.
+
+    A presentation step, not part of :meth:`DeadCodeAnalyzer.analyze`: the store
+    keeps every row, so a read that filters by kind must fold only what it kept.
+    Call it on findings that already passed ``_settle`` and the ``min_confidence``
+    filter, so any symbol whose ``unreachable_file`` finding was dropped stays
+    reported. Mutates each kept unreachable-file finding's ``evidence`` in place
+    and returns a new list.
+    """
+    unreachable_by_path: dict[str, DeadCodeFindingData] = {
+        f.file_path: f for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE
+    }
+    if not unreachable_by_path:
+        return findings
+
+    folded_names: dict[str, list[str]] = {}
+    kept: list[DeadCodeFindingData] = []
+    for finding in findings:
+        if finding.kind in _FOLDABLE_SYMBOL_KINDS and finding.file_path in unreachable_by_path:
+            if finding.symbol_name:
+                names = folded_names.setdefault(finding.file_path, [])
+                if finding.symbol_name not in names:
+                    names.append(finding.symbol_name)
+            continue
+        kept.append(finding)
+
+    for path, names in folded_names.items():
+        noun = "symbol" if len(names) == 1 else "symbols"
+        unreachable_by_path[path].evidence.append(f"Declares unused {noun}: {', '.join(names)}")
+
+    return kept
+
+
 def _module_key(path: str) -> str:
     """*path* as an import would spell it: POSIX, no leading ``./``, no source extension."""
     key = _LEADING_RELATIVE_RE.sub("", path.replace("\\", "/"))

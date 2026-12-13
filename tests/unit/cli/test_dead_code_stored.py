@@ -161,7 +161,7 @@ def test_json_marks_an_export_its_own_file_uses_as_export_only(indexed_repo):
     _git(indexed_repo, "add", "links.ts")
     _git(indexed_repo, "commit", "-q", "-m", "links")
 
-    findings = _json(indexed_repo, "--min-confidence", "0.0")
+    findings = _json(indexed_repo, "--min-confidence", "0.0", "--no-unreachable")
 
     assert all(isinstance(f["export_only"], bool) for f in findings)
     (site,) = [f for f in findings if f["symbol_name"] == "SITE_URL"]
@@ -285,4 +285,46 @@ def test_a_pass_the_last_index_did_not_finish_runs_live_and_says_so(indexed_repo
     assert "'repowise init'" in result.output
     # Live: the row only the store holds is gone, the tree's own finding is there.
     assert "stored_symbol" not in result.output
-    assert "`unused`" in result.output
+    assert "`a.py`" in result.output
+
+
+# One dead file with one unused export in it, as ``init`` stores them: every row,
+# unfolded. The reader folds, after the kind filter.
+_DEAD_FILE = {
+    **_STORED_ONLY,
+    "kind": "unreachable_file",
+    "file_path": "gone/dead.py",
+    "symbol_name": None,
+    "symbol_kind": None,
+    "reason": "File has no importers",
+    "evidence": ["no importers"],
+    "safe_to_delete": False,
+}
+_DEAD_FILE_SYMBOL = {**_STORED_ONLY, "file_path": "gone/dead.py", "symbol_name": "dead_fn"}
+
+
+def _dead_file_rows(findings: list[dict]) -> list[tuple[str, str | None]]:
+    return [(f["kind"], f["symbol_name"]) for f in findings if f["file_path"] == "gone/dead.py"]
+
+
+@pytest.fixture
+def stored_dead_file(indexed_repo, monkeypatch) -> Path:
+    monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
+    run_async(_store(indexed_repo, [_STORED_ONLY, _DEAD_FILE, _DEAD_FILE_SYMBOL]))
+    return indexed_repo
+
+
+def test_stored_default_folds_the_symbols_of_an_unreachable_file(stored_dead_file):
+    assert _dead_file_rows(_json(stored_dead_file)) == [("unreachable_file", None)]
+
+
+def test_stored_kind_filter_keeps_the_symbols_it_asked_for(stored_dead_file):
+    findings = _json(stored_dead_file, "--kind", "unused_export")
+
+    assert ("unused_export", "dead_fn") in _dead_file_rows(findings)
+
+
+def test_stored_no_unreachable_keeps_the_symbols_of_the_file_it_hides(stored_dead_file):
+    findings = _json(stored_dead_file, "--no-unreachable")
+
+    assert _dead_file_rows(findings) == [("unused_export", "dead_fn")]
