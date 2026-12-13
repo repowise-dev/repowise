@@ -611,8 +611,13 @@ api = web.RouteTableDef()
 
 @api.route("GET", "/items/{id}", name="item")
 @api.route('*', '/hooks')
+@api.route("VIEW", "/custom")
 async def handle(request):
     return web.Response()
+
+@api.view("/all")
+class AllMethods(web.View):
+    pass
 
 app = web.Application()
 app.add_routes(api)
@@ -620,8 +625,44 @@ app.add_routes(api)
             encoding="utf-8",
         )
         ids = _providers(tmp_path)
-        assert set(ids) == {"http::GET::/items/{param}", "http::*::/hooks"}
+        assert set(ids) == {
+            "http::GET::/items/{param}",
+            "http::*::/hooks",
+            "http::VIEW::/custom",
+            "http::*::/all",
+        }
         assert ids["http::GET::/items/{param}"].line == 5
+
+    def test_reused_local_table_names_emit_each_decorator_once(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+def users():
+    routes = web.RouteTableDef()
+    @routes.route("GET", "/me")
+    async def me(request):
+        return web.Response()
+    return routes
+
+def roles():
+    routes = web.RouteTableDef()
+    @routes.get("/roles")
+    async def list_roles(request):
+        return web.Response()
+    return routes
+
+app = web.Application()
+app.add_routes(users())
+app.add_routes(roles())
+""",
+            encoding="utf-8",
+        )
+        contracts = HttpExtractor().extract(tmp_path, "api")
+        assert sorted(c.contract_id for c in contracts if c.role == "provider") == [
+            "http::GET::/me",
+            "http::GET::/roles",
+        ]
 
     def test_route_decorators_need_a_bound_table_and_literal_arguments(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text(
