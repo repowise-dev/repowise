@@ -1706,6 +1706,8 @@ A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
 `contracts:` block that tunes cross-repo contract detection.
 
+For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
+
 ### `repos[].tags`
 
 Free-form tags that group services in conformance rules:
