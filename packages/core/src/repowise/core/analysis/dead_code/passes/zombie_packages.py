@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ....code_origin import is_build_file
 from ....entry_candidacy import is_reachability_root
 from ....ingestion.package_roots import package_manifest_names
+from ....ingestion.resolvers.rust_workspace import cargo_path_dependents
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NEVER_PACKAGE_DIRS,
@@ -34,6 +35,7 @@ class ZombiePackagePass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._cargo_dependents: dict[str, frozenset[str]] | None = None
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -54,6 +56,9 @@ class ZombiePackagePass:
 
         if len(packages) < 2:
             return findings
+        # Read once, before the per-package loop: the manifests are on disk.
+        root = self.ctx._repo_root
+        self._cargo_dependents = cargo_path_dependents(root) if root is not None else {}
 
         for pkg, files in packages.items():
             if not self._is_package_candidate(pkg, files, whitelist):
@@ -151,7 +156,13 @@ class ZombiePackagePass:
         return any(n in manifests or n.endswith(_PROJECT_FILE_SUFFIXES) for n in names)
 
     def _has_cross_package_importer(self, pkg: str, files: list[str]) -> bool:
-        """Whether anything outside *pkg* depends on a file inside it."""
+        """Whether anything outside *pkg* depends on a file inside it.
+
+        A Cargo crate another crate outside *pkg* names as a path dependency
+        is depended on even when no ``use`` names it (a ``workspace-hack``).
+        """
+        if self._has_cargo_dependent(pkg):
+            return True
         for f in files:
             for pred, _f, edge_data in self.graph.in_edges(f, data=True):
                 # Committed together is history, not a dependency.
@@ -165,6 +176,15 @@ class ZombiePackagePass:
                 pred_parts = Path(pred_str).parts
                 if len(pred_parts) > 0 and pred_parts[0] != pkg:
                     return True
+        return False
+
+    def _has_cargo_dependent(self, pkg: str) -> bool:
+        """Whether a crate outside *pkg* has a path dependency on a crate inside it."""
+        for crate_dir, users in (self._cargo_dependents or {}).items():
+            if Path(crate_dir).parts[:1] != (pkg,):
+                continue
+            if any(Path(user).parts[:1] != (pkg,) for user in users):
+                return True
         return False
 
     def _package_git_activity(self, files: list[str]) -> dict[str, Any]:
