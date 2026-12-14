@@ -41,6 +41,16 @@ _REQ_LINE = re.compile(
 )
 
 
+#: Optional-dependency groups that hold development tools, not what the project runs with.
+DEV_GROUPS = frozenset({"dev", "test", "tests", "lint", "docs", "typing"})
+
+
+def requirements_group(filename: str) -> str | None:
+    """The group a ``requirements-<group>.txt`` (or ``requirements_<group>.txt``) names, else None."""
+    stem = filename.lower().removesuffix(".txt").removeprefix("requirements")
+    return stem.lstrip("-_.") or None
+
+
 def parse(
     manifest_path: Path, repo_root: Path, *, dependency_groups: bool = False
 ) -> list[ExternalSystemRecord]:
@@ -77,7 +87,7 @@ def _parse_pyproject(
         opt = project.get("optional-dependencies")
         if isinstance(opt, dict):
             for group, entries in opt.items():
-                is_dev = group in {"dev", "test", "tests", "lint", "docs", "typing"}
+                is_dev = group in DEV_GROUPS
                 for entry in entries or []:
                     _add_pep508(records, seen, entry, declared_in, is_dev=is_dev)
 

@@ -626,6 +626,23 @@ class TestGetHeadCommit:
 
 
 class TestValidateProviderConfig:
+    @pytest.fixture(autouse=True)
+    def _clear_provider_env(self, monkeypatch):
+        """Clear all provider credentials, URLs, and selector env vars."""
+        from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+        env_vars = {
+            "REPOWISE_PROVIDER",
+            "REPOWISE_MODEL",
+            "REPOWISE_CONFIG_DIR",
+            "MOONSHOT_API_KEY",
+        }
+        for spec in PROVIDER_SPECS.values():
+            env_vars.update(spec.api_key_envs)
+            env_vars.update(spec.base_url_envs)
+        for var in env_vars:
+            monkeypatch.delenv(var, raising=False)
+
     def test_no_provider_returns_empty_warnings(self, monkeypatch):
         # Clear all provider env vars
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

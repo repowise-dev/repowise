@@ -45,6 +45,7 @@ __all__ = [
     "FetchingSeam",
     "PlannedSource",
     "busy",
+    "cursor_for",
     "fetching_seams",
     "ledger_cursor",
     "ledger_entry",
@@ -52,6 +53,7 @@ __all__ = [
     "plan_sources",
     "record_result",
     "source_lock",
+    "sources_by_sync",
     "sync_command",
     "sync_source",
     "unsynced_sources",
@@ -222,9 +224,19 @@ def plan_sources(
     """Every source on every fetching seam, loading plugins first, configured or not.
 
     With *root*, a source that has a ``not_applicable(root)`` method is asked
-    whether it has anything to read in that repository.
+    whether it has anything to read in that repository, and with no *environ*
+    its settings resolve from what a command run there sees
+    (:func:`~repowise.core.repo_env.repo_environ`: the process environment over
+    its ``.repowise/.env``), so every caller answers as the CLI does. With
+    neither, the process environment. Raises
+    :class:`~repowise.core.repo_config.RepoConfigError` for an unreadable ``.env``.
     """
     from repowise.core.settings.plugins import source_values
+
+    if environ is None and root is not None:
+        from repowise.core.repo_env import repo_environ
+
+        environ = repo_environ(root)
 
     planned = []
     for seam in fetching_seams():
@@ -508,15 +520,21 @@ def _legacy_entry(repo_path: Path, planned: PlannedSource, *, strict: bool) -> d
 
 
 def ledger_cursor(entry: Mapping[str, Any], planned: PlannedSource) -> str | None:
-    """The cursor *planned*'s last sync kept in *entry*, ``None`` before its first.
+    """The cursor *planned*'s last sync kept in *entry*, ``None`` before its first."""
+    return cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned)
 
-    Also ``None`` once its plain settings changed (another database, another
-    team): the cursor is the source's own position, which means nothing there.
+
+def cursor_for(entry_cursor: Any, entry_fp: Any, planned: PlannedSource) -> str | None:
+    """*entry_cursor* when it is still *planned*'s position, else ``None``.
+
+    ``None`` once its plain settings changed (*entry_fp*, the ``settings_fp``
+    stored with the cursor, no longer matches: another database, another
+    team), since the cursor is the source's own position and means nothing
+    there. A host that keeps the cursor in its own store applies the same rule.
     """
-    if entry.get("settings_fp") != planned.settings_fp:
+    if entry_fp != planned.settings_fp:
         return None
-    cursor = entry.get("cursor")
-    return cursor if isinstance(cursor, str) else None
+    return entry_cursor if isinstance(entry_cursor, str) else None
 
 
 def record_result(
@@ -552,10 +570,30 @@ def record_result(
 def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Configured sources that have never stored a sync into the index at *root*, by name.
 
-    *environ* is what the sources' settings resolve from (``os.environ`` when ``None``).
+    *environ* is what the sources' settings resolve from; ``None`` reads what a
+    command run in *root* sees, its ``.repowise/.env`` included (:func:`plan_sources`).
+    """
+    return sources_by_sync(root, environ)[0]
+
+
+def sources_by_sync(
+    root: Path, environ: Mapping[str, str] | None = None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Configured sources at *root* by name: ``(never synced, stored a sync)``.
+
+    A name stored a sync once every configured source of that name did (each
+    seam keeps its own ledger): Sentry's issue pass can store an empty batch
+    without reaching Sentry, so one stored seam says nothing about the rest.
     """
     from repowise.core.repo_config import load_repo_config
 
     config = load_repo_config(root)
-    planned = [p for p in plan_sources(config, environ, root=root) if p.configured]
-    return tuple(p.name for p in planned if not ledger_entry(root, p).get("last_stored_at"))
+    stored: dict[str, bool] = {}
+    for p in plan_sources(config, environ, root=root):
+        if p.configured:
+            done = bool(ledger_entry(root, p).get("last_stored_at"))
+            stored[p.name] = stored.get(p.name, True) and done
+    return (
+        tuple(name for name, done in stored.items() if not done),
+        tuple(name for name, done in stored.items() if done),
+    )

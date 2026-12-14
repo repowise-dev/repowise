@@ -108,7 +108,7 @@ export const WEEK_CHANGE_COPY: WeekChangeCopy = {
   health: (score, delta) => `Health ${score} ${delta ? `(${delta})` : "(no change)"}`,
   hotspots: (score, delta) => `hotspots ${score} ${delta ? `(${delta})` : "(no change)"}`,
   findings: (better, worse) =>
-    `${formatNumber(better)} ${better === 1 ? "finding" : "findings"} resolved, ${formatNumber(worse)} added`,
+    `${formatNumber(better)} ${better === 1 ? "finding" : "findings"} resolved or improved, ${formatNumber(worse)} added or worsened`,
   win: (subject, resolved) =>
     `Biggest single cleanup: ${subject}, ${formatNumber(resolved)} ${resolved === 1 ? "finding" : "findings"} resolved.`,
   nothing: "Nothing changed this week.",

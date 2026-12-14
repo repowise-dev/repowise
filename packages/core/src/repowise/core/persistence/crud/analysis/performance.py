@@ -302,7 +302,7 @@ async def finalize_performance_opportunities(
     )
     if execution_roles is not None:
         rows = await _restamp_roles(session, rows, execution_roles)
-    measured = await _measured_functions(session, repository_id)
+    measured = await measured_functions(session, repository_id)
     opportunities = build_performance_opportunities(
         rows,
         evidence_limit=_EVIDENCE_LIMIT,
@@ -312,8 +312,8 @@ async def finalize_performance_opportunities(
         in_tests=measured.in_tests,
         hot_in_tests=measured.hot_in_tests,
         ranks=measured.ranks,
-        queries=await _query_readings(session, repository_id),
-        measured_rows=await _hotspot_rows(session, repository_id, measured),
+        queries=await query_readings(session, repository_id),
+        measured_rows=await hotspot_rows(session, repository_id, measured),
         statement_rows=await _statement_led_rows(session, repository_id),
     )
 
@@ -363,7 +363,7 @@ async def _restamp_roles(
     return out
 
 
-async def _measured_functions(session: AsyncSession, repository_id: str) -> MeasuredFold:
+async def measured_functions(session: AsyncSession, repository_id: str) -> MeasuredFold:
     """What the leading and ``unit_test`` workloads measured, per function
     (``evidence.measured_fold.fold_measured``).
 
@@ -377,7 +377,7 @@ async def _measured_functions(session: AsyncSession, repository_id: str) -> Meas
     return fold_measured(await ranked_by_workload(session, repository_id))
 
 
-async def _hotspot_rows(
+async def hotspot_rows(
     session: AsyncSession, repository_id: str, measured: MeasuredFold
 ) -> dict[str, dict[str, Any]]:
     """The action row (``evidence.action_row``, JSON form) of each function a
@@ -479,7 +479,7 @@ def _larger_share(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return kept
 
 
-async def _query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
+async def query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
     """Each call site's query-count reading (``evidence.query_counts``), by symbol id.
 
     ``evidence.measured_fold.fold_query_readings`` over this repository's
@@ -1133,7 +1133,7 @@ async def gated_performance_counts(
     )
 
 
-def _fold_rollups(groups: Any) -> list[PerformanceFileRollup]:
+def fold_rollups(groups: Any) -> list[PerformanceFileRollup]:
     """One rollup per file from the grouped ``performance_file_rollups`` rows."""
     folded: dict[str, dict[str, int]] = {}
     queued_states: dict[str, set[str]] = {}
@@ -1212,7 +1212,7 @@ async def performance_file_rollups(
             PerformanceOpportunity.queue_eligible,
         )
     )
-    rollups = _fold_rollups(result.all())
+    rollups = fold_rollups(result.all())
     # Best rank first, then path, so the order a cap is applied against is
     # total and does not move between two reads of the same store.
     rollups.sort(key=lambda r: (r.best_rank, r.file_path))
@@ -1602,7 +1602,8 @@ async def _benchmark_group(
     """Each workload's newest benchmark run: per result, the benchmark, the
     production function it measures and its numbers per operation
     (``evidence.benchmarks``). ``None`` when no benchmark result is stored."""
-    from ....evidence.benchmarks import benchmark_view, measured_functions
+    from ....evidence.benchmarks import benchmark_view
+    from ....evidence.benchmarks import measured_functions as benchmarked_functions
     from ....evidence.hotness import newest_runs
     from .evidence import benchmark_callees, benchmark_results, benchmark_runs
 
@@ -1615,7 +1616,7 @@ async def _benchmark_group(
     results = await benchmark_results(session, sorted(run.id for run in runs))
     callees = await benchmark_callees(session, repository_id, {r.symbol_id for r in results})
     view = benchmark_view(
-        runs, results, measured_functions(list(callees), callees), limit=max(limit, 0)
+        runs, results, benchmarked_functions(list(callees), callees), limit=max(limit, 0)
     )
     if view is None:
         return None
@@ -1784,12 +1785,18 @@ async def _function_context(
     from ..git import function_owner_history
     from ..graph import get_node_degree_counts_bulk
     from .function_facts import tests_for_functions
+    from .health import health_exclude_spec
 
     if not symbol_ids:
         return _FunctionContext({}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
+    exclude_spec = await health_exclude_spec(session, repository_id)
     degrees = await get_node_degree_counts_bulk(
-        session, repository_id, symbol_ids, edge_types=sorted(SYMBOL_USE_EDGE_TYPES)
+        session,
+        repository_id,
+        symbol_ids,
+        edge_types=sorted(SYMBOL_USE_EDGE_TYPES),
+        exclude_spec=exclude_spec,
     )
     constructs: dict[str, set[str]] = {}
     sources = await _callers_of(session, repository_id, symbol_ids, constructs)
@@ -1938,6 +1945,42 @@ async def measured_in_change(
     }
     tests = await _rerun_tests(session, repository_id, ranked, benchmarks, ran, stored)
     return measured_changes(edited, ranked, benchmarks, tests)
+
+
+async def function_row_tests(
+    session: AsyncSession, repository_id: str, symbol_ids: Collection[str]
+) -> dict[str, Any]:
+    """The tests of each of *symbol_ids* as a measured row names them
+    (``evidence.function_tests.row_tests``: the per-test map's tests that ran
+    its lines, else its nearest by call graph; benchmarks never), for a
+    surface that lists a function beside what it covers (an error group's
+    ``raised_in``). ``{symbol id: RowTests}``."""
+    from ....evidence.function_tests import row_tests, runnable_test
+    from ....ingestion.symbol_identity import file_of_symbol
+    from .coverage_map import tests_running_spans
+    from .function_facts import tests_for_functions
+
+    wanted = sorted(set(symbol_ids))
+    if not wanted:
+        return {}
+    spans = await _symbol_spans(session, repository_id, {file_of_symbol(s) for s in wanted})
+    lines = {
+        s.symbol_id: (path, s.start_line, s.end_line)
+        for path, held in spans.items()
+        for s in held
+        if s.symbol_id in wanted and s.start_line and s.end_line
+    }
+    ran = await tests_running_spans(session, repository_id, lines)
+    near = await tests_for_functions(session, repository_id, wanted)
+    # As the measured row does: a stored benchmark among them is never a test.
+    named = {t.selector for found in near.values() for t in found} | {
+        runnable_test(t, f) for found in ran.values() for t, f, _ in found
+    }
+    stored = await _stored_benchmarks(session, repository_id, named)
+    return {
+        sid: row_tests(ran.get(sid), near.get(sid), k=_MEASURED_TESTS, benchmarks=stored)
+        for sid in wanted
+    }
 
 
 async def _rerun_tests(
@@ -3091,24 +3134,34 @@ def _window_row(
     ).as_dict()
 
 
+#: The earlier private names, kept for code that still imports them.
+_measured_functions = measured_functions
+_query_readings = query_readings
+_fold_rollups = fold_rollups
+
 __all__ = [
     "PerformanceHeadline",
     "agent_hidden",
     "driven_through",
     "fill_static_costs",
     "finalize_performance_opportunities",
+    "fold_rollups",
+    "function_row_tests",
     "gated_performance_counts",
     "get_health_finding_by_public_id",
     "get_performance_opportunity",
     "get_performance_plan_rows",
     "get_performance_summary",
+    "hotspot_rows",
     "list_evidence_for_opportunities",
     "list_opportunity_evidence",
     "list_performance_opportunities",
     "measured_costs",
+    "measured_functions",
     "measured_in_change",
     "opportunity_details",
     "performance_facet_counts",
     "performance_headline",
+    "query_readings",
     "rows_driven_by",
 ]

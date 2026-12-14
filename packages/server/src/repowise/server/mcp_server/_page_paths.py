@@ -48,6 +48,8 @@ def in_scope(path: str, scope: str | None) -> bool:
 #
 # ``symbol_spotlight`` is included because its target_path is ``file.py::Sym``:
 # a page id built from a file path, so the file is recoverable by splitting.
+# ``flow_page`` is the same shape: its target_path is the entry it traces,
+# ``file.py::entry``, so it reduces to the entry's file.
 # Everything absent from this set is named by its members or by a curated id
 # (module_page by a structural group key, scc_page by ``scc-<hash>``,
 # layer_page by a layer name, repo_overview by the repo name,
@@ -58,6 +60,7 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
         "file_page",
         PAGELESS_FILE,
         "symbol_spotlight",
+        "flow_page",
         "api_contract",
         "infra_page",
     }

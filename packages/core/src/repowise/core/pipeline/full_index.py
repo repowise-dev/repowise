@@ -127,13 +127,10 @@ async def index_repo_full(
 
         vector_cleanup_ids = set(stale_page_ids) | debt["vectors"]
         if vector_cleanup_ids:
-            from repowise.core.persistence.vector_store.numpy_store import (
-                legacy_store_present,
-                vectors_dir,
-            )
+            from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
             store_dir = vectors_dir(repo_path)
-            if store_dir.exists() or legacy_store_present(store_dir):
+            if store_dir.exists():
                 from repowise.core.persistence.vector_store import NumpyVectorStore
                 from repowise.core.providers.embedding.base import MockEmbedder
 

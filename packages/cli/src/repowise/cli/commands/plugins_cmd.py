@@ -1,15 +1,18 @@
-"""``repowise plugins``: list loaded plugins and each seam's implementation; ``check`` runs the seam contracts; ``new`` writes a plugin package."""
+"""``repowise plugins``: list loaded plugins, the catalog's available ones and each seam's
+implementation; ``add`` installs one from the catalog; ``check`` runs the seam contracts;
+``new`` writes a plugin package."""
 
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 from dataclasses import asdict
 from pathlib import Path
 
 import click
 
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 
 #: Modules that define a seam or register its built-in implementations. A seam
 #: is only listed once its module is imported; a guard test keeps this complete.
@@ -140,21 +143,15 @@ def _settings_state(rows: list[dict], config: dict, environ: dict[str, str]) -> 
             row["next_command"] = row["missing"][0]["fix"] if missing else None
 
 
-def _versions() -> dict[str, str]:
-    """Each entry-point plugin's installed package version, by entry point name."""
-    from importlib.metadata import entry_points
+def _add_metadata(rows: list[dict]) -> None:
+    """Each entry-point plugin's installed ``version`` and its package ``description``."""
+    from repowise.core.registry.plugins import plugin_distributions
 
-    from repowise.core.registry.plugins import ENTRY_POINT_GROUP
-
-    found: dict[str, str] = {}
-    try:
-        for ep in entry_points(group=ENTRY_POINT_GROUP):
-            dist = getattr(ep, "dist", None)
-            if dist is not None:
-                found[ep.name] = dist.version
-    except Exception:  # corrupt metadata: the listing still works without versions
-        pass
-    return found
+    dists = plugin_distributions()
+    for row in rows:
+        dist = dists.get(row["name"]) if row["source"] == "entry point" else None
+        row["version"] = dist.version if dist is not None else None
+        row["description"] = (dist.metadata.get("Summary") or None) if dist is not None else None
 
 
 def _last_sync(entry: object) -> dict | None:
@@ -198,13 +195,81 @@ def _source_rows(rows: list[dict], config: dict, environ: dict[str, str]) -> lis
 
 def _sources_or_none(rows: list[dict], config: dict, environ: dict[str, str]) -> list[dict]:
     """:func:`_source_rows`, or none when a source breaks the listing; the plugins still list."""
-    import logging
-
     try:
         return _source_rows(rows, config, environ)
     except Exception as exc:  # a broken source must not hide every plugin
         logging.getLogger("repowise.plugins").warning("sources not listed: %s", type(exc).__name__)
         return []
+
+
+def _signals_here(root: Path) -> tuple[dict, bool]:
+    """The catalog's signals for the repository at *root*, and whether an error run
+    is stored, read from its store without creating one; none without a store."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli.helpers import get_db_url_for_repo, run_async
+    from repowise.core.persistence.database import create_engine, has_db_store
+
+    if not has_db_store(root):
+        return {}, False
+
+    async def read() -> tuple[dict, bool]:
+        from repowise.core.evidence.runtime_setup import errors_stored
+        from repowise.core.persistence import create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.plugins.catalog import load_signals
+
+        engine = create_engine(get_db_url_for_repo(root))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(root))
+                if repo is None:
+                    return {}, False
+                signals = await load_signals(session, repo.id, root)
+                return signals, await errors_stored(session, repo.id)
+        finally:
+            await engine.dispose()
+
+    try:
+        return run_async(read())
+    except (SQLAlchemyError, OSError):
+        return {}, False
+
+
+def _available_row(row) -> dict:
+    """A catalog row as ``repowise plugins --format json`` lists it under ``available``."""
+    item, signal = row.entry, row.signal
+    return {
+        "id": item.id,
+        "title": item.title,
+        "package": item.package,
+        "unlocks": item.unlocks,
+        "state": row.state,
+        "signal": {"detector": signal.detector, "evidence": signal.evidence} if signal else None,
+        "missing": list(row.missing),
+        "next_command": row.next_command,
+        "verify": item.verify,
+        "docs": item.docs,
+        "mark": item.mark,
+    }
+
+
+def _available(root: Path, environ: dict[str, str]) -> list[dict]:
+    """Every catalog entry and its first step left here, suggested ones first; none when
+    the config or a source breaks the catalog, so the plugins still list."""
+    from repowise.core.plugins.catalog import catalog_rows
+
+    try:
+        signals, errors_stored = _signals_here(root)
+    except Exception as exc:  # a store it cannot read: list the catalog with no reasons
+        logging.getLogger("repowise.plugins").warning("signals not read: %s", type(exc).__name__)
+        signals, errors_stored = {}, False
+    try:
+        rows = catalog_rows(root, signals=signals, environ=environ, errors_stored=errors_stored)
+    except Exception as exc:  # an unreadable config or a broken source
+        logging.getLogger("repowise.plugins").warning("catalog not listed: %s", type(exc).__name__)
+        return []
+    return [_available_row(r) for r in rows]
 
 
 def plugins_report() -> dict:
@@ -226,14 +291,13 @@ def plugins_report() -> dict:
         environ = repo_environ(Path.cwd())
     except RepoConfigError:
         environ = dict(os.environ)
-    versions = _versions()
-    for row in rows:
-        row["version"] = versions.get(row["name"]) if row["source"] == "entry point" else None
+    _add_metadata(rows)
     _settings_state(rows, config, environ)
     return {
         "api_version": PLUGIN_API_VERSION,
         "plugins": rows,
         "sources": _sources_or_none(rows, config, environ),
+        "available": _available(Path.cwd(), environ),
         "seams": {
             name: {"default": registry.default, "implementations": registry.names}
             for name, registry in sorted(seams().items())
@@ -243,17 +307,25 @@ def plugins_report() -> dict:
 
 
 @click.group("plugins", invoke_without_command=True)
+@click.option(
+    "--seams",
+    "show_seams",
+    is_flag=True,
+    help="Also list each seam's implementations, each plugin's registrations and the "
+    "document extractors.",
+)
 @format_option()
 @click.pass_context
-def plugins_command(ctx: click.Context, fmt: str) -> None:
-    """List loaded plugins and the implementation each seam uses."""
+def plugins_command(ctx: click.Context, show_seams: bool, fmt: str) -> None:
+    """List loaded plugins, their sources and the catalog of plugins to add.
+
+    --seams adds the implementation each seam uses, and --format json always holds it.
+    """
     if ctx.invoked_subcommand is None:
-        _list_plugins(fmt)
+        _list_plugins(fmt, show_seams=show_seams)
 
 
-def _list_plugins(fmt: str) -> None:
-    from rich.markup import escape
-
+def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
     from repowise.cli.helpers import console
     from repowise.core.registry.plugins import ENTRY_POINT_GROUP, ENV_VAR
 
@@ -265,13 +337,35 @@ def _list_plugins(fmt: str) -> None:
     console.print(f"plugin API version {report['api_version']}")
     if not report["plugins"]:
         console.print(
-            f"No plugins loaded. Install one that declares a [bold]{ENTRY_POINT_GROUP}[/bold] "
-            f"entry point, or list modules in [bold]{ENV_VAR}[/bold]."
+            "No plugins loaded. Add one from the catalog below with "
+            "[bold]repowise plugins add <id>[/bold], or build your own: a package with a "
+            f"[bold]{ENTRY_POINT_GROUP}[/bold] entry point, or modules listed in "
+            f"[bold]{ENV_VAR}[/bold]."
         )
     for r in report["plugins"]:
-        _print_plugin_row(r)
+        _print_plugin_row(r, show_seams=show_seams)
+    # A never-synced source whose catalog row names the same next step is said once, there.
+    catalog_next = {r["id"]: r["next_command"] for r in report["available"]}
     for src in report["sources"]:
-        _print_source_row(src)
+        said = src["source"] in catalog_next and catalog_next[src["source"]] == src["next_command"]
+        if src["last_sync"] or not said:
+            _print_source_row(src)
+    _print_available(report["available"])
+    _print_seams(report, show_seams=show_seams)
+
+
+def _print_seams(report: dict, *, show_seams: bool) -> None:
+    """Each seam's implementations and the document extractors, else one line counting the seams."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    if not show_seams:
+        console.print(
+            f"[dim]{len(report['seams'])} seams: "
+            "repowise plugins --seams lists each one's implementations.[/dim]"
+        )
+        return
     for name, row in report["seams"].items():
         others = ", ".join(row["implementations"])
         console.print(
@@ -279,6 +373,35 @@ def _list_plugins(fmt: str) -> None:
         )
     for extension, name in sorted(report["document_extractors"].items()):
         console.print(f"document extractor [bold]{escape(extension)}[/bold]: {escape(name)}")
+
+
+#: Each catalog state as the listing says it.
+_STATE_WORDS = {
+    "not_installed": "not installed",
+    "not_loaded": "installed, did not load",
+    "needs_settings": "needs settings",
+    "not_applicable": "nothing to read here",
+    "not_synced": "ready, never synced",
+    "synced": "connected",
+}
+
+
+def _print_available(rows: list[dict]) -> None:
+    """The catalog: per entry its reason here, its state and next command, then what it gives."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    if not rows:
+        return
+    first = " (suggested for this repository first)" if rows[0]["signal"] else ""
+    console.print(f"[bold]Available[/bold]{first}:")
+    for r in rows:
+        why = f" (suggested: {escape(r['signal']['evidence'])})" if r["signal"] else ""
+        state = _STATE_WORDS.get(r["state"], r["state"])
+        nxt = f". Next: [cyan]{escape(r['next_command'])}[/cyan]" if r["next_command"] else ""
+        console.print(f"  [bold]{escape(r['title'])}[/bold]{why}: {escape(state)}{nxt}")
+        console.print(f"    [dim]{escape(r['unlocks'])}[/dim]")
 
 
 def _print_source_row(src: dict) -> None:
@@ -294,7 +417,7 @@ def _print_source_row(src: dict) -> None:
     )
 
 
-def _print_plugin_row(r: dict) -> None:
+def _print_plugin_row(r: dict, *, show_seams: bool = False) -> None:
     from rich.markup import escape
 
     from repowise.cli.helpers import console
@@ -307,7 +430,9 @@ def _print_plugin_row(r: dict) -> None:
     console.print(
         f"[bold]{escape(r['name'])}[/bold]  {r['source']}  {escape(r['target'])}  {status}"
     )
-    if r["seams"]:
+    if r.get("description"):
+        console.print(f"  [dim]{escape(r['description'])}[/dim]")
+    if show_seams and r["seams"]:
         console.print(f"  registered: {escape(', '.join(r['seams']))}")
     for m in r.get("missing", ()):
         console.print(
@@ -318,6 +443,244 @@ def _print_plugin_row(r: dict) -> None:
         applied = ", ".join(r["storage"]["applied"]) or "none"
         pending = ", ".join(r["storage"]["pending"]) or "none"
         console.print(escape(f"  storage: applied {applied}; pending {pending}"))
+
+
+@plugins_command.command("add")
+@click.argument("plugin_id", metavar="ID")
+@click.option("--yes", "-y", is_flag=True, help="Install without asking first.")
+@format_option()
+def add_command(plugin_id: str, yes: bool, fmt: str) -> None:
+    """Install the catalog plugin ID where repowise runs, then say what is left to connect it.
+
+    ID is one `repowise plugins` lists under Available, such as sentry or
+    postgres. The installer follows how repowise was installed (uv tool, pipx,
+    a virtualenv, conda). It asks before installing unless --yes, and
+    `--format json` without --yes prints the plan and installs nothing. When it
+    cannot install here (a source checkout, a system Python) it prints the
+    command for a person to run and exits 3.
+    """
+    from repowise.core import extras
+    from repowise.core.plugins.catalog import entry
+    from repowise.core.registry.plugins import plugin_distributions
+
+    item = entry(plugin_id.removeprefix("repowise-"))
+    if item is None:
+        _refuse_unknown_plugin(plugin_id, fmt)
+        return
+    if item.package is None:
+        _report_added(item, "built_in", fmt)
+        return
+    dist = plugin_distributions().get(item.id)
+    if dist is not None and extras.is_distribution(dist, item.package):
+        _report_added(item, "already_installed", fmt, version=dist.version)
+        return
+    plan = extras.plan_plugin(item.package)
+    if not plan.runnable:
+        _hand_over(item, plan, fmt)
+    if not yes and not _confirmed(item, plan, fmt):
+        return
+    version = _install_plugin(item, plan, fmt)
+    _record_added(item, "installed")
+    _report_added(item, "installed", fmt, version=version, plan=plan)
+
+
+def _record_added(item, status: str) -> None:
+    """Where an install ends, once per plugin: ``installed``, ``failed`` or ``declined``."""
+    from repowise.cli.platform.telemetry import record_plugin_added
+
+    record_plugin_added(item.id, status)
+
+
+def _refuse_unknown_plugin(plugin_id: str, fmt: str) -> None:
+    from repowise.core.plugins.catalog import CATALOG
+
+    known = [item.id for item in CATALOG]
+    emit_refusal(
+        "unknown_plugin",
+        f"No plugin named {plugin_id} is in the catalog.",
+        fmt,
+        remedy=f"Add one of: {', '.join(known)}. `repowise plugins` says what each one gives.",
+        known=known,
+        next_command="repowise plugins",
+    )
+
+
+def _plan_payload(item, plan) -> dict:
+    payload = {"plugin": item.id, "package": item.package, "method": plan.method}
+    if plan.first:
+        payload["first_command"] = plan.first
+    payload["command"] = plan.command
+    if plan.keep:
+        payload["keep_command"] = plan.keep
+    return payload
+
+
+def _hand_over(item, plan, fmt: str) -> None:
+    """Print the command for a person to run, and exit with the needs-human code."""
+    from rich.markup import escape
+
+    from repowise.cli.errors import failed_exit
+    from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
+
+    why = f"repowise does not install {item.package} here, since {plan.reason}."
+    if fmt == "json":
+        emit_json({"status": "needs_human", **_plan_payload(item, plan), "why": why})
+    else:
+        notices = notice_console(fmt)
+        notices.print(f"[yellow]{escape(why)}[/yellow] Run it yourself:")
+        for line in (plan.first, plan.command):
+            if line:
+                notices.print(f"  [bold]{escape(line)}[/bold]")
+        notices.print(
+            f"[dim]Then run repowise plugins add {escape(item.id)} again for the steps left.[/dim]"
+        )
+    raise failed_exit("needs_human", EXIT_NEEDS_HUMAN)
+
+
+def _confirmed(item, plan, fmt: str) -> bool:
+    """Whether to install now: asks in a terminal; elsewhere prints the plan and says no."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    again = f"repowise plugins add {item.id} --yes"
+    if fmt == "json":
+        emit_json({"status": "plan", **_plan_payload(item, plan), "next_command": again})
+        return False
+    if not _interactive():
+        console.print(f"Installs {escape(item.package)} with: [bold]{escape(plan.command)}[/bold]")
+        console.print(f"Next: [cyan]{escape(again)}[/cyan]")
+        return False
+    if click.confirm(f"Install {item.package} with `{plan.command}`?", default=True):
+        return True
+    _record_added(item, "declined")
+    console.print(f"Not installed. Later: [cyan]{escape(again)}[/cyan]")
+    return False
+
+
+def _interactive() -> bool:
+    from repowise.cli._stdio import stdin_is_console
+
+    return stdin_is_console()
+
+
+def _install_plugin(item, plan, fmt: str) -> str:
+    """Run *plan* and return the installed version; refuses with the reason when it fails."""
+    from contextlib import nullcontext
+
+    from repowise.cli.helpers import console
+    from repowise.core import extras
+
+    spinner = nullcontext() if fmt == "json" else console.status(f"Installing {item.package}...")
+    try:
+        with spinner:
+            return extras.install_plugin(item.id, item.package, plan=plan)
+    except extras.ExtraInstallError as exc:
+        _record_added(item, "failed")
+        emit_refusal(
+            "install_failed",
+            str(exc),
+            fmt,
+            remedy=f"Fix what it says, or run it yourself: {plan.command}",
+            **_plan_payload(item, plan),
+        )
+        raise AssertionError("unreachable") from None
+
+
+def _catalog_row(item):
+    """*item*'s catalog row for the repository here; None when the config or a source breaks it."""
+    from repowise.cli.ui import repo_environ
+    from repowise.core.plugins.catalog import catalog_rows
+
+    root = Path.cwd()
+    try:
+        rows = catalog_rows(root, signals={}, environ=repo_environ(root))
+    except Exception as exc:  # an unreadable config or a broken source
+        logging.getLogger("repowise.plugins").warning("catalog not read: %s", type(exc).__name__)
+        return None
+    return next((r for r in rows if r.entry.id == item.id), None)
+
+
+def _report_added(item, status: str, fmt: str, *, version: str | None = None, plan=None) -> None:
+    """The outcome and the steps left: settings, the verify command, the MCP restart."""
+    row = _catalog_row(item)
+    if status == "installed" and row is not None and row.state == "not_installed":
+        # Plugins loaded in this process before the install: its row cannot see
+        # the new one, and the verify command, a new process, names what is left.
+        row = None
+    payload = {
+        "status": status,
+        "plugin": item.id,
+        "package": item.package,
+        "version": version,
+        "unlocks": item.unlocks,
+        "state": row.state if row else None,
+        "missing": list(row.missing) if row else [],
+        "next_command": row.next_command if row else item.verify,
+        "verify": item.verify,
+        "docs": item.docs,
+        # A running MCP server read its plugins when it started.
+        "restart_mcp": item.package is not None,
+    }
+    if plan is not None:
+        payload.update(_plan_payload(item, plan))
+    if fmt == "json":
+        emit_json(payload)
+        return
+    _print_added(item, payload)
+
+
+def _print_added(item, payload: dict) -> None:
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+    from repowise.cli.ui.brand import OK
+
+    status = payload["status"]
+    if status == "built_in":
+        console.print(f"{escape(item.title)} is built into repowise, nothing to install.")
+    else:
+        done = "installed" if status == "installed" else "is already installed"
+        console.print(
+            f"[{OK}]✓[/] {escape(item.package)} {escape(payload['version'] or '')} {done}."
+        )
+    console.print(f"  {escape(item.unlocks)}")
+    if payload.get("keep_command"):
+        keep = escape(payload["keep_command"])
+        console.print(f"  [dim]To keep it across uv tool upgrades: {keep}[/dim]")
+    elif payload.get("method") == "uv tool":
+        console.print(
+            f"  [dim]To keep it across uv tool upgrades, add --with {escape(item.package)} "
+            "to the uv tool install line repowise was installed with.[/dim]"
+        )
+    _print_steps(item, payload)
+
+
+def _print_steps(item, payload: dict) -> None:
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    for m in payload["missing"]:
+        console.print(f"  Set {escape(m['key'])}: [cyan]{escape(m['fix'])}[/cyan]")
+    nxt = payload["next_command"]
+    if payload["state"] == "not_loaded":
+        console.print("  It did not load. [cyan]repowise plugins[/cyan] says why.")
+    elif not payload["missing"] and nxt and nxt != item.verify:
+        console.print(f"  Next: [cyan]{escape(nxt)}[/cyan]")
+    if payload["state"] == "synced":
+        console.print(f"  Connected. Sync again: [cyan]{escape(item.verify)}[/cyan]")
+    else:
+        console.print(f"  Then verify: [cyan]{escape(item.verify)}[/cyan]")
+    if payload["status"] == "built_in":
+        console.print(f"  [dim]How to connect it: {escape(item.docs)}[/dim]")
+    elif payload["status"] == "installed":
+        console.print("  Restart your agent's MCP server so it loads the plugin.")
+    else:
+        console.print(
+            "  Restart your agent's MCP server if it started before the install, "
+            "so it loads the plugin."
+        )
 
 
 @plugins_command.command("check")

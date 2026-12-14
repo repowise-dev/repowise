@@ -32,7 +32,11 @@ from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbo
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
 from ..categories import file_category
-from ..entry_points import orientation_entry_points, rank_entry_point_paths
+from ..entry_points import (
+    orientation_entry_points,
+    orientation_entry_points_view,
+    rank_entry_point_paths,
+)
 from ..models import GenerationConfig
 from ..public_api import is_public_api
 from .contexts import (
@@ -51,6 +55,7 @@ from .graph_intelligence import (
     extract_community_meta,
     extract_heritage,
 )
+from .include_guard import mark_include_guard
 from .module_excerpts import module_excerpts
 from .module_facts import (
     ModuleBudget,
@@ -396,8 +401,11 @@ class ContextAssembler:
             import_list = []
 
         # Structural file dependencies only. The full graph also contains
-        # file→symbol containment and historical co-change edges.
-        in_edges = file_dependency_neighbors(graph, path, incoming=True)
+        # file→symbol containment and historical co-change edges. Importers
+        # are sorted: a graph patch re-adds re-resolved files' edges after the
+        # seeded ones, so in-edge order differs from a full build's, and the
+        # page lists (and caps at 25) importers in this order.
+        in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
 
         # Decoded to derive the vocabulary below, and deliberately not carried on
@@ -410,6 +418,9 @@ class ContextAssembler:
         # exhausted memory on large repositories (issue #1394). ``source_text``
         # is local, so it is freed as soon as this function returns.
         source_text = source_bytes.decode("utf-8", errors="replace")
+        # A header's include guard stays a symbol, but it is not what the
+        # header offers; flag it so the API listings leave it out.
+        mark_include_guard(sym_dicts, parsed.file_info.language, source_text)
 
         # Dependency summaries from already-completed pages
         dep_summaries: dict[str, str] = {}
@@ -1023,8 +1034,11 @@ class ContextAssembler:
             # Ranked, not filtered, and ranked by the helper every other
             # orientation surface now calls so they cannot name different
             # front doors. Why it is ranked at all is on
-            # ``orientation_entry_points``.
-            entry_points=orientation_entry_points(repo_structure),
+            # ``orientation_entry_points``. The production view is the one
+            # get_overview's own list passes, so the essay and the list agree.
+            entry_points=orientation_entry_points_view(
+                orientation_entry_points(repo_structure, graph_builder=graph_builder)
+            ),
             top_files_by_pagerank=top_files,
             circular_dependency_count=circular_count,
             communities=communities_list,

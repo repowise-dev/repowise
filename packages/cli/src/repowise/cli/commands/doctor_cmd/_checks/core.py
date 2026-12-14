@@ -59,11 +59,13 @@ def _repowise_dir_check(repowise_dir: _DoctorPath) -> DoctorCheck:
 
 
 def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
-    """Report the post-commit hook through hooks.status, which asks git for the
+    """Report the sync hooks through hooks.status, which asks git for the
     real hooks directory, so worktrees and core.hooksPath read correctly.
 
-    Never a fail: init installs it by default and ``--no-hook`` opts out, so
-    a missing hook is a warn naming the command that turns auto-sync on."""
+    Never a fail: init installs them by default and ``--no-hook`` opts out, so
+    a missing hook is a warn naming the command that turns auto-sync on. The
+    row keeps its post-commit name and id; a post-commit block whose
+    post-merge or post-rewrite sibling is missing is a warn too."""
     name, check_id = "Post-commit hook", "post-commit-hook"
     try:
         from repowise.cli.hooks import status as _hook_status
@@ -72,6 +74,9 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
     except Exception as exc:
         detail = f"could not read hook state ({exc})"
         return _check(name, True, detail, check_id=check_id, warn=True)
+    if state.startswith("installed") and "not set up;" in state:
+        # Commits sync, but a pull, merge or rebase leaves the index behind.
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     if state.startswith("installed"):
         return _check(name, True, state, check_id=check_id)
     if state == "not installed":
@@ -257,18 +262,19 @@ def _vector_store_readable(store_dir: _DoctorPath) -> bool:
     from repowise.core.providers.embedding.base import MockEmbedder
 
     try:
-        NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False)._refresh()
+        NumpyVectorStore(store_dir, MockEmbedder(), refuse_legacy=False)._refresh()
     except Exception:
         return False
     return True
 
 
 def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
-    """The LanceDB store an earlier version wrote, once its vectors were converted.
+    """The LanceDB store from before 0.63, once ``.repowise/vectors`` replaced it.
 
-    Conversion leaves it in place, so a downgrade still finds it. Nothing
-    reads it again, so doctor offers to delete it, and deletes it only under
-    ``--repair``. ``None`` while it is still the only copy.
+    Converted by 0.63 or rebuilt by ``reindex``, it is never read again, so
+    doctor offers to delete it, and deletes it only under ``--repair``.
+    ``None`` while it is still the only copy: the vector store row then says
+    to run ``repowise reindex``.
     """
     from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
@@ -277,19 +283,19 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not legacy.is_dir():
         return None
     manifest = read_vector_manifest(ctx.repowise_dir / VECTORS_DIRNAME)
-    if not manifest or not manifest.get("converted_from"):
+    if not manifest:
         return None
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
-        # The converted copy is damaged: the old store may be the only good one.
+        # The new store is damaged: keep the old one until a reindex replaces it.
         return None
     size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",
         True,
-        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) was converted to "
-        f".repowise/{VECTORS_DIRNAME} and is no longer read; `repowise doctor --repair` "
-        "deletes it",
+        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) is from before 0.63 "
+        f"and no longer read (.repowise/{VECTORS_DIRNAME} replaced it). "
+        "`repowise doctor --repair` deletes it",
         check_id="legacy-vector-store",
         warn=True,
         fix="repowise doctor --repair",

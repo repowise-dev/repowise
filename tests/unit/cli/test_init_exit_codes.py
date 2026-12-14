@@ -243,3 +243,68 @@ def test_failed_pages_gap_names_the_command_that_writes_them():
     assert many == "5 pages failed to generate; write them with: repowise generate --unwritten"
     structural = failed_pages_gap(["file_page:src/a.py"])
     assert structural.endswith("repowise init --resume")
+
+
+def test_a_run_built_from_code_resumes_its_failed_pages_from_code():
+    """``generate`` needs a model, which a --no-prose run did not use."""
+    from repowise.cli.commands.init_cmd._exit import failed_pages_gap
+
+    gap = failed_pages_gap(["module_page:src/a"], from_code=True)
+    assert gap.endswith("write it with: repowise init --resume --no-prose")
+    assert run_gaps(failed_page_ids=["module_page:src/a"], embed_error=None, from_code=True) == [
+        gap
+    ]
+
+
+def test_indexing_warnings_report_which_step_warned():
+    from repowise.cli.commands.init_cmd._exit import warning_kinds
+
+    kinds = warning_kinds(
+        [
+            "Git indexing skipped: Failed to initialize: Bad git executable.",
+            "Git history skipped for partial clone (filter: blob:none) to avoid fetching",
+            "No parser installed for: kotlin (3 files). These files are indexed",
+            # Names the analyses it would recompute, and is still a checkpoint.
+            "Analysis checkpoint not saved (disk full); a resumed run will have to "
+            "recompute dead code, health and decisions.",
+            "Decision extraction skipped: boom",
+            "  ↳ coverage lcov.info: unreadable",
+            "Health analysis skipped: boom",
+            "something new",
+        ]
+    )
+    assert kinds == (
+        "checkpoint,coverage,decisions,git,git_partial_clone,grammar_missing,health,other"
+    )
+    # The exception text after the colon never decides the label.
+    assert warning_kinds(["Health analysis skipped: no coverage table"]) == "health"
+    assert warning_kinds(["  ↳ 3 report file(s) did not map to the repo tree"]) == "coverage"
+
+
+def test_init_while_an_update_holds_the_lock_names_the_owner_and_a_reason(repo):
+    from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
+
+    assert try_acquire_update_lock(repo, None) is None
+    try:
+        result = CliRunner().invoke(
+            cli, ["init", str(repo), "--no-workspace", "--no-prose", "--yes"], standalone_mode=False
+        )
+    finally:
+        release_update_lock(repo)
+
+    assert getattr(result.exception, "reason", None) == "update_running"
+    assert str(result.exception).startswith("Another `repowise update` (pid ")
+
+
+def test_provider_validation_failure_says_where_the_key_came_from_and_the_way_round(
+    repo, monkeypatch
+):
+    from repowise.cli.commands.init_cmd._provider import _validation_fix
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-bad")
+    fix = _validation_fix("anthropic", repo)
+    assert "read from env:ANTHROPIC_API_KEY" in fix
+    assert "--provider" in fix
+    assert "repowise init --no-prose" in fix
+    keyless = _validation_fix("codex", repo)
+    assert keyless.startswith("Choose another provider with --provider")

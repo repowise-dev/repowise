@@ -74,8 +74,7 @@ export function ScoreSplit({ categories, signals }: ScoreSplitProps) {
                 <InfoTip content={p.tip} label={`About ${p.label.toLowerCase()}`} />
               </dt>
               <dd className="tabular-nums text-[var(--color-text-primary)]">
-                {parts[p.key] > 0 ? "−" : ""}
-                {parts[p.key].toFixed(2)}
+                −{parts[p.key].toFixed(2)}
               </dd>
             </div>
           ))}

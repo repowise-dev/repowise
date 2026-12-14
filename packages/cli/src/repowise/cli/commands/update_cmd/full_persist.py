@@ -18,6 +18,7 @@ import structlog
 
 from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
+    DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
@@ -250,7 +251,7 @@ async def persist_nodes(ctx: FullUpdatePersist) -> None:
 async def persist_dead_code(ctx: FullUpdatePersist) -> None:
     # Repo-wide: dead code is a cross-file property, so a file-scoped write
     # would keep an unchanged module's stale verdict.
-    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
 
     with timed(ctx.timings, "persist.dead_code"):
         await replace_dead_code_findings(
@@ -259,6 +260,9 @@ async def persist_dead_code(ctx: FullUpdatePersist) -> None:
             [dataclasses.asdict(f) for f in ctx.dead_code_report.findings],
             scope=ctx.dead_code_report.authoritative_paths,
         )
+        # Health (and its symbol_hotness rebuild) ran before this step, so the
+        # findings just written are checked against fresh evidence here.
+        await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def refresh_externals(ctx: FullUpdatePersist) -> None:
@@ -390,6 +394,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
     Step("Graph edges persist", persist_edges, range_scoped=True),

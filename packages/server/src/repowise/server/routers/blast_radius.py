@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core import git_refs
 from repowise.core.analysis.change_candidates import (
     ChangeCandidate,
     UnknownChangeError,
@@ -78,6 +79,11 @@ _REVIEWS = IndexStampCache(16)
 #: Warm-up tasks in flight by (repository, change), held so they are not
 #: collected mid-run and so a page refreshed while one runs starts no second.
 _WARMING: dict[tuple[str, str, int], asyncio.Task[None]] = {}
+#: Checkout folders git has confirmed are inside a work tree. A folder that is
+#: copied without its ``.git`` (or never had one) is not a checkout, though it
+#: exists. Only a yes is kept: ``git_refs.toplevel`` also answers ``""`` when
+#: the git call fails, so a no is asked again on the next request.
+_WORK_TREES: set[str] = set()
 
 _T = TypeVar("_T")
 
@@ -226,7 +232,14 @@ async def _checkout(session: AsyncSession, repo_id: str) -> str | None:
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
-    return repo.local_path if repo.local_path and os.path.isdir(repo.local_path) else None
+    path = repo.local_path
+    if not path or not os.path.isdir(path):
+        return None
+    if path not in _WORK_TREES:
+        if not await asyncio.to_thread(git_refs.toplevel, path):
+            return None
+        _WORK_TREES.add(path)
+    return path
 
 
 @router.get("/{repo_id}/blast-radius/changes", response_model=ChangeCandidatesResponse)

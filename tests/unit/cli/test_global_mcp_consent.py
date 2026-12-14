@@ -17,6 +17,7 @@ import pytest
 from rich.console import Console
 
 from repowise.cli.editor_integrations import claude_config, global_mcp
+from repowise.cli.mcp_config import generate_mcp_config
 
 _REAL_HOME = Path.home()
 _LAUNCH_DIR_ARGS = ["mcp", "--transport", "stdio"]
@@ -38,6 +39,10 @@ def _arg(path: Path) -> str:
 
 def _entry(target: str, command: str = "repowise") -> dict:
     return {"command": command, "args": ["mcp", target, "--transport", "stdio"]}
+
+
+#: What every entry repowise writes carries, refreshed on a kept entry too.
+_DESCRIPTION = generate_mcp_config(None)["mcpServers"]["repowise"]["description"]
 
 
 def _write(path: Path, entry: dict) -> None:
@@ -209,13 +214,20 @@ def test_same_target_is_quiet_and_never_asks(home: Path, repo: Path, monkeypatch
     assert buf.getvalue() == ""
 
 
-def test_same_target_refreshes_only_the_command(home: Path, repo: Path, monkeypatch) -> None:
+def test_same_target_refreshes_only_command_and_description(
+    home: Path, repo: Path, monkeypatch
+) -> None:
     _no_desktop(monkeypatch)
     args = ["mcp", _arg(repo), "--transport", "stdio", "--tools", "lean"]
-    _write(_code(home), {"command": "C:/old/repowise.exe", "args": args})
+    old = {"command": "C:/old/repowise.exe", "args": args, "description": "older text"}
+    _write(_code(home), old)
 
     assert claude_config.register_with_claude_code(repo) == _code(home)
-    assert _stored(_code(home)) == {"command": "repowise", "args": args}
+    assert _stored(_code(home)) == {
+        "command": "repowise",
+        "args": args,
+        "description": _DESCRIPTION,
+    }
 
 
 def test_command_only_change_is_one_quiet_line(home: Path, repo: Path, monkeypatch) -> None:
@@ -230,14 +242,15 @@ def test_command_only_change_is_one_quiet_line(home: Path, repo: Path, monkeypat
     assert len(out.splitlines()) == 1 and "command moves to repowise" in out
 
 
-def test_launch_dir_entry_only_gets_its_command_refreshed(
+def test_launch_dir_entry_only_gets_command_and_description_refreshed(
     home: Path, repo: Path, monkeypatch
 ) -> None:
     _no_desktop(monkeypatch)
     _write(_code(home), {"command": "C:/old/repowise.exe", "args": ["mcp", "--all"]})
 
     assert claude_config.register_with_claude_code(repo) == _code(home)
-    assert _stored(_code(home)) == {"command": "repowise", "args": ["mcp", "--all"]}
+    expected = {"command": "repowise", "args": ["mcp", "--all"], "description": _DESCRIPTION}
+    assert _stored(_code(home)) == expected
 
 
 def test_hand_shaped_entry_is_kept(home: Path, repo: Path, monkeypatch) -> None:
@@ -422,8 +435,7 @@ def test_plan_screen_lists_only_entries_that_change(
     desktop = _desktop(home, monkeypatch)
     _write(_code(home), _entry(_arg(other)))
     assert outside_lines(repo) == (
-        "Claude Desktop repowise MCP entry will be added, "
-        f"serving {_arg(repo)}",
+        f"Claude Desktop repowise MCP entry will be added, serving {_arg(repo)}",
     )
     _write(desktop, _entry(_arg(other)))
     assert outside_lines(repo) == ()
@@ -601,7 +613,9 @@ def test_doctor_reads_claude_json_and_flags_a_stranded_settings_entry(
     assert not wedged and row.detail == "serves the repo Claude Code is started in"
 
 
-def test_uninstall_removes_only_our_claude_json_member(home: Path, other: Path, monkeypatch) -> None:
+def test_uninstall_removes_only_our_claude_json_member(
+    home: Path, other: Path, monkeypatch
+) -> None:
     from repowise.cli.agent_targets.targets.claude_code import TARGET
     from repowise.cli.agent_targets.types import FileAction, Scope
 

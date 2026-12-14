@@ -239,6 +239,27 @@ SCOPES: dict[str, dict[str, Any]] = {
 }
 
 
+_MISSING = object()
+
+
+def scope_groups(rows: Iterable[Any]) -> list[tuple[Any, ...]]:
+    """``(*SCOPED_GROUP_FIELDS, count)`` over opportunity rows held in memory:
+    the grouped aggregate ``performance_facet_counts(scoped=True)`` reads off
+    the stored table, for :func:`scope_counts` and :func:`fold_scoped_facets`.
+
+    Each row is read by field name and must carry every one of
+    :data:`SCOPED_GROUP_FIELDS`; a missing field raises ``KeyError`` rather
+    than counting as ``None``.
+    """
+    counts: dict[tuple[Any, ...], int] = {}
+    for row in rows:
+        key = tuple(field(row, name, _MISSING) for name in SCOPED_GROUP_FIELDS)
+        if _MISSING in key:
+            raise KeyError(SCOPED_GROUP_FIELDS[key.index(_MISSING)])
+        counts[key] = counts.get(key, 0) + 1
+    return [(*key, count) for key, count in counts.items()]
+
+
 def scope_counts(groups: Iterable[Sequence[Any]], *, judged: bool = True) -> dict[str, int]:
     """How many causes each scope holds before the narrowing filters, from the
     same ``(*SCOPED_GROUP_FIELDS, count)`` groups the scoped facets fold, so
@@ -913,6 +934,7 @@ __all__ = [
     "rescope_summary",
     "row_sort_key",
     "scope_counts",
+    "scope_groups",
     "serialize",
     "served_position",
     "sort_keys",

@@ -1398,6 +1398,22 @@ def test_a_dotnet_unit_is_told_how_to_trace_a_run_but_never_led_to_one(tmp_path:
     assert run["ingest"] is None and ARGS_PLACEHOLDER not in run["command"]
 
 
+def test_a_c_unit_is_told_to_build_then_profile_a_binary(tmp_path: Path) -> None:
+    (tmp_path / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\nproject(calc)\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.c").write_text("int main(void) { return 0; }\n")
+
+    (run,) = _targets(tmp_path)
+
+    assert (run["class"], run["workload"]) == ("entry_point", "native run")
+    assert run["command"] is None and run["ingest"] is None
+    assert "Build the project first" in run["reason"]
+    assert "repowise perf profile -- <binary> <args>" in run["reason"]
+    # Shown, not offered: the agent picks and builds the binary, so no step.
+    # (The reason itself names `<binary>` and `<args>` as the parts to fill in.)
+    assert not is_offered(run)
+
+
 def test_an_entry_points_ingest_line_stores_its_program_without_the_profiler(tmp_path: Path) -> None:
     _python(tmp_path, scripts="")
     (tmp_path / "uv.lock").write_text("")

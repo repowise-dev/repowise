@@ -407,15 +407,13 @@ async def test_get_risk_pr_directive_runs_tests_in_import_reach(pr_checkout):
 
 @pytest.mark.asyncio
 async def test_get_risk_pr_directive_lists_tests_to_update(pr_checkout):
-    """The test named for the change leads the edit-list, beside the run-list."""
+    """The test importing the change leads the edit-list, beside the run-list."""
     from repowise.server.mcp_server import get_risk
 
     directive = (await get_risk(["src/auth/service.py"], changed_files=["src/auth/service.py"]))[
         "directive"
     ]
-    assert directive["tests_to_update"] == [
-        {"path": "tests/test_service.py", "reason": "name_pair"}
-    ]
+    assert directive["tests_to_update"] == [{"path": "tests/test_service.py", "reason": "imports"}]
     assert "tests/test_service.py" in directive["tests_to_run"]
 
     untested = (await get_risk(["src/db/models.py"], changed_files=["src/db/models.py"]))[
@@ -438,13 +436,13 @@ def _selected(tests, importers=(), changed="src/core.py"):
         basis={changed: "import-graph"},
         why={t: f"{changed} changed (import-graph)" for t in tests},
     )
-    return ChangeTests(selection=selection, importers=set(importers))
+    return ChangeTests(selection=selection, importers={changed: set(importers)})
 
 
 def _update_list(changed, tests, blast, exclude_spec=None, importers=()):
     from repowise.server.mcp_server.tool_risk.directives import _tests_to_update
 
-    rows = _tests_to_update(changed, _selected(tests, importers), blast, exclude_spec)
+    rows = _tests_to_update(changed, _selected(tests, importers, changed[0]), blast, exclude_spec)
     return [(r["path"], r["reason"]) for r in rows]
 
 
@@ -525,10 +523,68 @@ def test_tests_to_update_orders_by_rule_and_keeps_the_first_reason():
     }
     importers = {"tests/test_api.py", "tests/test_core.py"}
     assert _update_list(["src/core.py"], tests, blast, importers=importers) == [
-        ("tests/test_core.py", "name_pair"),
         ("tests/test_api.py", "imports"),
+        ("tests/test_core.py", "imports"),
         ("tests/test_misc.py", "co_change"),
     ]
+
+
+def test_tests_to_update_names_a_pair_only_for_a_file_no_test_imports():
+    """A name is the fallback for an unresolved graph, never beside an import:
+    ``tests/ui/test_core.py`` is not a test of ``src/core.py`` that
+    ``tests/test_api.py`` imports."""
+    tests = {"tests/ui/test_core.py", "tests/test_api.py", "tests/test_other.py"}
+    assert _update_list(["src/core.py"], tests, {}, importers={"tests/test_api.py"}) == [
+        ("tests/test_api.py", "imports")
+    ]
+    assert _update_list(["src/other.py"], tests, {}, importers=()) == [
+        ("tests/test_other.py", "name_pair")
+    ]
+
+
+def test_tests_to_update_an_importing_test_in_the_change_still_answers_for_its_file():
+    """The test that imports the file is being edited already; a namesake elsewhere
+    is not the fallback for it."""
+    assert (
+        _update_list(
+            ["src/core.py", "tests/test_core.py"],
+            {"tests/test_core.py", "tests/ui/test_core.py"},
+            {},
+            importers={"tests/test_core.py"},
+        )
+        == []
+    )
+
+
+def test_tests_to_update_name_pairs_see_every_changed_file():
+    """``a/index.test.ts`` belongs to the changed ``a/index.ts``, so it is never the
+    name pair of the changed ``b/index.ts``."""
+    from repowise.core.analysis.test_reachability import tests_to_update
+
+    rows = tests_to_update(
+        ["a/index.ts", "b/index.ts"],
+        ["a/index.test.ts", "a/other.test.ts"],
+        {"a/index.ts": {"a/other.test.ts"}},
+        [],
+        lambda _p: False,
+    )
+    assert rows == [{"path": "a/other.test.ts", "reason": "imports"}]
+
+
+def test_tests_to_update_counts_an_importing_test_the_selection_never_held():
+    """A runner config can name tests no filename rule knows (jest's
+    ``testMatch: ["**/*.jest.ts"]``); the import is the evidence. Test support
+    production importers and a Python helper (pytest's naming is read, not
+    guessed) still are not tests to update."""
+    importers = {
+        "src/test/unit/Config.jest.ts",
+        "src/test/utils/fixtures.ts",
+        "src/Main.ts",
+        "tests/replay/process_replay.py",
+    }
+    assert _update_list(
+        ["src/Config.ts"], {"src/test/suite/extension.test.ts"}, {}, importers=importers
+    ) == [("src/test/unit/Config.jest.ts", "imports")]
 
 
 def test_tests_to_update_leaves_out_tests_already_in_the_change():
@@ -995,8 +1051,8 @@ async def test_get_risk_reports_reach_not_the_uncalibrated_score(setup_mcp):
     )
     blast = expanded["pr_blast_radius"]
     assert expanded["risk_scales"][0]["field"] == "targets.*.hotspot_score"
-    assert structural_impact_band(blast["structural_impact_score"]) == (
-        expanded["directive"]["reach"]
+    assert (
+        structural_impact_band(blast["structural_impact_score"]) == (expanded["directive"]["reach"])
     )
     scale = blast["structural_impact_scale"]
     assert scale["calibration"]["status"] == "uncalibrated"
@@ -1009,6 +1065,7 @@ async def test_get_risk_reports_reach_not_the_uncalibrated_score(setup_mcp):
 @pytest.mark.asyncio
 async def test_get_risk_reach_is_null_when_the_analyzer_gave_no_score(setup_mcp, monkeypatch):
     from repowise.server.mcp_server import get_risk
+
     get_risk_module = importlib.import_module("repowise.server.mcp_server.tool_risk.get_risk")
 
     real = get_risk_module._pr_blast_radius
@@ -1472,3 +1529,13 @@ async def test_get_risk_since_counts_partners_over_the_window(setup_mcp, tmp_pat
     assert [(p["file_path"], p["support"]) for p in wide["co_change_partners"]] == [
         ("src/db/models.py", 2)
     ]
+
+
+def test_the_expanded_scale_band_agrees_with_reach():
+    """``include=["blast", "scales"]`` rebuilds the band; it reads the same floor."""
+    from repowise.server.mcp_server.tool_risk.directives import _trim_blast_lists
+    from repowise.server.mcp_server.tool_risk.directives_pr import reach_band
+
+    blast = {"structural_impact_score": 0.5, "transitive_affected": []}
+    scaled = _trim_blast_lists(blast, None, None, full_scale=True, dependents=201)
+    assert scaled["structural_impact_band"] == reach_band(0.5, 201) == "broad"

@@ -840,13 +840,16 @@ async def _parse_misses(
 
     def on_fallback(pool_exc: Exception) -> None:
         logger.warning(fallback_event, error=str(pool_exc))
-        if warn_on_fallback:
-            # Said out loud, not only logged: the index is still correct, but
-            # one process instead of up to eight makes a large repo several
-            # times slower for a reason nothing on screen explained.
+        on_message = getattr(progress, "on_message", None)
+        if warn_on_fallback and on_message is not None:
+            # Said out loud, not only logged: one process instead of up to
+            # eight makes a large repo several times slower for a reason
+            # nothing on screen explained. A "notice", not a warning: every
+            # file is still parsed, so the index is complete and the run must
+            # not end "finished with gaps" or be recorded as degraded.
             loop.call_soon_threadsafe(
-                emit_warning,
-                progress,
+                on_message,
+                "notice",
                 f"Parallel parsing unavailable ({pool_exc}); "
                 "falling back to a single process, which is much slower.",
             )

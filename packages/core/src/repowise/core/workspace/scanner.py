@@ -178,20 +178,26 @@ def scan_for_repos(
 
 def _is_git_repo(path: Path) -> bool:
     """Check if *path* contains a ``.git`` directory or file."""
-    return (path / ".git").exists()
+    try:
+        return (path / ".git").exists()
+    except OSError:
+        return False
 
 
 def _is_submodule(path: Path) -> bool:
     """A submodule has ``.git`` as a file pointing to the parent's modules dir."""
-    return (path / ".git").is_file() and not _is_linked_worktree(path)
+    try:
+        return (path / ".git").is_file() and not _is_linked_worktree(path)
+    except OSError:
+        return False
 
 
 def _is_linked_worktree(path: Path) -> bool:
     """A linked worktree's ``.git`` file points into another repo's ``.git/worktrees/``."""
     git_file = path / ".git"
-    if not git_file.is_file():
-        return False
     try:
+        if not git_file.is_file():
+            return False
         content = git_file.read_text(encoding="utf-8")
     except OSError:
         return False
@@ -246,6 +252,14 @@ def _generate_aliases(repo_root_pairs: list[tuple[Path, Path]]) -> dict[Path, st
     return alias_map
 
 
+def _has_repowise(path: Path) -> bool:
+    """Check if *path* contains an existing ``.repowise`` directory."""
+    try:
+        return (path / ".repowise").is_dir()
+    except OSError:
+        return False
+
+
 def _make_repo(
     abs_path: Path,
     root: Path,
@@ -257,6 +271,6 @@ def _make_repo(
         path=abs_path,
         name=abs_path.name,
         alias=alias,
-        has_repowise=(abs_path / ".repowise").is_dir(),
+        has_repowise=_has_repowise(abs_path),
         is_submodule=is_submodule,
     )

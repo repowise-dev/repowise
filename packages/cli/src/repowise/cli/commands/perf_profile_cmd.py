@@ -25,6 +25,7 @@ from typing import Any, NoReturn
 import click
 from rich.markup import escape
 
+from repowise.cli.errors import with_reason
 from repowise.cli.helpers import run_async
 from repowise.cli.output import emit_json, format_option, notice_console
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES
@@ -199,7 +200,7 @@ def perf_profile_command(
     if isinstance(tokens, ProfileRefusal):
         _refused(tokens, fmt)
     if duration is not None and (why := _duration_refusal(duration, timeout)):
-        _refused(ProfileRefusal("usage", why), fmt)
+        _refused(ProfileRefusal("usage", why), fmt, reason="duration_refused")
     here = Path.cwd().resolve()
     root = _repo_root(here)
     checkout = find_checkout(here)
@@ -208,6 +209,7 @@ def perf_profile_command(
         _refused(
             ProfileRefusal("usage", "not a git checkout: evidence needs the commit it measured"),
             fmt,
+            reason="not_a_checkout",
         )
     if not _indexed(root):
         _refused(
@@ -334,8 +336,9 @@ def _rate_for(threads: ProfilePlan, first: bytes) -> ProfilePlan:
     return sampled_finely(threads) if held < _FINE_BELOW else threads
 
 
-def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
-    """Say why nothing ran and what to do, then exit 2."""
+def _refused(refusal: ProfileRefusal, fmt: str, *, reason: str | None = None) -> NoReturn:
+    """Say why nothing ran and what to do, then exit 2. *reason* names a
+    ``usage`` refusal more closely for telemetry; the output is the same."""
     if fmt == "json":
         emit_json(
             {
@@ -350,7 +353,7 @@ def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
         notices.print(f"[red]{escape(refusal.message)}[/red]")
         for line in refusal.install:
             notices.print(f"  {escape(line)}")
-    raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+    raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), reason or refusal.status)
 
 
 class _Profile:
@@ -413,7 +416,9 @@ class _Profile:
         }
         if not payload.get("stored"):
             self.emit(doc, measured=None)
-            raise click.exceptions.Exit(_EXIT_NOT_STORED)
+            raise with_reason(
+                click.exceptions.Exit(_EXIT_NOT_STORED), payload.get("reason") or "not_stored"
+            )
         measured = self._measured(payload.get("run_id"))
         doc["measured"] = measured
         baseline, retry = (
@@ -426,14 +431,14 @@ class _Profile:
         doc["notes"] = self.notes
         self.emit(doc, measured=measured)
         if retry is not None and baseline is None and retry.get("failed"):
-            raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+            raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), "baseline_failed")
 
     # -- stages ---------------------------------------------------------------
 
     def _profiled(self, profiled: str, class_inferred: bool) -> float:
         """Profile the run, sampled again when it needs it; its seconds."""
         try:
-            seconds = self._profile(profiled)
+            seconds = self._profile(profiled, class_inferred)
             # A stopped run (a server) is not run again: it would wait to be stopped too.
             if not self.stopped and not self._sample_threads():
                 self._sample_finely(seconds)
@@ -474,16 +479,21 @@ class _Profile:
             fmt=self.fmt,
         )
 
-    def _profile(self, profiled: str) -> float:
+    def _profile(self, profiled: str, class_inferred: bool) -> float:
         """Run the command under the profiler once; exit 2 unless it ran clean and wrote a profile."""
         from repowise.core.command_runner import run_command
         from repowise.core.git_head import read_head_commit
 
         plan = self.plan
         self._clean()
+        workload_label = (
+            f' as {plan.workload_class} "{escape(plan.workload)}"'
+            if not class_inferred or plan.workload_class != "entry_point"
+            else ""
+        )
         self.notices.print(
-            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)} "
-            f'as {plan.workload_class} "{escape(plan.workload)}"'
+            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)}"
+            f"{workload_label}"
         )
         self.started = datetime.now(UTC)
         run = run_command(
@@ -1003,7 +1013,7 @@ class _Profile:
             self.notices.print(f"[red]{escape(message)}[/red]")
             if tail:
                 self.notices.print(f"Last output:\n{escape(tail)}")
-        raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+        raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), code)
 
     def emit(self, doc: dict[str, Any], *, measured: dict[str, Any] | None) -> None:
         if self.fmt == "json":

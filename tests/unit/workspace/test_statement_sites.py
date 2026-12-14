@@ -106,6 +106,31 @@ def test_client_calls_read_their_table_verb_columns_and_filters() -> None:
     )
 
 
+def test_a_table_call_with_no_builder_verb_is_no_postgrest_call() -> None:
+    # Any object may have a ``table`` method: a URL builder is no PostgREST client.
+    source = (
+        "def link(urls, database, table):\n"
+        "    return urls.table(database, table)\n"
+        "\n"
+        "def rows(db, name):\n"
+        "    return db.from_(name).where(1)\n"
+    )
+    assert read_python_sites({"app/views.py": source}) == []
+
+
+def test_a_builder_handed_on_reads_as_a_call_where_the_client_is_imported() -> None:
+    # ``events()`` returns the builder for its callers to finish: no verb here,
+    # but the file imports the client.
+    source = (
+        "from supabase import Client\n"
+        "\n"
+        "def events(client: Client):\n"
+        '    return client.table("events")\n'
+    )
+    (site,) = read_python_sites({"app/db.py": source})
+    assert (site.channel, site.name, site.verb) == ("postgrest", "events", None)
+
+
 _HELPERS = """\
 from app.names import SIGHTINGS
 

@@ -98,6 +98,20 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   finishes the job. The mark is set when the repository is indexed, so a plan
   ranked live is not marked.
 
+- Language refusals: a TypeScript span is not offered when the helper would
+  lose a narrowing the span relies on (`if (!tc.result) continue;` before
+  `tc.result.id`), or would assign an outer name without taking or returning
+  it. The finding records `narrowing_lost` or `outer_declaration` in
+  `details.extract_method_stage_refused`. A Rust span is not offered when its
+  helper would take both a value and a local holding a mutable borrow into it
+  (`files` built from `&mut theme.index`), recorded as `borrow_conflict`. A
+  Rust helper takes the names a format string captures (`"{name}"`) and the
+  outer name a shadowing `let` reads in its own initializer.
+- Payoff: a plan the index stops detecting is resolved, with a `payoff`
+  outcome. `applied` (Extract Method only) means the target lost at least half
+  the predicted complexity and a function the size of the extracted span
+  appeared beside it.
+
 ## Break Cycle imports
 
 Cycles are found over runtime imports only. An import under

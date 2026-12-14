@@ -633,8 +633,7 @@ class RepoRegistry:
     ) -> None:
         """Background task: open the repo's vector store (``.repowise/vectors``).
 
-        Opening loads it into memory (and converts, once, a store an earlier
-        version wrote with LanceDB). The store rereads its manifest on every
+        Opening loads it into memory. The store rereads its manifest on every
         search, so an ``update`` of this repo is picked up without reopening.
         """
         from repowise.core.persistence.vector_store.numpy_store import (

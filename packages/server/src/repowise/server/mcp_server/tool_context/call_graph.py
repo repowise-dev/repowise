@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import (
     constructs_label,
@@ -21,12 +22,13 @@ from repowise.core.persistence.crud import (
     get_graph_nodes_by_ids,
 )
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
-from repowise.server.mcp_server._basis import call_resolution_basis
+from repowise.server.mcp_server._basis import call_resolution_basis, go_variant_basis
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
 from repowise.server.mcp_server._graph_files import keep_projected_edge
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
+from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._symbol_facts import shows_call_origin
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
 from repowise.server.schemas.intelligence import SYMBOL_RELATION_GROUP_OF
@@ -442,6 +444,8 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     result_data = run.result_data
     # Nearly every symbol fits under the cap; a hub gets explicit truncation counts.
     limit = _SYMBOL_NEIGHBOR_LIMIT
+    if direction == "in" and len(rows) > limit:
+        rows = await _production_first(run, rows)
     rows, emitted = (
         _with_indirect_callers(run, rows, limit) if direction == "in" else (rows, rows[:limit])
     )
@@ -486,6 +490,21 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
             row.pop("call_line", None)
 
 
+async def _production_first(run: _CallGraphRun, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with production callers ahead of tests, docs examples and the rest.
+
+    Only a list the cap cuts is reordered, so the rows served are the ones a
+    change breaks first; confidence order holds within each group.
+    """
+    origins = await file_origins(run.session, run.repository.id, (r.get("file") for r in rows))
+    return sorted(
+        rows,
+        key=lambda r: (
+            (origins.get(r.get("file") or "") or path_origin(r.get("file") or "")) != "production"
+        ),
+    )
+
+
 def _with_indirect_callers(
     run: _CallGraphRun, rows: list[dict[str, Any]], limit: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -515,7 +534,7 @@ def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
             f"then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
         )
     if not parts:
-        return f"top {shown} of {total} callers by confidence"
+        return f"top {shown} of {total} callers, production code first, by confidence"
     return f"{shown} of {total} callers: direct callers by confidence, " + ", ".join(parts)
 
 
@@ -554,6 +573,16 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
                 run.node.language,
                 cache_key=index_state_key(run.repository),
             )
+    if (
+        result_data.get("callers") == []
+        and run.node.language == "go"
+        and run.node.kind in ("function", "method")
+    ):
+        variant = await go_variant_basis(
+            run.session, run.repository.id, run.node.node_id, run.repo_root
+        )
+        if variant is not None:
+            result_data["callers_basis"]["build_variant"] = variant
 
 
 def _attach_relations(

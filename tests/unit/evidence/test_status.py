@@ -104,6 +104,22 @@ def test_newest_is_by_measurement_time_like_the_ranking() -> None:
     assert status["runs_stored"] == {"benchmark": 1, "profile": 2}
 
 
+def test_equal_measurement_times_pick_the_run_added_later() -> None:
+    # Two different files measured at the same time: the later ingest is newest,
+    # whichever id sorts higher.
+    measured = datetime(2026, 1, 1, tzinfo=UTC)
+    status = evidence_status(
+        [
+            _run("a-newer", "build", None, ingested_at=datetime(2026, 3, 1, tzinfo=UTC),
+                 measured_at=measured),
+            _run("z-older", "build", None, ingested_at=datetime(2026, 2, 1, tzinfo=UTC),
+                 measured_at=measured),
+        ],
+        None,
+    )
+    assert [w["run_id"] for w in status["workloads"]] == ["a-newer"]
+
+
 def test_a_partial_run_is_newest_only_without_a_complete_one() -> None:
     # Ranking skips partial runs, so status names the complete run it ranks.
     status = evidence_status(
@@ -180,6 +196,18 @@ def test_a_production_run_names_its_window_and_deploy() -> None:
     assert run_status(unbounded, None)["window"]["claim"] == (
         "in production, window unknown, deployed commit unknown"
     )
+
+
+def test_an_error_run_claims_each_samples_release_not_an_unknown_deploy() -> None:
+    def error(commit: str | None) -> dict:
+        run = _production(commit)
+        run.kind = "error_event"
+        return run_status(run, None)["window"]
+
+    assert error(None)["claim"] == (
+        "in production over 2026-10-30 to 2026-11-26, each sample read at the release it names"
+    )
+    assert error("b" * 40)["claim"].endswith(f"deployed {'b' * 12}")
 
 
 def test_only_a_production_run_carries_a_window() -> None:

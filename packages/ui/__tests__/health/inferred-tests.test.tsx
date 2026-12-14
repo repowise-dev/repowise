@@ -28,6 +28,7 @@ import {
   UNREACHED_TITLE,
 } from "../../src/health/inferred-tests-view.js";
 import { TestsReachingList } from "../../src/health/tests-reaching-list.js";
+import { COVERAGE_REPORT_FORMATS_LABEL } from "../../src/health/coverage-formats.js";
 
 function row(
   partial: Partial<ReachedFileRow> & { file_path: string },
@@ -207,7 +208,29 @@ describe("InferredTestsView", () => {
     // Both sides named, and the denominator is files rather than lines: there
     // is no line-level evidence behind this basis to count.
     expect(screen.getByText("1 of 2 files")).toBeInTheDocument();
-    expect(screen.getByText(/The graph finds no test for the other\s+1/)).toBeInTheDocument();
+    expect(screen.getByText(/the graph finds no test for the other\s+1/)).toBeInTheDocument();
+  });
+
+  it("reads in one line under the figure, the rest behind How this is counted", () => {
+    const { container } = render(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+    expect(screen.getByText(/^Inferred from the dependency graph\. A test reaches/)).toBeInTheDocument();
+    expect(screen.queryByText(/No coverage report has been ingested/)).toBeNull();
+    const disclosures = container.querySelectorAll("details");
+    expect(disclosures.length).toBe(2);
+    for (const d of disclosures) expect(d.open).toBe(false);
+  });
+
+  it("drops its own add-a-report section when the host shows the coverage step", () => {
+    const { rerender } = render(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+    expect(screen.getByText("Sharpen this with a coverage report")).toBeInTheDocument();
+    rerender(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} addReportShown={false} />,
+    );
+    expect(screen.queryByText("Sharpen this with a coverage report")).toBeNull();
   });
 
   it("lists code that owes no test as not applicable, never as unreached", () => {
@@ -226,7 +249,7 @@ describe("InferredTestsView", () => {
 
     expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("src/api_pb2.py")).toHaveLength(0);
-    expect(screen.getByText(/1 is generated, vendored/)).toBeInTheDocument();
+    expect(screen.getByText(/1 file that owes no test is left out/)).toBeInTheDocument();
   });
 
   it("says the ranking was trimmed rather than letting it read as the repo", () => {
@@ -253,7 +276,7 @@ describe("InferredTestsView", () => {
     expect(screen.queryByText(/Nothing is inferred/)).not.toBeInTheDocument();
   });
 
-  it("renders a language-neutral command without pytest for a Go repository by default", () => {
+  it("renders the language-neutral command without pytest for a Go repository", () => {
     const files = [
       row({ file_path: "cmd/server/main.go", reached: true, health_score: 8 }),
       row({ file_path: "internal/store/store.go", reached: false, health_score: 5 }),
@@ -263,11 +286,23 @@ describe("InferredTestsView", () => {
         data={response({ files })}
         untestedFindings={[]}
         onOpenFile={vi.fn()}
+        coverageCommand="repowise coverage add"
       />,
     );
 
     expect(screen.getByText("repowise coverage add")).toBeInTheDocument();
+    expect(screen.getByText(COVERAGE_REPORT_FORMATS_LABEL)).toBeInTheDocument();
     expect(screen.queryByText(/pytest/)).not.toBeInTheDocument();
+  });
+
+  it("shows no command or formats label when no coverageCommand is given", () => {
+    render(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+
+    expect(screen.getByText(/Sharpen this with a coverage report/)).toBeInTheDocument();
+    expect(screen.queryByText(/repowise coverage add/)).not.toBeInTheDocument();
+    expect(screen.queryByText(COVERAGE_REPORT_FORMATS_LABEL)).not.toBeInTheDocument();
   });
 
   it("renders a custom coverage command when passed", () => {
@@ -480,10 +515,10 @@ describe("CoverageView, empty / no coverage state", () => {
     } as unknown as CodeHealthAdapter;
   }
 
-  it("renders language-neutral coverage add without pytest by default", async () => {
+  it("renders language-neutral coverage add without pytest", async () => {
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-        <CoverageView adapter={emptyCoverageAdapter()} />
+        <CoverageView adapter={emptyCoverageAdapter()} coverageCommand="repowise coverage add" />
       </SWRConfig>,
     );
 
@@ -491,7 +526,22 @@ describe("CoverageView, empty / no coverage state", () => {
       await screen.findByText("Nothing here can say whether your code is tested"),
     ).toBeInTheDocument();
     expect(screen.getByText("repowise coverage add")).toBeInTheDocument();
+    expect(screen.getByText(COVERAGE_REPORT_FORMATS_LABEL)).toBeInTheDocument();
     expect(screen.queryByText(/pytest/)).not.toBeInTheDocument();
+  });
+
+  it("shows no command or formats label when no coverageCommand is given", async () => {
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <CoverageView adapter={emptyCoverageAdapter()} coverageCommand="" />
+      </SWRConfig>,
+    );
+
+    expect(
+      await screen.findByText("Nothing here can say whether your code is tested"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/repowise coverage add/)).not.toBeInTheDocument();
+    expect(screen.queryByText(COVERAGE_REPORT_FORMATS_LABEL)).not.toBeInTheDocument();
   });
 
   it("renders a passed coverageCommand in the empty state", async () => {

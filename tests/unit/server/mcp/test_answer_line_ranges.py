@@ -55,6 +55,7 @@ def test_body_without_a_start_line_has_no_range() -> None:
         "Lines 10 to 12 build it.",
         "The body (L40-L52) reads it.",
         "In client.py:27-29 it is set.",
+        "In client.py:27–29 it is set.",
     ],
 )
 def test_line_citations_are_not_asserted_values(text: str) -> None:
@@ -84,3 +85,28 @@ def test_a_cited_value_answer_is_grounded_by_the_body() -> None:
     # 41 is only in the prompt's range header, never in the grounding corpus.
     assert _ungrounded_numbers(answer, [_hit(40, src)]) == []
     assert _ungrounded_numbers("`limit` is 30 (line 41).", [_hit(40, src)]) == ["30"]
+
+
+def test_list_counters_are_not_asserted_values() -> None:
+    text = (
+        "## 1. Override\n\n"
+        "1. **Env:** read it.\n"
+        "2) Else the provider default.\n"
+        "> 3. Else a fallback."
+    )
+    assert _asserted_numbers(text) == set()
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("1. The default is 3.\n2. Else 5.", {"3", "5"}),
+        ("The default is\n30 seconds.", {"30"}),
+        ("The default timeout is\n30. After that it retries.", {"30"}),
+        ("The timeout is set at config.py:12 — 30 seconds by default.", {"30"}),
+        ("The limit (client.py:40 - 500 ms) applies.", {"500"}),
+        ("3.5 seconds is the default.", {"3.5"}),
+    ],
+)
+def test_values_on_a_numbered_line_are_still_asserted(text: str, values: set) -> None:
+    assert _asserted_numbers(text) == values

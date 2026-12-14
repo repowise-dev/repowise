@@ -144,7 +144,8 @@ ones; a new reason also needs the list in
 | `dirty` | `_resolve`, `_unchanged_hit` | the file differs from the indexed commit and has no on-disk parse, the frame is JavaScript, or it is the file's module body |
 | `edited` | `_unchanged_hit`, `_resolve` | in a file parsed on disk (`WorkingTreeFile`), the function's source (for a `nested_def` frame, the enclosing function's) differs from HEAD's, is declared twice, or the index lacks it |
 | `changed_since_profile` | `resolve_frames` | a profile of another commit than the indexed one: what would be `dirty` or `edited` against the code the profile ran (`changed_reason`) |
-| `generated`, `vendored` | `_resolve`, `_jvm` | the file's code origin; a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
+| `generated`, `vendored` | `_resolve` | the file's code origin |
+| `compiler_made` | `_jvm` | a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
 | `not_indexed` | `_resolve` | under the root, but the index has no such file |
 | `no_span` | your join | no indexed function holds the line |
 | `ambiguous` | `_javascript`, `_name_join` | two indexed functions start on the line, or several fit the name and nothing picks one |

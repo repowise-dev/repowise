@@ -64,7 +64,7 @@ def _non_importable_kinds(language: str) -> frozenset[str]:
 
     extra = _LANGUAGE_NON_IMPORTABLE.get(language)
     if extra is None:
-        if language in ("typescript", "javascript"):
+        if language in ("typescript", "javascript", "arkts"):
             return _UNIVERSAL_NON_IMPORTABLE - _TS_JS_IMPORTABLE_KINDS
         return _UNIVERSAL_NON_IMPORTABLE
     return _UNIVERSAL_NON_IMPORTABLE | extra

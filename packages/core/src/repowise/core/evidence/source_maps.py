@@ -346,6 +346,23 @@ _NAMED_HEAD_RE = re.compile(
 _NAMED_TAIL_RE = re.compile(r"[\w$]+\s*(?:<[^()]*>\s*)?\(")
 
 
+def _in_source(lines: Sequence[str] | None, line: int, column: int) -> bool:
+    """Whether 1-based *line* and *column* (UTF-16 units, as maps count) lie in
+    the original source: a position an error's frame ran at, whatever starts
+    there. A stale map points past a line's end."""
+    if lines is None or not 1 <= line <= len(lines):
+        return False
+    return column >= 1 and (column - 1) * 2 <= len(lines[line - 1].encode("utf-16-le"))
+
+
+def _mapped_name(frame: ProfileFrame, mapped: str | None, executing: bool) -> str:
+    """A mapped frame's name: the map's name at a function's start, or the
+    frame's own for a position that ran (the map names the token there)."""
+    if executing:
+        return frame.function
+    return mapped or frame.function
+
+
 def _starts_function_at(lines: Sequence[str] | None, line: int, column: int) -> bool:
     """Whether a function can start at 1-based *line* and *column* of a script.
 
@@ -453,6 +470,54 @@ def _chained_map(
     return [len(line.encode("utf-16-le")) // 2 for line in text], mapping[1]
 
 
+def _generated_position(
+    frame: ProfileFrame,
+    lines: list[list[_Position]],
+    bundle: Sequence[str] | None,
+    rel: str,
+    executing: bool,
+) -> _Position | None:
+    """The original position of *frame*'s place in bundle *rel*, or None.
+
+    A column past the end of the bundle's line is no position the bundle
+    has: the map would hand it the line's last segment, so it places
+    nowhere. A frame the map cannot place refuses a profile, which names
+    function starts, and skips an error frame alone.
+    """
+    if 1 <= frame.line <= len(lines) and _past_line_end(bundle, frame.line, frame.column):
+        return None  # a row the map has and the bundle does not, or past the line's end
+    try:
+        return _position(frame.line, frame.column, lines)
+    except EvidenceFormatError as exc:
+        if not executing:
+            raise _named(exc, rel) from None
+        return None  # one error frame the map cannot place: skipped, the rest still map
+
+
+#: What ends a line of script, as engines and source maps count lines.
+_SCRIPT_LINE_END_RE = re.compile("\r\n|[\n\r  ]")
+
+
+def _script_lines(text: Sequence[str] | None) -> list[str] | None:
+    """*text* split where a script's lines end: U+2028 and U+2029 too, which
+    V8 and every map count and a checkout reader does not."""
+    if text is None:
+        return None
+    return _SCRIPT_LINE_END_RE.split("\n".join(text))
+
+
+def _past_line_end(bundle: Sequence[str] | None, line: int, column: int | None) -> bool:
+    """Whether *line*, or 1-based *column* (UTF-16 units) on it, lies past the
+    end of *bundle*: a line the bundle lacks, or a column beyond the one just
+    after the line's last character (where a module wrapper on an empty line
+    starts), as :func:`_inside` reads an inner bundle."""
+    if bundle is None:
+        return False
+    if not 1 <= line <= len(bundle):
+        return True
+    return column is not None and column > len(bundle[line - 1].encode("utf-16-le")) // 2 + 1
+
+
 def remap_profile(
     run: ProfileRun,
     *,
@@ -460,13 +525,21 @@ def remap_profile(
     read_lines: Callable[[str], Sequence[str] | None] | None,
     origins: Mapping[str, str] | None = None,
     dirty_paths: Collection[str] = (),
+    executing: bool = False,
 ) -> ProfileRun:
     """Map JavaScript frames without changing stack indices or weights.
 
     A column-less format can use a line only when it has one mapped segment;
     otherwise it cannot distinguish functions on that line and is refused.
-    A frame at a position the map leaves unmapped is skipped as ``not_indexed``.
+    A frame at a position the map leaves unmapped, or at a column past the
+    end of the bundle's line, is skipped as ``not_indexed``.
     Generated files with a usable map are included; vendored files stay libraries.
+
+    *executing* maps positions that ran (an error's stack) rather than
+    function starts: no function need start at the mapped position, and the
+    frame keeps its own name, which the resolver checks
+    (:func:`~repowise.core.frame_resolver.resolve_frames`); the map's name at
+    a position is the token there, not the function it runs in.
     """
     if read_lines is None:
         return run
@@ -501,6 +574,9 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
+    scripts: dict[str, list[str] | None] = {}
+    # A position that ran need not be where a function starts, but it must exist.
+    starts_at = _in_source if executing else _starts_function_at
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -518,10 +594,9 @@ def remap_profile(
         map_path, lines = mapping
         if is_dirty(rel) or is_dirty(map_path):
             raise _refuse("the bundle or map differs from the indexed commit")
-        try:
-            position = _position(frame.line, frame.column, lines)
-        except EvidenceFormatError as exc:
-            raise _named(exc, rel) from None
+        if rel not in scripts:
+            scripts[rel] = _script_lines(original(rel))
+        position = _generated_position(frame, lines, scripts[rel], rel, executing)
         if position is not None:
             position = _follow(position, load_chained)
         if (
@@ -529,7 +604,7 @@ def remap_profile(
             and position.source is not None
             and position.source.lower().endswith(_SCRIPT_SUFFIXES)
             and frame.column is not None
-            and not _starts_function_at(original(position.source), position.line, position.original_column)
+            and not starts_at(original(position.source), position.line, position.original_column)
         ):
             position = None  # No function starts there: not this frame's function.
         base = root.replace("\\", "/").rstrip("/") + "/"
@@ -541,5 +616,5 @@ def remap_profile(
             continue
         frames.append(replace(frame, path=base + position.source,
                               line=position.line, column=position.original_column,
-                              function=position.name or frame.function))
+                              function=_mapped_name(frame, position.name, executing)))
     return replace(run, frames=tuple(frames))

@@ -53,6 +53,25 @@ def test_the_prompt_runs_the_next_loop_and_asks_at_most_once(flavor: str) -> Non
         assert stack_command not in prompt
 
 
+def test_the_pass_covers_the_running_system_and_the_free_docs_step() -> None:
+    # The free docs build runs; spending steps wait for the one question.
+    assert "`stage` `build_docs` and no model is set up here" in FINISH_SETUP
+    assert "run that `command` first. It then builds the pages from code and spends" in FINISH_SETUP
+    # With a model set up the same command writes with it: a spend, asked first.
+    assert "With a model set up it writes them with that model, a spend to ask me about" in (
+        FINISH_SETUP
+    )
+    # Plugins install after a yes; a secret is the person's to run, never asked for in chat.
+    assert "`repowise plugins add <id>` installs the plugin once I agree" in FINISH_SETUP
+    assert (
+        "`repowise config set-secret <VAR>` step is mine to run in my own terminal" in FINISH_SETUP
+    )
+    assert "never ask for the token in chat" in FINISH_SETUP
+    # A placeholder is filled by the person, not run as printed.
+    assert "`<value>` is filled in with what I give you, never run as printed" in FINISH_SETUP
+    assert "exactly as printed" not in FINISH_SETUP
+
+
 def test_the_copy_keeps_the_house_style() -> None:
     from repowise.core.setup_state import MCP_SETUP_LINE, session_setup_line
 
@@ -87,3 +106,10 @@ def test_an_evidence_row_hands_over_the_evidence_loop(rule: str) -> None:
     )
     action = {**rules.evidence_found(facts).actions[0].as_dict(), "rule": rule}
     assert render_action(action, "cursor") == render_connect_evidence("cursor")
+
+
+def test_the_pass_connects_an_agent_first_when_none_has_called() -> None:
+    connect = FINISH_SETUP.index("`stage` `connect_agent`")
+    assert connect < FINISH_SETUP.index("`stage` `build_docs`")
+    assert "`.repowise/mcp.json`" in FINISH_SETUP
+    assert "restart the agent so it loads them" in FINISH_SETUP

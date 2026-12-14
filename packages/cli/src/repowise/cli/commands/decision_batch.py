@@ -14,6 +14,7 @@ from pathlib import Path
 import click
 from rich.table import Table
 
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import console, get_db_url_for_repo
 from repowise.cli.output import emit_json, emit_refusal
 from repowise.core.agents.identity import is_agent_slug
@@ -36,9 +37,10 @@ async def _open_store(repo_path: Path):
         await init_db(engine)
         yield create_session_factory(engine)
     except OperationalError as exc:
-        raise click.ClickException(
+        raise reasoned_error(
             f"Could not use the index at {repo_path}: {exc.orig}. "
-            "If `repowise update` is running, retry once it finishes."
+            "If `repowise update` is running, retry once it finishes.",
+            reason="decision_store_busy",
         ) from exc
     finally:
         await engine.dispose()
@@ -59,7 +61,14 @@ async def _resolve_decision_id(session, decision_id: str) -> str | None:
     try:
         return await resolve_decision_id_prefix(session, decision_id)
     except AmbiguousDecisionIdError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="ambiguous_id") from exc
+
+
+#: Where a decision id comes from, for a refusal of one that matched nothing.
+ID_REMEDY = (
+    "`repowise decision list` shows the ids of decisions in force, "
+    "`repowise decision candidates` the rest."
+)
 
 
 def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = "") -> None:
@@ -69,11 +78,13 @@ def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = ""
     typo'd id from a successful confirm when both returned 0.
     """
     if rec is None:
-        if fmt == "json":
-            emit_json({"error": "decision_not_found", "decision_id": decision_id})
-        else:
-            console.print(f"[red]Decision not found: {decision_id}[/red]")
-        raise click.exceptions.Exit(1)
+        emit_refusal(
+            "decision_not_found",
+            f"Decision not found: {decision_id}",
+            fmt,
+            decision_id=decision_id,
+            remedy=ID_REMEDY,
+        )
     if fmt == "json":
         emit_json({"id": rec.id, "status": rec.status, "action": action})
         return
@@ -247,7 +258,9 @@ def _emit_batch(
     else:
         _print_batch(results, len(failed), action, verb, preview, remedy)
     if failed:
-        raise click.exceptions.Exit(1)
+        # One id's refusal names the run's reason; several different ones do not.
+        errors = {r["error"] for r in failed}
+        raise failed_exit(errors.pop() if len(errors) == 1 else "decisions_refused")
 
 
 def _print_batch(
@@ -324,18 +337,27 @@ def _signer(agent: str, agent_session: str, *, accepter: str = "") -> _Signer:
 
 def _check_agent_flag(agent: str, accepter: str) -> None:
     if agent and accepter:
-        raise click.ClickException("Pass --agent or --as, not both: they name different signers.")
+        raise reasoned_error(
+            "Pass --agent or --as, not both: they name different signers.", reason="invalid_args"
+        )
     if agent and not is_agent_slug(agent):
-        raise click.ClickException(
-            f"{agent!r} is not a well-formed agent slug (lowercase, digits and underscores)."
+        raise reasoned_error(
+            f"{agent!r} is not a well-formed agent slug. Use lowercase letters, digits "
+            "and underscores, e.g. --agent claude_code.",
+            reason="invalid_args",
         )
 
 
 def _check_session_flag(agent_session: str, agent: str) -> None:
     if agent_session and not agent:
-        raise click.ClickException("--session names the agent signing; pass --agent too.")
+        raise reasoned_error(
+            "--session names the agent signing; pass --agent too.", reason="invalid_args"
+        )
     if len(agent_session) > ACCEPTER_SESSION_MAX:
-        raise click.ClickException(f"--session is at most {ACCEPTER_SESSION_MAX} characters.")
+        raise reasoned_error(
+            f"--session is at most {ACCEPTER_SESSION_MAX} characters; pass a shorter id.",
+            reason="invalid_args",
+        )
 
 
 def _preview_option(command):

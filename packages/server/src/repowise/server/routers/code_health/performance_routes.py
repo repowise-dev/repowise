@@ -22,6 +22,11 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_performance_opportunity, hotness_for_symbols
 from repowise.server.deps import get_db_session
 from repowise.server.mcp_server.tool_context.measured import symbol_line
+from repowise.server.schemas.performance import (
+    PerformanceOpportunityDetailResponse,
+    PerformanceOpportunityFindingsPage,
+    PerformanceOpportunityPage,
+)
 from repowise.server.services.performance_health import PerformanceHealthService
 
 from .._unverified import UnverifiedQuery
@@ -80,8 +85,8 @@ async def _measurement(
     file_path = file_of_symbol(symbol_id)
     return [
         {
-            # No static finding: the wire type is a string, so empty, never null.
-            "finding_id": "",
+            # No static finding backs it, as on the engine's own measured row.
+            "finding_id": None,
             "file_path": file_path,
             "biomarker_type": MEASURED_HOTSPOT,
             "function_name": symbol_id[len(file_path) + 2 :] or None,
@@ -94,7 +99,14 @@ async def _measurement(
     ]
 
 
-@router.get("/api/repos/{repo_id}/health/performance-opportunities")
+# Every route serializes with ``exclude_unset``: the models are the contract
+# around the dicts the service builds, so a key the builder leaves out stays
+# out and an explicit null stays null.
+@router.get(
+    "/api/repos/{repo_id}/health/performance-opportunities",
+    response_model=PerformanceOpportunityPage,
+    response_model_exclude_unset=True,
+)
 async def list_performance_opportunities(
     repo_id: str,
     context: str | None = Query(
@@ -212,7 +224,11 @@ async def list_performance_opportunities(
     }
 
 
-@router.get("/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}")
+@router.get(
+    "/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}",
+    response_model=PerformanceOpportunityDetailResponse,
+    response_model_exclude_unset=True,
+)
 async def get_performance_opportunity_detail(
     repo_id: str,
     opportunity_id: str,
@@ -238,7 +254,11 @@ async def get_performance_opportunity_detail(
     return label_previews("performance", [_item(detail)], kind="biomarker_type")[0]
 
 
-@router.get("/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}/findings")
+@router.get(
+    "/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}/findings",
+    response_model=PerformanceOpportunityFindingsPage,
+    response_model_exclude_unset=True,
+)
 async def list_performance_opportunity_findings(
     repo_id: str,
     opportunity_id: str,

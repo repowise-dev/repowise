@@ -12,20 +12,24 @@ export interface IndexCelebrationProps {
   lottieSrc?: string;
   /** "Start here" handoff content, e.g. a FirstFiveFiles card. */
   children?: React.ReactNode;
+  /** What the index gives, in the host's language; replaces the default sentence. */
+  summary?: React.ReactNode;
   exploreLabel?: string;
   onExplore?: () => void;
 }
 
 /**
  * First-index success moment: a quiet success check and one sentence of what
- * is now live, then the "start here" handoff. Good news stated plainly; no
- * animation to wait through before the reader can act.
+ * the index gives, then the next step (connect your agent) and the "start
+ * here" handoff. Good news stated plainly; no animation to wait through
+ * before the reader can act.
  */
 export function IndexCelebration({
   repoName,
   pagesGenerated,
   children,
-  exploreLabel = "Explore the dashboard",
+  summary,
+  exploreLabel = "Next, connect your agent",
   onExplore,
 }: IndexCelebrationProps) {
   return (
@@ -37,10 +41,15 @@ export function IndexCelebration({
             {repoName} is ready
           </h3>
           <p className="text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-            {pagesGenerated != null && pagesGenerated > 0
-              ? `${formatNumber(pagesGenerated)} documentation pages generated. `
-              : "The index is built. "}
-            Search, health, and architecture views are live.
+            {summary ?? (
+              <>
+                {pagesGenerated != null && pagesGenerated > 0
+                  ? `${formatNumber(pagesGenerated)} documentation pages written. `
+                  : "The map is built. "}
+                Your agent can now ask where code lives and what a change breaks, instead of reading
+                file after file.
+              </>
+            )}
           </p>
         </div>
         {onExplore && (

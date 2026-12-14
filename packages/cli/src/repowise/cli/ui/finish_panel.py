@@ -294,7 +294,7 @@ def _is_present(setup: Any, agent_id: str) -> bool:
     return present is None or agent_id in present
 
 
-def _connected_names(setup: Any) -> list[str]:
+def connected_names(setup: Any) -> list[str]:
     """The wired agents this machine has. Config written for an absent one is not a connection."""
     connected = [
         s["name"] for s in getattr(setup, "tool_surfaces", ()) if _is_present(setup, s["id"])
@@ -323,7 +323,7 @@ def connected_lines(setup: Any) -> list[RenderableType]:
             )
         ]
 
-    connected = _connected_names(setup)
+    connected = connected_names(setup)
     lines: list[RenderableType] = []
     restart = [
         h["name"] for h in getattr(setup, "restart_hosts", ()) if _is_present(setup, h["id"])
@@ -367,11 +367,7 @@ def connected_lines(setup: Any) -> list[RenderableType]:
         # Each of these loads its MCP config only at startup, so a host whose
         # config this run wrote or moved has not loaded it yet.
         if restart:
-            who = "both" if len(restart) == 2 and set(restart) == set(connected) else and_join(restart)
-            restart_line = f"[bold {BRAND}]Restart {escape(who)}[/] to load the repowise tools."
-            if "Claude Code" in restart:
-                restart_line += " [dim]In Claude Code, /mcp also works.[/dim]"
-            lines.append(line(restart_line))
+            lines.append(line(restart_text(restart, connected)))
         else:
             lines.append(
                 dim_line("Already connected; restart an agent only if the tools are not showing.")
@@ -398,6 +394,16 @@ def connected_lines(setup: Any) -> list[RenderableType]:
     return lines
 
 
+def restart_text(restart: list[str], connected: list[str] | None = None) -> str:
+    """The restart line for the agents named in *restart*; ``both`` when they are all *connected*."""
+    pair = len(restart) == 2 and set(restart) == set(connected or ())
+    who = "both" if pair else and_join(restart)
+    text = f"[bold {BRAND}]Restart {escape(who)}[/] to load the repowise tools."
+    if "Claude Code" in restart:
+        text += " [dim]In Claude Code, /mcp also works.[/dim]"
+    return text
+
+
 def ask_lines(prompt: str) -> list[RenderableType]:
     """The one question to ask once the agent has the tools; nothing without one."""
     if not prompt:
@@ -413,7 +419,7 @@ def _agent_wired(setup: Any) -> bool:
     """This run left at least one agent able to reach the index."""
     if setup is None or getattr(setup, "editor_setup_disabled", False):
         return False
-    return bool(_connected_names(setup))
+    return bool(connected_names(setup))
 
 
 def _connect_action(setup: Any, prompt: str) -> str:
@@ -492,7 +498,8 @@ def _footer(
                 + " (not gitignored; [bold]--no-editor-setup[/bold] skips them)."
             )
         )
-    if facts.pr_bot_url:
+    # The bot is the team rung, after the setup steps; a server run prints no next step.
+    if facts.pr_bot_url and not server:
         lines.append(
             dim_line(
                 "Review pull requests with this repo's context: add the Repowise PR bot at "
@@ -530,8 +537,8 @@ def print_finish_panel(
     """The finish panel on a terminal; the same rows as plain lines off one.
 
     A server run (no terminal and editor setup off: a stack worker, a CI job)
-    prints no next step or agent question: they are for someone at the
-    machine, and its log has no one reading them there.
+    prints no next step, agent question or PR bot link: they are for someone
+    at the machine, and its log has no one reading them there.
     """
     server = not console.is_terminal and bool(getattr(setup, "editor_setup_disabled", False))
     title, metrics, body, footer = _panel_parts(

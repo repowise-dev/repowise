@@ -256,6 +256,13 @@ class InheritanceMixin:
         ``class`` or ``def`` one. Ceiling: the flag is matched by name, so a
         module rebinding ``TYPE_CHECKING = True`` is read as the typing flag.
         """
+        found = self._type_checking_defs.get(sym_id)
+        if found is None:
+            found = self._type_checking_defs[sym_id] = self._reads_type_checking_only(sym_id)
+        return found
+
+    def _reads_type_checking_only(self, sym_id: str) -> bool:
+        """``_type_checking_only`` read off the def's enclosing lines."""
         symbol = self._symbols_by_id.get(sym_id)
         file_path = self._symbol_paths_by_id.get(sym_id)
         if symbol is None or file_path is None:

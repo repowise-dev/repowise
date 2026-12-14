@@ -144,6 +144,9 @@ class EditorFileData:
     #: Whether stored runtime evidence ranks any function, which is what earns
     #: the speed-work line pointing at the measured rows.
     measured_evidence: bool = False
+    #: Whether a production error run is stored, which earns the line pointing
+    #: at ``get_context(include=["errors"])``.
+    error_evidence: bool = False
     build_commands: dict[str, str] = field(default_factory=dict)
     avg_confidence: float = 0.0
     code_health: CodeHealthBlock | None = None

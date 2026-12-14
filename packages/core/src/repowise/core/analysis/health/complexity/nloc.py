@@ -60,6 +60,11 @@ def is_docstring_stmt(node: Node) -> bool:
     return first_stmt is not None and first_stmt.id == node.id
 
 
+def is_comment_kind(node_type: str) -> bool:
+    """True for tree-sitter comment nodes, including F# ``///`` XML doc comments."""
+    return "comment" in node_type or node_type == "xml_doc"
+
+
 def _code_line_numbers(node: Node, lines: list[str], *, drop_docstrings: bool) -> set[int]:
     """Line indexes in *node*'s subtree that carry a non-comment token.
 
@@ -72,7 +77,7 @@ def _code_line_numbers(node: Node, lines: list[str], *, drop_docstrings: bool) -
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if "comment" in cur.type:
+        if is_comment_kind(cur.type):
             continue
         if drop_docstrings and is_docstring_stmt(cur):
             continue
@@ -192,6 +197,14 @@ class CodeLineIndex:
             count += self._is_code_row(last)
             count += self._code_rows_before(last) - self._code_rows_before(first + 1)
         return count
+
+    def last_code_line(self, node: Node) -> int | None:
+        """1-indexed last line carrying a code leaf inside *node*, or ``None``."""
+        first_leaf = bisect_left(self._leaf_starts, node.start_byte)
+        end_leaf = bisect_left(self._leaf_starts, node.end_byte)
+        if first_leaf >= end_leaf:
+            return None
+        return self._leaf_end_rows[end_leaf - 1] + 1
 
     def code_rows_in(self, ranges: list[tuple[int, int]]) -> int:
         """Code rows inside the inclusive, disjoint row *ranges*."""

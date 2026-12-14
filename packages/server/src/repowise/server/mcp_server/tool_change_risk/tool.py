@@ -44,6 +44,7 @@ from .branches import (
 )
 from .changed import _changed_in_scope, _push_change
 from .cross_repo import _cross_repo_block
+from .git_failure import REVSPEC_FORMS, diagnose
 from .health import (
     _attach_health_references,
     _delta_with_index,
@@ -88,27 +89,25 @@ async def _score_change(
 
 
 async def _score_guarded(
-    revspec: str | None, score: Any, *args: Any, **kwargs: Any
+    revspec: str | None, score: Any, repo_path: Any, *args: Any, **kwargs: Any
 ) -> tuple[Any, dict | None]:
-    """Run a git-reading *score* off the loop: ``(result, None)``, or ``(None, error reply)``."""
+    """Run a git-reading ``score(repo_path, ...)`` off the loop: ``(result, None)`` or ``(None, reply)``.
+
+    The reply is an error, except for a repository with no commits yet scored
+    without a revspec, which is a state with nothing to compare.
+    """
     from repowise.server.mcp_server._savings.interaction import error_reply
 
     try:
-        result = await asyncio.to_thread(score, *args, **kwargs)
+        result = await asyncio.to_thread(score, repo_path, *args, **kwargs)
     except ValueError as exc:
         return None, error_reply("invalid_args", {"error": str(exc)})
     except subprocess.CalledProcessError as exc:
-        stderr = exc.stderr or ""
-        detail = stderr.partition("\nUse '--' to separate paths from revisions")[0]
-        detail = detail.strip() or str(exc)
-        # A revspec that does not resolve is the caller's to fix; any other git
-        # failure (not a repository, dubious ownership, a corrupt or shallow
-        # clone) is git unable to read this repository.
-        bad_rev = any(marker in stderr for marker in _BAD_REVISION)
-        reason = "invalid_args" if bad_rev else "git_unavailable"
-        return None, error_reply(
-            reason, {"error": f"Could not read change {revspec or 'HEAD'!r}: {detail}"}
-        )
+        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+        # A revspec that does not resolve is the caller's to fix, as is a
+        # repository with nothing committed; git refusing or missing the
+        # repository is not. The reply says which, and what to pass instead.
+        return None, await asyncio.to_thread(diagnose, str(repo_path), revspec, stderr, str(exc))
     except subprocess.TimeoutExpired:
         return None, error_reply(
             "timeout", {"error": f"git timed out reading change {revspec or 'HEAD'!r}."}
@@ -123,11 +122,6 @@ async def _score_guarded(
             {"error": "git was not found on PATH; change risk reads the repository history."},
         )
     return result, None
-
-
-#: git's stderr for a revision that does not resolve. English only: under a
-#: localized git a bad revspec is filed as ``git_unavailable``, never ``other``.
-_BAD_REVISION = ("unknown revision", "bad revision", "invalid revision", "bad object")
 
 
 @contextlib.contextmanager
@@ -389,7 +383,7 @@ async def _named_revspec(
             None,
             error_reply(
                 "invalid_args",
-                {"error": str(exc), "remedy": "Pass a commit sha, a ref, or a base..head range."},
+                {"error": str(exc), "remedy": REVSPEC_FORMS},
             ),
             None,
         )

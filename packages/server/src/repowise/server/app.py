@@ -24,6 +24,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from repowise.core.persistence.database import (
     create_engine,
@@ -37,6 +39,7 @@ from repowise.core.providers.embedding.base import KeylessEmbedder
 from repowise.core.providers.embedding.caching import CachingEmbedder
 from repowise.core.providers.embedding.registry import DEFAULT_EMBEDDER
 from repowise.server import __version__
+from repowise.server.deps import auth_is_open, from_other_page
 from repowise.server.routers import (
     actions,
     areas,
@@ -323,6 +326,43 @@ def _cors_settings() -> tuple[list[str], bool]:
     return ["*"], False
 
 
+class _KeylessBrowserGuard:
+    """403 for a browser page other than the UI on a keyless loopback server.
+
+    Without a key, loopback is the only credential, and any page open in the
+    user's browser is a loopback peer; CORS alone would let it read the API.
+    Origins listed in ``REPOWISE_CORS_ORIGINS`` stay allowed. A pure ASGI
+    middleware, so streams pass through untouched.
+    """
+
+    def __init__(self, app: ASGIApp, allowed_origins: frozenset[str]) -> None:
+        self.app = app
+        self.allowed_origins = allowed_origins
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            conn = HTTPConnection(scope)
+            if (
+                conn.headers.get("origin") not in self.allowed_origins
+                and auth_is_open(conn)
+                and from_other_page(conn)
+            ):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                response = JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": "This server has no API key, so it answers only its own "
+                        "web UI and local tools. Set REPOWISE_API_KEY to call it from "
+                        "another page."
+                    },
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 # Registration order is route precedence: a literal path must be registered
 # before a parameterised one that would otherwise match it.
 _ROUTERS = (
@@ -401,6 +441,12 @@ def create_app() -> FastAPI:
     # flush per event; below 1 KB the header costs more than it saves. Level 5
     # keeps most of level 9's ratio at a fraction of its CPU on 600 KB bodies.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+    # Outermost, so a refused page's CORS preflight is refused as well.
+    app.add_middleware(
+        _KeylessBrowserGuard,
+        allowed_origins=frozenset(cors_origins if cors_allow_credentials else ()),
+    )
 
     # Exception handlers
     @app.exception_handler(LookupError)

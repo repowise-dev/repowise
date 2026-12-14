@@ -45,6 +45,7 @@ from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
 from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
+from .call_go_build_variants import GoBuildVariantsMixin
 from .call_inheritance import (  # noqa: F401
     _EXTERNAL_PREFIX,
     _MAX_ANCESTOR_EXPAND_DEPTH,
@@ -421,6 +422,7 @@ def including_units(
 class CallResolver(
     CobolCallsMixin,
     LanguageStrategiesMixin,
+    GoBuildVariantsMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
     CppOverloadTypesMixin,
@@ -595,8 +597,10 @@ class CallResolver(
         self._callable_ids: set[str] = set()
         # {Kotlin file: names it imports from a library namespace}
         self._library_names: dict[str, frozenset[str]] = {}
-        # The lines of the file whose declarations are being read; see ``_lines_of``.
-        self._indexed_lines: tuple[str, list[str]] = ("", [])
+        # {file: its lines}, the files read most recently; see ``_lines_of``.
+        self._file_lines: dict[str, list[str]] = {}
+        # {Python def id: whether it sits under ``if TYPE_CHECKING:``}.
+        self._type_checking_defs: dict[str, bool] = {}
         # C/C++ symbols with internal linkage; see ``_reachable_by_name``.
         self._tu_local_ids: set[str] = set()
         self._property_accessor_ids: set[str] = set()
@@ -655,6 +659,10 @@ class CallResolver(
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
+        # Answers keyed on (caller, name) for the file being resolved: one
+        # function calls through the same receiver many times, and each answer
+        # reads the whole caller body. Cleared per file, like the chain memo.
+        self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
@@ -812,7 +820,8 @@ class CallResolver(
         """
         if sym.language != "csharp":
             return None
-        extended = csharp_extension_receiver(sym.signature)
+        # A static member of a C# 14 ``extension(T)`` block has no ``this``.
+        extended = csharp_extension_receiver(sym.signature) or sym.extension_receiver
         bare = extended.partition("`")[0] if extended else None
         if bare is None or not is_resolvable_type_name(bare, "csharp"):
             return None
@@ -897,10 +906,16 @@ class CallResolver(
         return holds_function("\n".join(lines), sym.name, sym.language)
 
     def _lines_of(self, path: str) -> list[str]:
-        """*path*'s lines, split once while its symbols are read one by one."""
-        if self._indexed_lines[0] != path:
-            self._indexed_lines = (path, self._text_of(path).splitlines())
-        return self._indexed_lines[1]
+        """*path*'s lines, split once per file while it stays among the recent ones.
+
+        A call site's checks read its own file and its callees' files in turn,
+        so holding one file re-split it on every switch.
+        """
+        lines = self._file_lines.get(path)
+        if lines is None:
+            lines = self._text_of(path).splitlines()
+            _store_capped(self._file_lines, path, lines, _SOURCE_CACHE_FILES)
+        return lines
 
     def _index_extension_methods(
         self, candidates: dict[tuple[str, str], set[tuple[str, str]]]
@@ -1248,6 +1263,7 @@ class CallResolver(
         """
         results: list[ResolvedCall] = []
         self._chain_inner_resolved.clear()
+        self._site_memo.clear()
 
         for call in calls:
             if not call.caller_symbol_id:
@@ -1281,7 +1297,7 @@ class CallResolver(
 
                 results.extend(
                     replace(resolved, callee_id=variant)
-                    for variant in self._build_variants(resolved)
+                    for variant in self._build_variants(resolved, call)
                 )
 
         return results
@@ -2797,6 +2813,10 @@ class CallResolver(
         if handled:
             return True, hit
 
+        hit = self._csharp_static_extension_call(file_path, call, caller_id)
+        if hit is not None:
+            return True, hit
+
         hit = self._unclassed_receiver_call(file_path, call, caller_id)
         if hit is None and self._receiver_type_is_external(file_path, call, caller_id):
             # The method is the external type's: refused, not left to a name match.
@@ -2806,12 +2826,13 @@ class CallResolver(
     def _bodiless_callee_named(self, file_path: str, method_name: str) -> bool:
         """Whether a bodiless method ``_global_symbols`` leaves out can be the callee.
 
-        A Go interface method spec and a C++ pure virtual are what an
-        interface-typed receiver binds to. A C++ declaration nothing defines
-        is not, so only pure virtual names are admitted there.
+        A Go interface method spec, a Rust trait's required method and a C++
+        pure virtual are what an interface-typed receiver (``x: &dyn Trait``)
+        binds to. A C++ declaration nothing defines is not, so only pure
+        virtual names are admitted there.
         """
         language = self._language_of(file_path)
-        if language == "go":
+        if language in ("go", "rust"):
             return method_name in self._method_names()
         return language == "cpp" and method_name in self._pure_virtual_names()
 
@@ -2958,14 +2979,27 @@ class CallResolver(
             return None
         # Typing the body resolves every call it assigns, so ask only where
         # the receiver is one of those names.
+        # The answer itself is not memoised: it is asked again while the
+        # body's types are still being filled in, and must see the full map.
         span = self._spans_for(file_path).get(caller_id)
         if span is None or not any(
-            a.name == receiver_name and span[0] <= a.line <= span[1]
-            for a in self._call_assignments_for(file_path, "python")
+            span[0] <= line <= span[1]
+            for line in self._assignment_lines(file_path).get(receiver_name, ())
         ):
             return None
         held = self._declared_types_in(file_path, caller_id, "python").get(receiver_name)
         return held if held in self._parsed_files else None
+
+    def _assignment_lines(self, file_path: str) -> dict[str, list[int]]:
+        """``{name: lines}`` of the Python call assignments in the file being resolved."""
+        key = ("assignment_lines", file_path, "")
+        lines = self._site_memo.get(key)
+        if lines is None:
+            lines = defaultdict(list)
+            for a in self._call_assignments_for(file_path, "python"):
+                lines[a.name].append(a.line)
+            self._site_memo[key] = lines
+        return lines
 
     def _module_alias_call(
         self,
@@ -3085,6 +3119,14 @@ class CallResolver(
         Ceiling: a nested function's own binding of the name counts too, which
         only declines an edge.
         """
+        key = ("name_rebound", caller_id, name)
+        found = self._site_memo.get(key)
+        if found is None:
+            found = self._site_memo[key] = self._reads_name_rebound(file_path, caller_id, name)
+        return found
+
+    def _reads_name_rebound(self, file_path: str, caller_id: str, name: str) -> bool:
+        """``_python_name_rebound`` read off the caller's signature and body."""
         symbol = self._symbols_by_id.get(caller_id)
         span = self._spans_for(file_path).get(caller_id)
         if symbol is None or span is None:
@@ -3094,7 +3136,7 @@ class CallResolver(
         # dotted annotation (``x: Ref.Kind``).
         if re.search(rf"\([^)]*(?<![\w.]){word}\b(?!\s*\.)", symbol.signature):
             return True
-        lines = self._text_of(file_path).splitlines()[span[0] : span[1]]
+        lines = self._lines_of(file_path)[span[0] : span[1]]
         bound = re.compile(rf"^\s*{word}\s*(?::[^=]+)?=(?!=)|\bfor\s+{word}\b|\bas\s+{word}\b")
         return any(bound.search(line) for line in lines)
 
@@ -3251,9 +3293,11 @@ class CallResolver(
         # An Apex type is one its project reaches (a strategy answers that), never repo-wide.
         if self._language_of(file_path) == "apex":
             return None
-        return self._repo_wide_method(key, spelled or key[0])
+        return self._repo_wide_method(key, spelled or key[0], file_path)
 
-    def _repo_wide_method(self, key: tuple[str, str], spelled: str) -> tuple[str, str] | None:
+    def _repo_wide_method(
+        self, key: tuple[str, str], spelled: str, caller_file: str | None = None
+    ) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
         Nothing at this scope tells two same-named types apart, so it answers
@@ -3280,6 +3324,10 @@ class CallResolver(
                 if len(owners.get(path, ())) != 1 or owners[path] <= meant
             ]
         )
+        if len(candidates) > 1 and caller_file is not None:
+            # Copies of one Go method across build-variant files are one method.
+            chosen = self._go_variant_choice(caller_file, candidates)
+            candidates = {chosen} if chosen else candidates
         if len(candidates) != 1:
             return None
         return next(iter(candidates)), "global"

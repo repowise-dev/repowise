@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session
 
 from repowise.core import __version__
 
+from .finding_status import overlaid_tables
 from .models import ReadSnapshot
 
 logger = logging.getLogger(__name__)
@@ -201,11 +202,26 @@ def _invalidate(session: Session) -> None:
     session.info.pop(_WRITTEN, None)
 
 
+def _overlaid(kind: str | None) -> bool:
+    """Whether a host's finding statuses (``finding_status.status_overlay``)
+    or decision log (``crud.host_authority``) cover an input of *kind*: they
+    count as a write to those tables, so the stored view is stale. A
+    self-keyed kind survives a status write, so it survives the overlay too."""
+    if kind in SELF_KEYED_KINDS:
+        return False
+    from .crud.host_authority import current_authority  # crud imports this module's store
+
+    tables = overlaid_tables()
+    if current_authority() is not None:
+        tables = tables | {"decision_acceptances", "decision_records"}
+    return bool(tables - NOT_READ_BY.get(kind or "", frozenset()))
+
+
 def stale(session: Session, kind: str | None = None) -> bool:
     """Whether this transaction wrote, or is about to write, an input of *kind*
-    (of any view when ``None``)."""
+    (of any view when ``None``), or a status overlay covers one."""
     written = _inputs_written(session)
-    return bool(written - NOT_READ_BY.get(kind or "", frozenset()))
+    return bool(written - NOT_READ_BY.get(kind or "", frozenset())) or _overlaid(kind)
 
 
 async def mark_current(session: AsyncSession, kinds: frozenset[str] = frozenset()) -> None:
@@ -246,8 +262,11 @@ async def read_snapshot(session: AsyncSession, repo_id: str, kind: str, key: str
 
     Any failure is a miss and the caller builds live: a store from before
     this table, a row another build wrote, a payload that does not parse.
-    The savepoint keeps that failure off the caller's session.
+    The savepoint keeps that failure off the caller's session. Under a status
+    overlay that covers the view's inputs it is a miss too.
     """
+    if _overlaid(kind):
+        return None
     try:
         async with session.begin_nested():
             row = (

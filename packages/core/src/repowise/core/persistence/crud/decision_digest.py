@@ -23,6 +23,7 @@ from repowise.core.git_sha import SHA_PREFIX_PATTERN
 from ...utc import as_utc
 from ..models import DecisionAcceptance, DecisionRecord, _now_utc
 from .authority import decision_currencies, pinned_decision_ids
+from .host_authority import acceptances
 
 __all__ = ["RECENT_DAYS", "RecentDecision", "recent_decisions"]
 
@@ -94,15 +95,16 @@ async def recent_decisions(
     list, never the count.
     """
     since = (now or _now_utc()) - timedelta(days=days)
+    a = acceptances()
     rows = (
         await session.execute(
-            select(DecisionAcceptance)
+            select(a)
             .where(
-                DecisionAcceptance.repository_id == repository_id,
-                DecisionAcceptance.action == "accepted",
-                DecisionAcceptance.created_at >= since,
+                a.repository_id == repository_id,
+                a.action == "accepted",
+                a.created_at >= since,
             )
-            .order_by(DecisionAcceptance.created_at.desc(), DecisionAcceptance.seq.desc())
+            .order_by(a.created_at.desc(), a.seq.desc())
         )
     ).scalars()
     newest: dict[str, tuple[DecisionAcceptance, str]] = {}

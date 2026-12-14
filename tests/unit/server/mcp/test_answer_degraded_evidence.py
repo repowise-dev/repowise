@@ -28,6 +28,7 @@ from repowise.server.mcp_server.tool_answer.answer import (
 )
 from repowise.server.mcp_server.tool_answer.confidence import (
     _degraded_confidence,
+    _degraded_grade,
     lead_leaves_retrieval,
 )
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
@@ -1169,3 +1170,19 @@ async def test_a_call_path_that_replaces_the_lifting_body_drops_its_lift(
 
     assert payload["call_path"] == ["run -> start"]
     assert payload["confidence"] == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "quality", "flags", "expected"),
+    [
+        ("synthesis-failed", "high", {}, ("low", "synthesis_failed")),
+        ("no-llm-provider", "weak", {"graph_answered": True}, ("medium", "graph_answered")),
+        ("no-llm-provider", "high", {"lead_outside_top": True}, ("low", "lead_off_top")),
+        ("no-llm-provider", "partial", {}, ("medium", "retrieval")),
+        ("no-llm-provider", "weak", {"body_answered": True}, ("medium", "named_body")),
+        ("no-llm-provider", "weak", {}, ("low", "weak_retrieval")),
+    ],
+)
+def test_a_degraded_grade_names_what_decided_it(reason, quality, flags, expected):
+    assert _degraded_grade(reason, quality, **flags) == expected
+    assert _degraded_confidence(reason, quality, **flags) == expected[0]

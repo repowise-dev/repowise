@@ -11,6 +11,7 @@ import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { startIndexJob } from "@/lib/api/repos";
 import { listJobs, getJob } from "@/lib/api/jobs";
 import { getOverviewSummary } from "@/lib/api/overview";
+import { tourHref } from "@/lib/tour";
 import { GenerationProgressWrapper } from "@/components/jobs/generation-progress-wrapper";
 import { useTranslations } from "next-intl";
 
@@ -116,9 +117,10 @@ export function FirstIndexExperience({ repoId, repoName }: Props) {
       <IndexCelebration
         repoName={repoName}
         pagesGenerated={completed.pages}
-        // Hands off to the welcome on the indexed overview, so the two never stack.
-        exploreLabel={t("firstIndex.takeTour")}
-        onExplore={() => router.push(`/repos/${encodeURIComponent(repoId)}/overview?tour=1`)}
+        summary={t("firstIndex.ready")}
+        // Hands off to the welcome's agent step on the indexed overview, so the two never stack.
+        exploreLabel={t("firstIndex.connectAgent")}
+        onExplore={() => router.push(tourHref(repoId, "agent"))}
       >
         {startHere.length > 0 && (
           <FirstFiveFiles

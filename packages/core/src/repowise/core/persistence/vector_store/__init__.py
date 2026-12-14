@@ -8,8 +8,7 @@ InMemoryVectorStore
 
 NumpyVectorStore
     The local store: float32 matrices in ``.repowise/vectors``, exact cosine
-    search with numpy. Converts a LanceDB store from an earlier version once,
-    on first open.
+    search with numpy.
 
 PgVectorStore
     Stores embeddings in the ``wiki_pages.embedding`` pgvector column.
@@ -28,19 +27,24 @@ to avoid one embedding round-trip per page; the single-item
 from __future__ import annotations
 
 from ._base import (
+    EMBED_TEXT_MAX_CHARS,
     FILE_VOCABULARY_KEY,
     BatchChunkFailure,
     BatchEmbeddingError,
     VectorStore,
     cap_embed_text,
+    consume_truncated_embed_count,
     cosine_similarity,
     embed_item,
+    reset_truncated_embed_count,
+    truncated_embed_count,
 )
 from .in_memory import InMemoryVectorStore
 from .numpy_store import NumpyVectorStore
 from .pgvector_store import PgVectorStore
 
 __all__ = [
+    "EMBED_TEXT_MAX_CHARS",
     "FILE_VOCABULARY_KEY",
     "BatchChunkFailure",
     "BatchEmbeddingError",
@@ -49,6 +53,9 @@ __all__ = [
     "PgVectorStore",
     "VectorStore",
     "cap_embed_text",
+    "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
+    "reset_truncated_embed_count",
+    "truncated_embed_count",
 ]

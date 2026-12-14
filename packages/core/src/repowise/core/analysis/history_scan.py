@@ -43,7 +43,7 @@ from typing import Any
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.analysis.git_cli import run_git
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
-from repowise.core.analysis.security_gate import _KEY_SHAPE_KINDS, fingerprint_of
+from repowise.core.analysis.security.fingerprint import row_fingerprint
 from repowise.core.analysis.security_scan import (
     SECRET_KINDS,
     SecurityScanner,
@@ -367,12 +367,7 @@ class HistorySecurityScanner:
 
             lines = source_lines(content)
             for f in kept:
-                material = ""
-                if f["kind"] in _KEY_SHAPE_KINDS:
-                    material = "\n".join(lines[f["line"] - 1 : f.get("end_line", f["line"])])
-                fingerprint = fingerprint_of(
-                    path or "<unknown>", f["kind"], f.get("snippet", ""), material
-                )
+                fingerprint = row_fingerprint(path or "<unknown>", f, lines)
                 if fingerprint in seen:
                     continue
                 seen.add(fingerprint)

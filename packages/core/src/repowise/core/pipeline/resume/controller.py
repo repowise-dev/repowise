@@ -57,6 +57,29 @@ def _show_done(progress: Any | None, phase: str) -> None:
         done(phase)
 
 
+async def _refresh_planner_stats(session_factory: Any, timings: Any | None) -> None:
+    """Planner statistics for the store the index checkpoint just filled.
+
+    Everything after it (dead code, health, drift, the analysis checkpoint's
+    test reach walks) queries the new graph, and on a first index the store has
+    no statistics until the final write: SQLite then plans each batched
+    ``graph_edges`` read with the wide covering index, a near full scan per
+    query. On a 25k-file repository the analysis checkpoint's reach walks took
+    179 s that way and 5 s with statistics. Stale-gated, so a store that already
+    has them pays one count per table; a failure only costs the slower plans.
+    """
+    from repowise.core.persistence.database import refresh_planner_stats
+
+    engine = getattr(session_factory, "kw", {}).get("bind")
+    if engine is None:
+        return
+    try:
+        with timed(timings, "checkpoint.planner_stats"):
+            await refresh_planner_stats(engine)
+    except Exception as exc:  # the rows are committed; slower plans are the only cost
+        logger.warning("resume_checkpoint_planner_stats_failed", error=str(exc))
+
+
 class ResumeController:
     """Coordinates skip/persist/rehydrate for one pipeline run."""
 
@@ -230,6 +253,8 @@ class ResumeController:
         self._index_persisted = True
         await self._ledger.mark_completed(ResumePhase.INDEX)
         logger.info("resume_checkpoint_index", repo_id=self._repo_id)
+        # After the ledger mark, so an interrupt here never makes a resume redo the index.
+        await _refresh_planner_stats(self._sf, getattr(progress, "table", None))
 
     async def checkpoint_analysis(
         self,
@@ -239,6 +264,7 @@ class ResumeController:
         health_report: Any | None,
         decision_report: Any | None,
         git_metadata_list: list[dict],
+        dead_code_failed: bool = False,
         doc_drift_report: Any | None = None,
         vector_store: Any | None = None,
         repo_path: str | None = None,
@@ -261,6 +287,7 @@ class ResumeController:
 
         view = SimpleNamespace(
             dead_code_report=dead_code_report,
+            dead_code_failed=dead_code_failed,
             health_report=health_report,
             decision_report=decision_report,
             doc_drift_report=doc_drift_report,
@@ -363,4 +390,3 @@ class ResumeController:
         """Record *phase* as completed (analysis / generation persisted by the
         normal end-of-run persist; this just stamps the ledger)."""
         await self._ledger.mark_completed(phase)
-

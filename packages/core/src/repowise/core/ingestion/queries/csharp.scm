@@ -278,6 +278,30 @@
   arguments: (argument_list) @call.arguments
 ) @call.site
 
+; Constructor with only an object initializer: new ClassName { A = 1 }.
+; There is no argument list, so the parser records zero arguments.
+(object_creation_expression
+  type: [
+    (identifier) @call.target
+    (generic_name (identifier) @call.target)
+  ]
+  !arguments
+) @call.site
+
+; Constructor of a qualified type: new Outer.Inner(args), new Ns.Type { .. }.
+; The last segment is the target and the qualifier its receiver, as for a
+; member call. Target-typed new() names no type and is left out.
+(object_creation_expression
+  type: (qualified_name
+    qualifier: (_) @call.receiver
+    name: [
+      (identifier) @call.target
+      (generic_name (identifier) @call.target)
+    ]
+  )
+  arguments: (argument_list)? @call.arguments
+) @call.site
+
 ; ---------------------------------------------------------------------------
 ; Parameter type references
 ;

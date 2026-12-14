@@ -209,8 +209,11 @@ async def test_the_review_is_absent_with_its_reason_when_git_cannot_read_the_cha
 ):
     from tests.unit.server.conftest import create_test_repo
 
+    # A checkout whose git is empty (no commit yet): the change resolves, the
+    # score cannot be read.
+    (tmp_path / "test-repo").mkdir()
+    _git(tmp_path / "test-repo", "init", "-q")
     repo = await create_test_repo(client, tmp_path)
-    # A checkout whose git is empty: the change resolves, the score cannot be read.
     resp = await client.post(
         f"/api/repos/{repo['id']}/blast-radius/change", json={"change_id": "working-tree"}
     )

@@ -57,9 +57,8 @@ async def test_a_changed_function_a_leading_workload_ranks_gets_its_rerun(async_
         "measured": 'rank 2 in entry_point "w-r1"',
         # Its nearest test by call graph runs on each side as the behaviour check.
         "verify": "repowise perf measure --save before "
-        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
-        "before the change, "
-        "then --against before after it",
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>\n'
+        "repowise perf measure --against before -- <command that runs w-r1>",
     }
     assert found.verify_basis == "workload"
 
@@ -181,6 +180,6 @@ async def test_a_run_stored_with_its_command_reruns_that_command(async_session) 
     assert found.as_dict()["measured"] == 'rank 2 in entry_point "w-r1"'
     assert found.verify == (
         "repowise perf measure --save before "
-        '--check "pytest tests/test_app.py::test_serve" -- black src '
-        "before the change, then --against before after it"
+        '--check "pytest tests/test_app.py::test_serve" -- black src\n'
+        "repowise perf measure --against before -- black src"
     )

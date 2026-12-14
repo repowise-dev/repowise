@@ -21,9 +21,9 @@ from repowise.server.mcp_server._budget import OmissionCollector
 # ---------------------------------------------------------------------------
 
 
-async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
+async def _score_raising(monkeypatch, exc: BaseException, revspec=None, path="/repo") -> dict:
     async def _context(_repo):
-        return SimpleNamespace(path="/repo")
+        return SimpleNamespace(path=str(path))
 
     def _raise(*_a, **_k):
         raise exc
@@ -33,20 +33,41 @@ async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
     return await tool.get_change_risk(revspec)
 
 
+@pytest.fixture
+def repo(tmp_path):
+    """A repository with one commit on ``main``."""
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("-c", "user.email=a@b.c", "-c", "user.name=a", "commit", "-qm", "a")
+    return tmp_path
+
+
 @pytest.mark.asyncio
-async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch):
+async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch, repo):
+    exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object HEAD\n")
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
+    assert result == {"error": "Could not read change 'HEAD': fatal: bad object HEAD"}
+
+
+@pytest.mark.asyncio
+async def test_a_ref_that_names_no_commit_says_what_to_pass(monkeypatch, repo):
+    subprocess.run(["git", "-C", str(repo), "checkout", "-qb", "feat"], check=True)
     exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object deadbeef\n")
-    result = await _score_raising(monkeypatch, exc, "deadbeef")
-    assert result == {"error": "Could not read change 'deadbeef': fatal: bad object deadbeef"}
+    result = await _score_raising(monkeypatch, exc, "deadbeef", repo)
+    assert result["error"] == "Could not read change 'deadbeef': 'deadbeef' names no commit here."
+    assert result["remedy"].startswith("Pass a commit sha, a ref, or a base..head range.")
+    assert "revspec='main...HEAD'" in result["remedy"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-async def test_unknown_ref_drops_git_command_line_advice(monkeypatch, newline):
-    fatal = (
-        "fatal: ambiguous argument 'not-a-ref': "
-        "unknown revision or path not in the working tree."
-    )
+async def test_git_failure_drops_git_command_line_advice(monkeypatch, repo, newline):
+    fatal = "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree."
     stderr = newline.join([
         fatal,
         "Use '--' to separate paths from revisions, like this:",
@@ -55,15 +76,15 @@ async def test_unknown_ref_drops_git_command_line_advice(monkeypatch, newline):
     ])
     exc = subprocess.CalledProcessError(128, ["git"], stderr=stderr)
 
-    result = await _score_raising(monkeypatch, exc, "not-a-ref")
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
 
-    assert result == {"error": f"Could not read change 'not-a-ref': {fatal}"}
+    assert result == {"error": f"Could not read change 'HEAD': {fatal}"}
 
 
 @pytest.mark.asyncio
-async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch):
+async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch, repo):
     exc = subprocess.CalledProcessError(1, ["git", "diff"], stderr="")
-    result = await _score_raising(monkeypatch, exc)
+    result = await _score_raising(monkeypatch, exc, path=repo)
     assert result["error"].startswith("Could not read change 'HEAD': ")
     assert "returned non-zero exit status 1" in result["error"]
 

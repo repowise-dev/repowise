@@ -21,8 +21,11 @@ module stays language-agnostic.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import posixpath
 import re
-from collections.abc import Callable
+import tomllib
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -863,7 +866,10 @@ def _stamp_header_only_target(graph: Any, tid: str, target: Any) -> None:
 
 
 def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> None:
-    """Stamp file nodes compiled by CMake, .vcxproj, or included by .rc as build_listed.
+    """Stamp file nodes a build compiles as build_listed.
+
+    Read: CMake targets, MSBuild ``.vcxproj``, ``.rc`` includes, then SCons,
+    setuptools extensions and Unreal modules (:func:`_stamp_cpp_script_listed`).
 
     Headers of a target with no sources (a header-only library) get the
     target's id under ``cpp_header_only_targets`` instead: no TU compiles
@@ -930,3 +936,132 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
                     graph.nodes[rel]["build_listed"] = True
             except ValueError:
                 pass
+
+    _stamp_cpp_script_listed(ctx, graph, root)
+
+
+def _stamp_cpp_script_listed(ctx: ResolverContext, graph: Any, root: Any) -> None:
+    """Stamp the C/C++ sources SCons, setuptools and Unreal modules compile as build_listed."""
+    sources = [
+        str(node)
+        for node, data in graph.nodes(data=True)
+        if data.get("node_type", "file") == "file" and str(node).endswith(_CPP_SOURCE_EXTS)
+    ]
+    if not sources:
+        return
+    _stamp_script_quoted_sources(graph, sources, _scan_rel(ctx, root, _SCRIPT_NAMES))
+    # setuptools extensions declared in ``pyproject.toml``
+    # (``[[tool.setuptools.ext-modules]] sources = [...]``).
+    for pyproject, project_dir in _scan_rel(ctx, root, "pyproject.toml"):
+        _stamp_listed_sources(graph, sources, project_dir, _pyproject_ext_sources(pyproject))
+    # Unreal Engine modules: UnrealBuildTool compiles every source file under
+    # the directory that holds a module's ``<Name>.Build.cs``.
+    module_roots = tuple(
+        f"{module_dir}/" if module_dir != "." else ""
+        for _rules, module_dir in _scan_rel(ctx, root, "*.Build.cs")
+    )
+    for src in sources:
+        if module_roots and src.startswith(module_roots):
+            graph.nodes[src]["build_listed"] = True
+
+
+_SCRIPT_NAMES = ("SConscript", "SConstruct", "setup.py")
+
+
+def _scan_rel(ctx: ResolverContext, root: Any, patterns: str | tuple[str, ...]) -> list[tuple[Any, str]]:
+    """``(file, repo-relative directory)`` for each file *patterns* match."""
+    from repowise.core.fs_walk import glob_via
+
+    found = []
+    for path in glob_via(ctx.walk_snapshot, root, patterns, prune_nested_git=ctx.prune_nested_git):
+        try:
+            found.append((path, path.parent.resolve().relative_to(root).as_posix()))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def _stamp_script_quoted_sources(
+    graph: Any, sources: list[str], scripts: list[tuple[Any, str]]
+) -> None:
+    """SCons scripts and ``setup.py``: a quoted source path, or a glob of them.
+
+    Relative to the script's directory. Any quoted literal counts, so an unused
+    list in the script over-claims: the forgiving direction for a rescue.
+    SCons's ``#`` is the directory of the SConstruct that runs the build.
+    """
+    scons_tops = sorted((d for s, d in scripts if s.name == "SConstruct"), key=len, reverse=True)
+    for script, script_dir in scripts:
+        try:
+            content = script.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        top = next(
+            (t for t in scons_tops if t == "." or script_dir == t or script_dir.startswith(f"{t}/")),
+            ".",
+        )
+        literals = [m.group(1) for m in _QUOTED_SOURCE_RE.finditer(content)]
+        _stamp_listed_sources(graph, sources, script_dir, literals, top)
+
+
+#: The compilation-unit suffixes the build-file scans above claim.
+_CPP_SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++", ".C")
+_QUOTED_SOURCE_RE = re.compile(
+    r"""["']([^"'\n]+\.(?:c|cc|cpp|cxx|c\+\+|C))["']"""
+)
+
+
+def _stamp_listed_sources(
+    graph: Any, sources: list[str], base_dir: str, literals: Iterable[str], top: str = "."
+) -> None:
+    """Stamp the sources *literals* name, relative to *base_dir*, as build_listed.
+
+    A literal with ``*`` or ``?`` is a glob over one directory, as SCons's
+    ``Glob`` is; SCons's ``#`` prefix anchors a path at *top*, the directory of
+    the SConstruct.
+    """
+    for literal in literals:
+        rel = _listed_path(literal, base_dir, top)
+        if rel is None:
+            continue
+        if "*" in rel or "?" in rel:
+            # ``fnmatch``'s ``*`` crosses ``/``; a glob here stays in its directory.
+            pattern = re.compile(fnmatch.translate(rel).replace(".*", "[^/]*"))
+            matched: Iterable[str] = (src for src in sources if pattern.match(src))
+        else:
+            matched = (rel,) if rel in graph.nodes else ()
+        for src in matched:
+            graph.nodes[src]["build_listed"] = True
+
+
+def _listed_path(literal: str, base_dir: str, top: str) -> str | None:
+    """*literal* as a repo-relative path, or ``None`` when it leaves the repo."""
+    lit = literal.strip().replace("\\", "/")
+    if lit.startswith("#"):
+        joined = posixpath.join("" if top == "." else top, lit[1:].lstrip("/"))
+    else:
+        joined = posixpath.join("" if base_dir == "." else base_dir, lit)
+    rel = posixpath.normpath(joined)
+    if rel.startswith("../") or posixpath.isabs(rel):
+        return None
+    return rel
+
+
+def _pyproject_ext_sources(pyproject: Any) -> list[str]:
+    """The ``sources`` of every setuptools extension a pyproject declares."""
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    tool = data.get("tool")
+    setuptools = tool.get("setuptools") if isinstance(tool, dict) else None
+    modules = setuptools.get("ext-modules") if isinstance(setuptools, dict) else None
+    if not isinstance(modules, list):
+        return []
+    return [
+        src
+        for module in modules
+        if isinstance(module, dict) and isinstance(module.get("sources"), list)
+        for src in module["sources"]
+        if isinstance(src, str)
+    ]

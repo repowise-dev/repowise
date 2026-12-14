@@ -38,6 +38,9 @@ STALE_INDEX_MESSAGE = (
 class StaleIndexError(click.ClickException):
     """The store lacks a table or column this version reads, and could not be repaired."""
 
+    #: Read by the root group as the run's telemetry ``failure_reason``.
+    reason = "stale_index"
+
     def __init__(self) -> None:
         super().__init__(STALE_INDEX_MESSAGE)
 

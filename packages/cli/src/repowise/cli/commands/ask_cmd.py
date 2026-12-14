@@ -335,5 +335,7 @@ def _run_lines(run: dict) -> list[str]:
         # The functions it measured whose code changed since: their shares may be stale.
         lines.append(f"     {len(run['changed_since'])} measured function(s) changed since this run")
     if run.get("verify"):
-        lines.append(f"     verify: {escape(str(run['verify']))}")
+        head, *rest = str(run["verify"]).splitlines()
+        lines.append(f"     verify: {escape(head)}")
+        lines.extend(f"             {escape(line)}" for line in rest)
     return lines

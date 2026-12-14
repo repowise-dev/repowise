@@ -56,6 +56,9 @@ from typing import Any, Literal
 
 from .hotness import run_age_key
 
+#: The kinds :func:`compare_runs` compares. A series of any other kind has no
+#: comparison, and :func:`runs_to_read` asks for none of its rows.
+COMPARED_KINDS = frozenset({"benchmark", "profile", "test_timing", "query_count"})
 #: Earlier runs a band holds at most, newest first.
 BAND_RUNS = 5
 #: Band runs below which time is never flagged, only "looks slower".
@@ -219,7 +222,9 @@ def runs_to_read(runs: Iterable[Any]) -> list[str]:
     """The ids of the runs whose rows :func:`compare_runs` reads."""
     runs = list(runs)
     ids: list[str] = []
-    for series in _series(runs).values():
+    for (kind, _, _), series in _series(runs).items():
+        if kind not in COMPARED_KINDS:
+            continue
         sides = _sides(series)
         if sides is not None:
             ids.extend(r.id for r in (*sides.current, *sides.band))
@@ -259,11 +264,12 @@ def compare_runs(
     runs = list(runs)
     reach_profiles = [rows.get(r.id, ()) for r in _bench_profiles(runs)]
     out: list[Comparison] = []
-    for series in _series(runs).values():
+    for (kind, _, _), series in _series(runs).items():
+        if kind not in COMPARED_KINDS:
+            continue
         sides = _sides(series)
         if sides is None:
             continue
-        kind = sides.current[0].kind
         if kind == "benchmark":
             found = _compare_benchmarks(sides, rows)
         elif kind == "profile":

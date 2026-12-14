@@ -1820,9 +1820,9 @@ def test_rank_key_orders_same_named_symbols():
     )
     assert ranked == [
         ("Gadgets", "class", "src/lib/core.py"),
+        ("Gadgets", "method", "src/lib/core.py"),
         ("Gadgets", "class", "tests/test_gadgets.py"),
         ("Gadgets", "class", "docs/snippets/gadgets.py"),
-        ("Gadgets", "method", "src/lib/core.py"),
         ("gadgets", "function", "src/lib/gadgets.py"),
         ("GADGETS", "constant", "src/lib/gadgets.py"),
     ]

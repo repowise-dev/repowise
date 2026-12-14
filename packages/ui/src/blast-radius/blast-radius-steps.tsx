@@ -442,7 +442,7 @@ function StepDrawing({ map, selectedKey, selectedBand, path, hoverBlock, bind, o
         viewBox={`0 0 ${map.width} ${map.height}`}
         className="block max-w-full"
         role="group"
-        aria-label={`What depends on the change, by step: ${formatNumber(map.columns[0]!.files)} changed source files reach ${formatNumber(reached)} source files. Arrow keys move between folders; Enter shows a folder's files; Escape clears.`}
+        aria-label={`What imports the change, by step: ${formatNumber(map.columns[0]!.files)} changed source files reach ${formatNumber(reached)} source files. Arrow keys move between folders; Enter shows a folder's files; Escape clears.`}
       >
         {map.columns.map((c) => (
           <text key={c.title} x={c.x} y={14} style={{ fontSize: 12 }} className="fill-[var(--color-text-secondary)]">
