@@ -199,6 +199,8 @@ class DialectExtractor:
         exclude: Callable[[str], bool] | None = None,
         files: Sequence[SourceFile] | None = None,
         stats: dict[str, int] | None = None,
+        *,
+        sql_dialect: str | None = None,
     ) -> list[Contract]:
         """Scan *repo_path* (or the already-walked *files*) for contracts.
 
@@ -213,7 +215,9 @@ class DialectExtractor:
         for rel_path, suffix, content in select_files(
             repo_path, self.source_extensions(), exclude, files
         ):
-            ctx = ScanContext(repo_alias, rel_path, suffix, content)
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, repo_root=repo_path, sql_dialect=sql_dialect
+            )
             found: list[Contract] = []
             for dialect in self.dialects:
                 repo_pass = passes.get(id(dialect))

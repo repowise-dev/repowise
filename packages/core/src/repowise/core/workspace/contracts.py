@@ -677,7 +677,7 @@ async def run_contract_extraction(
 
     prior = previous_store or ContractStore()
     config_fp = _extraction_config_fingerprint(
-        contract_config, {p.name for p in packages[0]}, message_types
+        contract_config, {p.name for p in packages[0]}, message_types, repo_paths
     )
     heads: dict[str, str | None] = {}
     reusable = await _reusable_repos(
@@ -791,27 +791,31 @@ def _indexed_repo_paths(ws_config: WorkspaceConfig, workspace_root: Path) -> dic
 
 
 def _extraction_config_fingerprint(
-    contract_config: Any, package_names: set[str], message_types: MessageTypeIndex
+    contract_config: Any,
+    package_names: set[str],
+    message_types: MessageTypeIndex,
+    repo_paths: dict[str, Path] | None = None,
 ) -> str:
     """Fingerprint of everything that decides what extraction looks for.
 
     The contract settings that feed extraction, plus the published-package and
     message-type sets: both depend on *other* repos, so a change there moves no
     HEAD here. Matching settings stay out: they re-link the stored rows, which
-    every run does anyway, so editing one re-extracts nothing.
+    every run does anyway, so editing one re-extracts nothing. A repo's
+    ``sql_dialect`` counts only when one is set, so stores without one keep
+    their fingerprint.
     """
-    from .config import STAGE_EXTRACTION
+    from .config import STAGE_EXTRACTION, sql_dialects
 
-    return hashlib.sha256(
-        json.dumps(
-            [
-                contract_config.stage_dict(STAGE_EXTRACTION),
-                sorted(package_names),
-                sorted(message_types.fqns),
-            ],
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()[:16]
+    payload: list[Any] = [
+        contract_config.stage_dict(STAGE_EXTRACTION),
+        sorted(package_names),
+        sorted(message_types.fqns),
+    ]
+    dialects = sql_dialects(repo_paths or {})
+    if any(dialects.values()):
+        payload.append(dialects)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
 async def _reusable_repos(
@@ -1017,7 +1021,9 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    files = await asyncio.to_thread(lambda: list(iter_source_files(repo_path, wanted, exclude)))
+    files = await asyncio.to_thread(
+        lambda: list(iter_source_files(repo_path, wanted, exclude, sql_contracts=True))
+    )
 
     # The symbols ingestion persisted for this repo; None leaves the regex
     # dialects as the only path. Read again by bind_symbol_ids below.

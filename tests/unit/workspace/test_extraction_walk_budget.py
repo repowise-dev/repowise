@@ -247,6 +247,26 @@ async def test_the_shared_walk_finds_the_same_contracts(
     assert "topic::jobs" in ids  # queue provider
 
 
+async def test_large_sql_dump_provides_tables_in_the_shared_walk(
+    workspace: WorkspaceConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dump = tmp_path / "alpha" / "schema.sql"
+    dump.write_text(
+        "-- MySQL dump\n/*!40101 SET NAMES utf8mb4 */;\n"
+        "DROP TABLE IF EXISTS `accounts`;\n"
+        "CREATE TABLE `accounts` (`id` INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
+        "LOCK TABLES `accounts` WRITE;\n"
+        + r"INSERT INTO `accounts` VALUES (1, 'it\'s a path\\name');" * 10000
+        + "\nUNLOCK TABLES;\n"
+        + "ALTER TABLE `inventory` ADD COLUMN owner_id INT;\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(contracts_mod, "save_contract_store", lambda store, root: root)
+    store = await run_contract_extraction(workspace, tmp_path, [])
+    providers = {c.contract_id for c in store.contracts if c.role == "provider"}
+    assert {"data::accounts", "data::inventory"} <= providers
+
+
 async def test_every_contract_records_its_extraction_layer(
     workspace: WorkspaceConfig,
     tmp_path: Path,
