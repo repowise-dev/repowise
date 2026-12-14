@@ -134,7 +134,10 @@ class LinearIssues:
     def fetch(self, request: IssueRequest) -> Iterator[IssueLink]:
         token = str((request.credentials or {}).get(TOKEN.key) or "").strip()
         if not token:
-            raise SourceRefused(f"{TOKEN.key} is not set: create a Linear API key and export it.")
+            raise SourceRefused(
+                f"{TOKEN.key} is not set. Create a Linear API key and save it with "
+                f"`repowise config set-secret {TOKEN.key}`."
+            )
         if not token.isascii():
             raise SourceRefused(f"{TOKEN.key} holds characters no Linear token has: set it again.")
         settings = request.settings or {}

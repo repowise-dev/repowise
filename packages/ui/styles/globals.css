@@ -795,6 +795,14 @@ body {
   outline-offset: 2px;
 }
 
+/* A heading focused by script to announce it (`tabindex="-1"`, out of the
+   tab order, e.g. a dialog's title on open) is not a control, so it takes no
+   ring. Unlayered like the rule above, which a layered `outline-none`
+   utility cannot override. */
+:is(h1, h2, h3, h4, h5, h6)[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 /* -------------------------------------------------------------------- */
 /* Selection                                                             */
 /* -------------------------------------------------------------------- */

@@ -444,6 +444,28 @@ def test_visual_cpp_resource_header_is_generated_without_skipping_ingestion(
 
 
 @pytest.mark.parametrize(
+    "banner",
+    [
+        "This is auto-generated file. See gen_helpers.py for details.",
+        "This is an auto-generated file.",
+        "This is an automatically generated file.",
+    ],
+)
+def test_this_is_auto_generated_file_banner_is_generated_without_skipping_ingestion(
+    banner: str,
+) -> None:
+    text = f"/* {banner} */\n\nstatic void *(* const bpf_map_lookup_elem)(void *map, const void *key) = (void *) 1;\n"
+    assert code_origin("headers/helper_defs.h", text) == "generated"
+    # The declarations must remain in the graph for their includers.
+    assert not is_generated_header(text)
+
+
+def test_prose_about_an_auto_generated_file_is_not_a_banner() -> None:
+    text = "/* This is the hand-written companion to the auto-generated file above. */\n\nint add(int a, int b);\n"
+    assert code_origin("headers/notes.h", text) == "production"
+
+
+@pytest.mark.parametrize(
     "comment",
     [
         "Workaround for a Microsoft Visual C++ generated warning",
@@ -1326,6 +1348,8 @@ def test_reference_stub_markers_are_anchored() -> None:
         "rollup.config.prod.mjs",
         "gulpfile.js",
         "Rakefile",
+        "SConstruct",
+        "system/camerad/SConscript",
         "foo.gemspec",
         "build.cake",
         "build/tasks.cake",
@@ -1817,3 +1841,32 @@ def test_unscored_origin_reads_the_generated_banner_from_the_checkout(tmp_path):
     # No checkout to read: the path alone decides.
     assert unscored_origin(rel, None) == "production"
     assert unscored_origin("src/missing.ts", tmp_path) == "production"
+
+
+def test_go_build_ignore_and_blank_import_tools_files_are_tooling() -> None:
+    gen_union = "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+    tidydeps = (
+        "//go:build for_go_mod_tidy_only\n\n"
+        "package deps\n\n"
+        "import (\n"
+        '\t_ "github.com/example/alpha"\n'
+        '\t_ "github.com/example/beta" // pin tool\n'
+        ")\n"
+    )
+    single_blank_import = (
+        '//go:build tools\n\npackage tools\n\nimport _ "golang.org/x/tools/cmd/stringer"\n'
+    )
+    legacy_ignore = "// +build ignore\n\npackage main\n\nfunc main() {}\n"
+    linux_code = "//go:build linux\n\npackage shape\n\nfunc Area() int { return 1 }\n"
+    tools_with_func = (
+        '//go:build tools\n\npackage tools\n\nimport _ "github.com/example/tool"\n\nfunc Run() {}\n'
+    )
+    unconstrained_blank_import = 'package deps\n\nimport _ "github.com/lib/pq"\n'
+
+    assert code_origin("shape/gen_union.go", gen_union) == "tooling"
+    assert code_origin("deps/tidydeps.go", tidydeps) == "tooling"
+    assert code_origin("deps/single.go", single_blank_import) == "tooling"
+    assert code_origin("shape/gen_legacy.go", legacy_ignore) == "tooling"
+    assert code_origin("shape/area.go", linux_code) == "production"
+    assert code_origin("pkg/tools_with_func.go", tools_with_func) == "production"
+    assert code_origin("deps/driver.go", unconstrained_blank_import) == "production"

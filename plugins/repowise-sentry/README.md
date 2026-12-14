@@ -18,10 +18,10 @@ resolving an error counts as a fix in repowise's bug history
 ## Get started
 
 ```bash
-pip install repowise-sentry
+repowise plugins add sentry   # installs it where repowise runs
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
-export REPOWISE_PLUGIN_SENTRY_TOKEN=<token>     # or put it in .repowise/.env
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for the token, saves it git-ignored
 repowise sources sync --source sentry
 ```
 
@@ -85,7 +85,7 @@ against your checkout.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `REPOWISE_PLUGIN_SENTRY_TOKEN` | required | The token above. A secret: environment only |
+| `REPOWISE_PLUGIN_SENTRY_TOKEN` | required | The token above. A secret, saved with `repowise config set-secret` or exported |
 | `plugins.sentry.org` | required | Organization slug |
 | `plugins.sentry.projects` | required | Project slugs whose errors this repository raises |
 | `plugins.sentry.environments` | `[production]` | Environments to read |

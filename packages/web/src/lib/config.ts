@@ -13,6 +13,7 @@ const KEYS = {
   chatSelectionAskHidden: "repowise_chat_selection_ask_hidden",
   chatHintSeen: "repowise_chat_hint_seen",
   hostedTipsHidden: "repowise_hosted_tips_hidden",
+  sidebarCollapsed: "repowise_sidebar_collapsed",
 } as const;
 
 function read(key: string): string {
@@ -61,6 +62,25 @@ export const config = {
   /** Whether the pill has already introduced itself once in this browser. */
   getChatHintSeen: () => read(KEYS.chatHintSeen) === "1",
   setChatHintSeen: () => write(KEYS.chatHintSeen, "1"),
+
+  /** The app sidebar width someone chose with its toggle: true = icons only,
+   *  false = full, null = never chosen (the breakpoint decides). Storage can
+   *  throw; a failed read is "never chosen", a failed write lasts the session. */
+  getSidebarCollapsed: (): boolean | null => {
+    try {
+      const v = read(KEYS.sidebarCollapsed);
+      return v === "1" ? true : v === "0" ? false : null;
+    } catch {
+      return null;
+    }
+  },
+  setSidebarCollapsed: (v: boolean) => {
+    try {
+      write(KEYS.sidebarCollapsed, v ? "1" : "0");
+    } catch {
+      /* Storage unavailable. */
+    }
+  },
 
   /** Whether the repowise.dev tips are hidden. Storage can throw (private
    *  window, blocked site data): a failed read means shown, a failed write

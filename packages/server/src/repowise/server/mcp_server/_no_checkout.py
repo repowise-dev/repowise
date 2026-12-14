@@ -11,6 +11,8 @@ the default docstring spends on response fields. A test holds every schema
 argument named in it, so a new argument cannot go undocumented here.
 Property descriptions are reworded phrase by phrase
 (:data:`NO_CHECKOUT_WORDING`); a test fails when a phrase no longer matches.
+Arguments with no use without a checkout are left out
+(:data:`NO_CHECKOUT_DROPPED`).
 """
 
 from __future__ import annotations
@@ -154,6 +156,11 @@ NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
 }
 
 
+#: Tool name -> arguments it does not list with no checkout. ``rename_to`` edits
+#: live lines; the lean get_context wording sends a rename to the agent's checkout.
+NO_CHECKOUT_DROPPED: dict[str, tuple[str, ...]] = {"get_context": ("rename_to",)}
+
+
 def phrase_pattern(old: str) -> re.Pattern[str]:
     """*old* matched across any run of whitespace."""
     return re.compile(r"\s+".join(map(re.escape, old.split())))
@@ -170,6 +177,8 @@ def without_checkout(definition: dict[str, Any]) -> dict[str, Any]:
         if holder and holder.get("description"):
             text = holder["description"]
             holder["description"] = phrase_pattern(old).sub(lambda _m, new=new: new, text)
+    if name in NO_CHECKOUT_DROPPED:
+        without_arguments(definition, NO_CHECKOUT_DROPPED[name])
     return definition
 
 

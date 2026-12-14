@@ -893,6 +893,7 @@ async def _references_section(card: CardState) -> None:
             card.query.collector,
             prose=prose,
             exclude_spec=card.query.exclude_spec,
+            rename_to=card.query.rename_to,
         )
     elif ref_node is not None and serves_no_source():
         card.data["references"] = no_source_field()

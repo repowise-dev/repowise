@@ -174,6 +174,20 @@ class TestLanguageDetection:
     def test_special_makefile(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "Makefile") == "makefile"
 
+    @pytest.mark.parametrize("name", ["SConstruct", "SConscript"])
+    def test_scons_build_scripts_are_python(self, tmp_path: Path, name: str) -> None:
+        assert _detect_language(tmp_path / name) == "python"
+
+    def test_scons_build_scripts_are_traversed(self, tmp_path: Path) -> None:
+        (tmp_path / "SConstruct").write_text("SConscript(['sys/SConscript'])\n")
+        (tmp_path / "sys").mkdir()
+        (tmp_path / "sys" / "SConscript").write_text("Import('env')\nenv.Library('l', ['a.cc'])\n")
+        (tmp_path / "sys" / "a.cc").write_text("int a() { return 0; }\n")
+        files = {info.path: info.language for info in FileTraverser(tmp_path).traverse()}
+        assert files["SConstruct"] == "python"
+        assert files["sys/SConscript"] == "python"
+        assert files["sys/a.cc"] == "cpp"
+
     def test_unknown_extension(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "binary.elf") == "unknown"
 
@@ -2234,3 +2248,66 @@ class TestApiContractFlag:
         f.write_text(content)
         by_path = {fi.path: fi for fi in FileTraverser(tmp_path).traverse()}
         assert by_path[path].is_api_contract is expected
+
+
+_DTRACE_SCRIPT = """#!/usr/sbin/dtrace -qs
+
+#pragma D option quiet
+
+db*:::query-start
+{
+    self->ts = timestamp;
+}
+"""
+
+_DTRACE_PROVIDER = """provider db {
+    probe query__start(char *);
+    probe query__done(char *, int);
+};
+"""
+
+
+class TestDTraceScripts:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _DTRACE_SCRIPT,
+            _DTRACE_PROVIDER,
+            "#pragma D option quiet\n",
+            "/* trace opens */\nsyscall::open:entry\n{\n    trace(copyinstr(arg0));\n}\n",
+            "syscall::open:entry /execname == \"app\"/ { @n[probefunc] = count(); }\n",
+            "pid$target:a.out:main:entry\n{\n    trace(arg0);\n}\n",
+            "pid123:libc.so.1:malloc:entry { @n = count(); }\n",
+        ],
+    )
+    def test_a_dtrace_file_is_not_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "probe.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "unknown"
+
+    def test_a_crlf_probe_line_is_dtrace(self, tmp_path: Path) -> None:
+        f = tmp_path / "probe.d"
+        f.write_bytes(b"/* trace opens */\r\nsyscall::open:entry\r\n{\r\n    trace(copyinstr(arg0));\r\n}\r\n")
+        assert _detect_language(f) == "unknown"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "module app;\nimport std.stdio;\nvoid main() { writeln(1); }\n",
+            "import std.stdio;\nvoid main() {}\n",
+            "// provider db { is only a comment\nint x;\n",
+            'auto s = "syscall::open:entry";\n',
+            "",
+        ],
+    )
+    def test_d_stays_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "app.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "dlang"
+
+    def test_source_bytes_take_precedence_over_the_working_tree(self, tmp_path: Path) -> None:
+        f = tmp_path / "app.d"
+        f.write_text("module app;\n")
+        assert _content_language(f, "dlang", _DTRACE_PROVIDER.encode()) is None
+        f.write_text(_DTRACE_PROVIDER)
+        assert _content_language(f, "dlang", b"module app;\n") == "dlang"

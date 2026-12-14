@@ -1084,6 +1084,50 @@ def test_a_source_batch_names_the_runtime_root_its_profile_ran_under(indexed) ->
     assert (payload["stored"], payload["matched"]) == (True, 1)
 
 
+def _batch(root: Path, batch) -> dict:
+    from repowise.core.evidence.add import ingest_batch
+
+    async def run() -> dict:
+        engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await session.get(Repository, "r1")
+                return await ingest_batch(session, repo, batch, repo_path=root)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def test_an_error_batch_with_no_event_stores_an_empty_run_over_the_batch_window(indexed) -> None:
+    from repowise.core.evidence.sources import SourceBatch
+
+    root, _head = indexed
+    window = {"start": "2026-12-08T00:00:00+00:00", "end": "2026-12-09T00:00:00+00:00"}
+
+    def batch(window=None, data=b'{"resourceSpans": []}') -> SourceBatch:
+        span = None if window is None else tuple(datetime.fromisoformat(window[k]) for k in ("start", "end"))
+        return SourceBatch(
+            kind="error_event", workload="otel:api", workload_class="production", commit=None,
+            environment="production", data=data, format="otlp-json", window=span,
+        )
+
+    # The empty window is a fact: stored, with no group.
+    payload = _batch(root, batch(window=window))
+    assert payload["stored"] is True
+    assert {k: payload["window"][k] for k in window} == window
+    # The next empty window is a run of its own, not a restamp of the first.
+    later = {"start": "2026-12-09T00:00:00+00:00", "end": "2026-12-10T00:00:00+00:00"}
+    second = _batch(root, batch(window=later))
+    assert second["run_id"] != payload["run_id"] and not second.get("restamped")
+    # Without the window the source read, it says no time and is refused.
+    with pytest.raises(EvidenceRefusedError, match="window"):
+        _batch(root, batch())
+    # Odd elements alone are not an empty export.
+    with pytest.raises(EvidenceRefusedError, match="no OTLP"):
+        _batch(root, batch(window=window, data=b'{"resourceSpans": [null]}'))
+
+
 @pytest.mark.parametrize(
     ("go_mods", "refused"),
     [({"": "example.com/pprofgo"}, False),

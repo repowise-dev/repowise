@@ -140,10 +140,8 @@ def distill_command(
 
     if fmt == "json":
         _echo_safely(json.dumps(_diagnostics_json(output, proc.returncode, files)))
-        sys.exit(proc.returncode)
-
-    text = _distill_or_raw(output, command_str, proc.returncode, source)
-    _echo_safely(text)
+    else:
+        _echo_safely(_distill_or_raw(output, command_str, proc.returncode, source))
     if proc.returncode:
         # The wrapped command's exit passes through (failing tests exit 1).
         # Distill itself did its job, so telemetry records ok and notes the child.

@@ -8,7 +8,7 @@ import { Switch } from "../ui/switch";
 import { RowPromptAction } from "../health/row-prompt-action";
 import { SettingsRow, useSaveState } from "./settings-primitives";
 import { formatSettingValue } from "./setting-prompt";
-import type { SettingsRegistryLabels } from "./settings-registry-labels";
+import { DEFAULT_SETTINGS_REGISTRY_LABELS, type SettingsRegistryLabels } from "./settings-registry-labels";
 import type {
   RegistryChange,
   RegistryLink,
@@ -22,6 +22,56 @@ function readOnlyReason(setting: RegistrySetting, labels: SettingsRegistryLabels
   if (setting.writable !== false) return null;
   if (setting.scope === "env") return labels.envOnly(setting.env?.name ?? setting.key);
   return labels.userSetting(setting.key);
+}
+
+/** Words a key spells in a way a sentence would not. */
+const WORDS: Record<string, string> = {
+  adr: "ADR",
+  api: "API",
+  cli: "CLI",
+  cors: "CORS",
+  ctx: "context",
+  db: "database",
+  dims: "dimensions",
+  id: "ID",
+  ids: "IDs",
+  llm: "LLM",
+  mb: "MB",
+  md: "MD",
+  mcp: "MCP",
+  num: "number",
+  pr: "PR",
+  s: "(seconds)",
+  sql: "SQL",
+  ttl: "TTL",
+  ui: "UI",
+  url: "URL",
+  vscode: "VS Code",
+  wiki: "documentation",
+};
+
+function humanize(part: string): string {
+  const text = part
+    .toLowerCase()
+    .split("_")
+    .filter(Boolean)
+    .map((word) => WORDS[word] ?? word)
+    .join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * A setting's name in words, from its key: the area prefix the section heading
+ * already says is dropped, `REPOWISE_` comes off an environment name, and each
+ * dotted level reads as its own phrase. The registry carries no display name;
+ * the upgrade path is a `label` on the core `Setting` sent with the rest, used
+ * here before this fallback.
+ */
+export function settingLabel(setting: Pick<RegistrySetting, "key" | "area">): string {
+  const key = setting.key.replace(/^REPOWISE_/, "");
+  const parts = key.split(".");
+  if (parts.length > 1 && parts[0] === setting.area) parts.shift();
+  return parts.map(humanize).join(" › ");
 }
 
 /** A value in the page's words: "unset" and "(none)" come from the labels. */
@@ -95,15 +145,23 @@ function RowHint({
   readOnly,
   link,
   labels,
+  keyId,
 }: {
+  keyId: string;
   setting: RegistrySetting;
   suggestion: RegistrySuggestion | undefined;
   readOnly: string | null;
   link: RegistryLink | null | undefined;
   labels: SettingsRegistryLabels;
 }) {
+  const envName = setting.env?.name && setting.env.name !== setting.key ? setting.env.name : null;
   return (
     <>
+      {/* The exact name to type, under the words, for config set or an env file. */}
+      <span id={keyId} className="mb-1 block break-all font-mono text-[11px] text-[var(--color-text-secondary)]">
+        {setting.key}
+        {envName && ` · ${envName}`}
+      </span>
       {setting.description}
       <RowMarks setting={setting} suggestion={suggestion} labels={labels} />
       {setting.problem && (
@@ -164,11 +222,12 @@ export function SettingsRegistryRow({
     <SettingsRow
       className={cn("group/row", suggestion && "-mx-3 rounded-md bg-[var(--color-selection-wash)] px-3")}
       {...(setting.type === "mapping" ? {} : { htmlFor: id })}
-      label={<span className="break-all font-mono text-[13px]">{setting.key}</span>}
+      label={settingLabel(setting)}
       saveState={state}
       saveError={error}
       hint={
         <RowHint
+          keyId={`${id}-key`}
           setting={setting}
           suggestion={suggestion}
           readOnly={readOnly}
@@ -180,6 +239,7 @@ export function SettingsRegistryRow({
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         <SettingControl
           id={id}
+          describedBy={`${id}-key`}
           setting={setting}
           disabled={!!readOnly}
           labels={labels}
@@ -204,6 +264,12 @@ export function SettingsRegistryRow({
       </div>
     </SettingsRow>
   );
+}
+
+function isEmpty(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (Array.isArray(value)) return value.length === 0;
+  return typeof value === "object" && Object.keys(value).length === 0;
 }
 
 /** Text a list setting is edited as. */
@@ -258,12 +324,15 @@ function fieldProps(setting: RegistrySetting, labels: SettingsRegistryLabels) {
 /** The control a setting's type calls for. Text fields write on blur or Enter. */
 function SettingControl({
   id,
+  describedBy,
   setting,
   disabled,
   labels,
   onCommit,
 }: {
   id: string;
+  /** The key under the label: two rows can share words ("Enabled"), never a key. */
+  describedBy: string;
   setting: RegistrySetting;
   disabled: boolean;
   labels: SettingsRegistryLabels;
@@ -275,6 +344,7 @@ function SettingControl({
     return (
       <Switch
         id={id}
+        aria-describedby={describedBy}
         checked={value === true}
         disabled={disabled}
         onCheckedChange={(checked) => void onCommit(checked)}
@@ -286,6 +356,7 @@ function SettingControl({
     return (
       <select
         id={id}
+        aria-describedby={describedBy}
         value={current}
         disabled={disabled}
         onChange={(e) => void onCommit(e.target.value)}
@@ -301,6 +372,9 @@ function SettingControl({
     );
   }
   if (type === "mapping") {
+    if (isEmpty(value)) {
+      return <span className="text-xs text-[var(--color-text-tertiary)]">{labels.empty ?? DEFAULT_SETTINGS_REGISTRY_LABELS.empty}</span>;
+    }
     return (
       <code className="max-w-[18rem] overflow-x-auto whitespace-pre rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-2 py-1 font-mono text-xs text-[var(--color-text-secondary)]">
         {displayValue(value, labels)}
@@ -308,19 +382,21 @@ function SettingControl({
     );
   }
   return (
-    <DraftInput id={id} setting={setting} disabled={disabled} labels={labels} onCommit={onCommit} />
+    <DraftInput id={id} describedBy={describedBy} setting={setting} disabled={disabled} labels={labels} onCommit={onCommit} />
   );
 }
 
 /** A number, text or list field: edits stay local until blur or Enter, and roll back on failure. */
 function DraftInput({
   id,
+  describedBy,
   setting,
   disabled,
   labels,
   onCommit,
 }: {
   id: string;
+  describedBy: string;
   setting: RegistrySetting;
   disabled: boolean;
   labels: SettingsRegistryLabels;
@@ -341,6 +417,7 @@ function DraftInput({
   return (
     <Input
       id={id}
+      aria-describedby={describedBy}
       {...fieldProps(setting, labels)}
       value={draft}
       disabled={disabled}

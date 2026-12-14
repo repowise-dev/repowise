@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -507,8 +508,10 @@ def save_repo_env_key(
     value: str | None,
     *,
     ensure_gitignored: bool = True,
-) -> None:
+) -> bool:
     """Set (``value``) or remove (``value=None``) ``env_var`` in ``.repowise/.env``.
+
+    Returns whether the file already had a line for ``env_var``.
 
     The reusable filesystem primitive behind both the CLI's key persistence and
     the server's ``set_api_key``, kept here (next to :func:`load_repo_env`) so
@@ -533,22 +536,18 @@ def save_repo_env_key(
     found = False
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            # Match both `KEY=` and `export KEY=` forms for the target var.
-            bare = (
-                stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
-            )
-            if bare.startswith(f"{env_var}="):
-                found = True
-                if value is not None:
-                    existing_lines.append(f"{env_var}={value}")
-                # value is None: drop the line (removal).
-            else:
+            if not _sets_env_key(line, env_var):
                 existing_lines.append(line)
+                continue
+            # The first line takes the value and a repeat is dropped: the
+            # readers disagree on which of two lines wins. value is None drops it.
+            if value is not None and not found:
+                existing_lines.append(f"{env_var}={value}")
+            found = True
 
     if value is None:
         if not found:
-            return  # nothing to remove, don't create an empty file
+            return False  # nothing to remove, don't create an empty file
     elif not found:
         existing_lines.append(f"{env_var}={value}")
 
@@ -559,6 +558,20 @@ def save_repo_env_key(
         comment="repowise API keys (local)",
         ignore=ensure_gitignored and value is not None,
     )
+    return found
+
+
+def _sets_env_key(line: str, env_var: str) -> bool:
+    """Whether a ``.env`` *line* sets *env_var*, in the ``KEY=`` or ``export KEY=`` form.
+
+    The readers strip ``KEY = value``, and Windows folds names to upper case.
+    """
+    stripped = line.strip()
+    bare = stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
+    if "=" not in bare:
+        return False
+    key = bare.partition("=")[0].strip()
+    return key.upper() == env_var.upper() if os.name == "nt" else key == env_var
 
 
 def write_private_file(

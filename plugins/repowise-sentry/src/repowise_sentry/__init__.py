@@ -14,8 +14,9 @@ The issue source (``fixes.py``) links each commit in the defect window that
 Sentry records as resolving an error, so it counts as a fix. Same settings,
 same token.
 
-Settings: the token is a secret and the instance URL a destination, both read
-from the environment only; the rest live in ``.repowise/config.yaml`` under
+Settings: the token is a secret (the environment or the git-ignored
+``.repowise/.env``) and the instance URL a destination (the process environment
+only); the rest live in ``.repowise/config.yaml`` under
 ``plugins.sentry``. README.md has the token to create and the commands.
 """
 

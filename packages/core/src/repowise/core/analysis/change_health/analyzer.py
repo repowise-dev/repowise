@@ -115,6 +115,9 @@ class RevisionAnalysis:
     symbols: dict[str, list[Symbol]] = field(default_factory=dict)
     #: Per-file scores and deductions, by path.
     metrics: dict[str, HealthFileMetricData] = field(default_factory=dict)
+    #: The files the pass parsed, so a later read (clone pairs against the
+    #: index) reuses exactly the bytes that were scored.
+    parsed_files: list[ParsedFile] = field(default_factory=list)
     #: Where clones came from: "index" (partners outside *sources* counted),
     #: "analyzed_files" (only among *sources*), None when duplication was off.
     clone_source: str | None = None
@@ -184,6 +187,7 @@ class RevisionHealthAnalyzer:
         result.analyzed = set(usable)
         result.dependents = analyzer.file_dependents()
         result.symbols = {pf.file_info.path: pf.symbols for pf in parsed}
+        result.parsed_files = parsed
         result.metrics = {m.file_path: m for m in report.metrics}
         result.clone_source = analyzer.clone_source
         result.clone_coverage = analyzer.clone_coverage

@@ -138,6 +138,14 @@ describe("WelcomeDialog", () => {
     expect(screen.getByText("Step 2 of 3")).toBeTruthy();
   });
 
+  it("opens on the agent step when the first index's connect-your-agent opened it", () => {
+    renderDialog({ startAt: "agent" });
+    expect(screen.getByRole("heading", { name: "Your agent can read this map" })).toBeTruthy();
+    expect(screen.getByText("Step 2 of 3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("heading", { name: "We mapped orbit-api" })).toBeTruthy();
+  });
+
   it("skips the tour from the first step", () => {
     const { onOpenChange } = renderDialog();
     fireEvent.click(screen.getByRole("button", { name: "Skip the tour" }));

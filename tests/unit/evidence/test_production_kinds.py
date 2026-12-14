@@ -597,3 +597,167 @@ def test_a_collapsed_file_opening_with_a_comment_is_not_a_prometheus_scrape() ->
         detect_profile_format(b"# TYPE main;worker 3\nmain;worker 10\n") != "micrometer-prometheus"
     )
     assert detect_profile_format(b"# HELP up 1\n") == "micrometer-prometheus"
+
+
+# --- OpenTelemetry HTTP server metrics in a Prometheus scrape -----------------
+
+
+def _routes(data: bytes):
+    return parse_evidence(json.dumps(profile_formats.get("micrometer-prometheus").to_v1(data)))
+
+
+def test_an_otel_scrape_reads_http_route_with_its_method_status_and_buckets() -> None:
+    data = _fixture("otel_http.prom")
+    assert detect_profile_format(data[:4096]) == "micrometer-prometheus"
+    doc = _routes(data)
+    assert (doc.kind, doc.tool_name) == ("route_latency", "opentelemetry")
+    (entry,) = doc.entries
+    assert entry == {
+        "method": "GET",
+        "route": "/users/<int:user_id>",
+        "count": 100,
+        # Ranks 50 and 95 of 100 land in the 10-50 ms bucket, which holds 60.
+        "p50_ms": pytest.approx(10.0 + 40.0 * 10 / 60),
+        "p95_ms": pytest.approx(10.0 + 40.0 * 55 / 60),
+        "total_ms": pytest.approx(2100.0),
+        "errors": 10,
+    }
+    # No route matched (a 404): OpenTelemetry leaves http_route out.
+    assert doc.skipped == {"no_route": 1}
+
+
+def test_an_otel_legacy_scrape_reads_milliseconds_and_never_the_target() -> None:
+    data = _fixture("otel_http_legacy.prom")
+    doc = _routes(data)
+    (entry,) = doc.entries
+    assert (entry["method"], entry["route"], entry["count"], entry["errors"]) == (
+        "POST",
+        "/orders/{id}",
+        6,
+        0,
+    )
+    assert entry["total_ms"] == pytest.approx(60.0)
+    assert entry["p95_ms"] == pytest.approx(5.0 + 20.0 * (5.7 - 2) / 4)
+    assert doc.skipped == {"no_route": 1}
+    assert "s3cret" not in json.dumps(profile_formats.get("micrometer-prometheus").to_v1(data))
+
+
+def test_utf8_dotted_names_read_like_the_translated_ones() -> None:
+    data = (
+        b'# HELP "http.server.request.duration_seconds" Duration of HTTP server requests.\n'
+        b'# TYPE "http.server.request.duration_seconds" histogram\n'
+        b'{"http.server.request.duration_seconds_count","http.request.method"="GET",'
+        b'"http.route"="/users/{id}","http.response.status_code"="503"} 4\n'
+        b'{"http.server.request.duration_seconds_sum","http.request.method"="GET",'
+        b'"http.route"="/users/{id}","http.response.status_code"="503"} 0.2\n'
+    )
+    assert detect_profile_format(data) == "micrometer-prometheus"
+    (entry,) = _routes(data).entries
+    assert (entry["method"], entry["route"], entry["count"], entry["errors"]) == (
+        "GET",
+        "/users/{id}",
+        4,
+        4,
+    )
+    assert entry["total_ms"] == pytest.approx(200.0)
+
+
+def test_an_otel_route_holding_a_value_is_refused_when_parsed() -> None:
+    data = (
+        b"# TYPE http_server_request_duration_seconds histogram\n"
+        b'http_server_request_duration_seconds_count{http_request_method="GET",http_route="/users/42"} 2\n'
+        b'http_server_request_duration_seconds_sum{http_request_method="GET",http_route="/users/42"} 0.1\n'
+    )
+    doc = _routes(data)
+    assert list(doc.entries) == [] and doc.skipped == {"not_a_route_template": 1}
+
+
+def test_a_scrape_naming_several_services_is_refused() -> None:
+    data = (
+        b"# TYPE http_server_request_duration_seconds histogram\n"
+        b'http_server_request_duration_seconds_count{job="shop/api",http_request_method="GET",http_route="/a"} 2\n'
+        b'http_server_request_duration_seconds_sum{job="shop/api",http_request_method="GET",http_route="/a"} 0.1\n'
+        b'http_server_request_duration_seconds_count{job="shop/web",http_request_method="GET",http_route="/a"} 2\n'
+        b'http_server_request_duration_seconds_sum{job="shop/web",http_request_method="GET",http_route="/a"} 0.1\n'
+    )
+    with pytest.raises(EvidenceFormatError, match="2 services"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+def test_an_unknown_http_metric_is_not_read_as_routes() -> None:
+    data = (
+        b"# TYPE http_requests_total counter\n"
+        b'http_requests_total{method="GET",path="/a"} 2\n'
+        b'http_request_duration_seconds_count{method="GET",path="/a"} 2\n'
+        b'http_request_duration_seconds_sum{method="GET",path="/a"} 0.1\n'
+    )
+    with pytest.raises(EvidenceFormatError, match="http_server_request_duration_seconds"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+
+def _otel(name: str, labels: str, count: int, total: float, buckets: dict | None = None) -> bytes:
+    out = b""
+    for le, n in (buckets or {}).items():
+        out += f'{name}_bucket{{{labels},le="{le}"}} {n}\n'.encode()
+    out += f"{name}_count{{{labels}}} {count}\n{name}_sum{{{labels}}} {total}\n".encode()
+    return out
+
+
+_HEAD = b"# TYPE http_server_request_duration_seconds histogram\n"
+_STABLE = "http_server_request_duration_seconds"
+
+
+def test_services_told_apart_by_any_label_or_timer_are_refused() -> None:
+    to_v1 = profile_formats.get("micrometer-prometheus").to_v1
+    route = 'http_request_method="GET",http_route="/a"'
+    shared_job = (
+        _HEAD
+        + _otel(_STABLE, f'job="otel",service_name="api",{route}', 2, 0.1)
+        + _otel(_STABLE, f'job="otel",service_name="web",{route}', 2, 0.1)
+    )
+    two_timers = (
+        _HEAD
+        + _otel(_STABLE, f'job="api",{route}', 2, 0.1)
+        + _otel(
+            "http_server_duration_milliseconds", 'job="web",http_method="GET",http_route="/a"', 2, 100
+        )
+    )
+    for data in (shared_job, two_timers):
+        with pytest.raises(EvidenceFormatError, match="2 services"):
+            to_v1(data)
+
+
+def test_an_unsuffixed_stable_timer_and_exemplars_read() -> None:
+    data = (
+        b"# TYPE http_server_request_duration histogram\n"
+        b'http_server_request_duration_count{http_request_method="GET",http_route="/a"}'
+        b" 2 1700000000.5\n"
+        b'http_server_request_duration_sum{http_request_method="GET",http_route="/a"}'
+        b' 0.1 # {trace_id="ab"} 0.05 1700000000.1\n'
+    )
+    (entry,) = _routes(data).entries
+    assert (entry["count"], entry["total_ms"]) == (2, pytest.approx(100.0))
+
+
+def test_a_count_and_sum_never_pair_across_two_names() -> None:
+    labels = 'http_method="GET",http_route="/a"'
+    data = (
+        b"# TYPE http_server_duration_ms histogram\n"
+        + f"http_server_duration_ms_count{{{labels}}} 2\n".encode()
+        + f"http_server_duration_milliseconds_sum{{{labels}}} 100\n".encode()
+    )
+    with pytest.raises(EvidenceFormatError, match="no HTTP server timer"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+def test_series_with_different_bounds_write_no_quantile() -> None:
+    route = 'http_request_method="GET",http_route="/a"'
+    data = (
+        _HEAD
+        + _otel(_STABLE, f'instance="1",{route}', 10, 0.1, {"0.01": 10, "+Inf": 10})
+        + _otel(_STABLE, f'instance="2",{route}', 10, 5.0, {"1": 10, "+Inf": 10})
+    )
+    (entry,) = _routes(data).entries
+    assert entry["count"] == 20
+    assert entry["p50_ms"] is None and entry["p95_ms"] is None

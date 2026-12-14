@@ -56,6 +56,7 @@ _FAMILY: dict[str, str] = {
     "svelte": "js",
     "vue": "js",
     "astro": "js",
+    "arkts": "ts",
     "go": "go",
     "java": "java",
     "apex": "apex",

@@ -24,6 +24,7 @@ from repowise.core.registry.instructions import (
 from repowise.server.mcp_server import tool_definitions
 from repowise.server.mcp_server._no_checkout import (
     NO_CHECKOUT_DESCRIPTIONS,
+    NO_CHECKOUT_DROPPED,
     NO_CHECKOUT_WORDING,
     phrase_pattern,
     without_arguments,
@@ -125,9 +126,18 @@ def test_every_argument_keeps_its_meaning_in_the_lean_wording(workspace):
             "properties": lean["inputSchema"]["properties"],
         }
         props = lean["inputSchema"]["properties"]
-        assert props.keys() == default[lean["name"]]["inputSchema"]["properties"].keys()
+        dropped = set(NO_CHECKOUT_DROPPED.get(lean["name"], ()))
+        assert props.keys() == default[lean["name"]]["inputSchema"]["properties"].keys() - dropped
         for arg, spec in props.items():
             assert spec.get("description") or _named(lean["description"], arg), (lean["name"], arg)
+
+
+def test_rename_to_is_listed_only_with_a_checkout():
+    (full,) = tool_definitions(["get_context"], workspace=False)
+    (lean,) = tool_definitions(["get_context"], workspace=False, no_checkout=True)
+    assert "rename_to" in full["inputSchema"]["properties"]
+    assert "rename_to" not in lean["inputSchema"]["properties"]
+    assert "rename_to" not in json.dumps(lean)
 
 
 def test_without_arguments_drops_the_property_and_its_args_line():

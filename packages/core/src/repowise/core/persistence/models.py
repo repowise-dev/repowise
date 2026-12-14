@@ -147,6 +147,8 @@ class Repository(Base):
     # before this, which is treated as a mismatch and heals the same way.
     graph_edges_parser_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     settings_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # A commit witness for the corresponding LanceDB decision-vector undo file.
+    decision_vector_revision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )
@@ -441,6 +443,10 @@ class ExternalSystem(Base):
     version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     declared_in: Mapped[str] = mapped_column(Text, nullable=False)
     is_dev_dep: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Registry package when ``name`` is a manifest alias or rename of it (npm
+    # ``npm:<pkg>@<range>``, Cargo ``package = "..."``); NULL when ``name`` is
+    # the package. ``name`` keeps the manifest key, which imports link to.
+    package: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )

@@ -1,4 +1,4 @@
-"""Checks 11-13: distill, Claude Code MCP registration and launch, agents."""
+"""Checks 11-13: distill, Claude Code MCP registration and launch, agents and their calls."""
 
 from __future__ import annotations
 
@@ -32,7 +32,42 @@ def integration_checks(ctx: CheckContext) -> list[DoctorCheck]:
     firing_row = _hooks_firing_row(ctx.repo_path)
     if firing_row is not None:
         checks.append(firing_row)
+    checks.append(_agent_calls_check(ctx.repo_path))
     return checks
+
+
+def _agent_calls_check(repo_path: _DoctorPath) -> DoctorCheck:
+    """Whether an agent has called this index (``setup.agent_fact``): a warning until one has.
+
+    Configured but not called means the agent has not loaded the tools yet:
+    restart it and ask it one question. Neither fails the run.
+    """
+    from repowise.cli.commands.next_cmd import _connected_agents
+    from repowise.core.analysis.actions.setup import (
+        SetupFacts,
+        agent_fact,
+        agent_usage,
+        onboarding_step,
+    )
+
+    name, check_id = "Agent calls", "agent-calls"
+    try:
+        usage = agent_usage(repo_path)
+        calls = usage["agent_calls"]
+        configured = () if calls else _connected_agents(repo_path)
+    except Exception as exc:
+        return _check(name, True, f"Could not check: {exc}", check_id=check_id, warn=True)
+    facts = SetupFacts(
+        agent_calls=calls, first_call_at=usage["first_call_at"], configured_agents=configured
+    )
+    data = agent_fact(facts)
+    if calls:
+        first = f", the first on {data['first_call_at'][:10]}" if data["first_call_at"] else ""
+        return _check(name, True, f"{calls} calls{first}", check_id=check_id, data=data)
+    step = onboarding_step(None, 0, connected=configured)
+    return _check(
+        name, True, step.impact, check_id=check_id, warn=True, fix=step.command or None, data=data
+    )
 
 
 def _agent_target_checks(
@@ -511,11 +546,20 @@ def _distill_config_row(repo_path: _DoctorPath) -> tuple[DoctorCheck, object]:
         from repowise.core.repo_config import load_repo_config
 
         distill_cfg = load_repo_config(repo_path).get("distill")
-        from repowise.core.distill.config import validate_distill_config
+        from repowise.core.distill.config import repo_allow_keys, validate_distill_config
 
         problems = validate_distill_config(distill_cfg)
         if problems:
             row = _check("Distill config", False, "; ".join(problems), check_id="distill-config")
+            return row, distill_cfg
+        ignored = repo_allow_keys(distill_cfg)
+        if ignored:
+            detail = (
+                f"{', '.join(ignored)}: allow is ignored in a repo config, which "
+                "arrives with every clone. To run those rewrites without a prompt, "
+                "allow the commands in Claude Code (for example Bash(pytest:*))"
+            )
+            row = _check("Distill config", True, detail, check_id="distill-config", warn=True)
             return row, distill_cfg
         detail = "valid" if distill_cfg else "defaults (no block)"
         return _check("Distill config", True, detail, check_id="distill-config"), distill_cfg
@@ -641,7 +685,17 @@ def _installed_rewrite_detail(installed_names: list[str], distill_cfg: object) -
     if opted_out:
         return f"installed: {', '.join(installed_names)} (this repo opted out)", False
     off_path = _distill_off_path_note()
-    return f"installed: {', '.join(installed_names)}{off_path}", bool(off_path)
+    note = off_path or f"; {_REWRITE_APPROVAL_NOTE}"
+    return f"installed: {', '.join(installed_names)}{note}", bool(off_path)
+
+
+#: Who approves a rewritten command, which changed in 0.64.
+_REWRITE_APPROVAL_NOTE = (
+    "rewrites follow your Claude Code rules: a denied or asked command runs "
+    "unrewritten, an allowed one runs distilled without a prompt, and the rest "
+    "ask. Allow a test or build command in Claude Code (for example "
+    "Bash(pytest:*)) to keep it distilled without a prompt"
+)
 
 
 def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:

@@ -547,6 +547,12 @@ async def _add_session_decisions(
             progress.on_message("warning", f"Session decision mining skipped: {exc}")
 
 
+def _aside(reason: str) -> str:
+    """A source's reason as the aside in a list: "switched off", not "(This source is switched off)"."""
+    text = reason.rstrip(".").removeprefix("This source is ")
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
 def _report_decision_sources(
     progress: ProgressCallback,
     report: Any,
@@ -594,7 +600,7 @@ def _report_decision_sources(
                 f"so this run found none there: {failures[source]}",
             )
     skipped = [
-        f"{label.removeprefix('from ')} ({runtime[source].reason.rstrip('.')})"
+        f"{label.removeprefix('from ')} ({_aside(runtime[source].reason)})"
         for source, label in _DECISION_SOURCE_LABELS
         if source in not_run
     ]

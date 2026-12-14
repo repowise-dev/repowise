@@ -182,6 +182,155 @@ async def test_bare_name_shared_by_two_symbols_still_suggests(
     assert sorted(result["suggestions"]) == ["src/api/routes.py::login", f"{_FILE}::login"]
 
 
+def _named_symbol(
+    repo_id: str,
+    file_path: str,
+    symbol_id: str,
+    name: str,
+    kind: str,
+    parent_name: str | None = None,
+) -> WikiSymbol:
+    qualified_name = f"{parent_name}.{name}" if parent_name else name
+    return WikiSymbol(
+        id=f"symbol-{symbol_id}",
+        repository_id=repo_id,
+        file_path=file_path,
+        symbol_id=symbol_id,
+        name=name,
+        qualified_name=qualified_name,
+        kind=kind,
+        signature=f"{name}()",
+        start_line=1,
+        end_line=2,
+        language="java",
+        parent_name=parent_name,
+    )
+
+
+@pytest.mark.parametrize(
+    "constructors",
+    [
+        ("MediaDriver",),
+        ("MediaDriver#1(String)", "MediaDriver#2(String,String)"),
+    ],
+    ids=["single-constructor", "overloaded-constructors"],
+)
+async def test_bare_class_name_resolves_with_its_constructors(
+    service_on_disk, session, repo_id, tmp_path, constructors
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "aeron-driver/src/main/java/io/aeron/driver/MediaDriver.java"
+    source_file = tmp_path.joinpath(*file_path.split("/"))
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("class MediaDriver {\n  MediaDriver() {}\n}\n", encoding="utf-8")
+    class_id = "aeron-driver/src/main/java/io/aeron/driver/MediaDriver.java::MediaDriver"
+    session.add(
+        _named_symbol(
+            repo_id,
+            file_path,
+            class_id,
+            "MediaDriver",
+            "class",
+        )
+    )
+    session.add_all(
+        _named_symbol(
+            repo_id,
+            file_path,
+            f"{class_id}::{constructor}",
+            "MediaDriver",
+            "method",
+            parent_name="MediaDriver",
+        )
+        for constructor in constructors
+    )
+    await session.flush()
+
+    result = await get_symbol("MediaDriver")
+
+    assert "error" not in result, result.get("error")
+    assert result["symbol_id"] == class_id
+
+    constructor_id = f"{class_id}::{constructors[0]}"
+    exact_constructor = await get_symbol(constructor_id)
+    assert "error" not in exact_constructor, exact_constructor.get("error")
+    assert exact_constructor["symbol_id"] == constructor_id
+
+
+async def test_bare_class_name_with_same_named_class_in_another_file_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    class_ids = ["src/one/MediaDriver.java::MediaDriver", "src/two/MediaDriver.java::MediaDriver"]
+    for class_id in class_ids:
+        file_path = class_id.partition("::")[0]
+        session.add_all(
+            [
+                _named_symbol(repo_id, file_path, class_id, "MediaDriver", "class"),
+                _named_symbol(
+                    repo_id,
+                    file_path,
+                    f"{class_id}::MediaDriver#1",
+                    "MediaDriver",
+                    "method",
+                    parent_name="MediaDriver",
+                ),
+            ]
+        )
+    await session.flush()
+
+    result = await get_symbol("MediaDriver")
+
+    assert "error" in result
+    assert set(class_ids).issubset(result["suggestions"])
+
+
+async def test_bare_class_name_with_same_named_field_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "src/Widget.java"
+    class_id = f"{file_path}::Widget"
+    field_id = f"{class_id}::Widget"
+    session.add_all(
+        [
+            _named_symbol(repo_id, file_path, class_id, "Widget", "class"),
+            _named_symbol(repo_id, file_path, field_id, "Widget", "field", parent_name="Widget"),
+        ]
+    )
+    await session.flush()
+
+    result = await get_symbol("Widget")
+
+    assert "error" in result
+    assert sorted(result["suggestions"]) == sorted([class_id, field_id])
+
+
+async def test_bare_method_name_shared_by_two_classes_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "src/driver/Drivers.java"
+    method_ids = [
+        f"{file_path}::MediaDriver::connect",
+        f"{file_path}::FileDriver::connect",
+    ]
+    session.add_all(
+        _named_symbol(repo_id, file_path, method_id, "connect", "method", parent_name=parent)
+        for method_id, parent in zip(method_ids, ("MediaDriver", "FileDriver"), strict=True)
+    )
+    await session.flush()
+
+    result = await get_symbol("connect")
+
+    assert "error" in result
+    assert sorted(result["suggestions"]) == sorted(method_ids)
+
+
 async def test_bare_name_is_case_sensitive(service_on_disk) -> None:
     from repowise.server.mcp_server import get_symbol
 
