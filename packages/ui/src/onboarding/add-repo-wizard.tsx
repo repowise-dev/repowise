@@ -659,7 +659,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 {starting
                   ? l.starting
                   : estimate
-                    ? l.startIndexingCost.replace("{cost}", estimate.estimated_cost_usd.toFixed(2))
+                    ? l.startIndexingCost.replace("{cost}", `$${estimate.estimated_cost_usd.toFixed(2)}`)
                     : l.startIndexing}
               </Button>
             </DialogFooter>

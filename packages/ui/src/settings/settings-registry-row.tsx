@@ -225,6 +225,7 @@ export function SettingsRegistryRow({
       label={settingLabel(setting)}
       saveState={state}
       saveError={error}
+      saveLabels={labels.saveIndicator}
       hint={
         <RowHint
           keyId={`${id}-key`}

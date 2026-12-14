@@ -242,7 +242,7 @@ export function McpToolSurfaceEditor({
               inline
               label={<code className="font-mono">{tool.name}</code>}
               hint={facts.length ? `${facts.join(" · ")} · ${tool.description}` : tool.description}
-              {...(savedTool === tool.name ? { saveState, saveError } : {})}
+              {...(savedTool === tool.name ? { saveState, saveError, saveLabels: labels.saveIndicator } : {})}
             >
               <Switch
                 checked={enabled.has(tool.name)}

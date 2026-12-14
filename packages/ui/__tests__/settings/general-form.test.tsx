@@ -114,6 +114,32 @@ describe("GeneralForm", () => {
       expect(await screen.findByText("Saved")).toBeInTheDocument();
     });
 
+    it("renders a host's labels in the form and on the save tick", async () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(
+        <GeneralForm
+          value={baseValue}
+          onSubmit={onSubmit}
+          autosave
+          localPath="/srv/demo"
+          labels={{
+            repositoryName: "仓库名称",
+            localPathWhat: "本地路径",
+            saveIndicator: { saving: "正在保存…", saved: "已保存", couldNotSave: "保存失败" },
+            copy: { copied: "已复制", copyTemplate: "复制{what}", value: "值" },
+          }}
+        />,
+      );
+      expect(screen.getByRole("button", { name: "复制本地路径" })).toBeInTheDocument();
+      // Labels the host leaves out keep their English default.
+      expect(screen.getByLabelText("Default branch")).toHaveValue("main");
+
+      const name = screen.getByLabelText("仓库名称");
+      fireEvent.change(name, { target: { value: "renamed" } });
+      fireEvent.blur(name);
+      expect(await screen.findByText("已保存")).toBeInTheDocument();
+    });
+
     it("does not save an unchanged or emptied text field", () => {
       const onSubmit = vi.fn().mockResolvedValue(undefined);
       render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);

@@ -47,7 +47,7 @@ export function SettingsRow({
   saveState?: SaveState;
   saveError?: string | null;
   /** Translations for the tick's words, when the host has them. */
-  saveLabels?: SaveIndicatorLabels;
+  saveLabels?: SaveIndicatorLabels | undefined;
   /** Keep the control beside the label below `sm` too. */
   inline?: boolean;
   className?: string;

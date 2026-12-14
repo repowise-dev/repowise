@@ -2,12 +2,15 @@
 
 import { useTranslations } from "next-intl";
 import type { ProviderSettingsLabels } from "@repowise-dev/ui/settings/provider-settings";
+import type { SaveIndicatorLabels } from "@repowise-dev/ui/settings";
 
 /** The provider form's copy. `scoped` is a repo's form (its config.yaml);
  *  otherwise the server-wide default. */
 export function useProviderFormLabels(scoped: boolean): ProviderSettingsLabels {
   const f = useTranslations("settings.providerForm");
+  const s = useTranslations("settings");
   return {
+    saveIndicator: s.raw("saveIndicator") as SaveIndicatorLabels,
     model: f("model"),
     baseUrl: f("baseUrl"),
     baseUrlHint: f("baseUrlHint"),

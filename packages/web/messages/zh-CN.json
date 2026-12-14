@@ -1282,8 +1282,8 @@
       "embedderHint": "语义搜索基于它构建。mock 嵌入模型会禁用语义搜索。",
       "embedderOffNote": "语义搜索已关闭。请在服务端设置 <code>REPOWISE_EMBEDDER</code> 以启用真实检索。",
       "embedderOnNote": "通过服务端的 <code>{env}</code> 设置。",
-      "needs": "需要",
-      "onServer": "（在服务器上）。"
+      "needs": "服务器上需要",
+      "onServer": "。"
     },
     "groups": {
       "navLabel": "设置分组",
@@ -1485,7 +1485,7 @@
       "localPathPlaceholder": "C:\\Users\\you\\projects\\my-project",
       "branchPlaceholder": "main",
       "docsWillUse": "文档将使用 {provider}",
-      "noModelIndex": "尚未配置模型，因此 Repowise 现在只索引代码、健康度和决策，并从代码生成文档。",
+      "noModelIndex": "尚未配置模型，因此 Repowise 现在索引代码、健康度和决策，并从代码生成文档。",
       "addModelLater": "稍后添加模型即可撰写“怎么做、为什么”。",
       "signedInMany": "{providers} 已在此登录：在“模型”下选择其中一个，让它来写文档。",
       "signedInOne": "{providers} 已在此登录：在“模型”下选择它，让它来写文档。",
