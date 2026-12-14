@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "../settings/settings-copy";
+
 import * as React from "react";
 import { DECISION_PRESETS } from "@repowise-dev/types/decisions";
 import type {
@@ -74,6 +76,7 @@ export function DecisionCaptureSettings({
 }: DecisionCaptureSettingsProps) {
   const [pending, setPending] = React.useState<string | null>(null);
   const [conflict, setConflict] = React.useState(false);
+  const copy = useSettingsCopy();
 
   const write = React.useCallback(
     async (key: string, update: DecisionSettingsUpdate) => {
@@ -102,8 +105,8 @@ export function DecisionCaptureSettings({
   if (error) {
     return (
       <ApiError
-        title="Couldn't load capture settings"
-        message="An error occurred while reading the decision policy."
+        title={copy("decision.loadError", "Couldn't load capture settings")}
+        message={copy("decision.policyError", "An error occurred while reading the decision policy.")}
         {...(onRetry ? { onRetry } : {})}
       />
     );
@@ -111,7 +114,7 @@ export function DecisionCaptureSettings({
   if (!settings) {
     return isLoading ? null : (
       <p className="text-xs text-[var(--color-text-secondary)]">
-        No capture policy is available for this repository.
+        {copy("decision.missing", "No capture policy is available for this repository.")}
       </p>
     );
   }
@@ -119,13 +122,13 @@ export function DecisionCaptureSettings({
   const locked = Boolean(readOnlyReason);
   const busy = (key: string) => pending === key;
   const llmMasterReason =
-    readOnlyReason ?? (settings.enabled ? "" : "Capture is switched off.");
+    readOnlyReason ?? (settings.enabled ? "" : copy("decision.off", "Capture is switched off."));
 
   return (
     <div className="space-y-5">
       {readOnlyReason && (
         <p className="text-xs text-[var(--color-text-secondary)]">
-          {readOnlyReason} Change it from the checkout with{" "}
+          {readOnlyReason} {copy("decision.change", "Change it from the checkout with")}{" "}
           <code className="font-mono text-[11px]">
             repowise decision config show
           </code>
@@ -135,9 +138,7 @@ export function DecisionCaptureSettings({
 
       {conflict && (
         <p className="text-xs text-[var(--color-text-secondary)]">
-          The policy changed somewhere else while this page was open, so the
-          write was refused rather than applied on top of it. Reload to see the
-          current state.
+          {copy("decision.conflict", "The policy changed somewhere else while this page was open, so the write was refused rather than applied on top of it. Reload to see the current state.")}
         </p>
       )}
 
@@ -149,10 +150,14 @@ export function DecisionCaptureSettings({
 
       {settings.legacy_keys.length > 0 && (
         <p className="text-xs text-[var(--color-text-secondary)]">
-          Still reading{" "}
-          <span className="font-mono">{settings.legacy_keys.join(", ")}</span>{" "}
-          from an older config. Saving anything here replaces{" "}
-          {settings.legacy_keys.length === 1 ? "it" : "them"}.
+          {copy("decision.legacy", "", { keys: settings.legacy_keys.join(", ") }) || (
+            <>
+              Still reading{" "}
+              <span className="font-mono">{settings.legacy_keys.join(", ")}</span>{" "}
+              from an older config. Saving anything here replaces{" "}
+              {settings.legacy_keys.length === 1 ? "it" : "them"}.
+            </>
+          )}
         </p>
       )}
 
@@ -161,19 +166,19 @@ export function DecisionCaptureSettings({
           model off must not read as turning capture off. */}
       <div className="space-y-3">
         <Toggle
-          label="Capture decisions"
-          description="Mine decisions from this repository during indexing and updates."
+          label={copy("decision.capture", "Capture decisions")}
+          description={copy("decision.captureHint", "Mine decisions from this repository during indexing and updates.")}
           checked={settings.enabled}
           disabled={locked || busy("enabled")}
           {...(readOnlyReason ? { reason: readOnlyReason } : {})}
           onChange={(v) => void write("enabled", { enabled: v })}
         />
         <Toggle
-          label="Allow model calls"
+          label={copy("decision.calls", "Allow model calls")}
           description={
             settings.provider_available
-              ? "Lets the sources that have a model stage use it. Their prose is sent to the configured provider."
-              : "No provider is configured, so the sources that have a model stage run their deterministic half only."
+              ? copy("decision.callsOn", "Lets the sources that have a model stage use it. Their prose is sent to the configured provider.")
+              : copy("decision.callsOff", "No provider is configured, so the sources that have a model stage run their deterministic half only.")
           }
           checked={settings.llm}
           disabled={locked || !settings.enabled || busy("llm")}
@@ -183,8 +188,8 @@ export function DecisionCaptureSettings({
         {/* Not a capture switch: capture proposes, this grants. Kept beside
             them because this is the page for what the layer may do alone. */}
         <Toggle
-          label="Let agents put decisions in force"
-          description="On by default: what an agent puts in force is recorded as the agent's, with the session that signed. Off, an agent's records stay background until a person puts them in force."
+          label={copy("decision.accept", "Let agents put decisions in force")}
+          description={copy("decision.acceptHint", "On by default: what an agent puts in force is recorded as the agent's, with the session that signed. Off, an agent's records stay background until a person puts them in force.")}
           checked={settings.agent_acceptance}
           disabled={locked || busy("agent_acceptance")}
           {...(readOnlyReason ? { reason: readOnlyReason } : {})}
@@ -197,12 +202,10 @@ export function DecisionCaptureSettings({
       <section className={SECTION}>
         <div>
           <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
-            Preset
+            {copy("decision.preset", "Preset")}
           </h3>
           <p className="text-xs text-[var(--color-text-secondary)]">
-            A named set of sources. Changing one source afterwards leaves the
-            preset reading <span className="font-mono">custom</span>, which is
-            a description of where you are and not a preset you can pick.
+            {copy("decision.presetHint", "A named set of sources. Changing one source afterwards leaves the preset reading custom, which is a description of where you are and not a preset you can pick.")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -214,7 +217,7 @@ export function DecisionCaptureSettings({
                 type="button"
                 aria-pressed={active}
                 disabled={locked || busy("preset")}
-                title={locked ? readOnlyReason : PRESET_BLURB[preset]}
+                title={locked ? readOnlyReason : copy(`presets.${preset}`, PRESET_BLURB[preset] ?? preset)}
                 onClick={() => void write("preset", { preset })}
                 className={
                   "rounded-md border px-2.5 py-1 text-xs transition-colors disabled:opacity-40 " +
@@ -223,7 +226,7 @@ export function DecisionCaptureSettings({
                     : "border-[var(--color-border-default)] text-[var(--color-text-secondary)] hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)]")
                 }
               >
-                {preset}
+                {preset === "full" ? copy("general.captureFull", preset) : copy(`choices.${preset}`, preset)}
               </button>
             );
           })}
@@ -234,7 +237,7 @@ export function DecisionCaptureSettings({
               actually set rather than five unpressed buttons. */}
           {!(DECISION_PRESETS as readonly string[]).includes(settings.preset) && (
             <span className="self-center text-xs text-[var(--color-text-tertiary)]">
-              {settings.preset}
+              {settings.preset === "custom" ? copy("general.customPreset", settings.preset) : settings.preset}
             </span>
           )}
         </div>
@@ -243,13 +246,10 @@ export function DecisionCaptureSettings({
       <section className={SECTION}>
         <div>
           <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
-            Sources
+            {copy("decision.sources", "Sources")}
           </h3>
           <p className="text-xs text-[var(--color-text-secondary)]">
-            Each source's effective state and why it reads that way. A source
-            with a model stage sends the prose it reads to the configured
-            provider only while both its own switch and the master model switch
-            are on.
+            {copy("decision.sourcesHint", "Each source's effective state and why it reads that way. A source with a model stage sends the prose it reads to the configured provider only while both its own switch and the master model switch are on.")}
           </p>
         </div>
         <ul className="divide-y divide-[var(--color-border-subtle)] border-t border-[var(--color-border-subtle)]">
@@ -273,25 +273,24 @@ export function DecisionCaptureSettings({
       <section className={SECTION}>
         <div>
           <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
-            Broad discovery budget
+            {copy("decision.budget", "Broad discovery budget")}
           </h3>
           <p className="text-xs text-[var(--color-text-secondary)]">
-            The ceiling on the one broad model pass each update. It is one call,
-            not one per session, and these are its bounds.
+            {copy("decision.budgetHint", "The ceiling on the one broad model pass each update. It is one call, not one per session, and these are its bounds.")}
           </p>
         </div>
         <dl className="flex flex-wrap gap-x-8 gap-y-1">
           <Figure
-            label="Sessions per update"
+            label={copy("decision.sessions", "Sessions per update")}
             value={settings.discovery.max_sessions}
           />
           <Figure
-            label="Input tokens"
+            label={copy("decision.tokens", "Input tokens")}
             value={settings.discovery.max_input_tokens}
           />
         </dl>
         <p className="text-xs text-[var(--color-text-tertiary)]">
-          Change them with{" "}
+          {copy("decision.changeWith", "Change them with")}{" "}
           <code className="font-mono text-[11px]">
             repowise decision config discovery --max-sessions N
           </code>
@@ -313,6 +312,20 @@ function Figure({ label, value }: { label: string; value: number }) {
   );
 }
 
+const REASONS: Record<string, string> = {
+  "This source is switched off.": "sourceOff",
+  "Runs without a model.": "without",
+  "Runs with model structuring.": "with",
+  "No LLM provider is configured.": "provider",
+  "The deterministic stage still runs.": "deterministic",
+  "This source has no deterministic stage.": "noStage",
+  "Decision LLM extraction is off.": "extraction",
+  "Model structuring is off for this source.": "structure",
+  "Decisions are off for this repository.": "repoOff",
+  "Decisions are read-only for this repository.": "readOnly",
+  "Decision capture is off for this repository.": "captureOff",
+};
+
 function SourceRow({
   source,
   masterOff,
@@ -332,23 +345,32 @@ function SourceRow({
 }) {
   // `togglable: false` is the authority route: manual entry has no capture to
   // switch off, so it gets a sentence rather than a control that cannot act.
+  const copy = useSettingsCopy();
+  const reason = source.reason?.split(". ").map((part, index, parts) => {
+    const sentence = index < parts.length - 1 ? part + "." : part;
+    if (sentence === `${source.label} is always available.`) {
+      return copy("decision.always", sentence, { source: copy(`sources.${source.key}.label`, source.label) });
+    }
+    const key = REASONS[sentence];
+    return key ? copy(`decision.${key}`, sentence) : sentence;
+  }).join(" ");
   const captureReason = locked
     ? readOnlyReason
     : !source.togglable
-      ? "Always available. Recording a decision yourself is not a capture pass."
+      ? copy("decision.manual", "Always available. Recording a decision yourself is not a capture pass.")
       : masterOff
-        ? "Capture is switched off."
+        ? copy("decision.off", "Capture is switched off.")
         : undefined;
   const llmReason = locked
     ? readOnlyReason
     : !source.supports_llm
-      ? "This source has no model stage."
+      ? copy("decision.noModel", "This source has no model stage.")
       : masterOff
-        ? "Capture is switched off."
+        ? copy("decision.off", "Capture is switched off.")
         : llmOff
-          ? "Model calls are switched off."
+          ? copy("decision.modelOff", "Model calls are switched off.")
           : !source.enabled
-            ? "This source is switched off."
+            ? copy("decision.sourceOff", "This source is switched off.")
             : undefined;
 
   return (
@@ -356,28 +378,28 @@ function SourceRow({
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span className="text-sm text-[var(--color-text-primary)]">
-            {source.label}
+            {copy(`sources.${source.key}.label`, source.label)}
           </span>
           <span className={MICRO_LABEL}>{source.key}</span>
           {source.authority === "human" && (
-            <span className={MICRO_LABEL}>human</span>
+            <span className={MICRO_LABEL}>{copy("decision.human", "human")}</span>
           )}
         </div>
         <p className="text-xs text-[var(--color-text-secondary)]">
-          {source.description}
+          {copy(`sources.${source.key}.description`, source.description)}
         </p>
         {/* The effective state, in the engine's own words. Shown on every row
             rather than only the surprising ones: this is a settings surface,
             and "why is this off" is the question it exists to answer. */}
         <p className="text-xs text-[var(--color-text-tertiary)]">
-          {source.status.replace(/_/g, " ")}
-          {source.reason ? ` · ${source.reason}` : ""}
+          {copy(`decision.${source.status}`, source.status.replace(/_/g, " "))}
+          {reason ? ` · ${reason}` : ""}
         </p>
       </div>
       <div className="flex shrink-0 flex-col gap-1.5">
         <Toggle
           compact
-          label="Capture"
+          label={copy("decision.toggle", "Capture")}
           checked={source.enabled}
           disabled={locked || !source.togglable || masterOff || busy}
           {...(captureReason ? { reason: captureReason } : {})}
@@ -385,7 +407,7 @@ function SourceRow({
         />
         <Toggle
           compact
-          label="Model"
+          label={copy("decision.model", "Model")}
           checked={source.llm_enabled}
           disabled={
             locked ||

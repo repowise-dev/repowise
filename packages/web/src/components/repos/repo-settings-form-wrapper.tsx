@@ -17,6 +17,7 @@ interface Props {
 
 export function RepoSettingsFormWrapper({ repo }: Props) {
   const t = useTranslations("repos");
+  const styles = useTranslations("settings.copy.styles");
   const currentStyle =
     (repo.settings?.wiki_style as WikiStyle | undefined) ?? DEFAULT_WIKI_STYLE;
 
@@ -89,7 +90,7 @@ export function RepoSettingsFormWrapper({ repo }: Props) {
         onOpenChange={setRegenOpen}
         title={t("settings.regenTitle")}
         description={t("settings.regenDescription", {
-          style: pendingStyle ?? "",
+          style: pendingStyle ? styles(`${pendingStyle}.label`) : "",
         })}
         confirmLabel={t("settings.regenConfirm")}
         cancelLabel={t("settings.regenCancel")}

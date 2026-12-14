@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { Save, X } from "lucide-react";
+import { useSettingsCopy } from "./settings-copy";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { DEFAULT_WIKI_STYLE, WIKI_STYLES } from "@repowise-dev/types";
@@ -123,8 +124,9 @@ export function GeneralForm({
   autosave = false,
   localPath,
   remoteUrl,
-  disabledHint = "Editing repository settings is not yet available on this surface.",
+  disabledHint,
 }: GeneralFormProps) {
+  const copy = useSettingsCopy();
   const state = useGeneralFormState(value, onSubmit);
   const { form, set, saved, pending, rowSave } = state;
   const readOnly = onSubmit === undefined;
@@ -163,38 +165,38 @@ export function GeneralForm({
   return (
     <div className="space-y-4">
       <SettingsRows>
-        <SettingsRow label="Repository name" htmlFor="repo-name" {...rowSave("name")}>
+        <SettingsRow label={copy("general.name", "Repository name")} htmlFor="repo-name" {...rowSave("name")}>
           <Input id="repo-name" placeholder="my-project" {...textProps("name")} />
         </SettingsRow>
         <SettingsRow
-          label="Default branch"
+          label={copy("general.branch", "Default branch")}
           htmlFor="repo-branch"
-          hint="The branch that gets indexed."
+          hint={copy("general.branchHint", "The branch that gets indexed.")}
           {...rowSave("default_branch")}
         >
           <Input id="repo-branch" placeholder="main" {...textProps("default_branch")} />
         </SettingsRow>
         {localPath && (
-          <SettingsRow label="Local path" hint="Fixed once the repository is registered.">
-            <CopyLine plain value={localPath} copyLabel="local path" />
+          <SettingsRow label={copy("general.path", "Local path")} hint={copy("general.pathHint", "Fixed once the repository is registered.")}>
+            <CopyLine plain value={localPath} copyLabel={copy("general.path", "local path")} />
           </SettingsRow>
         )}
         {remoteUrl && (
-          <SettingsRow label="Remote URL">
-            <CopyLine plain value={remoteUrl} copyLabel="remote URL" />
+          <SettingsRow label={copy("general.remote", "Remote URL")}>
+            <CopyLine plain value={remoteUrl} copyLabel={copy("general.remote", "remote URL")} />
           </SettingsRow>
         )}
         <SettingsRow
-          label="Excluded paths"
+          label={copy("general.exclude", "Excluded paths")}
           htmlFor="exclude-pattern"
-          hint="Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply."
+          hint={copy("general.excludeHint", "Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply.")}
           {...rowSave("exclude_patterns")}
         >
           <ExcludedPaths patterns={form.exclude_patterns} readOnly={readOnly} onChange={setPatterns} />
         </SettingsRow>
         <SettingsRow
-          label="Documentation style"
-          hint="The voice and density of generated pages. Changing it offers to regenerate the docs."
+          label={copy("general.style", "Documentation style")}
+          hint={copy("general.styleHint", "The voice and density of generated pages. Changing it offers to regenerate the docs.")}
           {...rowSave("wiki_style")}
         >
           <StylePicker value={form.wiki_style ?? DEFAULT_WIKI_STYLE} readOnly={readOnly} onChange={setStyle} />
@@ -210,9 +212,9 @@ export function GeneralForm({
             className="gap-2"
           >
             <Save className="h-3.5 w-3.5" />
-            {state.saving ? "Saving…" : "Save changes"}
+            {state.saving ? copy("general.saving", "Saving…") : copy("general.save", "Save changes")}
           </Button>
-          {readOnly && <p className="text-xs text-[var(--color-text-tertiary)]">{disabledHint}</p>}
+          {readOnly && <p className="text-xs text-[var(--color-text-tertiary)]">{disabledHint ?? copy("general.disabled", "Editing repository settings is not yet available on this surface.")}</p>}
         </div>
       )}
     </div>
@@ -228,6 +230,7 @@ function ExcludedPaths({
   readOnly: boolean;
   onChange: (next: string[]) => void;
 }) {
+  const copy = useSettingsCopy();
   const [draft, setDraft] = useState("");
 
   function add(pattern: string) {
@@ -241,8 +244,7 @@ function ExcludedPaths({
     <div className="space-y-3">
       {patterns.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
-          Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of
-          the index and the docs.
+          {copy("general.empty", "Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of the index and the docs.")}
         </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
@@ -257,7 +259,7 @@ function ExcludedPaths({
                   type="button"
                   onClick={() => onChange(patterns.filter((x) => x !== p))}
                   className="text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]"
-                  aria-label={`Remove ${p}`}
+                  aria-label={copy("general.remove", `Remove ${p}`, { pattern: p })}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -272,7 +274,7 @@ function ExcludedPaths({
           <div className="flex max-w-sm gap-2">
             <Input
               id="exclude-pattern"
-              aria-label="New excluded pattern"
+              aria-label={copy("general.newPattern", "New excluded pattern")}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -281,11 +283,11 @@ function ExcludedPaths({
                   add(draft);
                 }
               }}
-              placeholder="e.g. vendor/, src/generated/**"
+              placeholder={copy("general.example", "e.g. vendor/, src/generated/**")}
               className="font-mono text-xs"
             />
             <Button type="button" variant="outline" size="sm" onClick={() => add(draft)} disabled={!draft.trim()}>
-              Add
+              {copy("general.add", "Add")}
             </Button>
           </div>
           <Suggestions patterns={patterns} onAdd={add} />
@@ -297,17 +299,18 @@ function ExcludedPaths({
 
 /** Common patterns as quiet text buttons; one already added is left out. */
 function Suggestions({ patterns, onAdd }: { patterns: string[]; onAdd: (pattern: string) => void }) {
+  const copy = useSettingsCopy();
   const left = SUGGESTIONS.filter((s) => !patterns.includes(s));
   if (left.length === 0) return null;
   return (
     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-      <span>Common:</span>
+      <span>{copy("general.common", "Common:")}</span>
       {left.map((suggestion) => (
         <button
           key={suggestion}
           type="button"
           onClick={() => onAdd(suggestion)}
-          aria-label={`Add ${suggestion}`}
+          aria-label={copy("general.addPattern", `Add ${suggestion}`, { pattern: suggestion })}
           className="rounded-sm font-mono text-[var(--color-text-secondary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] transition-colors hover:text-[var(--color-text-primary)] hover:decoration-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           {suggestion}
@@ -330,8 +333,9 @@ function StylePicker({
   readOnly: boolean;
   onChange: (next: WikiStyle) => void;
 }) {
+  const copy = useSettingsCopy();
   return (
-    <div role="radiogroup" aria-label="Documentation style" className="flex flex-col">
+    <div role="radiogroup" aria-label={copy("general.style", "Documentation style")} className="flex flex-col">
       {WIKI_STYLES.map((style) => {
         const selected = value === style.id;
         return (
@@ -353,8 +357,8 @@ function StylePicker({
               {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />}
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>
-              <span className="block text-xs text-[var(--color-text-secondary)]">{style.description}</span>
+              <span className="block text-sm font-medium text-[var(--color-text-primary)]">{copy(`styles.${style.id}.label`, style.label)}</span>
+              <span className="block text-xs text-[var(--color-text-secondary)]">{copy(`styles.${style.id}.description`, style.description)}</span>
             </span>
           </button>
         );

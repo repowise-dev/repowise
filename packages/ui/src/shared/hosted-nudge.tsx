@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "../settings/settings-copy";
+
 import * as React from "react";
 
 import { DismissibleNotice, type NoticeTone } from "./dismissible-notice";
@@ -38,6 +40,7 @@ export function HostedNudge({ id, text, href, action, tone = "info", className }
   // Hidden until the mount effect reads storage, so SSR and the first client
   // render agree and a dismissed tip never flashes.
   const [dismissed, setDismissed] = React.useState(true);
+  const copy = useSettingsCopy();
 
   React.useEffect(() => {
     try {
@@ -62,7 +65,7 @@ export function HostedNudge({ id, text, href, action, tone = "info", className }
     <DismissibleNotice
       tone={tone}
       onDismiss={dismiss}
-      dismissLabel="Dismiss this repowise.dev tip"
+      dismissLabel={copy("general.dismiss", "Dismiss this repowise.dev tip")}
       {...(className ? { className } : {})}
       action={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -77,7 +80,7 @@ export function HostedNudge({ id, text, href, action, tone = "info", className }
                 : "text-[var(--color-accent-primary)] hover:underline"
             }
           >
-            See how
+            {copy("general.see", "See how")}
           </a>
         </div>
       }

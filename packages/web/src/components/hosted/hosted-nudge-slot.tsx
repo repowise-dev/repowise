@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
+
 import { useEffect, useState, type ReactNode } from "react";
 import { HostedNudge, type HostedNudgeProps } from "@repowise-dev/ui/shared/hosted-nudge";
 import { config } from "@/lib/config";
@@ -34,13 +36,14 @@ export function useNudgeId(
 
 export function HostedNudgeSlot({ candidates, repoId, text, action, tone, className }: Props) {
   const id = useNudgeId(candidates);
+  const copy = useSettingsCopy();
   if (!id) return null;
   const nudge: Nudge = NUDGES[id];
 
   return (
     <HostedNudge
       id={id}
-      text={text ?? nudge.text}
+      text={text ?? copy(`general.${id}`, nudge.text)}
       href={nudge.href ?? hostedLink(nudge.surface, nudge.moment)}
       tone={tone}
       className={className}
@@ -51,7 +54,7 @@ export function HostedNudgeSlot({ candidates, repoId, text, action, tone, classN
           <PublishItFree repoId={repoId} />
         ) : (
           <span>
-            Publish it free:{" "}
+            {copy("general.publishFree", "Publish it free:")}{" "}
             <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5">
               repowise publish
             </code>

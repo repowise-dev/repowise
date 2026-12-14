@@ -10,7 +10,7 @@
  * Adding a language is three steps — see `packages/web/I18N.md`.
  */
 
-export const LOCALES = ["en", "zh-CN"] as const;
+export const LOCALES = ["en", "zh-CN", "ko"] as const;
 
 export type Locale = (typeof LOCALES)[number];
 
@@ -42,4 +42,5 @@ export function resolveLocale(value: unknown): Locale {
 export const LOCALE_LABELS: Record<Locale, string> = {
   en: "English",
   "zh-CN": "中文",
+  ko: "한국어",
 };

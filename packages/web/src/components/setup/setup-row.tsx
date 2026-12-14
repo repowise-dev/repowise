@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
+
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
@@ -70,7 +72,25 @@ interface Props {
 export function SetupRowView({ row, action, children }: Props) {
   const text = useSetupText();
   const attention = row.action?.kind === "prompt";
-  const title = text(row.title);
+  const copy = useSettingsCopy();
+  let title = text(row.title);
+  let detail = text(row.detail);
+  let note = row.note && text(row.note);
+  if (row.id.startsWith("plugin-")) {
+    detail = copy(`plugins.${row.id.slice(7)}`, detail);
+    const found = row.note && "key" in row.note ? row.note.values?.found : null;
+    const match = typeof found === "string" && /^(\S+) in (\S+)$/.exec(found);
+    if (match && note) note = copy("general.detected", note, { name: match[1]!, file: match[2]! });
+  } else if (row.id === "check-agent-calls") {
+    title = copy("general.agentCalls", title);
+    if (detail === "No agent has called this index yet. Connect one, then ask it about this repo.") {
+      detail = copy("general.noCalls", detail);
+    }
+  } else if (row.id.startsWith("check-grammar-")) {
+    title = copy("general.grammar", title, { language: title.replace(/ grammar$/, "") });
+    const missing = /^not downloaded; (\d+) files would index without symbols/.exec(detail);
+    if (missing) detail = copy("general.missingGrammar", detail, { count: missing[1]! });
+  }
   return (
     <div
       id={row.id}
@@ -87,9 +107,9 @@ export function SetupRowView({ row, action, children }: Props) {
           <span className="min-w-0">{title}</span>
           <span className="sr-only">: {text(row.status)}</span>
         </h3>
-        <RowDetail detail={text(row.detail)} />
-        {row.note && (
-          <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{text(row.note)}</p>
+        <RowDetail detail={detail} />
+        {note && (
+          <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{note}</p>
         )}
         {children}
         {row.steps ? (

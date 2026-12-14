@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
+
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -36,6 +38,7 @@ function StatRow({ label, value, help }: { label: string; value: string; help?: 
 
 export function CoordinatorHealthPanel({ repoId, initial }: Props) {
   const t = useTranslations("repos");
+  const copy = useSettingsCopy();
   const [data, setData] = useState<CoordinatorHealth | null>(initial);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,12 +50,24 @@ export function CoordinatorHealthPanel({ repoId, initial }: Props) {
       const result = await getCoordinatorHealth(repoId);
       setData(result);
     } catch (e) {
-      setError(toFriendlyMessage(e, "Failed to fetch health"));
+      setError(toFriendlyMessage(e, copy("general.healthError", "Failed to fetch health")));
     } finally {
       setLoading(false);
     }
   }
 
+  const details: string[] = [];
+  if (data?.detail) {
+    for (const [key, count, vectors, drift] of [
+      ["page", data.sql_pages, data.vector_page_count, data.page_drift_pct],
+      ["decision", data.sql_decisions, data.vector_decision_count, data.decision_drift_pct],
+    ] as const) {
+      if (count && vectors === 0) details.push(copy(`general.${key}s`, "", { count }));
+      else if (drift != null && drift > 1) details.push(copy(`general.${key}Drift`, "", {
+        count: count ?? "—", vectors: vectors ?? "—", pct: drift.toFixed(1),
+      }));
+    }
+  }
   const fmt = (v: number | null) => (v === null ? "—" : String(v));
   const fmtPct = (v: number | null) => (v === null ? "—" : `${v.toFixed(1)}%`);
 
@@ -67,7 +82,7 @@ export function CoordinatorHealthPanel({ repoId, initial }: Props) {
             <span
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_BADGE[data.status]}`}
             >
-              {data.status}
+              {copy(`general.${data.status}`, data.status)}
             </span>
           </div>
           <StatRow
@@ -101,7 +116,7 @@ export function CoordinatorHealthPanel({ repoId, initial }: Props) {
             value={fmt(data.graph_nodes)}
           />
           {data.detail && (
-            <p className="text-xs text-[var(--color-text-secondary)] pt-1.5">{data.detail}</p>
+            <p className="text-xs text-[var(--color-text-secondary)] pt-1.5">{details.join(" ").trim() || (data.detail === "All populations in sync." ? copy("general.synced", data.detail) : data.detail)}</p>
           )}
         </>
       ) : (

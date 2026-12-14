@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { settingsGroupTitles, type SettingsGroupId } from "./settings-groups";
 import { SettingsNav } from "./settings-nav";
+import { SettingsCopy } from "./settings-copy";
 
 /**
  * The frame every settings sub-page shares: the rail of groups, and one
@@ -36,7 +37,7 @@ export async function SettingsFrame({
             </p>
           )}
         </div>
-        <div className="min-w-0 max-w-3xl flex-1">{children}</div>
+        <div className="min-w-0 max-w-3xl flex-1"><SettingsCopy>{children}</SettingsCopy></div>
       </div>
     </PageFrame>
   );

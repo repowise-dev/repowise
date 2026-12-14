@@ -67,7 +67,8 @@ function humanize(part: string): string {
  * the upgrade path is a `label` on the core `Setting` sent with the rest, used
  * here before this fallback.
  */
-export function settingLabel(setting: Pick<RegistrySetting, "key" | "area">): string {
+export function settingLabel(setting: Pick<RegistrySetting, "key" | "area" | "label">): string {
+  if (setting.label) return setting.label;
   const key = setting.key.replace(/^REPOWISE_/, "");
   const parts = key.split(".");
   if (parts.length > 1 && parts[0] === setting.area) parts.shift();
@@ -365,7 +366,7 @@ function SettingControl({
         {!setting.choices.includes(current) && <option value="">{labels.unset}</option>}
         {setting.choices.map((choice) => (
           <option key={choice} value={choice}>
-            {choice}
+            {setting.choiceLabels?.[choice] ?? choice}
           </option>
         ))}
       </select>

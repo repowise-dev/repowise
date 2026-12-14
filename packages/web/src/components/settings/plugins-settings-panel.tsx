@@ -3,6 +3,7 @@
 import useSWR from "swr";
 import { useTranslations } from "next-intl";
 import { PluginsPanel, type PluginsPanelLabels } from "@repowise-dev/ui/settings";
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
 import { Button } from "@repowise-dev/ui/ui/button";
 import { getPlugins, syncSources } from "@/lib/api/plugins";
 import { HostedNudgeSlot } from "@/components/hosted/hosted-nudge-slot";
@@ -16,6 +17,7 @@ const SYNC_POLL_MS = 3000;
 
 function usePluginsPanelLabels(): Partial<PluginsPanelLabels> {
   const t = useTranslations("settings.plugins");
+  const copy = useSettingsCopy();
   return {
     sourcesTitle: t("sourcesTitle"),
     pluginsTitle: t("pluginsTitle"),
@@ -42,7 +44,11 @@ function usePluginsPanelLabels(): Partial<PluginsPanelLabels> {
     moreTitle: t("moreTitle"),
     connectedTitle: t("connectedTitle"),
     catalogState: (state) => (t.has(`catalogStates.${state}`) ? t(`catalogStates.${state}`) : state),
-    reason: (evidence) => t("reason", { evidence }),
+    reason: (evidence) => {
+      const match = /^(\S+) in (\S+)$/.exec(evidence);
+      const reason = t("reason", { evidence });
+      return match ? copy("general.detected", reason, { name: match[1]!, file: match[2]! }) : reason;
+    },
     copyPrompt: t("copyPrompt"),
     copyPromptFor: (title) => t("copyPromptFor", { title }),
     copied: t("copied"),

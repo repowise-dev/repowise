@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "./settings-copy";
+
 /**
  * The first-party plugin catalog as cards: what each plugin gives, why this
  * repository is suggested it, its state here, the agent prompt that connects
@@ -93,6 +95,7 @@ function CatalogCommands({ row, labels }: { row: AvailableRow; labels: PluginsPa
 function CatalogCard({ row, labels }: { row: AvailableRow; labels: PluginsPanelLabels }) {
   const titleId = React.useId();
   const connected = row.state === "synced";
+  const copy = useSettingsCopy();
   // Nothing to read here (a forge source with no GitHub or GitLab remote): no
   // agent step, only the source's own fix when it names one.
   const inapplicable = row.state === "not_applicable";
@@ -114,7 +117,7 @@ function CatalogCard({ row, labels }: { row: AvailableRow; labels: PluginsPanelL
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h4 id={titleId} className="text-sm font-medium text-[var(--color-text-primary)]">
-              {row.title}
+              {row.id === "forge" ? copy("general.forge", row.title) : row.title}
             </h4>
             <StateMark tone={catalogTone(row.state)}>{labels.catalogState(row.state)}</StateMark>
           </div>
@@ -126,7 +129,7 @@ function CatalogCard({ row, labels }: { row: AvailableRow; labels: PluginsPanelL
         </div>
       </div>
       <p className="text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-        {row.unlocks}
+        {copy(`plugins.${row.id}`, row.unlocks)}
       </p>
       {inapplicable && row.next_command && <CommandLine command={row.next_command} />}
       {!connected && !inapplicable && (
