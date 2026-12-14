@@ -130,6 +130,7 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Go | | SQL strings |
 | C# | EF Core | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
+| C / C++ | | SQL strings |
 
 **gRPC, topics and sockets:**
 
@@ -145,6 +146,8 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 A topic, queue or route name is read when it is a literal or a constant the same file assigns once. A name built at runtime is skipped, not guessed. HTTP routes match on their full path, with router mount prefixes added first. A unique match is an **exact** link and an ambiguous one a lower-confidence **candidate** link. The naming and matching rules for each transport, and which brokers can link to each other, are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md) ([Topics and queues](../reference/WORKSPACE_CONTRACTS.md#topics-and-queues)).
 
 Data contracts use the id `data::<table>` and render as a `db` edge in the [system graph](#system-graph). Their consumer side (SQL strings) is lower-confidence than the ORM providers, and they get table-level removal checks only.
+
+C and C++ SQL strings include adjacent compile-time literals. As a prefix/suffix heuristic, printf placeholders attached to a literal identifier are omitted: `item%s` reads `item`, and `shard%02d` reads `shard`. Fully dynamic names, names with placeholders inside a component, underscore-delimited fragments and names with a dynamic schema are skipped. The scanner does not evaluate preprocessor conditions, so it also reads strings in `#if 0` blocks.
 
 Over REST, `GET /api/workspace/contracts` lists contracts and links (filter by `contract_type`, `repo`, `role`), and `GET /api/workspace/contracts/detail` returns one contract with its schema.
 
