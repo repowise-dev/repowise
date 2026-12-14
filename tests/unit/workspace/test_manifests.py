@@ -5,12 +5,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from repowise.core.workspace.config import ManualContractLink
+from repowise.core.workspace.contracts import _build_manual_links
+from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.extractors.service_boundary import detect_service_boundaries
 from repowise.core.workspace.manifests import (
     ECOSYSTEMS,
     SERVICE_MARKERS,
     detect_package_dependencies,
 )
+from repowise.core.workspace.system_graph import build_system_graph
 
 
 def _json(path: Path, data: dict) -> None:
@@ -144,6 +150,130 @@ class TestComposer:
 def _text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+class TestCMakePaths:
+    def test_sibling_is_one_manifest_edge_alongside_manual_links(self, tmp_path: Path) -> None:
+        server, shared = tmp_path / "server", tmp_path / "shared"
+        _text(shared / "CMakeLists.txt", "")
+        _text(
+            server / "CMakeLists.txt",
+            "add_subdirectory(../shared shared-build)\n"
+            'add_subdirectory("../shared" another-build)\n',
+        )
+        deps = detect_package_dependencies({"server": server, "shared": shared})
+        overlay = CrossRepoOverlay(package_deps=deps)
+        [edge] = build_system_graph([], [], overlay, {}).edges
+        assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
+        assert (edge.weight, edge.match_type, edge.strategy) == (1, "exact", "manifest")
+        assert edge.contract_refs == ["cmake_path:CMakeLists.txt"]
+        assert "CMakeLists.txt" not in SERVICE_MARKERS
+
+        links = _build_manual_links([
+            ManualContractLink("server", "shared", "package", "package::shared")
+        ])
+        [combined] = build_system_graph([], links, overlay, {}).edges
+        assert (combined.weight, combined.strategy) == (2, "manual")
+        assert set(combined.contract_refs) == {"cmake_path:CMakeLists.txt", "package::shared"}
+
+    def test_nested_sources_resolve_from_the_declaring_directory(self, tmp_path: Path) -> None:
+        app, lib, old = tmp_path / "app", tmp_path / "shared lib", tmp_path / "shared"
+        (lib / "src").mkdir(parents=True)
+        old.mkdir()
+        _text(
+            app / "sub/CMakeLists.txt",
+            'AdD_SubDirectory(\n  "../../shared lib/src" # source\n  ../../shared\n)\n',
+        )
+        assert _deps({"old": old, "consumer": app, "library": lib}) == [
+            ("consumer", "library", "sub/CMakeLists.txt", "cmake_path", "")
+        ]
+
+    @pytest.mark.parametrize("command", [
+        'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared" out)',
+        'FetchContent_Declare(lib\n SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../shared")',
+    ])
+    def test_explicit_current_source_directory(self, tmp_path: Path, command: str) -> None:
+        app, shared = tmp_path / "app", tmp_path / "shared"
+        shared.mkdir()
+        _text(app / "sub/CMakeLists.txt", command)
+        assert _deps({"app": app, "lib": shared}) == [
+            ("app", "lib", "sub/CMakeLists.txt", "cmake_path", "")
+        ]
+
+    @pytest.mark.parametrize("text", [
+        "add_subdirectory(local ../shared)",
+        "add_subdirectory(../shared-old out)",
+        "add_subdirectory(../shared/missing out)",
+        "# add_subdirectory(../shared out)",
+        "#[=[\nadd_subdirectory(../shared out)\n]=]",
+        'message("add_subdirectory(../shared out)")',
+        "message([[)\nadd_subdirectory(../shared out)\n]])",
+        "add_subdirectory(${UNKNOWN}/../../shared out)",
+        "add_subdirectory($<CONFIG>/../../shared out)",
+        "if(OFF)\nadd_subdirectory(../shared out)\nendif()",
+        "macro(unused)\nadd_subdirectory(../shared out)\nendmacro()",
+        "return()\nadd_subdirectory(../shared out)",
+        "add_subdirectory(../shared out",
+        "add_subdirectory(../shared out extra)",
+        "add_subdirectory(../shared out))",
+        "garbage ! add_subdirectory(../shared out)",
+        'add_subdirectory("../shared"broken)',
+        "FetchContent_Declare(shared SOURCE_DIR ../shared)",  # relative to the binary dir
+        "FetchContent_Declare(shared URL https://example.org/shared.tar.gz)",
+        "FetchContent_Declare(lib GIT_REPOSITORY https://example.org/lib "
+        "SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)",
+        "FetchContent_Declare(lib URL https://example.org/lib)\n"
+        "FetchContent_Declare(LIB SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)",
+    ])
+    def test_no_guessed_edges(self, tmp_path: Path, text: str) -> None:
+        app, shared = tmp_path / "app", tmp_path / "shared"
+        shared.mkdir()
+        (tmp_path / "shared-old").mkdir()
+        (app / "local").mkdir(parents=True)
+        _text(app / "CMakeLists.txt", text)
+        assert _deps({"app": app, "shared": shared}) == []
+
+    def test_missing_and_aliased_roots_are_not_targets(self, tmp_path: Path) -> None:
+        app, shared = tmp_path / "app", tmp_path / "shared"
+        _text(app / "CMakeLists.txt", "add_subdirectory(../shared out)")
+        assert _deps({"app": app, "lib": shared}) == []
+        shared.mkdir()
+        assert _deps({"app": app, "lib": shared, "other": shared}) == []
+
+    def test_selected_nested_repo_owns_its_manifest(self, tmp_path: Path) -> None:
+        parent, app, lib = tmp_path / "parent", tmp_path / "parent/app", tmp_path / "lib"
+        _text(app / "CMakeLists.txt", "add_subdirectory(../../lib out)")
+        (parent / "CMakeLists.txt").write_bytes(b"\xffadd_subdirectory(../lib out)")
+        lib.mkdir()
+        assert _deps({"parent": parent, "app": app, "lib": lib}) == [
+            ("app", "lib", "CMakeLists.txt", "cmake_path", "")
+        ]
+
+    def test_most_specific_targets_and_existing_path_edges(self, tmp_path: Path) -> None:
+        app, libs = tmp_path / "app", tmp_path / "libs"
+        shared = libs / "shared"
+        shared.mkdir(parents=True)
+        _text(app / "CMakeLists.txt", "add_subdirectory(../libs/shared out)")
+        _json(app / "package.json", {"dependencies": {"lib": "file:../libs/shared"}})
+        repos = {"libs": libs, "shared": shared, "app": app}
+        assert _deps(repos) == [
+            ("app", "shared", "CMakeLists.txt", "cmake_path", ""),
+            ("app", "shared", "package.json", "npm_local_path", ""),
+        ]
+        assert _deps({**repos, "other": shared}) == [
+            ("app", "shared", "package.json", "npm_local_path", "")
+        ]
+
+    def test_only_owned_manifests_and_real_targets(self, tmp_path: Path) -> None:
+        app, shared, outside = tmp_path / "app", tmp_path / "shared", tmp_path / "outside"
+        _text(outside / "CMakeLists.txt", "add_subdirectory(../shared out)")
+        _text(app / "vendor/CMakeLists.txt", "add_subdirectory(../../shared out)")
+        _text(app / "build/CMakeLists.txt", "add_subdirectory(../../shared out)")
+        (app / "CMakeLists.txt").symlink_to(outside / "CMakeLists.txt")
+        shared.mkdir()
+        (shared / "escaped").symlink_to(outside, target_is_directory=True)
+        _text(app / "src/CMakeLists.txt", "add_subdirectory(../../shared/escaped out)")
+        assert _deps({"app": app, "shared": shared}) == []
 
 
 class TestPythonNames:
