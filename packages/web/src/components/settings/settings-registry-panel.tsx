@@ -67,6 +67,17 @@ function useSettingsRegistryLabels(areas: string[]): Partial<SettingsRegistryLab
   };
 }
 
+function choiceLabel(
+  key: string,
+  choice: string,
+  languages: Intl.DisplayNames,
+  copy: { (key: string): string; has(key: string): boolean },
+) {
+  if (key === "language") return languages.of(choice) ?? choice;
+  if (key === "decisions.preset" && choice === "full") return copy("general.captureFull");
+  return copy.has(`choices.${choice}`) ? copy(`choices.${choice}`) : choice;
+}
+
 /** Every setting for one repository, fetched and written through the settings API.
  *  `initialQuery` starts the search there, for a link to one setting. */
 export function SettingsRegistryPanel({
@@ -101,11 +112,9 @@ export function SettingsRegistryPanel({
           description: copy(`${prefix}.description`),
           ...(setting.default_note && copy.has(`${prefix}.note`) ? { default_note: copy(`${prefix}.note`) } : {}),
           ...(setting.choices?.length ? {
-            choiceLabels: Object.fromEntries(setting.choices.map((choice) => [choice,
-              setting.key === "language" ? languages.of(choice) ?? choice :
-                setting.key === "decisions.preset" && choice === "full" ? copy("general.captureFull") :
-                copy.has(`choices.${choice}`) ? copy(`choices.${choice}`) : choice,
-            ])),
+            choiceLabels: Object.fromEntries(
+              setting.choices.map((choice) => [choice, choiceLabel(setting.key, choice, languages, copy)]),
+            ),
           } : {}),
         };
       }),
