@@ -937,22 +937,23 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
 
         behind = row["commits_behind"]
         stale_pages = row.get("stale_pages")
-        
+
         if row.get("mapping_valid") is False:
             status = "[red]mapping broken[/red]"
         elif row["stale"] and behind > 0:
             status = f"[yellow]{behind} new commit(s)[/yellow]"
             total_stale += 1
-        elif row["stale"]:
-            status = "[yellow]stale[/yellow]"
-            total_stale += 1
-        elif row["files"] > 0:
-            if stale_pages is None:
-                status = "[green]up to date · unknown stale pages[/green]"
-            elif stale_pages > 0:
-                status = f"[green]up to date · {stale_pages} stale pages[/green]"
+        elif row["stale"] or row["files"] > 0:
+            if row["stale"]:
+                status, colour = "stale", "yellow"
+                total_stale += 1
             else:
-                status = "[green]up to date[/green]"
+                status, colour = "up to date", "green"
+                if stale_pages is None:
+                    status += " · unknown stale pages"
+            if stale_pages is not None and stale_pages > 0:
+                status += f" · {stale_pages} stale pages"
+            status = f"[{colour}]{status}[/{colour}]"
         else:
             status = "[yellow]empty[/yellow]"
 
