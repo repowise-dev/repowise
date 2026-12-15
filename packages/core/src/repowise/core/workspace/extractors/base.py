@@ -256,12 +256,17 @@ def iter_source_files(
     newline translation ``read_text`` would have applied is reproduced verbatim
     below, leaving every dialect's input unchanged.
     """
-    yield from read_source_files(walk_source_files(repo_root, extensions), extensions, exclude)
+    cached_configs: dict[str, str] = {}
+    walked = walk_source_files(repo_root, extensions, cached_configs=cached_configs)
+    yield from read_source_files(walked, extensions, exclude, cached_configs=cached_configs)
 
 
 def walk_source_files(
-    repo_root: Path, extensions: frozenset[str]
-) -> Iterator[tuple[FileInfo, str | None]]:
+    repo_root: Path,
+    extensions: frozenset[str],
+    *,
+    cached_configs: dict[str, str] | None = None,
+) -> Iterator[FileInfo]:
     """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
 
     Every file :func:`iter_source_files` yields for a subset of *extensions*
@@ -277,23 +282,29 @@ def walk_source_files(
     traverser = FileTraverser(root, keep_unparsed=extensions)
     for info in traverser.traverse():
         if os.path.splitext(info.path)[1].lower() in extensions:
-            yield info, traverser.get_cached_file_content(info.path)
+            if cached_configs is not None:
+                cached = traverser.get_cached_file_content(info.path)
+                if cached is not None:
+                    cached_configs[info.path] = cached
+            yield info
 
 
 def read_source_files(
-    infos: Iterable[tuple[FileInfo, str | None]],
+    infos: Iterable[FileInfo],
     extensions: frozenset[str],
     exclude: Callable[[str], bool] | None = None,
+    *,
+    cached_configs: Mapping[str, str] | None = None,
 ) -> Iterator[tuple[str, str, str]]:
     """:func:`iter_source_files` over walked *infos* (:func:`walk_source_files`)."""
-    for info, cached in infos:
+    for info in infos:
         suffix = os.path.splitext(info.path)[1].lower()
         if suffix not in extensions:
             continue
         if exclude is not None and exclude(info.path):
             continue
-        if cached is not None:
-            yield info.path, suffix, cached
+        if cached_configs is not None and info.path in cached_configs:
+            yield info.path, suffix, cached_configs[info.path]
             continue
         try:
             raw = Path(info.abs_path).read_bytes()
