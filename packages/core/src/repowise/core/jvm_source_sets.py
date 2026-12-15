@@ -76,36 +76,26 @@ class JvmSourceSets:
 
 
 def _source_set_verdict(rel: PurePosixPath, rule: _SourceSetRule) -> bool | None:
-    rel_str = str(rel)
+    for dirs, is_test in ((rule.test_dirs, True), (rule.main_dirs, False)):
+        if any(rel.is_relative_to(directory) for directory in dirs):
+            return is_test
 
-    # 1. Custom configured directories take precedence
-    if rule.test_dirs and any(rel_str == d or rel_str.startswith(f"{d}/") for d in rule.test_dirs):
+    for part, source_set in reversed(list(zip(rel.parts, rel.parts[1:], strict=False))):
+        if part == "src":
+            verdict = _conventional_source_set(source_set, rule)
+            if verdict is not None:
+                return verdict
+    return None
+
+
+def _conventional_source_set(source_set: str, rule: _SourceSetRule) -> bool | None:
+    lower = source_set.lower()
+    if not rule.test_dirs and (
+        lower in _TEST_SOURCE_SETS or source_set.endswith(("Test", "Tests"))
+    ):
         return True
-    if rule.main_dirs and any(rel_str == d or rel_str.startswith(f"{d}/") for d in rule.main_dirs):
+    if not rule.main_dirs and (lower == "main" or source_set.endswith("Main")):
         return False
-
-    # 2. Standard directory layout conventions
-    parts = rel.parts
-    # Find the nearest enclosing "src" directory
-    for idx in range(len(parts) - 1, -1, -1):
-        if parts[idx] == "src" and idx + 1 < len(parts):
-            source_set = parts[idx + 1]
-            source_set_lower = source_set.lower()
-
-            # Test source set: test, tests, it, testFixtures, or ending with Test/Tests
-            # (e.g. commonTest, jvmTest, androidTest, integrationTest)
-            if not rule.test_dirs and (
-                source_set_lower in _TEST_SOURCE_SETS or source_set.endswith(("Test", "Tests"))
-            ):
-                return True
-
-            # Main source set: main or ending with Main
-            # (e.g. commonMain, jvmMain, jsMain, androidMain)
-            if not rule.main_dirs and (
-                source_set_lower == "main" or (source_set.endswith("Main") and source_set != "Main")
-            ):
-                return False
-
     return None
 
 
@@ -205,24 +195,39 @@ def _parse_gradle_build(text: str) -> _SourceSetRule:
 
 def _parse_sbt_build(text: str) -> _SourceSetRule:
     """Extract custom source directories from build.sbt, or standard conventions."""
-    if "unmanagedSourceDirectories" in text:
-        if any(marker in text for marker in ("baseDirectory", "target", "crossTarget", "$")):
-            raise JvmBuildUnreadableError("Dynamic expression in sbt unmanagedSourceDirectories")
-        matches = re.findall(
-            r"""(?:(?P<scope>Test|Compile)\s*/\s*)?unmanagedSourceDirectories\s*(?:\+=|\+\+=|:=)\s*.*['"]([^'"]+)['"]""",
-            text,
-        )
-        if matches:
-            main_dirs = []
-            test_dirs = []
-            for scope, d in matches:
-                cleaned = d.strip("/").removeprefix("./")
-                if scope == "Test" or (not scope and "test" in cleaned.lower()):
-                    test_dirs.append(cleaned)
-                else:
-                    main_dirs.append(cleaned)
-            return _SourceSetRule(tuple(main_dirs), tuple(test_dirs), is_custom=True)
-    return _SourceSetRule(is_custom=False)
+    if "unmanagedSourceDirectories" not in text:
+        return _SourceSetRule()
+    if any(marker in text for marker in ("baseDirectory", "target", "crossTarget", "$")):
+        raise JvmBuildUnreadableError("Dynamic expression in sbt unmanagedSourceDirectories")
+
+    main_dirs: list[str] = []
+    test_dirs: list[str] = []
+    assignments = re.finditer(
+        r"(?:(Test|Compile)[ \t]*/[ \t]*)?unmanagedSourceDirectories[ \t]*"
+        r"(?:\+\+=|\+=|:=)[ \t]*([^\r\n]+)",
+        text,
+    )
+    for assignment in assignments:
+        scope, value = assignment.groups()
+        for path in _sbt_literal_dirs(value):
+            if scope == "Test" or (not scope and "test" in path.lower()):
+                test_dirs.append(path)
+            else:
+                main_dirs.append(path)
+    return _SourceSetRule(tuple(main_dirs), tuple(test_dirs), bool(main_dirs or test_dirs))
+
+
+def _sbt_literal_dirs(value: str) -> tuple[str, ...]:
+    value = value.partition("//")[0].strip().removesuffix(",")
+    literal = r"""(?:file\(\s*)?(?:"[^"]+"|'[^']+')(?:\s*\))?"""
+    if not (
+        re.fullmatch(literal, value)
+        or re.fullmatch(rf"Seq\s*\(\s*{literal}(?:\s*,\s*{literal})*\s*\)", value)
+    ):
+        raise JvmBuildUnreadableError("Expected literal sbt source directories")
+    return tuple(
+        path.strip("/").removeprefix("./") for path in re.findall(r"""['"]([^'"]+)['"]""", value)
+    )
 
 
 def jvm_build_options(name: str, text: str) -> _SourceSetRule | None:

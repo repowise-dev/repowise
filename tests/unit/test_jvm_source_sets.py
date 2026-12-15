@@ -136,10 +136,12 @@ def test_nearest_governing_build_file_precedence() -> None:
         </build>
     </project>"""
 
-    roots = read_jvm_source_sets([
-        ("build.gradle.kts", root_gradle),
-        ("core/pom.xml", core_pom),
-    ])
+    roots = read_jvm_source_sets(
+        [
+            ("build.gradle.kts", root_gradle),
+            ("core/pom.xml", core_pom),
+        ]
+    )
 
     # Core uses core/pom.xml
     assert roots.collects("core/custom_core_src/com/example/MyTest.java") is False
@@ -152,12 +154,16 @@ def test_nearest_governing_build_file_precedence() -> None:
 
 def test_valid_higher_precedence_shadows_unreadable_lower_precedence() -> None:
     valid_gradle_kts = "// standard gradle build\n"
-    unreadable_pom = "<project><build><sourceDirectory>${dynamic.dir}</sourceDirectory></build></project>"
+    unreadable_pom = (
+        "<project><build><sourceDirectory>${dynamic.dir}</sourceDirectory></build></project>"
+    )
 
-    roots = read_jvm_source_sets([
-        ("build.gradle.kts", valid_gradle_kts),
-        ("pom.xml", unreadable_pom),
-    ])
+    roots = read_jvm_source_sets(
+        [
+            ("build.gradle.kts", valid_gradle_kts),
+            ("pom.xml", unreadable_pom),
+        ]
+    )
 
     # The higher-precedence valid build.gradle.kts wins; unreadable pom.xml is shadowed
     assert roots.collects("src/main/kotlin/com/example/App.kt") is False
@@ -174,11 +180,29 @@ def test_unreadable_higher_precedence_invalidates_directory() -> None:
     """
     valid_pom = "<project></project>"
 
-    roots = read_jvm_source_sets([
-        ("build.gradle.kts", dynamic_gradle_kts),
-        ("pom.xml", valid_pom),
-    ])
+    roots = read_jvm_source_sets(
+        [
+            ("build.gradle.kts", dynamic_gradle_kts),
+            ("pom.xml", valid_pom),
+        ]
+    )
 
     # The higher-precedence build.gradle.kts is unreadable, so directory fails closed
     assert roots.collects("src/main/java/com/example/App.java") is None
 
+
+def test_sbt_keeps_all_directories_and_respects_the_setting_scope() -> None:
+    roots = read_jvm_source_sets(
+        [
+            (
+                "build.sbt",
+                'Compile / unmanagedSourceDirectories ++= Seq(file("custom/a"), file("custom/b"))\n'
+                'Test / unmanagedSourceDirectories ++= Seq("checks/unit", "checks/integration")\n',
+            )
+        ]
+    )
+
+    assert roots.collects("custom/a/AsyncTestSuite.scala") is False
+    assert roots.collects("custom/b/AsyncTestSuite.scala") is False
+    assert roots.collects("checks/unit/RealTest.scala") is True
+    assert roots.collects("checks/integration/Spec.scala") is True
