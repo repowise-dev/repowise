@@ -492,6 +492,47 @@ class _DocsTally:
     changed: list[str] = field(default_factory=list)
 
 
+def _sync_docs_workspace_state(
+    ws_root: Path,
+    ws_config: Any,
+    repo_filter: str | None,
+    changed_aliases: list[str],
+    agents_md: bool | None,
+) -> None:
+    from contextlib import suppress
+
+    from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
+    from repowise.core.workspace.update import (
+        analysis_config_changed,
+        run_cross_repo_hooks,
+        sync_workspace_state_from_disk,
+    )
+
+    with suppress(Exception):
+        sync_workspace_state_from_disk(ws_root, ws_config)
+
+    for entry in ws_config.repos:
+        if repo_filter and entry.alias != repo_filter:
+            continue
+        with suppress(Exception):
+            inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
+
+    if len(ws_config.repos) >= 2 and (
+        changed_aliases or analysis_config_changed(ws_config, ws_root)
+    ):
+        console.print("Running cross-repo analysis...")
+        with suppress(Exception):
+            run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
+        console.print("[green]Cross-repo analysis updated.[/green]")
+
+    _refresh_workspace_editor_project_files(
+        ws_root=ws_root,
+        ws_config=ws_config,
+        repo_filter=repo_filter,
+        agents_md=agents_md,
+    )
+
+
 def _workspace_docs_update(
     *,
     ws_root: Path,
@@ -514,7 +555,7 @@ def _workspace_docs_update(
     progress: str,
     include_working_tree: bool = False,
     degraded: list[str] | None = None,
-) -> None:
+) -> Any:
     """Update a workspace where at least one stale repo wants docs.
 
     Docs repos (``docs_aliases``) run through the full single-repo update
@@ -525,15 +566,6 @@ def _workspace_docs_update(
     once at the end over every repo that actually changed, so the cross-repo
     layer is never rebuilt from a half-updated set.
     """
-    from contextlib import suppress
-
-    from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
-    from repowise.core.workspace.update import (
-        analysis_config_changed,
-        run_cross_repo_hooks,
-        sync_workspace_state_from_disk,
-    )
-
     core_results = _update_core_members(
         ws_root, ws_config, repo_filter, docs_aliases, include_working_tree=include_working_tree
     )
@@ -572,37 +604,7 @@ def _workspace_docs_update(
         degraded=degraded,
     )
     changed_aliases.extend(docs.changed)
-
-    # The single-repo path only writes each repo's state.json, so re-sync the
-    # workspace config: the next run then sees the docs repos up to date.
-    with suppress(Exception):
-        sync_workspace_state_from_disk(ws_root, ws_config)
-
-    # First-time members the core path just indexed inherit the workspace's
-    # distill rewrite-hook verdict, as on the index-only workspace path.
-    for entry in ws_config.repos:
-        if repo_filter and entry.alias != repo_filter:
-            continue
-        with suppress(Exception):
-            inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
-
-    # Cross-repo hooks once, over the union of index-only and docs repos, or
-    # for an edited contracts: or conformance: block with no repo changed.
-    if len(ws_config.repos) >= 2 and (
-        changed_aliases or analysis_config_changed(ws_config, ws_root)
-    ):
-        console.print("Running cross-repo analysis...")
-        with suppress(Exception):
-            run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
-        console.print("[green]Cross-repo analysis updated.[/green]")
-
-    # Every member, idempotently: docs repos were stamped by their own run.
-    _refresh_workspace_editor_project_files(
-        ws_root=ws_root,
-        ws_config=ws_config,
-        repo_filter=repo_filter,
-        agents_md=agents_md,
-    )
+    _sync_docs_workspace_state(ws_root, ws_config, repo_filter, changed_aliases, agents_md)
     _print_docs_update_summary(core_results, docs, ws_root, start=start, started_at=started_at)
     from .command import UpdateOutcome
 
