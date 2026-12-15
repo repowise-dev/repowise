@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from repowise.core.docs_mode import resolve_docs_mode
 
 from .options import UpdateOptions, UpdateRun
@@ -174,18 +176,23 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     return touched
 
 
-def _changed_routes(run: UpdateRun, changed: set[str], stored_titles: dict[str, str]) -> set[str]:
-    """Current route titles can change when a mount outside the walk moves."""
+def _routes_may_change(run: UpdateRun, changed: set[str]) -> bool:
     from pathlib import PurePosixPath
 
+    from repowise.core.ingestion.languages.registry import REGISTRY
+
+    return run.graph_builder is not None and any(
+        REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python" for path in changed
+    )
+
+
+def _changed_routes(run: UpdateRun, changed: set[str], stored_titles: dict[str, str]) -> set[str]:
+    """Current route titles can change when a mount outside the walk moves."""
     from networkx import NetworkXException
 
     from repowise.core.generation.flow_pages import changed_route_page_ids
-    from repowise.core.ingestion.languages.registry import REGISTRY
 
-    if run.graph_builder is None or not any(
-        REGISTRY.from_extension(PurePosixPath(path).suffix.lower()) == "python" for path in changed
-    ):
+    if not _routes_may_change(run, changed):
         return set()
     try:
         return changed_route_page_ids(run.graph_builder, run.parsed_files or [], stored_titles)
@@ -200,6 +207,19 @@ def _changed_steps(metadata: str, changed: set[str]) -> bool:
     import json
 
     return not changed.isdisjoint(json.loads(metadata or "{}").get("file_paths") or ())
+
+
+def _affected_flow_pages(
+    run: UpdateRun, changed: set[str], rows: Sequence[tuple[str, str, str, str]]
+) -> tuple[set[str], set[str]]:
+    """Separate pages to mark stale from those eligible for a free render."""
+    moved = _changed_routes(run, changed, {pid: title for pid, _, title, _ in rows})
+    touched = {
+        pid: provider
+        for pid, provider, _, meta in rows
+        if pid in moved or _changed_steps(meta, changed)
+    }
+    return set(touched), {pid for pid, provider in touched.items() if provider == "template"}
 
 
 async def _decay_flow_pages(
@@ -226,17 +246,12 @@ async def _decay_flow_pages(
                         Page.repository_id == repo.id, Page.page_type == "flow_page"
                     )
                 )
-            ).all()
+            ).tuples().all()
             if not rows:
                 return 0, set()
-            moved = _changed_routes(run, changed, {row.id: row.title for row in rows})
-            touched = {
-                (page_id, provider)
-                for page_id, provider, _, meta in rows
-                if page_id in moved or _changed_steps(meta, changed)
-            }
+            touched, keyless = _affected_flow_pages(run, changed, rows)
             if not dry_run:
-                await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
-            return len(touched), {pid for pid, provider in touched if provider == "template"}
+                await mark_page_ids_stale(session, repo.id, touched)
+            return len(touched), keyless
     finally:
         await engine.dispose()
