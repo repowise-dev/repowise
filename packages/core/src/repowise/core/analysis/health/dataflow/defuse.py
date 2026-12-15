@@ -45,6 +45,8 @@ class Definition:
     column: int = 0
     #: Where on ``line`` a declared name starts to exist; see ``Occurrence``.
     declared_at: int | None = None
+    #: The last line of the write's own statement (``Occurrence.through_line``).
+    through_line: int | None = None
     #: The write declares the name (``Occurrence.declares``).
     declares: bool = False
     #: An import binds the name (``Occurrence.imports``).
@@ -116,6 +118,7 @@ def compute_def_use(
             line=occ.line,
             column=occ.column,
             declared_at=occ.declared_at,
+            through_line=occ.through_line,
             declares=occ.declares,
             imports=occ.imports,
             may=occ.may,
@@ -132,6 +135,9 @@ def compute_def_use(
     blocks.setdefault(cfg.entry_id, BlockDefUse(cfg.entry_id))
     for occ in params:
         _add_def(occ, cfg.entry_id)
+    blocks.setdefault(cfg.exit_id, BlockDefUse(cfg.exit_id)).uses.extend(
+        dialect.exit_reads(fn_node)
+    )
 
     for block in cfg.blocks:  # ordered by id => deterministic def indices
         bdu = blocks.setdefault(block.id, BlockDefUse(block.id))

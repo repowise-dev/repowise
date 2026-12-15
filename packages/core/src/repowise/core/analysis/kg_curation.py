@@ -57,6 +57,7 @@ from repowise.core.entry_candidacy import (
     not_an_execution_start,
 )
 from repowise.core.generation.entry_points import (
+    execution_reach,
     orientation_entry_points_view,
     rank_entry_points,
 )
@@ -377,8 +378,9 @@ def _curate_entry_points(
     (a resolver's deep ``index.py``) are dropped from candidacy outright.
     ``project.entry_points`` holds the top few, ``project.entry_candidates`` the
     full ranked list. A manifest-declared entry (``FileInfo.is_manifest_entry``)
-    ranks first and is exempt from the barrel and glue drops: a package's
-    declared ``src/index.ts`` is its front door whatever its shape or depth.
+    or an application main (``FileInfo.is_application_main``) ranks first and
+    is exempt from the barrel and glue drops: a package's declared
+    ``src/index.ts`` is its front door whatever its shape or depth.
     When ingestion flagged no entries at all, the strong
     :func:`score_entry_points` scorers (entry-style filenames) fill in, so the
     orientation panel never opens empty on repos without a detectable main.
@@ -389,7 +391,10 @@ def _curate_entry_points(
     betweenness = _betweenness(graph_builder)
 
     manifest = frozenset(
-        path for path, pf in pf_by_path.items() if getattr(pf.file_info, "is_manifest_entry", False)
+        path
+        for path, pf in pf_by_path.items()
+        if getattr(pf.file_info, "is_manifest_entry", False)
+        or getattr(pf.file_info, "is_application_main", False)
     )
     paths = _flagged_entry_paths(kg, pf_by_path, manifest)
     if not paths:
@@ -402,7 +407,10 @@ def _curate_entry_points(
         ]
     candidates = [(path, pagerank.get(path, 0.0), betweenness.get(path, 0.0)) for path in paths]
 
-    ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest)
+    reach = execution_reach(
+        graph_builder, rank_entry_points(candidates, conventional_entry_stems(), manifest)
+    )
+    ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest, reach)
     kg.project["entry_points"] = orientation_entry_points_view(ranked)[:_MAX_ENTRY_POINTS]
     kg.project["entry_candidates"] = ranked
 
@@ -469,8 +477,16 @@ def _off_the_entry_path(path: str, language: str) -> bool:
 
 
 def _is_entry_candidate(path: str, language: str, pf_by_path: dict[str, Any]) -> bool:
-    """Whether a scored (unflagged) file may stand as an entry point."""
+    """Whether a scored (unflagged) file may stand as an entry point.
+
+    A reachability root ingestion did not flag is one whose name proposed it
+    and whose source said no (a ``server.go`` in a library package): the
+    fallback's own name bonus must not bring it back.
+    """
     if _off_the_entry_path(path, language) or _is_barrel_path(path, pf_by_path):
+        return False
+    info = getattr(pf_by_path.get(path), "file_info", None)
+    if getattr(info, "is_reachability_root", False) and not getattr(info, "is_entry_point", True):
         return False
     return not not_an_execution_start(path, language)
 

@@ -1,13 +1,14 @@
 # Dead Code
 
-Repowise reports the files nothing imports, the exported symbols nothing uses,
-and the packages nothing depends on. Each finding carries a confidence score,
-a deletion-readiness flag and the evidence behind both. The analysis is graph
-traversal plus git history: it needs no LLM key, makes no network calls, and
-runs as part of `repowise init` and `repowise update`.
+Use this page to find files nothing imports, exported symbols nothing uses and
+packages nothing depends on, and to decide which of them you can delete. Each
+finding carries a confidence score, a deletion-readiness flag and the evidence
+behind both. The analysis is graph traversal plus git history. It needs no LLM
+key, makes no network calls, and runs as part of `repowise init` and
+`repowise update`.
 
 Treat every finding as a candidate. Static reachability can show that nothing
-*imports* a file; it cannot show that nothing *loads* it. The confidence
+*imports* a file. It cannot show that nothing *loads* it. The confidence
 scores, caps and exemptions below all follow from that gap.
 
 ## Quick start
@@ -31,7 +32,9 @@ Cleanup-candidate lines: 14 · findings by confidence: high 2, medium 1
 From an agent, `get_dead_code()` or `get_dead_code(tier="high", safe_only=True)`.
 In the dashboard, open the **Dead code** view of a repository.
 
-## What it finds
+## Reading the results
+
+### What it finds
 
 | Kind | Meaning | Shown by default |
 |------|---------|------------------|
@@ -41,31 +44,45 @@ In the dashboard, open the **Dead code** view of a repository.
 | `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
 
 Methods, fields, properties and enum members are never reported as unused
-exports: they are reached through their container. `unused_internal` is
-withheld from the dashboard and default MCP responses because its precision is
-very low ([Accuracy and limits](#accuracy-and-limits)); ask for it with `--include-internals` or `include_internals=True`.
-
-## Reading the results
+exports, because they are reached through their container. `unused_internal`
+is withheld from the dashboard and default MCP responses because its precision
+is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
+for it with `--include-internals` or `include_internals=True`.
 
 ### Confidence
 
 Confidence runs from `0.0` to `1.0` and measures how strong the evidence for
-deadness is. It starts from a base value per kind and can only be lowered:
+deadness is. It starts from a base value per kind and can only be lowered.
 
 - **Unreachable files** are scored from git activity. A file untouched for a
-  year or more starts at `1.00`; one still being committed to starts at `0.40`;
-  a file under 30 days old starts at `0.55`, because it is often unfinished.
+  year starts at `1.00`, one with a commit in the last 90 days at `0.40`, and
+  a file under 30 days old at `0.55`, because it is often unfinished.
 - **Unused exports** start at `1.00` when the file has importers and none of
-  them takes this symbol. When that check is impossible (no importer names
-  individual symbols, or the language reaches symbols through a preprocessor)
-  the start is `0.60`. Deprecated symbols start at `0.30`.
+  them takes this symbol, and at `0.60` when that check is impossible (no
+  importer names individual symbols, or a preprocessor language). Deprecated
+  exports start at `0.30`.
 - **Unused internals** start at `0.65`. **Zombie packages** start at `0.50`.
 
-Several caps then pull a finding down to `0.40`, the review tier: a runtime
-loader in the same directory, a path that looks like config or bootstrap code,
-an unused export's name written somewhere else in the repository, or a name that
-appears in a file Repowise could not index. Each cap adds a line to the
-finding's evidence saying why.
+Caps then pull a finding down to the review tier (`0.40`) when there is a
+runtime loader in the same directory, a path that looks like config or
+bootstrap code, the export's name written somewhere else in the repository, or
+the name in a file Repowise could not index. An unreachable file stays at
+`0.50` or below when production code writes its name, or when its language
+resolves some imports to no file (see
+[LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps)). Each cap adds an
+evidence line saying why. The exact rungs and caps are in
+[architecture/dead-code.md](../architecture/dead-code.md#unreachable-files).
+
+A C or C++ source file is compiled by the build, not included. One that a
+build file lists (CMake, MSBuild `.vcxproj`, SCons, setuptools extensions,
+Unreal Engine `*.Build.cs` modules) is never reported. One no build file lists
+is reported at `0.30` at most, with the reason "No build file lists this
+source file". An unreachable file that an unindexed file imports by path is
+also capped at `0.30`.
+
+Arguments of a linter, formatter or type checker in a `package.json` script
+(`eslint src/`, `tsc`) do not make files reachable, because those tools read
+files without loading them.
 
 ### Tiers
 
@@ -75,127 +92,165 @@ finding's evidence saying why.
 | Medium | `0.4` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
 | Low | `< 0.4` | Plausibly used at runtime (dynamic loading, reflection, published API). Investigate first. |
 
-The CLI, the dashboard and `get_dead_code` use the same tier floors, so a
-finding lands in the same tier on every surface. The default `min_confidence`
-is `0.4` everywhere, which hides the low tier unless you ask for it.
+The CLI, the dashboard and `get_dead_code` use the same tier floors and the
+same [cross-repo cut](#workspaces), so a finding lands in the same tier on
+each. The default `min_confidence` is `0.4` everywhere, which hides the low
+tier unless you ask for it.
 
 ### `safe_to_delete`
 
-A finding is deletion-ready (the CLI's "Ready?" column) only when its
-confidence is `0.7` or higher and its path carries no runtime-load risk factor
-(config, environment, bootstrap, database, script or served-asset paths).
-Unreachable files, zombie packages and unused internals are never marked
-deletion-ready, whatever their confidence. In practice `safe_to_delete` means
-"an unused export with strong evidence".
+A finding is deletion-ready (the CLI's "Ready?" column) only when none of the
+blockers below applies. Each blocker that fires adds an evidence line, and
+none changes confidence or tier. In practice `safe_to_delete` means "an unused
+export with strong evidence".
+
+- **Kind:** unreachable files, zombie packages and unused internals are never
+  deletion-ready.
+- **Confidence** below `0.7`.
+- **Runtime-load path:** config, environment, bootstrap, database, script,
+  served-asset or Salesforce Aura bundle paths.
+- **Docs or example code:** a docs build can include a file by path.
+- **Export only:** the symbol's own file uses it, so only the `export` is
+  unneeded.
+- **Loaded by a JS framework's convention:** the file sits where a framework
+  its `package.json` depends on loads files from (Next.js, Remix, Nuxt,
+  SvelteKit, Astro, Expo Router, React Email, `vite-plugin-pages`,
+  `unplugin-vue-router`).
+- **Weak resolution for the language in this repository:** its import support
+  is not full, or more than half of its call edges are name matches.
+
+### Code a run saw
+
+When stored [runtime evidence](RUNTIME_EVIDENCE.md) shows the code running,
+the finding is contradicted. Its confidence is multiplied by `0.3` (so it sits
+in the low tier, under the default floor), it is never deletion-ready, and one
+evidence line names what saw it, for example `Runtime evidence saw this code
+run in production over 2026-11-01 to 2026-11-30, deployed 1a2b3c4d5e6f
+(KeyError on its stack in 'api'): not deletion-ready`.
+
+Only runs of the product as it ships count: a `production`, `entry_point` or
+`load_test` profile that measured the function with its current body, or a
+production `error_event` whose stack passed through it. Unit-test and
+benchmark runs never count, because tests run dead code too. The order of
+`repowise update` and `repowise evidence add` does not matter.
+`get_dead_code` looked up by `finding_id` returns the line as `ran`.
 
 ### Exempt by construction
 
 Some files and symbols are never reported, because static reachability is the
-wrong tool for them. This covers entry points and programs (`__main__.py`,
+wrong tool for them. These are entry points and programs (`__main__.py`,
 `main.go`, files with a shebang), build and CI files and anything they name by
-path, test files, generated code, vendored trees, framework routes such as
-Next.js `page.tsx`, and symbols registered by a framework decorator or
+path, test files, generated code, vendored trees, files a JS framework loads
+from where they sit, and symbols registered by a framework decorator or
 annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
-stereotypes, and similar). Names that follow dynamic-dispatch conventions
+stereotypes and similar). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
-The full lists live in [the internals doc](../architecture/dead-code.md).
+The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).
+
+### Production code only
+
+`get_dead_code`, `repowise dead-code`, the reports and the web list count only
+findings in production code. A docs example, a sample or an app a test boots
+reads as unused because nothing in the product imports it. Those findings are
+counted by `code_origin` (`docs_example`, `test`, `tooling` and the rest) in
+`summary.outside_production`, and the CLI prints the same count.
 
 ### Empty results
 
 An empty report means no finding cleared the confidence floor, not that the
-repository has no dead code. The CLI prints how many findings were hidden below
-the floor. An index whose dead-code pass failed also reads as empty; pass
-`--min-confidence 0.0` to compute live.
+repository has no dead code. The CLI prints how many findings were hidden
+below the floor. An index whose dead-code pass failed also reads as empty.
+Pass `--min-confidence 0.0` to compute live.
+
+### False positives and dynamic code
+
+When a file contains a runtime loader (`importlib.import_module`, dynamic
+`import(`, `require.context(`, `Class.forName(`, `ServiceLoader.load(`,
+`//go:embed`, `dlopen(` and similar, across most supported languages),
+Repowise assumes its neighbours in the same directory may be reached through
+it and caps their confidence at `0.40`. A Vite `import.meta.glob(...)` call
+and `new URL('./x', import.meta.url)` are read as imports of the files they
+match instead.
+
+The cases where a finding is most likely wrong:
+
+- **Reflection and string-keyed dispatch** that matches no marker, naming
+  convention or framework hint, such as a class named in a YAML file.
+- **Entry points the graph did not recognise**, such as a serverless handler.
+  A whole directory lighting up is usually this.
+- **Barrel re-exports.** A symbol re-exported through a barrel for external
+  callers can surface as an unused export.
+- **Published libraries.** Code consumed outside the repository has no
+  importer inside it. A public symbol of a package the build declares as
+  published (a packed .NET project, an importable Go module, a Rust library
+  crate, a deploying Maven or Gradle module, a `pyproject.toml` with a build
+  system, a non-`private` `package.json`, a CMake `install(TARGETS)` library)
+  is held at `0.30`, below the default floor, with an evidence line naming the
+  package. Apps keep their findings.
+- **Test-only usage counts as usage.** A symbol only its tests import is not
+  reported.
+
+The evidence list on each finding says which signals applied. Read it before
+deleting anything.
+
+### Workspaces
+
+In a workspace, a file dead inside its own repo may be the surface another
+repo depends on. The CLI, the dashboard and `get_dead_code` check each finding
+against the cross-repo data before the confidence floor and the tiers.
+
+- If another repo's contract link (an HTTP route, a generated client) points
+  at the file, confidence is cut to 30% of its value and the
+  `cross_repo_note` names the consumer.
+- If the file co-changes with files in other repos, or another repo's package
+  imports reach an unused export, the finding keeps its confidence and gains a
+  note. These links say a consumer may exist, not that one does.
+
+A finding with a note is never safe to delete. `repo="all"` merges every
+workspace repo and tags each finding with its alias. The CLI analyzes one repo
+per run (the primary repo unless `--repo <alias>`), and `--no-workspace` skips
+the cut. See [WORKSPACES.md](../scale/WORKSPACES.md) for how cross-repo data
+is built.
 
 ## Tuning and suppressing
 
 - **Confidence floor.** `--min-confidence` (CLI) or `min_confidence` (MCP).
-  The index stores findings at `0.4` and above, so the CLI answers from the
-  index at that floor or higher and computes a fresh analysis below it.
+  The index stores findings at `0.4` and above, so the CLI computes a fresh
+  analysis below that floor.
 - **Scope.** `--kind`, `--no-unreachable`, `--no-unused-exports`,
   `--include-internals`, `--no-include-zombie-packages`. Passing `--kind`
   overrides the individual toggles.
 - **Triage in the dashboard.** Each finding has a status: `open`,
-  `acknowledged`, `resolved` or `false_positive`. Set it per row or resolve in
-  bulk. A finding you have acted on stays out of the open list across later
-  `repowise update` runs; it is not re-opened.
+  `acknowledged`, `resolved` or `false_positive`. Set it per row or in bulk. A
+  finding you have acted on is not re-opened by later `repowise update` runs.
 - **Excluding paths.** `.repowiseIgnore` files and `exclude_patterns` in
   `.repowise/config.yaml` remove paths from indexing (see
   [CONFIG.md](../reference/CONFIG.md)). An excluded file's own imports leave
   the graph too, so a file only it imported can then surface as unreachable.
 - **In source.** A Java or Kotlin symbol annotated `@SuppressWarnings("unused")`
-  is treated as deliberately unused and is not reported. A symbol marked
-  deprecated (by annotation, or by a `_DEPRECATED`, `_LEGACY` or `_COMPAT`
-  name suffix) drops to `0.30`, below the default floor.
+  is not reported. An unused export marked deprecated (by annotation, or by a
+  `_DEPRECATED`, `_LEGACY` or `_COMPAT` name suffix) starts at `0.30`, below
+  the default floor.
 - **Turning the MCP tool off.** `mcp: {tools: ["-get_dead_code"]}` in
   `.repowise/config.yaml`.
 
-There is no allowlist file for dead-code findings; use the dashboard status.
-
-## False positives and dynamic code
-
-When a file contains a runtime loader, Repowise assumes its neighbours in the
-same directory may be reached through it and caps their confidence at `0.40`.
-Markers are recognised in Python, JavaScript and TypeScript, Java, Kotlin,
-Ruby, PHP, Go, Swift, Scala, Rust, C# and C/C++. Examples: `importlib.import_module`,
-dynamic `import(` and `require.context(`, `Class.forName(`, `ServiceLoader.load(`,
-`const_get(`, `plugin.Open(` and `//go:embed`, `NSClassFromString(`,
-`Activator.CreateInstance(`, and `dlopen(` / `LoadLibrary(` in C. Dynamic edges
-found by the language extractors count the same way.
-
-The cases where a finding is most likely wrong:
-
-- **Reflection and string-keyed dispatch** that matches no marker, naming
-  convention or framework hint: a class named in a YAML file, a handler looked
-  up in a registry dict.
-- **Entry points the graph did not recognise**, such as a serverless handler or
-  a binary target with an unusual layout. A whole directory lighting up is
-  usually this.
-- **Barrel re-exports.** Barrel files are exempt as unreachable files, but a
-  symbol re-exported through one for external callers can surface as an
-  unused export.
-- **Published libraries.** Code consumed outside the repository has no
-  importer inside it. Packaged .NET projects are detected and held at `0.30`;
-  other ecosystems are not.
-- **Test-only usage counts as usage.** A symbol only its tests import is not
-  reported. There is no "used only in tests" classification.
-
-The evidence list on each finding says which signals applied. Read it before
-deleting anything.
-
-## Workspaces
-
-In a workspace, a file dead inside its own repo may be the surface another repo
-depends on. `get_dead_code` checks each finding against the cross-repo data
-before returning it:
-
-- If the file changes together with files in other repos (git co-change),
-  confidence is halved and the finding gains a `cross_repo_note` naming those
-  repos.
-- Otherwise, if the finding is an unused export and another repo depends on
-  this one as a package, confidence is cut to 30% of its value with a note to
-  verify consumers.
-
-The adjustment runs after tiering, so it lowers the displayed confidence
-without moving a finding between tiers. `repo="all"` merges every workspace
-repo and tags each finding with its alias. The CLI has no cross-repo pass:
-`--repo <alias>` analyzes one repo in isolation (the primary repo by default).
-See [WORKSPACES.md](../scale/WORKSPACES.md) for how cross-repo data is built.
+There is no allowlist file for dead-code findings. Use the dashboard status.
 
 ## Accuracy and limits
 
-- `unused_internal` precision is under 1% on 1,511 hand-labelled findings from
-  one TypeScript/Python monorepo, so it is withheld by default. Private symbols
-  used within their own file are often invisible to the graph.
-- Precision on whole unreachable files is well below the deletion-ready bar
-  (build scripts, manifests and runtime loaders read files by path), so they
-  are never marked `safe_to_delete`.
-- Unused-export confidence is only as good as the graph's call and import
-  resolution for that language. `get_dead_code` reports this per language in
-  `summary.call_resolution_basis`.
-- Languages without dynamic-import markers get no dynamic-import cap.
-- Rust private items are never reported: rustc's `dead_code` lint covers them
-  with type and macro information this analysis lacks.
+- `unused_internal` is withheld by default because its precision on held-out
+  repositories is below the publishing bar.
+- Whole unreachable files are never marked `safe_to_delete`, because build
+  scripts, manifests and runtime loaders read files by path.
+- Unused-export confidence is only as good as the graph's resolution for that
+  language. `get_dead_code` lists a language in
+  `summary.call_resolution_basis` when 10% or more of its call edges are name
+  matches.
+- Rust private items are never reported, because rustc's `dead_code` lint
+  covers them.
+- Public methods and fields are not judged by any pass. Outside TypeScript and
+  JavaScript the same holds for public constants. `get_dead_code` says so in
+  `coverage`, and `repowise dead-code` prints the same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
 
@@ -203,11 +258,11 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 
 ## Where it shows up
 
-- **CLI** `repowise dead-code`; **MCP** `get_dead_code` (on by default).
+- **CLI** `repowise dead-code`. **MCP** `get_dead_code` (on by default).
 - **Dashboard:** the Dead code view (tiers, a safe-to-delete pile, an owner
   leaderboard, status triage) and the dead-code signal on the graph view.
-  Module health includes each module's dead-code share; contributor profiles
-  carry dead-code files and lines per owner.
+  Module health includes each module's dead-code share, and contributor
+  profiles carry dead-code files and lines per owner.
 - **Editor:** the VS Code extension's findings tree.
 
 ## Reference
@@ -228,15 +283,19 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 | `--no-workspace` | off | Force single-repo mode inside a workspace. |
 
 The CLI reads stored findings when the index is at `HEAD` and the request fits
-what was stored; otherwise it analyzes the working tree live, and says which.
-JSON rows carry `kind`, `file_path`, `symbol_name`, `confidence`, `reason`,
-`safe_to_delete`, `risk_factors`, `lines` and `primary_owner`. Full command
-reference: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-dead-code-path).
+what was stored. Otherwise it analyzes the working tree live and says so. When
+the last index run did not finish the dead-code pass, the CLI analyzes live,
+`get_dead_code` says so in its headline, and both name `repowise init` to
+rerun the pass. JSON rows carry `kind`, `file_path`, `symbol_name`,
+`confidence`, `reason`, `safe_to_delete`, `risk_factors`, `lines` and
+`primary_owner`. Full command reference:
+[CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-dead-code-path).
 
 MCP parameters and response shape: [`get_dead_code` in MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_dead_code).
 
 ## See also
 
+- [INTELLIGENCE_LAYERS.md](INTELLIGENCE_LAYERS.md): every layer at a glance.
 - [architecture/dead-code.md](../architecture/dead-code.md): exemption lists,
   risk tokens, per-language rescues and confidence scoring internals.
 - [CODE_HEALTH.md](CODE_HEALTH.md): the health layer, built on the same graph

@@ -146,8 +146,9 @@ class TestGlobalUsings:
         assert edge.get("hint_source") == "global_using"
 
     def test_explicit_using_namespace_shadows_global_tier(self, tmp_path: Path) -> None:
-        # A file that explicitly `using`s a local namespace resolves through
-        # the normal import path — the global tier must not double-guess.
+        # A file that explicitly `using`s a local namespace gets its edges
+        # from the explicit-using tier, never the global one: the global
+        # tier suppresses the name and the explicit tier answers it.
         texts = {
             "src/Helpers/Doer.cs": "namespace Acme.Helpers;\npublic class Doer {}\n",
             "src/Consumer.cs": (
@@ -166,4 +167,92 @@ class TestGlobalUsings:
                 return {"Acme.Helpers"}
 
         added = resolve_csharp_same_namespace_refs(g, _FakeIndex(), texts, tmp_path)
+        assert added == 1
+        edge = g["src/Consumer.cs"]["src/Helpers/Doer.cs"]
+        assert edge["hint_source"] == "explicit_using"
+
+
+class TestExplicitUsingTier:
+    def test_named_type_links_to_its_single_declarer(self) -> None:
+        # The #7174 fixture: ``using Demo.Services`` plus a use of one type
+        # links Program.cs to that type's file only — not to whichever file
+        # sorts first in the namespace.
+        texts = {
+            "src/Services/AlphaService.cs": (
+                "namespace Demo.Services;\npublic class AlphaService {}\n"
+            ),
+            "src/Services/BetaService.cs": (
+                "namespace Demo.Services;\npublic class BetaService {}\n"
+            ),
+            "src/Services/GammaService.cs": (
+                "namespace Demo.Services;\npublic class GammaService {}\n"
+            ),
+            "src/App/Program.cs": (
+                "using Demo.Services;\n"
+                "namespace Demo.App;\n"
+                "public class Program { BetaService svc; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert added == 1
+        edge = g["src/App/Program.cs"]["src/Services/BetaService.cs"]
+        assert edge["edge_type"] == "imports"
+        assert edge["hint_source"] == "explicit_using"
+        assert edge["imported_names"] == ["BetaService"]
+        assert not g.has_edge("src/App/Program.cs", "src/Services/AlphaService.cs")
+        assert not g.has_edge("src/App/Program.cs", "src/Services/GammaService.cs")
+
+    def test_ambiguous_type_in_used_namespace_links_nothing(self) -> None:
+        texts = {
+            "src/Services/AlphaThing.cs": (
+                "namespace Demo.Services;\npublic class Thing {}\n"
+            ),
+            "src/Services/BetaThing.cs": (
+                "namespace Demo.Services;\npublic class Thing {}\n"
+            ),
+            "src/App/Program.cs": (
+                "using Demo.Services;\n"
+                "namespace Demo.App;\n"
+                "public class Program { Thing t; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
         assert added == 0
+
+    def test_own_namespace_beats_explicit_using(self) -> None:
+        # C# lookup order: the file's own namespace is the closest scope, so
+        # a type declared both locally and in a used namespace resolves to
+        # the sibling, not the imported one.
+        texts = {
+            "src/App/Widget.cs": (
+                "using Demo.Other;\n"
+                "namespace Demo.App;\npublic class Widget {}\n"
+            ),
+            "src/App/Holder.cs": (
+                "using Demo.Other;\n"
+                "namespace Demo.App;\npublic class Holder { Widget w; }\n"
+            ),
+            "src/Other/Widget.cs": (
+                "namespace Demo.Other;\npublic class Widget {}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert added == 1
+        edge = g["src/App/Holder.cs"]["src/App/Widget.cs"]
+        assert edge["hint_source"] == "same_namespace"
+
+    def test_file_without_namespace_still_gets_explicit_using_edges(self) -> None:
+        # Regression: the early return must not skip a file that declares no
+        # namespace but explicitly `using`s one — its named types still link.
+        texts = {
+            "src/Helpers/Doer.cs": "namespace Acme.Helpers;\npublic class Doer {}\n",
+            "src/Top.cs": "using Acme.Helpers;\npublic class Top { Doer d; }\n",
+        }
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert added == 1
+        edge = g["src/Top.cs"]["src/Helpers/Doer.cs"]
+        assert edge["hint_source"] == "explicit_using"

@@ -5,12 +5,13 @@ method that fits your setup; they can be combined.
 
 | Method | Best for | Requires server? |
 |--------|----------|-----------------|
-| [Post-commit hook](#1-post-commit-git-hook-recommended) | Solo developers, local repos | No |
+| [Git hooks](#1-git-hooks-recommended) | Solo developers, local repos | No |
 | [File watcher](#2-file-watcher) | Local development, uncommitted work | No |
 | [GitHub webhook](#3-github-webhook) | Teams, a shared repowise server | Yes |
 | [GitLab webhook](#4-gitlab-webhook) | Teams, a shared repowise server | Yes |
 | [Gitea / Forgejo webhook](#5-gitea--forgejo-webhook) | Self-hosted teams | Yes |
 | [Polling fallback](#6-polling-fallback) | Safety net for missed webhooks | Yes |
+| [Server-owned clones](#7-server-owned-clones) | A server whose checkout is a clone of GitLab, GitHub or Gitea | Yes |
 
 Whichever you use, agents are told when the index is behind: the SessionStart
 hook reports indexed commit vs `HEAD` ([HOOKS.md](../agent/HOOKS.md)), and MCP
@@ -18,13 +19,16 @@ responses carry a `stale_warning` when a file they served has changed.
 
 ---
 
-## 1. Post-Commit Git Hook (Recommended)
+## 1. Git Hooks (Recommended)
 
-Runs `repowise update` in the background after every local commit. Your
-terminal is never blocked.
+Runs `repowise update` in the background whenever `HEAD` moves to new code: a
+commit (`post-commit`), a `git pull` or merge (`post-merge`), and a rebase or
+`git commit --amend` (`post-rewrite`). Your terminal is never blocked. A branch
+switch does not start an update, so run `repowise update` when you want to
+catch up.
 
-`repowise init` installs the hook by default (interactive runs ask first;
-`--no-hook` skips it). To manage it yourself:
+`repowise init` installs the hooks by default (interactive runs ask first,
+`--no-hook` skips them). To manage them yourself:
 
 ```bash
 repowise hook install              # current repo
@@ -33,13 +37,8 @@ repowise hook status               # add --workspace to check every repo
 repowise hook uninstall            # add --workspace to remove from every repo
 ```
 
-The hook is marker-delimited, so it coexists with other tools' hooks in the
-same `post-commit` file.
-
-After each commit, `repowise update` diffs the new commit against the last
-synced one, refreshes the graph, git signals, dead code, health and decisions,
-and regenerates the wiki pages the change affects (when the repo was indexed
-with docs). See [How updates work](#how-updates-work).
+Each hook coexists with other tools' hooks in the same file. See
+[How updates work](#how-updates-work) for what an update does.
 
 ---
 
@@ -58,11 +57,9 @@ repowise watch --workspace      # every workspace repo
 
 Press `Ctrl+C` to stop.
 
-The watcher indexes the working tree, so staged, unstaged and untracked files
-all reach the index without a commit. It ignores `.repowise/`, `.git/`,
-`node_modules/`, build output and other blocklisted directories, lockfiles and
-non-source files, and the files repowise manages itself (`CLAUDE.md`,
-`AGENTS.md`, `.mcp.json`, `.claude/`), so an update never triggers itself.
+Staged, unstaged and untracked files all reach the index without a commit.
+The watcher ignores `.repowise/`, `.git/`, `node_modules/`, build output,
+lockfiles and the files repowise writes itself.
 
 On a repo indexed with docs, each trigger regenerates the changed files' pages
 with a model. `--index-only` keeps the index current at no model cost and
@@ -132,8 +129,7 @@ other caller gets `403 Forbidden`, as with GitHub.
 
 ## 5. Gitea / Forgejo Webhook
 
-One endpoint serves both: Forgejo is a Gitea fork and still sends the
-`X-Gitea-*` headers alongside its own `X-Forgejo-*` ones.
+One endpoint serves both forges.
 
 ```bash
 export REPOWISE_GITEA_WEBHOOK_SECRET="your-secret-here"
@@ -152,21 +148,16 @@ In your repository, open **Settings > Webhooks > Add Webhook > Gitea**
 
 With `REPOWISE_GITEA_WEBHOOK_SECRET` set, every request must carry a valid
 HMAC-SHA256 digest of the raw body in `X-Gitea-Signature` or
-`X-Forgejo-Signature`. Both forges send it as **bare lowercase hex with no
-`sha256=` prefix**, which is the one way their delivery differs from GitHub's;
-a prefixed value is rejected with `401 Unauthorized`, as is a mismatch.
+`X-Forgejo-Signature`, as **bare lowercase hex with no `sha256=` prefix**. A
+prefixed value or a mismatch gets `401 Unauthorized`. Without the secret, only
+local callers are accepted and every other caller gets `403 Forbidden`.
 
-Without the secret, only local callers are accepted and every other caller gets
-`403 Forbidden`, as with GitHub and GitLab.
+A Gitea or Forgejo hook pointed at `/api/webhooks/github` also works, and is
+recorded as a GitHub event.
 
-Gitea and Forgejo also send GitHub's `X-Hub-Signature-256` for compatibility,
-so an existing hook pointed at `/api/webhooks/github` keeps working — it is
-just recorded as a GitHub event. Use this endpoint to have the delivery
-attributed to the forge that sent it, and to give it its own secret.
-
-All three endpoints match the payload's repository to a registered one by a
-canonical key, so clone, ssh and web URLs of the same repository match, case
-aside. Other hosts are listed in [GIT_HOSTS.md](../start/GIT_HOSTS.md).
+All three endpoints match clone, ssh and web URLs of the same repository to
+one registered repository. Other hosts are listed in
+[GIT_HOSTS.md](../start/GIT_HOSTS.md).
 
 ---
 
@@ -175,6 +166,39 @@ aside. Other hosts are listed in [GIT_HOSTS.md](../start/GIT_HOSTS.md).
 While `repowise serve` runs, a background job polls every registered repository
 every 15 minutes. New commits a webhook missed trigger an incremental update.
 No configuration is needed.
+
+---
+
+## 7. Server-owned clones
+
+A webhook and the poller sync the checkout on the server's disk. When that
+checkout is a clone nobody edits, tell the server it owns the clone so each
+sync first moves it to the pushed commit. Do this once per repository.
+`--no-editor-setup` keeps init from editing committed agent files, which would
+count as local edits:
+
+```bash
+git clone https://gitlab.example.com/group/project.git /srv/repos/project
+cd /srv/repos/project
+repowise init --no-prose --yes --no-editor-setup
+repowise config set managed_checkout true
+repowise serve --host 0.0.0.0
+```
+
+Every sync of a managed checkout fetches the checked-out branch from its
+upstream and fast-forwards to it. The poller syncs when the remote branch
+differs from the last indexed commit. Credentials come from the clone's own
+git config (remote URL, credential helper or SSH key for the server's user),
+and nothing prompts.
+
+When the clone has edited tracked files or commits the remote does not have,
+or the fetch fails, the sync is refused with the reason in the job's error and
+the server log (`managed_checkout_not_moved`). Nothing is reset or discarded.
+A remote the poller cannot read is logged as
+`managed_checkout_remote_unreadable` and skipped.
+
+The setting lives in the clone's uncommitted `.repowise/config.yaml`. Leave it
+off for any checkout someone edits.
 
 ---
 
@@ -189,8 +213,8 @@ No configuration is needed.
    importers, within a budget scaled to the size of the change
    (`--cascade-budget N` to override).
 4. Regenerate those pages with the LLM, when the repo was indexed with docs.
-   Affected pages beyond the budget are marked stale, not regenerated;
-   `repowise generate --stale` refreshes them when you choose to spend on it.
+   Affected pages beyond the budget are marked stale.
+   `repowise update --full` refreshes them all, pricing the model's pages first.
 5. In a workspace, re-run the cross-repo analysis.
 6. Save the new `HEAD` as the last synced commit.
 
@@ -211,9 +235,27 @@ uses its own docs setting; `--docs` / `--no-docs` override it for the run.
 
 ### Server sync
 
-`POST /api/repos/{id}/sync` re-parses the repo, re-indexes git metadata, and
-rescans dead code and decisions. It does not regenerate wiki pages, so it has no
-LLM cost. `POST /api/repos/{id}/full-resync` also regenerates every page.
+`POST /api/repos/{id}/sync`, a webhook push and the poller all run the same
+sync job. It refreshes the index and re-renders the changed files' pages from
+structure, leaving pages a model wrote as they are. With a provider
+configured, decision extraction can call the model during a sync. Set
+`decisions.llm: false` to keep sync model-free.
+`POST /api/repos/{id}/full-resync` regenerates every page.
+
+---
+
+## Concurrent updates
+
+One update runs at a time. A second update that finds the lock held records
+its commit and exits, and the running update rolls forward to it. A lock left
+by a crashed update is cleared.
+
+| File | Purpose |
+|------|---------|
+| `.repowise/.update.lock` | Held by the running update. A workspace update uses `.repowise-workspace/.update.lock` |
+| `.repowise/.update.queued` | Written by the post-commit hook so agent hooks stop reporting a stale wiki right away |
+| `.repowise/.update.pending` | The newest commit, left for the running update to process before it exits |
+| `.repowise/.update.log` | Output of background updates, capped at 256 KB |
 
 ---
 
@@ -235,6 +277,11 @@ Provider API keys, the database URL and the API token are listed in
 
 **"No previous sync found"**: run `repowise init` first.
 
+**A directory with no git commits**: `update` still works. It compares each
+file's content with `.repowise/content_baseline.json`, and history-derived
+signals stay empty. Once the folder is committed, updates diff commits. If the
+baseline file is missing, run `repowise init` once to record it.
+
 **"Already up to date"**: the index is already at the latest commit.
 
 **Hook doesn't fire**: make sure the hook file is executable:
@@ -250,6 +297,10 @@ Gitea's and Forgejo's `X-Gitea-Signature` must not have one.
 non-local caller. Set `REPOWISE_GITHUB_WEBHOOK_SECRET`,
 `REPOWISE_GITLAB_WEBHOOK_TOKEN` or `REPOWISE_GITEA_WEBHOOK_SECRET`, restart the
 server, and redeliver the payload.
+
+**A push does not reach a server's index**: if the checkout is a clone the
+server owns, set `managed_checkout` ([above](#7-server-owned-clones)). If it is
+set, the job's error says why the clone was not moved.
 
 **Update is slow**: the first update after many commits does more work.
 `repowise update --index-only` skips page regeneration when you only need the

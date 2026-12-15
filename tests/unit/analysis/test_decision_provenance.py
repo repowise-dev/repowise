@@ -47,6 +47,21 @@ def test_session_outranks_adr():
     assert rank_for_source("session") > rank_for_source("adr")
 
 
+def test_agent_ranks_with_session():
+    """An agent's own proposal is first-hand reasoning, like a transcript."""
+    from repowise.core.analysis.decisions.provenance import LISTABLE_SOURCES
+
+    assert rank_for_source("agent") == rank_for_source("session") == 8
+    assert "agent" in LISTABLE_SOURCES
+
+
+def test_agent_proposal_is_not_self_authored():
+    """Only a typed ``cli`` record is its own evidence; an agent must cite some."""
+    from repowise.core.analysis.decisions.lifecycle import requirement
+
+    assert not requirement({"source": "agent"}, accepter="reviewer").self_authored
+
+
 def test_adr_and_pr_tie():
     """Both are write-ups rather than the decision being made; later one wins."""
     assert rank_for_source("adr") == rank_for_source("pr") == 7
@@ -146,6 +161,18 @@ def test_verify_quote_unverified_without_source():
     assert verify_quote("anything", "") == "unverified"
 
 
+def test_verify_quote_ignores_punctuation_on_tokens():
+    """A trailing period or a dropped apostrophe is not a different word."""
+    src = "dont wanna do the sqlite rewrite like mentioned"
+    assert verify_quote("Do not implement the SQLite rewrite.", src) == "fuzzy"
+    assert verify_quote("Don't do the SQLite rewrite.", src) == "fuzzy"
+
+
+def test_verify_quote_still_refuses_a_fabricated_pair_with_punctuation():
+    src = "dont wanna do the sqlite rewrite like mentioned"
+    assert verify_quote("Migrate billing to Kafka, for event-sourcing.", src) == "unverified"
+
+
 # ---------------------------------------------------------------------------
 # Substring gate
 # ---------------------------------------------------------------------------
@@ -214,6 +241,50 @@ def test_gate_keeps_unverifiable_when_no_source_text(tmp_path):
     assert rejected == 0
     assert len(kept) == 1
     assert kept[0].verification == "unverified"
+
+
+def test_gate_clears_echoed_rationale_matching_decision(tmp_path):
+    """When rationale echoes the decision sentence, clear it while keeping the decision."""
+    ex = _extractor(tmp_path)
+    text = (
+        "ChatMarkdown takes a density prop shared across panels and replaces "
+        "per-panel prose styles."
+    )
+    d = ExtractedDecision(
+        title="Density prop",
+        decision=text,
+        rationale=text,
+        source="pr",
+        source_text=text,
+    )
+    kept, rejected = ex._apply_substring_gate([d])
+    assert rejected == 0
+    assert len(kept) == 1
+    # Echoed rationale is cleared so NO_RATIONALE_BLOCKER triggers
+    assert kept[0].decision == text
+    assert kept[0].rationale == ""
+    assert kept[0].verification in ("exact", "fuzzy")
+
+
+def test_gate_keeps_distinct_grounded_rationale(tmp_path):
+    """When decision and rationale are distinct and both grounded, both survive."""
+    ex = _extractor(tmp_path)
+    d = ExtractedDecision(
+        title="Density prop",
+        decision="ChatMarkdown takes a density prop shared across panels",
+        rationale="to replace per-panel prose styles across views",
+        source="pr",
+        source_text=(
+            "ChatMarkdown takes a density prop shared across panels "
+            "to replace per-panel prose styles across views."
+        ),
+    )
+    kept, rejected = ex._apply_substring_gate([d])
+    assert rejected == 0
+    assert len(kept) == 1
+    assert kept[0].decision == "ChatMarkdown takes a density prop shared across panels"
+    assert kept[0].rationale == "to replace per-panel prose styles across views"
+    assert kept[0].verification in ("exact", "fuzzy")
 
 
 # --- completeness into confidence ------------------------------------------

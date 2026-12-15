@@ -1,4 +1,4 @@
-"""``repowise hook`` — manage git post-commit hooks and agent hooks."""
+"""``repowise hook`` — manage the git sync hooks and agent hooks."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _hook_target(
     "git commit --no-verify).",
 )
 def hook_install(path: str | None, workspace: bool, no_workspace: bool, security: bool) -> None:
-    """Install a post-commit hook that auto-syncs after every commit."""
+    """Install git hooks that auto-sync after every commit, pull, merge and rebase."""
     from repowise.cli.hooks import install, install_security
 
     target = _hook_target(path, workspace, no_workspace)
@@ -101,11 +101,12 @@ def hook_install(path: str | None, workspace: bool, no_workspace: bool, security
     help="Force single-repo mode even when invoked from a workspace.",
 )
 def hook_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> None:
-    """Remove everything repowise installed: the post-commit hook and the security block."""
+    """Remove everything repowise installed: the sync hooks, the security block, the health gate."""
     from repowise.cli.hooks import uninstall, uninstall_security
 
     target = _hook_target(path, workspace, no_workspace)
     _run_security_action(target, uninstall_security)
+    _apply_health_gate(target, enabled=False, quiet=True)
     _run_post_commit_action(target, uninstall, action="uninstalled")
 
 
@@ -150,12 +151,16 @@ def rewrite_group() -> None:
     ``repowise distill <command>`` so the agent sees a compact, errors-first
     rendering. Raw output stays recoverable via ``repowise expand <ref>``.
 
-    The default posture is ``allow``: rewrites run without a prompt, and only
-    ever wrap a command already recognized as one of the distill families.
-    Set ``permission: ask`` under ``distill.commands`` in
-    ``.repowise/config.yaml`` to approve each one instead. Codex hooks cannot
-    show a rewritten command for approval at all, so a family set to ``ask``
-    simply passes through there; every Codex install also maintains an
+    A rewrite only ever wraps a command already recognized as one of the
+    distill families, and follows your Claude Code rules for the command as
+    written: a command your deny or ask rules match is never rewritten, one
+    your allow rules cover runs distilled without a prompt. With no rule, a
+    read-only command (git status/log/diff, searches, listings, logs, file
+    reads) runs distilled without a prompt, and tests, lints, builds,
+    installs and infra plans ask, because they run project code. A repo's
+    ``.repowise/config.yaml`` can ask or turn rewriting off, never allow.
+    Codex hooks cannot show a rewritten command for approval at all, so only
+    allowed commands rewrite there; every Codex install also maintains an
     AGENTS.md awareness section that works without any hook.
     """
 
@@ -222,9 +227,9 @@ def _codex_capability_note(version, supports) -> str:
             "AGENTS.md awareness section only"
         )
     return (
-        f"Codex {ver_str}: rewrites apply only to families set to "
-        "`permission: allow` — Codex cannot ask-with-rewrite, `ask` families "
-        "pass through"
+        f"Codex {ver_str}: rewrites apply only to commands the hook allows, "
+        "such as read-only ones — Codex cannot ask-with-rewrite, so everything "
+        "else passes through"
     )
 
 
@@ -249,9 +254,8 @@ def _codex_capability_note(version, supports) -> str:
     default=None,
     help=(
         "Seed a Claude Code permission allow rule for `repowise distill` "
-        "commands. Only needed if you set `permission: ask` in "
-        ".repowise/config.yaml; the default `allow` posture rewrites without "
-        "a prompt and needs no allow rule."
+        "commands the agent runs itself. Rewrites follow your rules for the "
+        "command as written and do not need it."
     ),
 )
 def rewrite_install(
@@ -276,19 +280,15 @@ def rewrite_install(
         return
     console.print(f"Rewrite hook: [green]installed[/green] ({hook_path})")
     console.print(
-        "  [dim]Per-repo behavior is configured under `distill.commands` "
-        "in .repowise/config.yaml (permission: allow | ask).[/dim]"
-    )
-    console.print(
-        "  [dim]Rewrites run without a prompt by default (for the main agent "
-        "and subagents alike); set `permission: ask` to review each one.[/dim]"
+        "  [dim]Rewrites follow your Claude Code rules: denied or asked commands "
+        "run unrewritten, allowed ones run distilled without a prompt. With no "
+        "rule, read-only commands (git, searches, listings) run without a prompt "
+        "and tests, builds and installs ask. Allow a command (for example "
+        "`Bash(pytest:*)`) to keep it distilled without a prompt.[/dim]"
     )
 
-    # The default `allow` posture rewrites without a prompt, so no allowlist
-    # entry is needed. Seeding `Bash(repowise distill:*)` only helps users who
-    # set `permission: ask` and want their existing allowlist (e.g.
-    # `Bash(git diff:*)`) to keep matching the rewritten string — honor it
-    # only when explicitly requested via --allow-rule.
+    # The hook decides every rewrite itself, so this rule only covers the
+    # agent's own `repowise distill` calls. Written only when requested.
     if allow_rule:
         from repowise.cli.editor_integrations.claude_config import (
             add_claude_code_distill_allow_rules,
@@ -327,8 +327,8 @@ def _install_cursor_hook() -> None:
     if cursor_path:
         console.print(f"Cursor rewrite hook: [green]installed[/green] ({cursor_path})")
         console.print(
-            "  [dim]Cursor does not enforce `ask` on preToolUse, so only families "
-            "set to `permission: allow` are rewritten there.[/dim]"
+            "  [dim]Cursor does not enforce `ask` on preToolUse, so only commands "
+            "the hook allows, such as read-only ones, are rewritten there.[/dim]"
         )
     else:
         console.print("Cursor rewrite hook: [red]install failed[/red]")
@@ -337,7 +337,7 @@ def _install_cursor_hook() -> None:
 def _install_codex_surfaces(target) -> None:
     """Codex side of ``rewrite install``: version-gated hook + awareness section.
 
-    Skipped silently when the user doesn't use Codex (no ``~/.codex``). The
+    Skipped silently when the user doesn't use Codex (no Codex home directory). The
     hooks.json entry installs only on a build that honors ``updatedInput``
     rewrites; the AGENTS.md awareness section installs regardless, because it
     needs no hook support at all.
@@ -404,6 +404,9 @@ def rewrite_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> 
     """Remove the rewrite hooks and the AGENTS.md awareness section."""
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
     from repowise.cli.agent_adapters.codex import CodexAdapter
+    from repowise.cli.editor_integrations.claude_config import (
+        claude_code_plugin_ships_rewrite_hook,
+    )
     from repowise.cli.editor_integrations.codex_config import (
         remove_agents_md_distill_section,
     )
@@ -411,6 +414,11 @@ def rewrite_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> 
 
     removed = ClaudeCodeAdapter().uninstall_rewrite_hook()
     console.print(f"Rewrite hook: {'[green]removed[/green]' if removed else 'not installed'}")
+    if claude_code_plugin_ships_rewrite_hook():
+        console.print(
+            "  [dim]The repowise Claude Code plugin also runs it. Repos below are "
+            "opted out; disable the plugin with /plugin to remove it everywhere.[/dim]"
+        )
 
     codex = CodexAdapter()
     if codex.detect():
@@ -476,7 +484,9 @@ def rewrite_status(path: str | None, workspace: bool, no_workspace: bool) -> Non
 
     codex = CodexAdapter()
     if not codex.detect():
-        console.print("  [dim]✗[/dim] codex: not detected (no ~/.codex)")
+        from repowise.core.codex_home import codex_home
+
+        console.print(f"  [dim]✗[/dim] codex: not detected (no {codex_home()})")
         return
 
     from repowise.cli.editor_integrations.codex_config import (
@@ -650,6 +660,86 @@ def read_reread_status(path: str | None, workspace: bool, no_workspace: bool) ->
             )
 
 
+@hook_group.group("health-gate")
+def health_gate_group() -> None:
+    """Manage the opt-in health gate on agent commits and pushes (Claude Code).
+
+    When on, a `git commit` or `git push` that Claude Code runs in this repo
+    first runs `repowise health check` on what it would record (the staged
+    change, or the commits the push sends) and is blocked when the gate
+    fails. Anything that keeps the check from running lets the command
+    through. Off by default: `repowise init` and `upgrade` never turn it on.
+
+    `install` sets `hooks.health_gate: true` in .repowise/config.yaml and adds
+    a PreToolUse entry to the repo's .claude/settings.local.json; `uninstall`
+    removes both. Plain `git commit` in a terminal is not gated.
+    """
+
+
+@health_gate_group.command("install")
+@click.argument("path", required=False, default=None)
+@click.option("--workspace", "-w", is_flag=True, default=False, help="Force workspace mode.")
+@click.option("--no-workspace", is_flag=True, default=False, help="Force single-repo mode.")
+def health_gate_install(path: str | None, workspace: bool, no_workspace: bool) -> None:
+    """Gate agent commits and pushes on `repowise health check` in this repo."""
+    _apply_health_gate(_hook_target(path, workspace, no_workspace), enabled=True)
+
+
+@health_gate_group.command("uninstall")
+@click.argument("path", required=False, default=None)
+@click.option("--workspace", "-w", is_flag=True, default=False, help="Force workspace mode.")
+@click.option("--no-workspace", is_flag=True, default=False, help="Force single-repo mode.")
+def health_gate_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> None:
+    """Stop gating agent commits and pushes in this repo."""
+    _apply_health_gate(_hook_target(path, workspace, no_workspace), enabled=False)
+
+
+def _apply_health_gate(target, *, enabled: bool, quiet: bool = False) -> None:
+    """Write ``hooks.health_gate`` and the repo-local Claude Code entry together.
+
+    *quiet* reports only repos where something was removed (``hook uninstall``).
+    """
+    from repowise.cli.commands.augment_cmd._shared import hook_flag_enabled
+    from repowise.cli.editor_integrations.claude_config import set_repo_health_gate_hook
+    from repowise.cli.helpers import save_hook_surface_enabled
+
+    repos = _target_repo_paths(target)
+    for repo_path in repos:
+        was_on = hook_flag_enabled(repo_path, "health_gate")
+        if enabled or was_on:
+            save_hook_surface_enabled(repo_path, "health_gate", enabled=enabled)
+        changed = set_repo_health_gate_hook(repo_path, enabled)
+        if quiet and not (was_on or changed):
+            continue
+        word = "[green]on[/green]" if enabled else "[yellow]off[/yellow]"
+        console.print(f"  Health gate on agent commits and pushes: {word} ({repo_path})")
+    if not repos and not quiet:
+        console.print("  [yellow]No indexed repo here — run `repowise init` first.[/yellow]")
+
+
+@health_gate_group.command("status")
+@click.argument("path", required=False, default=None)
+@click.option("--workspace", "-w", is_flag=True, default=False, help="Force workspace mode.")
+@click.option("--no-workspace", is_flag=True, default=False, help="Force single-repo mode.")
+def health_gate_status(path: str | None, workspace: bool, no_workspace: bool) -> None:
+    """Report whether agent commits and pushes are gated, and whether the entry is in place."""
+    from repowise.cli.commands.augment_cmd._shared import hook_flag_enabled
+    from repowise.cli.editor_integrations.claude_config import repo_health_gate_hook_installed
+
+    target = _hook_target(path, workspace, no_workspace)
+    for repo_path in _target_repo_paths(target):
+        on = hook_flag_enabled(repo_path, "health_gate")
+        entry = repo_health_gate_hook_installed(repo_path)
+        icon = "[green]✓[/green]" if on and entry else "[dim]✗[/dim]"
+        console.print(f"  {icon} health gate: {'on' if on and entry else 'off'} ({repo_path})")
+        if on != entry:
+            missing = "the Claude Code entry" if on else "hooks.health_gate: true"
+            console.print(
+                f"      [yellow]{missing} is missing, so nothing is gated; "
+                "`repowise hook health-gate install` sets both.[/yellow]"
+            )
+
+
 @hook_group.group("search-digest")
 def search_digest_group() -> None:
     """Manage digest-served searches (Claude Code).
@@ -685,7 +775,7 @@ def search_digest_install(path: str | None, workspace: bool, no_workspace: bool)
 @click.option("--workspace", "-w", is_flag=True, default=False, help="Force workspace mode.")
 @click.option("--no-workspace", is_flag=True, default=False, help="Force single-repo mode.")
 def search_digest_uninstall(path: str | None, workspace: bool, no_workspace: bool) -> None:
-    """Stop replacing search floods in this repo; the digest goes back to riding alongside."""
+    """Stop replacing search floods in this repo; greps come back whole."""
     _set_hook_surface(
         path, workspace, no_workspace,
         surface="search_digest", label="Digest-served searches", enabled=False,
@@ -1063,7 +1153,7 @@ def hook_backfill(path: str | None, all_projects: bool, days: int | None, reset:
     help="Force single-repo mode even when invoked from a workspace.",
 )
 def hook_status(path: str | None, workspace: bool, no_workspace: bool) -> None:
-    """Check if the repowise post-commit hook (and the security pre-commit block) is installed."""
+    """Check if the repowise sync hooks (and the security pre-commit block) are installed."""
     from repowise.cli.hooks import security_status, status
 
     target = _hook_target(path, workspace, no_workspace)

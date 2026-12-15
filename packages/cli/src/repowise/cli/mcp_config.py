@@ -19,6 +19,7 @@ descriptor file and a registry line.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,9 +57,9 @@ def resolve_repowise_command(script: str = "repowise") -> str:
     session start, so any shadow install (conda, old pip, pipx, uv tool)
     silently hijacks the MCP server. For **per-user** config files we pin
     the absolute path of the install that ran ``init`` instead. Repo-shared
-    files (``.mcp.json``, ``.codex/config.toml``) must keep the bare name —
-    they may be committed, and one contributor's absolute path would break
-    everyone else's checkout.
+    files (``.mcp.json``, ``.codex/config.toml``) use
+    :func:`repo_shared_repowise_command`, which keeps the bare name whenever
+    it launches.
 
     The lookup is the running interpreter's scripts directory (``Scripts``
     on Windows, ``bin`` elsewhere) — i.e. the venv/conda/pipx/uv-tool
@@ -76,22 +77,148 @@ def resolve_repowise_command(script: str = "repowise") -> str:
     return script
 
 
-def generate_mcp_config(repo_path: Path, *, command: str | None = None) -> dict:
+def repo_shared_repowise_command(script: str = "repowise") -> str:
+    """The command for a repo-shared file: the bare name when it launches, else pinned.
+
+    Repo-shared files (``.mcp.json``, ``.vscode/mcp.json``, ``.cursor/mcp.json``,
+    ``.codex/config.toml``) may be committed, so the bare name is preferred:
+    every contributor's own install answers it. It is only a preference. When
+    the bare name finds nothing on PATH, or only finds this install because a
+    virtualenv or conda environment is activated in this shell (an editor
+    started from the desktop does not inherit that), the entry would never start, so it gets the
+    absolute path from :func:`resolve_repowise_command`. These files already
+    name this checkout by absolute path, so the pinned command adds no new
+    machine-specific detail.
+    """
+    import os
+    import shutil
+
+    pinned = resolve_repowise_command(script)
+    if pinned == script:
+        return script
+    found = shutil.which(script)
+    if found is None:
+        return pinned
+    # An activated virtualenv or conda environment is on this shell's PATH only.
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env = os.environ.get(name, "").strip()
+        if not env:
+            continue
+        try:
+            if Path(found).resolve().is_relative_to(Path(env).resolve()):
+                return pinned
+        except (OSError, ValueError):
+            pass
+    return script
+
+
+def hook_shell_command(script: str, run: str = "exec {}") -> str:
+    """POSIX shell hook command that runs *script* from the install writing it.
+
+    A hook that looked *script* up on PATH ran nothing when the script lived
+    only beside a venv's interpreter, and its guard made that silent. This
+    pins the absolute path from :func:`resolve_repowise_command`, keeps the
+    PATH lookup as a fallback, and stays silent only when neither resolves
+    (``repowise doctor`` reports that case). *run* is the invocation with
+    ``{}`` where the script goes. For per-user config only, for the same
+    reason as :func:`resolve_repowise_command`.
+    """
+    fallback = f"command -v {script} >/dev/null 2>&1; then {run.format(script)}"
+    pinned = resolve_repowise_command(script)
+    if pinned == script:
+        return f"if {fallback}; fi"
+    # Always quoted, so the path is found again by hook_script_resolves.
+    quoted = "'" + pinned.replace("'", "'\"'\"'") + "'"
+    return f"if [ -x {quoted} ]; then {run.format(quoted)}; elif {fallback}; fi"
+
+
+def hook_direct_command(script: str, args: str) -> str:
+    """The pinned script plus *args*, for hosts that run a hook command directly.
+
+    Left unquoted so the same string runs under sh, cmd and PowerShell (a
+    quoted first word is a string expression in PowerShell), which means a
+    path with a space falls back to the bare name on PATH.
+    """
+    pinned = resolve_repowise_command(script)
+    return f"{script if ' ' in pinned else pinned} {args}"
+
+
+def repo_shared_hook_command(script: str, args: str) -> str:
+    """*script* plus *args* for a repo-shared hook file, such as ``.codex/hooks.json``.
+
+    The script follows :func:`repo_shared_repowise_command`: bare when PATH
+    finds it, else pinned. Unquoted, as :func:`hook_direct_command` is, so a
+    pinned path with a space falls back to the bare name.
+    """
+    command = repo_shared_repowise_command(script)
+    return f"{script if ' ' in command else command} {args}"
+
+
+def refreshed_direct_command(command: str, script: str, args: str, *, repin: bool) -> str | None:
+    """The command to write in place of a :func:`hook_direct_command` one, or None.
+
+    Only a command that is exactly ``<script or a path to it> <args>`` is
+    touched. ``repin`` (install) points it at the running install; without it
+    (the self-heal) only a bare name or a pinned path that is gone moves.
+    """
+    exe, _, rest = command.strip().partition(" ")
+    name = exe.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    want = hook_direct_command(script, args)
+    if name != script or rest != args or command == want:
+        return None
+    if repin or exe == script:
+        return want
+    return None if Path(exe).is_file() else want
+
+
+def hook_script_resolves(command: str, script: str) -> bool:
+    """Whether a hook *command* written for *script* would find it to run.
+
+    True when its pinned path exists or *script* is on this process's PATH,
+    which is the closest this side can get to the agent's own environment.
+    """
+    import shutil
+
+    if any(Path(p).is_file() for p in hook_pinned_paths(command)):
+        return True
+    # An unquoted pinned path, as hook_direct_command and repo_shared_hook_command
+    # write, runs that path or nothing: there is no PATH fallback behind it.
+    first = command.split(maxsplit=1)[0] if command.strip() else ""
+    if re.search(r"[\\/]", first):
+        return Path(first).is_file()
+    return shutil.which(script) is not None
+
+
+def hook_pinned_paths(command: str) -> list[str]:
+    """The quoted absolute script paths a hook *command* pins (empty when unpinned)."""
+    import re
+
+    found = re.findall(r"""['"]([^'"]*repowise-[a-z]+(?:\.exe)?)['"]""", command)
+    return list(dict.fromkeys(found))
+
+
+def generate_mcp_config(repo_path: Path | None, *, command: str | None = None) -> dict:
     """Generate MCP config JSON for a repository.
 
     Returns a dict in the standard mcpServers format. *command* defaults to
-    the bare ``repowise`` (PATH-resolved) — callers writing **per-user**
-    config files should pass ``resolve_repowise_command()`` to pin the
-    registration to the install that ran ``init``; repo-shared files keep
-    the default (see :func:`resolve_repowise_command`).
+    :func:`repo_shared_repowise_command`, the bare ``repowise`` whenever it
+    launches. Callers writing **per-user** config files should pass
+    ``resolve_repowise_command()`` to pin the registration to the install
+    that ran ``init``. A *repo_path* of None leaves the path out, so the
+    server serves the repo it is launched in.
     """
-    abs_path = str(repo_path.resolve()).replace("\\", "/")
+    args = ["mcp", "--transport", "stdio"]
+    if repo_path is not None:
+        args.insert(1, str(repo_path.resolve()).replace("\\", "/"))
     return {
         "mcpServers": {
             "repowise": {
-                "command": command or "repowise",
-                "args": ["mcp", abs_path, "--transport", "stdio"],
-                "description": "repowise: codebase intelligence — docs, graph, git signals, dead code, decisions",
+                "command": command or repo_shared_repowise_command(),
+                "args": args,
+                "description": (
+                    "repowise: this repo's dependency graph, git history and recorded "
+                    "decisions, so your agent reads less and answers from evidence"
+                ),
             }
         }
     }
@@ -131,9 +258,12 @@ def is_codex_cli_installed() -> bool:
 
 
 def is_codex_logged_in() -> bool:
-    """Return True when the local Codex CLI reports an authenticated session."""
+    """Return True when the local Codex CLI reports an authenticated session.
 
-    return is_codex_cli_installed() and CODEX.is_logged_in()
+    An unknown answer (login check skipped while offline) is not signed in.
+    """
+
+    return is_codex_cli_installed() and CODEX.is_logged_in() is True
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +321,16 @@ def load_existing_config(config_path: Path) -> dict:
     from repowise.cli.agent_targets.formats.json_merge import load_json_object
 
     return load_json_object(config_path)
+
+
+def read_hooks_block(path: Path) -> object:
+    """The ``hooks`` block of an agent's JSON hook file; None when absent or unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        return load_existing_config(path).get("hooks")
+    except Exception:  # a broken file is reported by the checks that own it
+        return None
 
 
 # ---------------------------------------------------------------------------

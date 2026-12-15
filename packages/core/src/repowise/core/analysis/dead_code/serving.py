@@ -8,23 +8,33 @@ mappings, read through :func:`field`), plain dicts out; no session.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
 
+from repowise.core.analysis.dead_code.constants import (
+    _DEAD_CODE_EXEMPT_LANGUAGES,
+    _RUN_NOT_IMPORTED_LANGUAGES,
+    _UNJUDGED_INTERNAL_LANGUAGES,
+)
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
     path_risk_factors,
 )
+from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
     split_gated,
     verification_label,
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -57,7 +67,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
 
 SUMMARY_SCOPE = (
     "total_findings, by_kind, deletable_lines and safe_to_delete_count cover every "
-    "open finding; filtered_findings and tiers cover what the filters kept "
+    "open finding in production code; filtered_findings and tiers cover what the filters kept "
     f"(min_confidence defaults to {RISK_CAP_CONFIDENCE})"
 )
 
@@ -178,18 +188,16 @@ def apply_filters(findings: list, filters: FindingFilters) -> list:
     return [f for f in findings if all(check(f) for check in checks)]
 
 
-def summary_counts(
-    shown: list, withdrawn: Callable[[Any], bool] | None = None
-) -> dict[str, Any]:
+def summary_counts(shown: list) -> dict[str, Any]:
     """Counts over every shown open finding; merge per-repo parts with
     :func:`merge_summary_counts` so no caller holds every repo's rows at once.
-    *withdrawn* (see :func:`cross_repo_withdraws`) keeps safe counts in step with the tiers.
+    Pass :func:`serve_findings` rows so safe counts agree with the tiers.
     """
     by_kind: dict[str, int] = {}
     for f in shown:
         kind = field(f, "kind")
         by_kind[kind] = by_kind.get(kind, 0) + 1
-    safe = [f for f in shown if is_safe(f) and not (withdrawn and withdrawn(f))]
+    safe = [f for f in shown if is_safe(f)]
     return {
         "total_findings": len(shown),
         "deletable_lines": sum(field(f, "lines") or 0 for f in safe),
@@ -221,15 +229,84 @@ def safe_only_note(total: int, safe: int) -> str | None:
     )
 
 
+#: Symbol kinds no pass judges at any visibility, by the word the coverage line
+#: uses: the export pass skips what :func:`_non_importable_kinds` names (reached
+#: through a container), and the internal pass judges private symbols only and
+#: skips the same kinds.
+_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("methods", frozenset({"method"})),
+    ("fields", frozenset({"field", "property"})),
+    ("constants", frozenset({"constant", "variable"})),
+)
+
+#: The languages a coverage line names: code that is imported, not run (a shell
+#: script is entered by whatever runs it) nor entered by a runtime the graph
+#: cannot see; ``external:`` package nodes carry no code language at all.
+_IMPORTED_CODE_LANGUAGES: frozenset[str] = (
+    REGISTRY.code_languages()
+    - _DEAD_CODE_EXEMPT_LANGUAGES
+    - _RUN_NOT_IMPORTED_LANGUAGES
+    # A single-file component's exports are its props, so the export pass
+    # judges almost none of them; Razor pages are never flagged at all. The
+    # line makes no claim about these.
+    - _SFC_LANGUAGES
+    - {"razor"}
+)
+
+#: Languages a coverage line names before it counts the rest.
+_COVERAGE_LANGUAGES_SHOWN = 4
+
+
+def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
+    """What the coverage line says of the private symbols the kind skip leaves."""
+    never = ", ".join(lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
+    if listed:
+        return f"other private {never} symbols" if never else ""
+    if not opt_in:
+        return "other private symbols are withheld"
+    return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
+
+
+def coverage_line(
+    languages: Iterable[str], *, private_listed: bool, private_opt_in: str | None
+) -> str | None:
+    """Which kinds were judged for the repo's *languages* and what no pass
+    judges, so a short or empty list never reads as a clean bill for code the
+    analysis never looked at. *languages* most files first; *private_listed*
+    says whether this reply lists unused private symbols, and *private_opt_in*
+    names the switch that would, or ``None`` when the surface never lists them.
+    ``None`` with no judged language.
+    """
+    judged = [lang for lang in dict.fromkeys(languages) if lang in _IMPORTED_CODE_LANGUAGES]
+    if not judged:
+        return None
+    named = ", ".join(judged[:_COVERAGE_LANGUAGES_SHOWN])
+    if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
+        named += f" and {extra} more"
+    groups = []
+    for word, kinds in _MEMBER_GROUPS:
+        langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
+        if langs:
+            groups.append(word if len(langs) == len(judged) else f"{word} ({', '.join(langs)})")
+    members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
+    private = _private_clause(judged, private_listed, private_opt_in)
+    return (
+        f"Judged for {named}: unreachable files, unused exports, zombie packages. "
+        f"Not judged: {members}" + (f"; {private}." if private else ".")
+    )
+
+
 def build_summary(
     counts: dict[str, Any],
     filtered_count: int,
     filters: FindingFilters,
     withheld: dict[str, dict],
     gated: dict[str, dict] | None = None,
+    outside_production: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The summary block: *counts* from :func:`summary_counts`, plus what the
-    filters kept and what the registry held back."""
+    filters kept, what the registry held back and, by origin, the findings
+    outside production code (:func:`split_production`)."""
     summary: dict[str, Any] = {
         "total_findings": counts["total_findings"],
         "filtered_findings": filtered_count,
@@ -246,6 +323,8 @@ def build_summary(
         summary["withheld_types"] = withheld
     if gated:
         summary["gated"] = {**gated, "opt_in": {"include_unverified": True}}
+    if outside_production:
+        summary["outside_production"] = outside_production
     return summary
 
 
@@ -262,6 +341,89 @@ def is_safe(f: Any) -> bool:
         field(f, "file_path"),
         field(f, "safe_to_delete"),
         field(f, "kind"),
+    )
+
+
+PRODUCTION_ORIGIN = "production"
+
+
+def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
+    """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
+    path = field(f, "file_path")
+    return origins.get(path) or path_origin(path)
+
+
+def finding_origins_from(
+    findings: Iterable[Any],
+    stored: Mapping[str, str | None],
+    *,
+    held: Mapping[str, Iterable[str | None]] | None = None,
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`,
+    over *stored* (``health_file_metrics.code_origin`` by path).
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: :func:`folder_origin` over the stored origins
+    of the files under it. *held* gives those by folder when the caller read
+    them per folder; without it they are read off *stored* by path prefix, so
+    *stored* must then hold every stored file.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = origins_of(files, stored)
+    for folder in {field(f, "file_path") for f in findings} - files:
+        if held is not None:
+            under = held.get(folder, ())
+        else:
+            prefix = folder.rstrip("/") + "/"
+            under = (o for path, o in stored.items() if path.startswith(prefix))
+        origins[folder] = folder_origin(folder, under)
+    return origins
+
+
+def folder_origin(folder: str, under: Iterable[str | None]) -> str:
+    """A folder's ``code_origin`` from the stored origins of the files under it:
+    production when any is, else the origin most share (tokio's ``stress-test``
+    holds one docs example), else the folder path's."""
+    counts = Counter(origin for origin in under if origin)
+    if "production" in counts or not counts:
+        return "production" if counts else path_origin(folder)
+    return counts.most_common(1)[0][0]
+
+
+def split_production(
+    findings: list, origins: Mapping[str, str | None]
+) -> tuple[list, dict[str, int]]:
+    """``(findings in production code, {other origin: count})``.
+
+    Dead code is cleanup work on the product. A docs example a docs build pulls
+    in by path, a sample or a test app reads as unused because nothing in the
+    product imports it, which is what it is for: litestar's ``docs/examples/``
+    made 172 of its 183 findings. Every list and count (``get_dead_code``,
+    ``repowise dead-code``, the reports and the web) reads this one split, and
+    says how many it set aside by origin.
+    """
+    kept: list = []
+    other: dict[str, int] = {}
+    for f in findings:
+        origin = finding_origin(f, origins)
+        if origin == PRODUCTION_ORIGIN:
+            kept.append(f)
+        else:
+            other[origin] = other.get(origin, 0) + 1
+    return kept, other
+
+
+def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
+    """The unreachable files a headline counts: production code only, as
+    :func:`split_production` reads it. *origins* is each file's stored
+    ``code_origin``; a file without one falls back on its path.
+    """
+    return sum(
+        1
+        for f in findings
+        if field(f, "kind") == "unreachable_file"
+        and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
 
 
@@ -296,13 +458,33 @@ def last_meaningful_change(gm: Any) -> str | None:
     return commits[0].get("date") if commits else None
 
 
+#: Row fields a list leaves out and a lookup by ``id`` serves. A list row keeps
+#: what triage needs (where, what, how sure, how big, whose, how stale): the
+#: repository is the call's (a workspace row carries ``repo``), ``file_path``
+#: and ``symbol_name`` locate it, and ``last_commit_at`` is the staleness.
+DETAIL_FIELDS = (
+    "repository",
+    "symbol_kind",
+    "start_line",
+    "end_line",
+    "commit_count_90d",
+    "age_days",
+    "last_meaningful_change",
+)
+
+
 def serialize_finding(
     f: Any,
     git_meta_map: dict | None = None,
     *,
     repository: str = "default",
+    detail: bool = False,
 ) -> dict:
-    """Serialize one stored finding to the shape every surface emits."""
+    """Serialize one stored finding to the shape every surface emits.
+
+    A list row leaves out :data:`DETAIL_FIELDS`; ``detail`` keeps them, for the
+    one finding a lookup by id serves.
+    """
     last_commit_at = field(f, "last_commit_at")
     result = {
         "id": dead_code_finding_id(f, repository),
@@ -331,6 +513,16 @@ def serialize_finding(
     label = verification_label(result["kind"])
     if label:
         result["verification"] = label
+    note = field(f, "cross_repo_note")
+    if note:
+        result["cross_repo_note"] = note
+    if not detail:
+        for name in DETAIL_FIELDS:
+            result.pop(name, None)
+        return result
+    # Why a contradicted finding reads low and never safe: the run that saw it.
+    if ran := stored_ran_line(field(f, "evidence_json")):
+        result["ran"] = ran
     if git_meta_map:
         meaningful = last_meaningful_change(git_meta_map.get(result["file_path"]))
         if meaningful:
@@ -338,7 +530,8 @@ def serialize_finding(
     return result
 
 
-def _tier_of(confidence: float) -> str:
+def tier_of(confidence: float) -> str:
+    """The tier *confidence* falls in, by :data:`TIER_FLOORS`."""
     if confidence >= TIER_FLOORS["high"]:
         return "high"
     if confidence >= TIER_FLOORS["medium"]:
@@ -360,7 +553,7 @@ def build_tiers(
     """
     banded: dict[str, list[dict]] = {"high": [], "medium": [], "low": []}
     for f in findings:
-        banded[_tier_of(f["confidence"])].append(f)
+        banded[tier_of(f["confidence"])].append(f)
 
     tiers: dict[str, Any] = {}
     for name, items in banded.items():
@@ -397,9 +590,10 @@ def _rollup(findings: list, key: str, key_of: Callable[[Any], str]) -> list[dict
 
 
 def _directory_key(f: Any) -> str:
-    # The first two path segments, or just the first for a shallow path.
-    parts = field(f, "file_path").split("/")
-    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+    # The first two directories, or the one a shallow file sits in; a file at
+    # the repository root groups under ".", never under its own name.
+    parts = field(f, "file_path").split("/")[:-1]
+    return "/".join(parts[:2]) if parts else "."
 
 
 def rollup_by_directory(findings: list) -> list[dict]:
@@ -448,59 +642,130 @@ def _recommendation(tiers: dict) -> str:
 
 
 class CrossRepoLookup(Protocol):
-    """What :func:`adjust_cross_repo` needs from the workspace's cross-repo data."""
+    """What :func:`serve_findings` needs from the workspace's cross-repo data."""
 
     def has_cross_repo_consumers(self, repo_alias: str, file_path: str) -> list[dict]: ...
 
-    def get_repos_depending_on(self, repo_alias: str) -> list[str]: ...
+    def get_package_consumers(self, repo_alias: str) -> list[dict]: ...
+
+    def get_contract_links_as_provider(self, repo_alias: str, file_path: str) -> list[dict]: ...
 
 
-def cross_repo_withdraws(
+@dataclass(frozen=True)
+class CrossRepoCut:
+    """What another repo's use does to a finding: never safe, maybe lower, and why."""
+
+    factor: float
+    note: str
+
+
+# A contract link names the file another repo calls; co-change and package
+# links only say a consumer may exist, so they withdraw safety and leave the
+# confidence alone. Measured on a three-repo workspace: 7 of 7 findings those
+# weaker links had cut had no consumer in another repo.
+_CONTRACT_FACTOR = 0.3
+
+
+def cross_repo_cut(
     lookup: CrossRepoLookup | None, alias: str | None, file_path: str, kind: Any
-) -> bool:
-    """Whether :func:`adjust_cross_repo` would withdraw ``safe_to_delete``."""
-    if lookup is None or not alias:
-        return False
-    if lookup.has_cross_repo_consumers(alias, file_path):
-        return True
-    return kind == "unused_export" and bool(lookup.get_repos_depending_on(alias))
+) -> CrossRepoCut | None:
+    """What another workspace repo's use of *file_path* does to its finding, or None.
 
-
-def adjust_cross_repo(
-    findings: list[dict], lookup: CrossRepoLookup | None, repo_alias: str | None = None
-) -> None:
-    """Lower confidence on serialized findings that other repos consume, in place.
-
-    Runs before :func:`build_tiers`, so a lowered finding lands in the tier its
-    new confidence belongs to. A finding's own ``repo`` wins over *repo_alias*,
-    so one call covers both a single repo and the workspace-wide merge.
+    A contract link (HTTP route, generated client) from another repo lowers
+    confidence for every kind. Co-change partners in another repo, or a
+    package dependent whose imports reach the export's file, only withdraw
+    ``safe_to_delete``.
     """
-    if lookup is None:
-        return
-    for finding in findings:
-        alias = finding.get("repo", repo_alias)
-        if alias:
-            _adjust_one(finding, lookup, alias)
+    if lookup is None or not alias:
+        return None
+    if contract_repos := _contract_consumers(lookup, alias, file_path):
+        noun = "export" if kind == "unused_export" else "file"
+        return CrossRepoCut(
+            _CONTRACT_FACTOR,
+            f"This {noun} may be consumed by: {', '.join(sorted(contract_repos))}. "
+            "Verify before deletion.",
+        )
+    if partners := lookup.has_cross_repo_consumers(alias, file_path):
+        repos = sorted({c["repo"] for c in partners})
+        return CrossRepoCut(
+            1.0,
+            f"Not cleanup-ready: changes together with {len(partners)} file(s) in "
+            f"{', '.join(repos)}. Verify before deletion.",
+        )
+    if kind == "unused_export" and (
+        reaching := _package_dependents_reaching(lookup, alias, file_path)
+    ):
+        return CrossRepoCut(
+            1.0,
+            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
+            "Verify before deletion.",
+        )
+    return None
 
 
-def _adjust_one(finding: dict, lookup: CrossRepoLookup, alias: str) -> None:
-    consumers = lookup.has_cross_repo_consumers(alias, finding.get("file_path", ""))
-    if consumers:
-        finding["confidence"] = round(finding["confidence"] * 0.5, 2)
-        finding["safe_to_delete"] = False
-        consumer_repos = sorted({c["repo"] for c in consumers})
-        finding["cross_repo_note"] = (
-            f"Confidence reduced: {len(consumers)} cross-repo consumer(s) "
-            f"in {', '.join(consumer_repos)}."
-        )
-        return
-    # Package-level dependents may consume an export without a file edge.
-    if finding.get("kind") != "unused_export":
-        return
-    depending = lookup.get_repos_depending_on(alias)
-    if depending:
-        finding["confidence"] = round(finding["confidence"] * 0.3, 2)
-        finding["safe_to_delete"] = False
-        finding["cross_repo_note"] = (
-            f"This export may be consumed by: {', '.join(depending)}. Verify before deletion."
-        )
+class ServedFinding:
+    """A stored finding as every surface shows it: the cross-repo cut applied.
+
+    Reads through to the row for every other field, so filters, serializers
+    and response models take it wherever they take the row.
+    """
+
+    __slots__ = ("confidence", "cross_repo_note", "row", "safe_to_delete")
+
+    def __init__(self, row: Any, cut: CrossRepoCut | None) -> None:
+        self.row = row
+        self.confidence = field(row, "confidence")
+        self.safe_to_delete = field(row, "safe_to_delete")
+        self.cross_repo_note = None
+        if cut is not None:
+            if cut.factor != 1.0:
+                self.confidence = round(self.confidence * cut.factor, 2)
+            self.safe_to_delete = False
+            self.cross_repo_note = cut.note
+
+    def __getattr__(self, name: str) -> Any:
+        row = object.__getattribute__(self, "row")
+        if isinstance(row, Mapping):
+            try:
+                return row[name]
+            except KeyError:
+                raise AttributeError(name) from None
+        return getattr(row, name)
+
+
+def serve_findings(
+    rows: list,
+    lookup: CrossRepoLookup | None,
+    alias: str | None,
+    filters: FindingFilters | None = None,
+) -> list[ServedFinding]:
+    """The one read every surface serves findings through.
+
+    The cross-repo cut runs first, so the confidence floor, ``safe_only`` and
+    the tiers all see the confidence the finding is shown with (#4196).
+    """
+    served = [
+        ServedFinding(r, cross_repo_cut(lookup, alias, field(r, "file_path"), field(r, "kind")))
+        for r in rows
+    ]
+    return apply_filters(served, filters) if filters is not None else served
+
+
+def _contract_consumers(lookup: CrossRepoLookup, alias: str, file_path: str) -> set[str]:
+    """The other repos a recorded contract link from *file_path* reaches."""
+    return {
+        link["consumer_repo"]
+        for link in lookup.get_contract_links_as_provider(alias, file_path)
+        if link.get("consumer_repo") not in (None, alias)
+    }
+
+
+def _package_dependents_reaching(lookup: CrossRepoLookup, alias: str, file_path: str) -> set[str]:
+    """The dependent repos whose package link reaches *file_path* (file-level, not repo-wide)."""
+    from repowise.core.workspace.package_reach import package_link_reaches
+
+    return {
+        link["source_repo"]
+        for link in lookup.get_package_consumers(alias)
+        if package_link_reaches(link, file_path)
+    }
