@@ -200,12 +200,12 @@ def save_repo_config(repo_path: Path | str, config: dict[str, Any]) -> None:
         keep_mode = None
     fd, tmp_name = make_temp_file(cfg_dir, prefix=".config.", suffix=".tmp", mode=0o666)
     try:
-        if keep_mode is not None and os.name != "nt":
-            os.chmod(tmp_name, keep_mode)
         # No explicit newline: the previous writer used the platform default,
         # and config_fingerprint hashes raw bytes, so pinning LF here would
         # move the fingerprint of every existing Windows config on first save.
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if keep_mode is not None and os.name != "nt":
+                os.chmod(tmp_name, keep_mode)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
