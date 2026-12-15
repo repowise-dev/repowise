@@ -347,60 +347,35 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
-def _scan_kotlin_header_line(
-    line: str, in_paren: int, in_block_comment: bool
-) -> tuple[int, bool, bool]:
-    """Scan one class-header line; return ``(in_paren, in_block_comment, found_body_brace)``."""
-    in_str = False
-    quote = ""
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        nxt = line[i + 1] if i + 1 < len(line) else ""
-        if in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 2
-                continue
-            i += 1
-            continue
-        if in_str:
-            if ch == "\\" and nxt:
-                i += 2
-                continue
-            if ch == quote:
-                in_str = False
-            i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            in_block_comment = True
-            i += 2
-            continue
-        if ch == "/" and nxt == "/":
-            break
-        if ch in ('"', "'"):
-            in_str = True
-            quote = ch
-        elif ch == "(":
-            in_paren += 1
-        elif ch == ")" and in_paren > 0:
-            in_paren -= 1
-        elif ch == "{" and in_paren == 0:
-            return in_paren, in_block_comment, True
-        i += 1
-    return in_paren, in_block_comment, False
+_KOTLIN_HEADER_TOKEN = re.compile(
+    r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\n])*"|'
+    r"'(?:\\.|[^'\\\n])*'|[(){}]"
+)
+_KOTLIN_COMMENT_MARKER = re.compile(r"/\*|\*/")
 
 
-def _kotlin_class_body_start(lines: list[str], start_line: int, end_line: int) -> int:
-    """First line of the class body opening brace, ignoring braces inside primary constructor parameter parens."""
-    in_paren = 0
-    in_block_comment = False
-    for line_idx in range(start_line - 1, min(len(lines), end_line)):
-        in_paren, in_block_comment, found = _scan_kotlin_header_line(
-            lines[line_idx], in_paren, in_block_comment
-        )
-        if found:
-            return line_idx + 1
+def _kotlin_block_end(text: str, pos: int) -> int:
+    depth = 1
+    for marker in _KOTLIN_COMMENT_MARKER.finditer(text, pos):
+        depth += 1 if marker.group() == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(text)
+
+
+def _kotlin_class_body_start(text: str, start_line: int, end_line: int) -> int:
+    """Line of the class body brace, excluding comments, strings and constructor defaults."""
+    pos = depth = 0
+    while token := _KOTLIN_HEADER_TOKEN.search(text, pos):
+        pos = token.end()
+        value = token.group()
+        if value == "/*":
+            pos = _kotlin_block_end(text, pos)
+        elif value == "{":
+            if depth == 0:
+                return start_line + text.count("\n", 0, token.start())
+        else:
+            depth = max(0, depth + {"(": 1, ")": -1}.get(value, 0))
     return end_line
 
 
@@ -446,6 +421,7 @@ class ReceiverTypingMixin(
         self._source_text: dict[str, str] = {}
         self._raw_sources: dict[str, bytes] = {}
         self._declarations: dict[str, tuple[Declaration, ...]] = {}
+        self._kotlin_headers: dict[str, dict[str, dict[str, str | None]]] = {}
         self._call_assignments: dict[str, tuple[CallAssignment, ...]] = {}
         self._destructurings: dict[str, tuple[Destructuring, ...]] = {}
         # {file: {(line, receiver, target): call site}}, for the calls above.
@@ -1645,40 +1621,41 @@ class ReceiverTypingMixin(
             return None
         return host
 
-    def _merge_kotlin_header_params(
-        self,
-        file_path: str,
-        caller_id: str,
-        language: str,
-        receiver_name: str,
-        body_types: dict[str, str | None],
-    ) -> None:
-        if language != "kotlin" or receiver_name in body_types:
-            return
-        if receiver_name in self._bound_names_in(file_path, caller_id, language):
-            return
-        caller_sym = self._symbols_by_id.get(caller_id)
-        if caller_sym is None or caller_sym.kind != "variable" or not caller_sym.parent_name:
-            return
+    def _kotlin_property_class(self, file_path: str, caller_id: str) -> Symbol | None:
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None or caller.kind != "variable" or not caller.parent_name:
+            return None
         parsed = self._parsed_files.get(file_path)
-        file_symbols = parsed.symbols if parsed is not None else ()
-        parent_class = next(
+        if parsed is None:
+            return None
+        return min(
             (
-                s
-                for s in file_symbols
-                if s.kind == "class"
-                and s.name == caller_sym.parent_name
-                and s.start_line <= caller_sym.start_line <= s.end_line
+                symbol
+                for symbol in parsed.symbols
+                if symbol.kind == "class"
+                and symbol.name == caller.parent_name
+                and symbol.start_line <= caller.start_line <= symbol.end_line
             ),
-            None,
+            key=lambda symbol: symbol.end_line - symbol.start_line,
+            default=None,
         )
-        if parent_class is None:
-            return
-        lines = self._text_of(file_path).splitlines()
-        body_start = _kotlin_class_body_start(lines, parent_class.start_line, parent_class.end_line)
-        for decl in self._declarations_for(file_path, language):
-            if parent_class.start_line <= decl.line <= body_start and decl.name not in body_types:
-                body_types[decl.name] = decl.type_name
+
+    def _kotlin_header_params(self, file_path: str, caller_id: str) -> dict[str, str | None]:
+        parent = self._kotlin_property_class(file_path, caller_id)
+        if parent is None:
+            return {}
+        headers = self._kotlin_headers.get(file_path)
+        if headers is None:
+            headers = {}
+            _store_capped(self._kotlin_headers, file_path, headers, _SOURCE_CACHE_FILES)
+        if parent.id not in headers:
+            lines = self._text_of(file_path).splitlines(keepends=True)
+            header = "".join(lines[parent.start_line - 1 : parent.end_line])
+            body_start = _kotlin_class_body_start(header, parent.start_line, parent.end_line)
+            headers[parent.id] = types_in_span(
+                self._declarations_for(file_path, "kotlin"), parent.start_line, body_start
+            )
+        return headers[parent.id]
 
     def _typing_scope(
         self, file_path: str, caller_id: str, language: str, receiver_name: str
@@ -1696,7 +1673,14 @@ class ReceiverTypingMixin(
                 host,
                 self._capture_host(file_path, host, language, receiver_name, body_types),
             )
-        self._merge_kotlin_header_params(file_path, caller_id, language, receiver_name, body_types)
+        if (
+            language == "kotlin"
+            and receiver_name not in body_types
+            and receiver_name not in self._bound_names_in(file_path, caller_id, language)
+        ):
+            header_types = self._kotlin_header_params(file_path, caller_id)
+            if header_types:
+                body_types = header_types | body_types
         return caller_id, body_types
 
     def _captured_types(
