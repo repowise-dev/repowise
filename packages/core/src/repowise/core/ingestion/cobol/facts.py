@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..models import CallSite, Import, Symbol
 from ..parser_helpers import _find_enclosing_symbol
-from .cics import DYNAMIC_PREFIX, call_transfers, program_transfers
+from .cics import CALL_DYNAMIC_PREFIX, DYNAMIC_PREFIX, call_transfers, program_transfers
 from .source import code_view
 from .statements import copy_statements
 
@@ -31,10 +31,10 @@ def cobol_imports(source: bytes) -> list[Import]:
             raw = f"EXEC CICS {transfer.verb} PROGRAM({transfer.dynamic})"
             imports.append(_import(raw, DYNAMIC_PREFIX + transfer.dynamic))
     for call in call_transfers(code):
-        if call.dynamic and DYNAMIC_PREFIX + call.dynamic not in seen:
-            seen.add(DYNAMIC_PREFIX + call.dynamic)
+        if call.dynamic and CALL_DYNAMIC_PREFIX + call.dynamic not in seen:
+            seen.add(CALL_DYNAMIC_PREFIX + call.dynamic)
             raw = f"CALL {call.dynamic}"
-            imports.append(_import(raw, DYNAMIC_PREFIX + call.dynamic))
+            imports.append(_import(raw, CALL_DYNAMIC_PREFIX + call.dynamic))
     return imports
 
 

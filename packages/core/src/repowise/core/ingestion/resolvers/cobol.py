@@ -12,7 +12,7 @@ from __future__ import annotations
 import posixpath
 from typing import TYPE_CHECKING
 
-from ..cobol.cics import DYNAMIC_PREFIX
+from ..cobol.cics import CALL_DYNAMIC_PREFIX, DYNAMIC_PREFIX
 from ..languages.registry import REGISTRY
 
 if TYPE_CHECKING:
@@ -39,9 +39,9 @@ def _resolve_missing_copybook(member: str, ctx: ResolverContext) -> str | None:
 
 
 def resolve_cobol_import(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
+    if module_path.startswith(CALL_DYNAMIC_PREFIX):
+        return ctx.add_external_node(DYNAMIC_PREFIX + module_path.removeprefix(CALL_DYNAMIC_PREFIX))
     if module_path.startswith(DYNAMIC_PREFIX):
-        # A program chosen at runtime: shown as such, never matched to a file.
-        # CALL statements produce a node name without "cics-", while CICS transfers keep "cics-".
         prefix = "" if _is_call_import(ctx, importer_path, module_path) else "cics-"
         return ctx.add_external_node(f"{prefix}{module_path}")
     library, _, member = module_path.rpartition("/")

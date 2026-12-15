@@ -394,9 +394,9 @@ class TestCobolCalls:
         dynamic_imports = [
             (i.raw_statement, i.module_path)
             for i in caller.imports
-            if i.module_path.startswith("dynamic:")
+            if i.module_path.startswith("call-dynamic:")
         ]
-        assert dynamic_imports == [("CALL WS-INPUT", "dynamic:WS-INPUT")]
+        assert dynamic_imports == [("CALL WS-INPUT", "call-dynamic:WS-INPUT")]
 
 
 class TestCobolCallScope:

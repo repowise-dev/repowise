@@ -21,6 +21,7 @@ from .statements import exec_blocks, mask_statements
 # A transfer whose program is chosen at runtime imports this, so the graph
 # shows it as an unresolved reference rather than a guessed program.
 DYNAMIC_PREFIX = "dynamic:"
+CALL_DYNAMIC_PREFIX = "call-dynamic:"
 
 _NAME = r"[A-Z0-9#@$][A-Z0-9#@$-]*"
 _LITERAL = r"'[^']*'|\"[^\"]*\""
@@ -47,6 +48,10 @@ _VALUE = re.compile(
 _PARAGRAPH = re.compile(rf"^ {{7,10}}{_NAME}(?:\s+SECTION)?\s*\.\s*$", re.IGNORECASE | re.MULTILINE)
 _ARM = re.compile(r"(?<![\w-])(?:WHEN|ELSE)(?![\w-])", re.IGNORECASE)
 _SCOPE_END = re.compile(r"(?<![\w-])END-(?:IF|EVALUATE)(?![\w-])", re.IGNORECASE)
+_CONDITIONAL = re.compile(
+    rf"{_LITERAL}|(?P<control>(?<![\w-])(?:END-IF|END-EVALUATE|IF|EVALUATE)(?![\w-])|\.)",
+    re.IGNORECASE,
+)
 _WORD = re.compile(rf"{_NAME}|\([^)]*\)|,|\S+", re.IGNORECASE)
 _CALL = re.compile(
     rf"({_LITERAL})|(?<![\w-])CALL\s+(?:(?P<lit>{_LITERAL})|(?P<var>{_NAME}))",
@@ -144,7 +149,7 @@ class _VariableTracker:
 
     @classmethod
     def from_code(cls, code: str) -> _VariableTracker:
-        statements = mask_statements(code)
+        statements = mask_statements(code, preserve_offsets=True)
         moves = _moves(statements)
         other_writes = {m.group(1).upper() for m in _OTHER_WRITE.finditer(statements)}
         rewritten = {name for _, _, dsts in moves for name in dsts} | other_writes
@@ -160,15 +165,33 @@ class _VariableTracker:
     def resolve(self, var: str, pos: int) -> tuple[tuple[str, ...], bool]:
         var = var.upper()
         scoped = self.moves
+        paragraph = max((p for p in self.paragraphs if p < pos), default=0)
         for bounds in (self.arms, self.paragraphs):
             start = max((p for p in bounds if p < pos), default=0)
             local = [m for m in self.moves if start < m[0] < pos and var in m[2]]
-            if local and not _SCOPE_END.search(self.statements, local[-1][0], pos):
+            if local and _scope_still_open(self.statements, paragraph, local[-1][0], pos):
                 scoped = local
                 break
         targets, dynamic = _values_of(var, scoped, self.constants)
         dynamic = dynamic or var in self.other_writes
         return targets, dynamic
+
+
+def _scope_still_open(text: str, paragraph: int, move: int, call: int) -> bool:
+    if _SCOPE_END.search(text, move, call):
+        return False
+    depth = 0
+    for token in _CONDITIONAL.finditer(text, paragraph, move):
+        control = (token["control"] or "").upper()
+        if control == ".":
+            depth = 0
+        elif control in ("IF", "EVALUATE"):
+            depth += 1
+        elif control.startswith("END-"):
+            depth = max(0, depth - 1)
+    return not depth or all(
+        token["control"] != "." for token in _CONDITIONAL.finditer(text, move, call)
+    )
 
 
 def _cics_targets(
