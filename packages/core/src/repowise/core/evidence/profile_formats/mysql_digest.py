@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
@@ -88,8 +89,7 @@ def _finish(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def to_v1(data: bytes) -> dict[str, Any]:
-    """Fold valid digest rows into one statement each."""
+def _read_rows(data: bytes) -> Iterator[dict[str, str] | None]:
     columns = _columns(data)
     if not _REQUIRED.issubset(columns) or len(columns) != len(set(columns)):
         raise EvidenceFormatError("The file has no MySQL statement digest header.", _HINT)
@@ -99,15 +99,19 @@ def to_v1(data: bytes) -> dict[str, Any]:
         raise EvidenceFormatError(
             "The MySQL statement digest export is not UTF-8.", _HINT
         ) from None
+    for line in lines:
+        if line.strip():
+            cells = line.removesuffix("\r").split("\t")
+            yield dict(zip(columns, cells, strict=True)) if len(cells) == len(columns) else None
+
+
+def to_v1(data: bytes) -> dict[str, Any]:
+    """Fold valid digest rows into one statement each."""
     totals: dict[str, dict[str, Any]] = {}
     skipped: dict[str, int] = {}
     starts: list[str] = []
     ends: list[str] = []
-    for line in lines:
-        if not line.strip():
-            continue
-        cells = line.removesuffix("\r").split("\t")
-        row = dict(zip(columns, cells, strict=True)) if len(cells) == len(columns) else None
+    for row in _read_rows(data):
         reason = "unreadable_row" if row is None else _add_row(totals, row)
         if reason:
             skipped[reason] = skipped.get(reason, 0) + 1
