@@ -320,3 +320,48 @@ class TestSoapMatching:
         assert links[0].provider_repo == "wcf_svc"
         assert links[0].consumer_repo == "wcf_client"
         assert links[0].contract_id == "soap::http://shop.com/stock/getstock"
+
+
+def test_jaxws_interface_does_not_read_operations_past_its_body() -> None:
+    src = """
+import jakarta.jws.WebService;
+
+@WebService(targetNamespace = "http://shop.com/stock")
+public interface Stock {
+    int quote(String symbol);
+}
+
+class Implementation {
+    int use(String name) {
+        return quote(name);
+    }
+}
+"""
+    providers = JaxWsDialect().extract(_ctx("src/Stock.java", src))
+    assert [provider.contract_id for provider in providers] == ["soap::http://shop.com/stock/quote"]
+
+
+def test_wcf_channels_are_local_to_each_method() -> None:
+    src = """
+using System.ServiceModel;
+[ServiceContract(Namespace = "http://shop.com/stock")]
+interface IStock { [OperationContract] int Quote(); }
+[ServiceContract(Namespace = "http://shop.com/orders")]
+interface IOrders { [OperationContract] int Place(); }
+class Client {
+    public void Stock() {
+        var factory = new ChannelFactory<IStock>();
+        var client = factory.CreateChannel();
+        client.Quote();
+    }
+    public void Orders() {
+        var factory = new ChannelFactory<IOrders>();
+        var client = factory.CreateChannel();
+        client.Place();
+    }
+}
+"""
+    rows = WcfDialect().extract(_ctx("src/Client.cs", src))
+    expected = ["soap::http://shop.com/stock/quote", "soap::http://shop.com/orders/place"]
+    for role in ("provider", "consumer"):
+        assert [row.contract_id for row in rows if row.role == role] == expected

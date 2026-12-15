@@ -11,7 +11,7 @@ from ..base import line_at
 from ..calls import code_matches
 from ..dialect import build_contract
 from ..langs import JAVA
-from .common import build_soap_client_call, soap_contract_id
+from .common import build_soap_client_call, declaration_body, soap_contract_id
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -46,14 +46,14 @@ def _default_namespace(package: str | None) -> str:
 
 def _extract_web_methods(
     ctx: ScanContext,
-    ws_m: re.Match[str],
+    bounds: tuple[int, int],
     namespace: str,
     class_name: str,
 ) -> tuple[list[Contract], set[str]]:
     out: list[Contract] = []
     seen_ops: set[str] = set()
-    for wm in code_matches(ctx, _WEB_METHOD_RE):
-        if wm.start() < ws_m.start():
+    for wm in _WEB_METHOD_RE.finditer(ctx.content, *bounds):
+        if ctx.in_comment(wm.start()) or ctx.in_string(wm.start()):
             continue
         op_name = wm.group("name")
         w_args = wm.group("args") or ""
@@ -68,7 +68,7 @@ def _extract_web_methods(
             role="provider",
             symbol_name=f"{class_name}.{op_name}",
             origin=ContractOrigin.ROUTE_REGISTRATION,
-            line=line_at(ctx.content, wm.start()),
+            line=line_at(ctx.content, wm.start("name")),
             meta={"namespace": namespace, "operation": op_name},
         )
         out.append(c)
@@ -77,14 +77,14 @@ def _extract_web_methods(
 
 def _extract_interface_methods(
     ctx: ScanContext,
-    ws_m: re.Match[str],
+    bounds: tuple[int, int],
     namespace: str,
     class_name: str,
     seen_ops: set[str],
 ) -> list[Contract]:
     out: list[Contract] = []
-    for im in _INTERFACE_METHOD_RE.finditer(ctx.content):
-        if im.start() < ws_m.start() or ctx.in_comment(im.start()):
+    for im in _INTERFACE_METHOD_RE.finditer(ctx.content, *bounds):
+        if ctx.in_comment(im.start()) or ctx.in_string(im.start()):
             continue
         op_name = im.group("name")
         if op_name in seen_ops:
@@ -97,7 +97,7 @@ def _extract_interface_methods(
             role="provider",
             symbol_name=f"{class_name}.{op_name}",
             origin=ContractOrigin.ROUTE_REGISTRATION,
-            line=line_at(ctx.content, im.start()),
+            line=line_at(ctx.content, im.start("name")),
             meta={"namespace": namespace, "operation": op_name},
         )
         out.append(c)
@@ -113,10 +113,13 @@ def _extract_providers(ctx: ScanContext, default_ns: str) -> list[Contract]:
         class_name = ws_m.group("name")
         is_interface = ws_m.group("kind") == "interface"
 
-        contracts, seen_ops = _extract_web_methods(ctx, ws_m, namespace, class_name)
+        bounds = declaration_body(ctx, ws_m.end())
+        if bounds is None:
+            continue
+        contracts, seen_ops = _extract_web_methods(ctx, bounds, namespace, class_name)
         out.extend(contracts)
         if is_interface and not seen_ops:
-            out.extend(_extract_interface_methods(ctx, ws_m, namespace, class_name, seen_ops))
+            out.extend(_extract_interface_methods(ctx, bounds, namespace, class_name, seen_ops))
     return out
 
 

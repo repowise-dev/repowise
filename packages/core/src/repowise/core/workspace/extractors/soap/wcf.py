@@ -11,7 +11,7 @@ from ..base import line_at
 from ..calls import code_matches
 from ..dialect import build_contract
 from ..langs import CSHARP
-from .common import build_soap_client_call, soap_contract_id
+from .common import build_soap_client_call, declaration_body, soap_contract_id
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -46,14 +46,13 @@ _CHAINED_CHANNEL_CALL_RE = re.compile(
 
 def _extract_operation_contracts(
     ctx: ScanContext,
-    sc_m: re.Match[str],
+    bounds: tuple[int, int],
     ns: str,
     iface_name: str,
-    end_pos: int,
 ) -> list[Contract]:
     out: list[Contract] = []
-    for op_m in code_matches(ctx, _OPERATION_CONTRACT_RE):
-        if not (sc_m.start() <= op_m.start() < end_pos):
+    for op_m in _OPERATION_CONTRACT_RE.finditer(ctx.content, *bounds):
+        if ctx.in_comment(op_m.start()) or ctx.in_string(op_m.start()):
             continue
         op_name = op_m.group("name")
         op_args = op_m.group("args") or ""
@@ -67,7 +66,7 @@ def _extract_operation_contracts(
             role="provider",
             symbol_name=f"{iface_name}.{op_name}",
             origin=ContractOrigin.ROUTE_REGISTRATION,
-            line=line_at(ctx.content, op_m.start()),
+            line=line_at(ctx.content, op_m.start("name")),
             meta={"namespace": ns, "operation": op_name},
         )
         out.append(c)
@@ -77,15 +76,14 @@ def _extract_operation_contracts(
 def _extract_providers(ctx: ScanContext) -> tuple[list[Contract], dict[str, str]]:
     out: list[Contract] = []
     contracts_by_iface: dict[str, str] = {}
-    sc_matches = list(code_matches(ctx, _SERVICE_CONTRACT_RE))
-    for i, sc_m in enumerate(sc_matches):
-        end_pos = sc_matches[i + 1].start() if i + 1 < len(sc_matches) else len(ctx.content)
+    for sc_m in code_matches(ctx, _SERVICE_CONTRACT_RE):
         args = sc_m.group("args") or ""
         ns_m = _NAMESPACE_ARG_RE.search(args)
         ns = ns_m.group(1) if ns_m else "http://tempuri.org/"
         iface_name = sc_m.group("name")
         contracts_by_iface[iface_name] = ns
-        out.extend(_extract_operation_contracts(ctx, sc_m, ns, iface_name, end_pos))
+        if bounds := declaration_body(ctx, sc_m.end()):
+            out.extend(_extract_operation_contracts(ctx, bounds, ns, iface_name))
     return out, contracts_by_iface
 
 
@@ -98,68 +96,78 @@ def _resolve_default_ns(ctx: ScanContext, contracts_by_iface: dict[str, str]) ->
     return "http://tempuri.org/"
 
 
-def _collect_factory_vars(ctx: ScanContext) -> dict[str, str]:
-    factories: dict[str, str] = {}
+_METHOD_BLOCK = re.compile(r"\b\w+\s*\([^;{}]*\)\s*\{")
+
+
+def _method_scopes(ctx: ScanContext) -> tuple[tuple[int, int], ...]:
+    return tuple(
+        bounds
+        for match in code_matches(ctx, _METHOD_BLOCK)
+        if not ctx.in_string(match.start())
+        and (bounds := declaration_body(ctx, match.end() - 1)) is not None
+    )
+
+
+class _ChannelScopes:
+    def __init__(self, ctx: ScanContext) -> None:
+        self.scopes = _method_scopes(ctx)
+        self.factories: dict[tuple[int, str], str] = {}
+        self.channels: dict[tuple[int, str], str] = {}
+
+    def key(self, name: str, offset: int) -> tuple[int, str]:
+        scope = max((start for start, end in self.scopes if start <= offset < end), default=-1)
+        return scope, name
+
+    def factory(self, name: str, offset: int) -> str | None:
+        return self.factories.get(self.key(name, offset), self.factories.get((-1, name)))
+
+
+def _collect_factory_vars(ctx: ScanContext, scope: _ChannelScopes) -> None:
     for m in _FACTORY_DECL_RE.finditer(ctx.content):
         if ctx.in_comment(m.start()):
             continue
         var = m.group("var1") or m.group("var2")
         iface = m.group("iface1") or m.group("iface2")
         if var and iface:
-            factories[var] = iface
-    return factories
+            scope.factories[scope.key(var, m.start())] = iface
 
 
 def _collect_factory_channel_vars(
     ctx: ScanContext,
-    factories: dict[str, str],
-) -> dict[str, str]:
-    channel_vars: dict[str, str] = {}
+    scope: _ChannelScopes,
+) -> None:
     for m in _DIRECT_CHANNEL_RE.finditer(ctx.content):
         if not ctx.in_comment(m.start()):
-            channel_vars[m.group("var")] = m.group("iface")
+            scope.channels[scope.key(m["var"], m.start())] = m["iface"]
     for m in _FACTORY_CHANNEL_RE.finditer(ctx.content):
         if not ctx.in_comment(m.start()):
             var, fac = m.group("var"), m.group("factory")
-            if fac in factories:
-                channel_vars[var] = factories[fac]
-    return channel_vars
+            if iface := scope.factory(fac, m.start()):
+                scope.channels[scope.key(var, m.start())] = iface
 
 
 def _collect_typed_channels(
     ctx: ScanContext,
-    channel_vars: dict[str, str],
+    scope: _ChannelScopes,
 ) -> None:
     for m in _TYPED_CHANNEL_RE.finditer(ctx.content):
         if not ctx.in_comment(m.start()):
             iface, var = m.group("iface"), m.group("var")
-            if iface not in ("var", "dynamic") and var not in channel_vars:
-                channel_vars[var] = iface
+            if iface not in ("var", "dynamic"):
+                scope.channels.setdefault(scope.key(var, m.start()), iface)
 
 
 def _apply_lone_interface_fallback(
     ctx: ScanContext,
-    factories: dict[str, str],
+    scope: _ChannelScopes,
     contracts_by_iface: dict[str, str],
-    channel_vars: dict[str, str],
 ) -> None:
-    all_fac_ifaces = set(factories.values()) | set(contracts_by_iface.keys())
+    all_fac_ifaces = set(scope.factories.values()) | set(contracts_by_iface.keys())
     fallback_iface = next(iter(all_fac_ifaces)) if len(all_fac_ifaces) == 1 else None
     if fallback_iface:
         for m in _CREATE_CHANNEL_RE.finditer(ctx.content):
             if not ctx.in_comment(m.start()):
-                channel_vars.setdefault(m.group("var"), fallback_iface)
-
-
-def _collect_channel_vars(
-    ctx: ScanContext,
-    factories: dict[str, str],
-    contracts_by_iface: dict[str, str],
-) -> dict[str, str]:
-    channel_vars = _collect_factory_channel_vars(ctx, factories)
-    _collect_typed_channels(ctx, channel_vars)
-    _apply_lone_interface_fallback(ctx, factories, contracts_by_iface, channel_vars)
-    return channel_vars
+                scope.channels.setdefault(scope.key(m["var"], m.start()), fallback_iface)
 
 
 def _extract_channel_var_calls(
@@ -167,11 +175,13 @@ def _extract_channel_var_calls(
     iface: str,
     ns: str,
     cv: str,
+    block: int,
+    scope: _ChannelScopes,
 ) -> list[Contract]:
     out: list[Contract] = []
     call_re = re.compile(rf"\b{re.escape(cv)}\s*\.\s*(?P<op>\w+)\s*\(")
     for cm in call_re.finditer(ctx.content):
-        if ctx.in_comment(cm.start()):
+        if ctx.in_comment(cm.start()) or scope.key(cv, cm.start())[0] != block:
             continue
         op_name = cm.group("op")
         out.append(
@@ -190,22 +200,22 @@ def _extract_factory_calls(
     ctx: ScanContext,
     contracts_by_iface: dict[str, str],
     default_ns: str,
-    channel_vars: dict[str, str],
+    scope: _ChannelScopes,
 ) -> list[Contract]:
     out: list[Contract] = []
-    for cv, iface in channel_vars.items():
+    for (block, cv), iface in scope.channels.items():
         ns = contracts_by_iface.get(iface, default_ns)
-        out.extend(_extract_channel_var_calls(ctx, iface, ns, cv))
+        out.extend(_extract_channel_var_calls(ctx, iface, ns, cv, block, scope))
     return out
 
 
-def _resolve_chained_iface(receiver: str, factories: dict[str, str]) -> str | None:
+def _resolve_chained_iface(receiver: str, scope: _ChannelScopes, offset: int) -> str | None:
     direct = _CHANNEL_FACTORY_RE.search(receiver)
     if direct:
         return direct.group("iface")
     var = receiver.strip()
     if var.isidentifier():
-        return factories.get(var)
+        return scope.factory(var, offset)
     return None
 
 
@@ -213,13 +223,13 @@ def _extract_chained_channel_calls(
     ctx: ScanContext,
     contracts_by_iface: dict[str, str],
     default_ns: str,
-    factories: dict[str, str],
+    scope: _ChannelScopes,
 ) -> list[Contract]:
     out: list[Contract] = []
     for cm in _CHAINED_CHANNEL_CALL_RE.finditer(ctx.content):
         if ctx.in_comment(cm.start()):
             continue
-        iface = _resolve_chained_iface(cm.group("receiver"), factories)
+        iface = _resolve_chained_iface(cm.group("receiver"), scope, cm.start())
         ns = contracts_by_iface.get(iface, default_ns) if iface else default_ns
         op_name = cm.group("op")
         out.append(
@@ -236,10 +246,13 @@ def _extract_chained_channel_calls(
 
 def _extract_consumers(ctx: ScanContext, contracts_by_iface: dict[str, str]) -> list[Contract]:
     default_ns = _resolve_default_ns(ctx, contracts_by_iface)
-    factories = _collect_factory_vars(ctx)
-    channel_vars = _collect_channel_vars(ctx, factories, contracts_by_iface)
-    out = _extract_factory_calls(ctx, contracts_by_iface, default_ns, channel_vars)
-    out.extend(_extract_chained_channel_calls(ctx, contracts_by_iface, default_ns, factories))
+    scope = _ChannelScopes(ctx)
+    _collect_factory_vars(ctx, scope)
+    _collect_factory_channel_vars(ctx, scope)
+    _collect_typed_channels(ctx, scope)
+    _apply_lone_interface_fallback(ctx, scope, contracts_by_iface)
+    out = _extract_factory_calls(ctx, contracts_by_iface, default_ns, scope)
+    out.extend(_extract_chained_channel_calls(ctx, contracts_by_iface, default_ns, scope))
     return out
 
 

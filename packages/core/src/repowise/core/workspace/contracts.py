@@ -365,7 +365,7 @@ class ContractStore:
 # name is a member inside its owning class — and every consumer is a call inside
 # a body, so for those the symbol containing the line is already the answer and
 # looking below it would take the first method instead.
-_DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
+_DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic", "soap"})
 
 
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:

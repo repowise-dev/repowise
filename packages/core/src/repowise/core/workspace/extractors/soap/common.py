@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.origins import ContractOrigin
@@ -13,6 +14,27 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from ..base import ScanContext
+
+
+_BRACE = re.compile(r"[{}]")
+
+
+def declaration_body(ctx: ScanContext, start: int) -> tuple[int, int] | None:
+    """Bounds of a declaration body, ignoring braces in comments and strings."""
+    opening = depth = 0
+    for brace in _BRACE.finditer(ctx.content, start):
+        offset = brace.start()
+        if ctx.in_comment(offset) or ctx.in_string(offset):
+            continue
+        if brace[0] == "{":
+            if depth == 0:
+                opening = offset
+            depth += 1
+        else:
+            depth -= 1
+            if depth <= 0:
+                return (opening, offset) if depth == 0 else None
+    return None
 
 
 def soap_contract_id(namespace: str, operation: str) -> str:
