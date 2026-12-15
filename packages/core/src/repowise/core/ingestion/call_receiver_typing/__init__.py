@@ -440,6 +440,36 @@ class ReceiverTypingMixin(
             file_path, self._file_extension_methods, self._merged_import_extensions
         )
 
+    def _dart_extension_target(
+        self, file_path: str, type_name: str, method_name: str, key: tuple[str, str]
+    ) -> tuple[str, str] | None:
+        if self._reaches_a_member(type_name, method_name):
+            return None
+        repo_types = [
+            path
+            for path, _, _ in self._declared_types_named(type_name)
+            if self._language_of(path) == "dart"
+        ]
+        if len(repo_types) > 1:
+            return None
+        dart_exts = getattr(self, "_dart_file_extension_methods", {})
+        own = dart_exts.get(file_path, {})
+        if key in own:
+            return (
+                (own[key], "same_file")
+                if self._writes_one_type(file_path, file_path, type_name)
+                else None
+            )
+        matches = [
+            (p, sym_id)
+            for p in self._visible_files(file_path)
+            if (sym_id := dart_exts.get(p, {}).get(key)) is not None
+        ]
+        if len(matches) != 1:
+            return None
+        ext_path, sym_id = matches[0]
+        return (sym_id, "import") if self._writes_one_type(file_path, ext_path, type_name) else None
+
     def _extension_target(
         self, file_path: str, key: tuple[str, str], argument_count: int | None = None
     ) -> tuple[str, str] | None:
@@ -451,34 +481,7 @@ class ReceiverTypingMixin(
         type_name, method_name = key
         lang = self._language_of(file_path)
         if lang == "dart":
-            if self._reaches_a_member(type_name, method_name):
-                return None
-            repo_types = [
-                path
-                for path, _, _ in self._declared_types_named(type_name)
-                if self._language_of(path) == "dart"
-            ]
-            if len(repo_types) > 1:
-                return None
-            own = getattr(self, "_dart_file_extension_methods", {}).get(file_path, {})
-            if key in own:
-                ext_path, sym_id = file_path, own[key]
-                if not self._writes_one_type(file_path, ext_path, type_name):
-                    return None
-                return sym_id, "same_file"
-            visible = self._visible_files(file_path)
-            matches = [
-                (p, sym_id)
-                for p in visible
-                if (sym_id := getattr(self, "_dart_file_extension_methods", {}).get(p, {}).get(key))
-                is not None
-            ]
-            if len(matches) == 1:
-                ext_path, sym_id = matches[0]
-                if not self._writes_one_type(file_path, ext_path, type_name):
-                    return None
-                return sym_id, "import"
-            return None
+            return self._dart_extension_target(file_path, type_name, method_name, key)
 
         site = self._extension_methods.get(key)
         if site is None:

@@ -770,12 +770,7 @@ class CallResolver(
                 file_methods[key] = index_id
                 self._global_methods[key].append((path, index_id))
 
-            if sym.language == "pascal":
-                extended = self._pascal_extended_type(path, sym)
-            elif sym.parent_name:
-                extended = self._csharp_extended_type(sym, path) or self._dart_extended_type(sym)
-            else:
-                extended = self._kotlin_extended_type(sym)
+            extended = self._extended_type_for_symbol(path, sym)
             if extended is not None:
                 extensions[(extended, sym.name)].add((path, index_id))
 
@@ -799,6 +794,13 @@ class CallResolver(
         self._file_symbols[path] = file_syms
         self._file_top_level[path] = top_level
         self._file_methods[path] = file_methods
+
+    def _extended_type_for_symbol(self, path: str, sym: Symbol) -> str | None:
+        if sym.language == "pascal":
+            return self._pascal_extended_type(path, sym)
+        if sym.parent_name:
+            return self._csharp_extended_type(sym, path) or self._dart_extended_type(sym)
+        return self._kotlin_extended_type(sym)
 
     def _csharp_extended_type(self, sym: Symbol, path: str | None) -> str | None:
         """The C# type *sym* extends, when it is an extension method; a library type included.
