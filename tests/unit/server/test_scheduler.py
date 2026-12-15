@@ -5,16 +5,32 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import subprocess
+import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from sqlalchemy import event, select
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GenerationJob, Page
 from repowise.server.scheduler import _inspect_repository, setup_scheduler
+
+
+def _patch_git_head(stdout: str = "new-sha\n"):
+    """Intercept only `git rev-parse HEAD` so non-git subprocesses (e.g. `ps`) run normally."""
+    real_run = subprocess.run
+    head_result = SimpleNamespace(returncode=0, stdout=stdout)
+
+    def _run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and tuple(cmd[:3]) == ("git", "rev-parse", "HEAD"):
+            return head_result
+        return real_run(cmd, *args, **kwargs)
+
+    return patch("subprocess.run", side_effect=_run)
 
 
 async def test_staleness_checker_counts_in_sql(
@@ -90,11 +106,10 @@ async def test_polling_fallback_launches_persisted_job(session_factory, tmp_path
     app_state = SimpleNamespace(background_tasks=set())
     scheduler = setup_scheduler(session_factory, app_state=app_state)
     polling_job = next(job for job in scheduler.get_jobs() if job.id == "polling_fallback")
-    head_result = SimpleNamespace(returncode=0, stdout="new-sha\n")
     execute_job = AsyncMock()
 
     with (
-        patch("subprocess.run", return_value=head_result),
+        _patch_git_head(),
         patch("repowise.server.job_executor.execute_job", execute_job),
     ):
         await polling_job.func()
@@ -138,3 +153,43 @@ async def test_polling_fallback_offloads_repository_inspection(session_factory, 
         await polling_job.func()
 
     to_thread.assert_awaited_once_with(_inspect_repository, str(tmp_path))
+
+
+async def test_polling_fallback_skips_a_repo_while_an_update_holds_its_lock(
+    session_factory, tmp_path
+) -> None:
+    """A running `repowise update` advances the baseline; no sync job races it."""
+    from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
+
+    state_path = tmp_path / ".repowise" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({"last_sync_commit": "old-sha"}), encoding="utf-8")
+    async with get_session(session_factory) as session:
+        repo = await crud.upsert_repository(session, name="test-repo", local_path=str(tmp_path))
+        repo_id = repo.id
+
+    scheduler = setup_scheduler(session_factory, app_state=SimpleNamespace(background_tasks=set()))
+    polling_job = next(job for job in scheduler.get_jobs() if job.id == "polling_fallback")
+    assert try_acquire_update_lock(tmp_path, "new-sha") is None
+    try:
+        with _patch_git_head():
+            await polling_job.func()
+    finally:
+        release_update_lock(tmp_path)
+
+    async with get_session(session_factory) as session:
+        result = await session.execute(
+            select(GenerationJob).where(GenerationJob.repository_id == repo_id)
+        )
+        assert result.scalars().all() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps lstart check")
+async def test_polling_fallback_lock_check_survives_git_patch_under_ps_token(
+    session_factory, tmp_path, monkeypatch
+) -> None:
+    """Git mocking must not hijack macOS `ps -o lstart=` lock-owner verification."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    await test_polling_fallback_skips_a_repo_while_an_update_holds_its_lock(
+        session_factory, tmp_path
+    )

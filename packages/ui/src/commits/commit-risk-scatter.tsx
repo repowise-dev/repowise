@@ -3,6 +3,8 @@
 import * as React from "react";
 import type { Commit, ReviewPriority } from "@repowise-dev/types/git";
 import { cn } from "../lib/cn";
+import { formatNumber } from "../lib/format";
+import { NOT_RANKED } from "./risk-copy";
 
 /**
  * What a risky commit actually looks like in this repo: every commit is a dot
@@ -28,6 +30,11 @@ const PRIORITY_LABEL: Record<ReviewPriority, string> = {
 };
 
 const PRIORITY_ORDER: ReviewPriority[] = ["low", "moderate", "high"];
+
+/** Draw order; an unranked commit goes first, under the ranked ones. */
+function orderOf(priority: ReviewPriority | null): number {
+  return priority == null ? -1 : PRIORITY_ORDER.indexOf(priority);
+}
 
 /** Two decimals, so an SVG coordinate serialises identically on both sides
  *  of hydration. Well past sub-pixel on a 480-unit viewBox. */
@@ -80,7 +87,7 @@ export function CommitRiskScatter({
 
   const counts = React.useMemo(() => {
     const out: Record<ReviewPriority, number> = { low: 0, moderate: 0, high: 0 };
-    for (const p of points) out[p.commit.review_priority] += 1;
+    for (const p of points) if (p.commit.review_priority) out[p.commit.review_priority] += 1;
     return out;
   }, [points]);
 
@@ -91,8 +98,7 @@ export function CommitRiskScatter({
   // Draw elevated commits last so they sit above the calm ones where dots overlap.
   const ordered = [...points].sort(
     (a, b) =>
-      PRIORITY_ORDER.indexOf(a.commit.review_priority) -
-      PRIORITY_ORDER.indexOf(b.commit.review_priority),
+      orderOf(a.commit.review_priority) - orderOf(b.commit.review_priority),
   );
 
   return (
@@ -103,7 +109,7 @@ export function CommitRiskScatter({
           preserveAspectRatio="xMidYMid meet"
           className="h-auto w-full"
           role="img"
-          aria-label="Commit size versus change diffusion, coloured by review priority"
+          aria-label="Commit size versus change diffusion, coloured by size and spread"
         >
           {/* Axes */}
           <line
@@ -132,7 +138,7 @@ export function CommitRiskScatter({
               fontSize="10"
               fill="var(--color-text-tertiary)"
             >
-              {Math.pow(10, d).toLocaleString()}
+              {formatNumber(Math.pow(10, d))}
             </text>
           ))}
           <text
@@ -185,7 +191,7 @@ export function CommitRiskScatter({
                 cx={cx}
                 cy={cy}
                 r={isHover ? p.r + 2 : p.r}
-                fill={PRIORITY_FILL[p.commit.review_priority]}
+                fill={PRIORITY_FILL[p.commit.review_priority ?? "moderate"]}
                 // 2px surface ring so overlapping dots stay countable.
                 stroke={isHover ? "var(--color-text-primary)" : "var(--color-bg-surface)"}
                 strokeWidth={isHover ? 1.5 : 2}
@@ -204,13 +210,16 @@ export function CommitRiskScatter({
               {hovered.commit.subject}
             </p>
             <p className="tabular-nums text-[var(--color-text-secondary)]">
-              {hovered.churn.toLocaleString()} lines ·{" "}
+              {formatNumber(hovered.churn)} lines ·{" "}
               {hovered.commit.files_changed} file
               {hovered.commit.files_changed === 1 ? "" : "s"} · diffusion{" "}
               {hovered.entropy.toFixed(2)}
             </p>
             <p className="text-[var(--color-text-tertiary)]">
-              {PRIORITY_LABEL[hovered.commit.review_priority]} ·{" "}
+              {hovered.commit.review_priority
+                ? PRIORITY_LABEL[hovered.commit.review_priority]
+                : NOT_RANKED}{" "}
+              ·{" "}
               {hovered.commit.short_sha}
             </p>
           </div>

@@ -22,16 +22,23 @@ function levelClass(level: JobLogEntry["level"]): string {
 }
 
 export function JobLog({ entries, maxLines = 6 }: JobLogProps) {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
 
+  // Follow the newest line by scrolling the log's own viewport. `scrollIntoView`
+  // also scrolls every scrollable ancestor, so each new line dragged the whole
+  // page back to the log while a job ran.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const viewport = viewportRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [entries]);
 
   const visible = entries.slice(-maxLines);
 
   return (
-    <ScrollArea className="h-28 rounded border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]">
+    <ScrollArea
+      className="h-28 rounded border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]"
+      viewportRef={viewportRef}
+    >
       <div className="p-2 space-y-0.5 font-mono text-xs">
         {visible.map((e, i) => (
           <div key={i} className={cn("leading-5 truncate", levelClass(e.level))}>
@@ -39,7 +46,6 @@ export function JobLog({ entries, maxLines = 6 }: JobLogProps) {
             {e.text}
           </div>
         ))}
-        <div ref={bottomRef} />
       </div>
     </ScrollArea>
   );

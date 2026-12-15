@@ -67,7 +67,7 @@ def claude_md_command(
     no_workspace: bool,
     verbose: bool,
 ) -> None:
-    """Generate or update CLAUDE.md with codebase intelligence context.
+    """Generate or update CLAUDE.md with this repo's graph, history and decisions.
 
     PATH defaults to the current directory.
 

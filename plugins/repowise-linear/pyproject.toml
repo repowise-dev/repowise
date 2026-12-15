@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repowise-linear"
+version = "0.1.0"
+description = "Linear issues for repowise: a commit tied to a Linear bug counts as a fix in prior defects, change risk and health."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+# PyPI keyword and GitHub topic repowise plugins share, so people can find it.
+keywords = ["repowise-plugin", "linear", "issue-tracker"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Bug Tracking",
+]
+# Lower bound only: the plugin API is versioned (MIN_PLUGIN_API_VERSION), and
+# CI runs these tests against repowise's main branch.
+dependencies = ["repowise>=0.63", "httpx>=0.27,<1"]
+
+[project.urls]
+Homepage = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-linear"
+Source = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-linear"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+# repowise imports repowise_linear and calls register() once per process.
+[project.entry-points."repowise.plugins"]
+linear = "repowise_linear:register"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repowise_linear"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

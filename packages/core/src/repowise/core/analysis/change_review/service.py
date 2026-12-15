@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ...repo_config import health_rules_fingerprint
 from ..change_contracts import (
     ContractImpact,
     analyze_contract_impact,
@@ -28,6 +29,7 @@ from ..change_health import ChangeHealthDeltaService, DeltaRequest, RevisionSour
 from ..change_health.models import ChangeHealthDelta, RevisionId
 from ..change_health.sources import RevisionPair, filter_changes
 from ..change_risk import ChangeRiskResult, score_live_change
+from ..change_risk.service import scored_revspec
 from ..independent_changes import IndependentChangeEvidence, partition_independent_changes
 from ..review_directive import (
     CoveringTestEvidence,
@@ -113,6 +115,13 @@ class ChangeReviewService:
         """Review the change *request* names, with whatever *evidence* allows."""
         request = request or ChangeReviewRequest()
         evidence = evidence or ChangeReviewEvidence()
+        lanes: dict[str, LaneState] = {}
+        # Scored first: with no revspec the score decides the subject (a clean
+        # tree is HEAD), and the manifest and health lanes must read that same
+        # change, not the empty working tree.
+        risk = self._risk(request, evidence, lanes)
+        if risk is not None:
+            request = replace(request, revspec=scored_revspec(risk, request.revspec))
         try:
             pair = self.source.resolve(request.revspec)
         except ValueError as exc:
@@ -124,14 +133,13 @@ class ChangeReviewService:
             exclude_patterns=request.exclude_patterns,
         )
         manifest = tuple(ChangeManifestEntry.from_file_change(c) for c in changes)
-        lanes: dict[str, LaneState] = {
-            "manifest": LaneState("available")
+        lanes["manifest"] = (
+            LaneState("available")
             if manifest
             else LaneState("unavailable", "the change touches no file this request counts")
-        }
+        )
 
         health = self._health(request, evidence, lanes)
-        risk = self._risk(request, evidence, lanes)
         self._prior_fixes(risk, lanes)
         contracts = self._contracts(manifest, evidence, lanes)
         tests = self._tests(evidence, lanes)
@@ -176,9 +184,7 @@ class ChangeReviewService:
             lanes["health"] = LaneState("unsupported", "the caller skipped this lane")
             return None
         else:
-            service = self.delta_service or ChangeHealthDeltaService(
-                self.source, repo_path=self.repo_path
-            )
+            service = self.delta_service or self._default_delta_service()
             delta = service.compare(
                 DeltaRequest(
                     repo_path=self.repo_path or "",
@@ -194,6 +200,12 @@ class ChangeReviewService:
             None if delta.status == "available" else delta.explanation,
         )
         return delta
+
+    def _default_delta_service(self) -> ChangeHealthDeltaService:
+        fingerprint = health_rules_fingerprint(self.repo_path) if self.repo_path else ""
+        return ChangeHealthDeltaService(
+            self.source, repo_path=self.repo_path, rules_fingerprint=fingerprint
+        )
 
     def _risk(
         self,
@@ -271,9 +283,7 @@ class ChangeReviewService:
             base_parsed=inputs.base_parsed,
             head_parsed=inputs.head_parsed,
             changed_set={e.path for e in manifest if e.head_path},
-            added_ranges_by_file={
-                e.path: list(e.added_ranges) for e in manifest if e.added_ranges
-            },
+            added_ranges_by_file={e.path: list(e.added_ranges) for e in manifest if e.added_ranges},
             base_is_snapshot=inputs.base_is_snapshot,
         )
         lanes["contracts"] = LaneState(
@@ -298,9 +308,7 @@ class ChangeReviewService:
         )
         return evidence.tests
 
-    def _independent(
-        self, evidence: ChangeReviewEvidence, lanes: dict[str, LaneState]
-    ) -> Any:
+    def _independent(self, evidence: ChangeReviewEvidence, lanes: dict[str, LaneState]) -> Any:
         if evidence.independent is None or "independent_changes" in evidence.skip:
             lanes["independent_changes"] = LaneState("unsupported", _NO_SOURCE)
             return None
@@ -308,9 +316,7 @@ class ChangeReviewService:
         # ``None`` here means one change, not a missing answer: the lane ran.
         return partition_independent_changes(evidence.independent)
 
-    def _branch_overlap(
-        self, evidence: ChangeReviewEvidence, lanes: dict[str, LaneState]
-    ) -> Any:
+    def _branch_overlap(self, evidence: ChangeReviewEvidence, lanes: dict[str, LaneState]) -> Any:
         if "branch_overlap" in evidence.skip:
             lanes["branch_overlap"] = LaneState("unsupported", "the caller skipped this lane")
             return None
@@ -354,9 +360,7 @@ def _head_id(pair: RevisionPair) -> RevisionId:
     )
 
 
-def _covering_tests(
-    tests: Mapping[str, Any] | None, state: EvidenceState
-) -> CoveringTestEvidence:
+def _covering_tests(tests: Mapping[str, Any] | None, state: EvidenceState) -> CoveringTestEvidence:
     """The test lane's contribution to the directive, in the directive's terms."""
     if tests is None:
         return CoveringTestEvidence()

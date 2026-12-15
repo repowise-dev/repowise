@@ -223,3 +223,81 @@ async def test_origin_clause_matches_stored_origin(app, code_origin, is_test) ->
         )
         await session.rollback()
     assert got == stored_origin(code_origin, is_test)
+
+
+def test_counts_as_hotspot_reads_a_no_row_file_off_its_path() -> None:
+    from repowise.core.analysis.held_origins import counts_as_hotspot
+
+    fixture = "packages/ui/__tests__/health/fixtures/fix-first.ts"
+    # No health row, test-fixture path: held out.
+    assert counts_as_hotspot(True, None, None, unscored_path=fixture) is False
+    # No health row, ordinary path: counted.
+    assert counts_as_hotspot(True, None, None, unscored_path="src/app.py") is True
+    # A stored origin wins over the path.
+    assert counts_as_hotspot(True, "production", None, unscored_path=fixture) is True
+    # No path given: the old reading, production.
+    assert counts_as_hotspot(True, None, None) is True
+
+
+@pytest.mark.asyncio
+async def test_a_no_row_hotspot_reads_its_origin_off_its_path(client: AsyncClient, app) -> None:
+    """A hotspot with no health row (a fixture that was never parsed) is held
+    out of the list and every count when its path reads as a test, as the Code
+    Health map holds it out. Before, the outer join read it as production."""
+    repo = await create_test_repo(client)
+    repo_id = repo["id"]
+    await _seed(app.state.session_factory, repo_id)
+    fixture = "packages/ui/__tests__/health/fixtures/fix-first.ts"
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_git_metadata(
+            session,
+            repository_id=repo_id,
+            file_path=fixture,
+            is_hotspot=True,
+            churn_percentile=0.1,
+            temporal_hotspot_score=1.0,
+        )
+
+    page = await _list(client, repo_id, hold="map")
+    assert _paths(page) == ["src/core.py", "src/api.py", "src/new.py", "src/legacy.py"]
+    assert page["total"] == page["facets"]["total"] == 4
+    # Nothing held, nothing skipped: the fixture lists last by score.
+    assert _paths(await _list(client, repo_id))[-1] == fixture
+
+    overview = (await client.get(f"/api/repos/{repo_id}/overview-summary")).json()
+    dashboard = (await client.get("/api/repos/summary")).json()["repos"][0]
+    git_summary = (await client.get(f"/api/repos/{repo_id}/git-summary")).json()
+    assert overview["stats"]["hotspot_count"] == 4
+    assert dashboard["hotspot_count"] == 4
+    assert git_summary["hotspot_count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_every_hotspot_count_is_the_lists_count(client: AsyncClient, app) -> None:
+    """One number per repository: the overview card, the dashboard row, the
+    git summary and the list a card links to all count the same hotspots, and
+    the decisions page never names more ungoverned hotspots than that.
+
+    Before, the cards counted every flagged row (6 here, a test and a build
+    file included) while the list they open shows 4.
+    """
+    repo = await create_test_repo(client)
+    repo_id = repo["id"]
+    await _seed(app.state.session_factory, repo_id)
+
+    listed = (await _list(client, repo_id, hold="map"))["total"]
+    overview = (await client.get(f"/api/repos/{repo_id}/overview-summary")).json()
+    dashboard = (await client.get("/api/repos/summary")).json()["repos"][0]
+    git_summary = (await client.get(f"/api/repos/{repo_id}/git-summary")).json()
+    decisions = (await client.get(f"/api/repos/{repo_id}/decisions/health")).json()
+
+    assert listed == 4
+    assert overview["stats"]["hotspot_count"] == listed
+    assert dashboard["hotspot_count"] == listed
+    assert git_summary["hotspot_count"] == listed
+    assert sorted(decisions["ungoverned_hotspots"]) == sorted(
+        ["src/core.py", "src/api.py", "src/new.py", "src/legacy.py"]
+    )
+    # The overview's top rows are the list's first rows.
+    first = _paths(await _list(client, repo_id, hold="map", limit=8))
+    assert [h["file_path"] for h in overview["top_hotspots"]] == first

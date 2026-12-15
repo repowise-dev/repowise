@@ -9,6 +9,7 @@ from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.commands.status_cmd import _format_relative_time, _query_repo_counts
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, resolve_repo_path
 
 from ._index import _resolve_docs_flag, _run_index_for_repo
@@ -35,9 +36,12 @@ def workspace_list(path: str | None) -> None:
     """Show all repos in the workspace with their status."""
     from repowise.cli.helpers import get_repowise_dir
     from repowise.core.workspace import check_repo_staleness
+    from repowise.core.workspace.update import sync_workspace_state_from_disk
 
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
+    # A member updated on its own leaves the config behind its store.
+    sync_workspace_state_from_disk(ws_root, ws_config, save_if_changed=False)
 
     table = Table(title=f"Workspace: {ws_root.name}")
     table.add_column("Repo", style="cyan", min_width=16)
@@ -121,9 +125,9 @@ def workspace_list(path: str | None) -> None:
     "run_docs",
     default=None,
     help=(
-        "Generate LLM documentation pages after indexing. Defaults to ON when a "
-        "provider is configured (in the primary repo's config or via env), OFF "
-        "otherwise. Skipped silently when --no-index is passed."
+        "--docs writes the documentation with a model (the primary repo's "
+        "provider, or --provider). --no-docs indexes only. Default: documentation "
+        "built from code, with no model calls and no key. Ignored with --no-index."
     ),
 )
 @click.option(
@@ -162,17 +166,13 @@ def workspace_add(
     save_key: bool,
     verbose: bool,
 ) -> None:
-    """Add a repo to the workspace and (by default) index + generate docs for it.
+    """Add a repo to the workspace, index it and build its documentation.
 
     PATH is a relative or absolute path to a git repository.
 
-    Defaults are designed so the repo immediately appears with complete
-    intelligence in the web UI and MCP server:
-      - ``--index``  (default ON) runs the full ingestion pipeline
-      - ``--docs``   (auto)        generates wiki pages when a provider is
-                                    available, otherwise skips with a notice
-    Use ``--no-index`` to only register the entry without indexing, or
-    ``--no-docs`` to index without LLM generation.
+    By default the repo is indexed and its documentation is built from code,
+    with no model calls. Pass --docs (or --provider) to have a model write it,
+    --no-docs to index only, or --no-index to only register the entry.
     """
     configure_cli_logging(verbose=verbose)
 
@@ -183,11 +183,18 @@ def workspace_add(
 
     # Validate path exists
     if not repo_path.exists():
-        raise click.ClickException(f"Path does not exist: {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} does not exist. Pass the path of a git repository to add.",
+            reason="invalid_path",
+        )
 
     # Validate it is a git repo
     if not (repo_path / ".git").exists():
-        raise click.ClickException(f"Not a git repository (no .git found): {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} is not a git repository (no .git in it). "
+            "Pass the folder that holds the repo's .git.",
+            reason="not_a_git_repository",
+        )
 
     # Default alias to directory name
     if alias is None:
@@ -195,9 +202,10 @@ def workspace_add(
 
     # Validate alias is not already in workspace
     if ws_config.get_repo(alias) is not None:
-        raise click.ClickException(
-            f"Alias '{alias}' already exists in this workspace. "
-            "Use --alias to specify a different name."
+        raise reasoned_error(
+            f"This workspace already has a repo with the alias '{alias}'.",
+            reason="alias_exists",
+            next_step=f"repowise workspace add {path} --alias <another-name>",
         )
 
     # Build a relative path from ws_root
@@ -212,7 +220,8 @@ def workspace_add(
     try:
         ws_config.add_repo(entry)
     except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+        # Only a duplicate alias, which the check above has normally caught.
+        raise reasoned_error(str(exc), reason="alias_exists") from exc
 
     ws_config.save(ws_root)
     console.print(f"[green]✓[/green] Added repo '{alias}' ({rel_path}) to workspace.")
@@ -225,19 +234,14 @@ def workspace_add(
         return
 
     # Resolve whether docs should run.
-    resolved_docs, docs_skip_reason = _resolve_docs_flag(
-        run_docs=run_docs,
-        provider_name=provider_name,
-        ws_root=ws_root,
-        ws_config=ws_config,
-    )
+    docs_mode, docs_skip_reason = _resolve_docs_flag(run_docs=run_docs, provider_name=provider_name)
 
     _run_index_for_repo(
         repo_path,
         alias,
         ws_root,
         ws_config,
-        generate_docs=resolved_docs,
+        docs_mode=docs_mode,
         provider_name=provider_name,
         model=model,
         concurrency=concurrency,
@@ -251,6 +255,23 @@ def workspace_add(
 # ---------------------------------------------------------------------------
 
 
+def _require_alias(ws_config, alias: str) -> None:
+    """Refuse an alias the workspace does not list, naming the ones it does."""
+    if ws_config.get_repo(alias) is not None:
+        return
+    aliases = ws_config.repo_aliases()
+    if not aliases:
+        raise reasoned_error(
+            "This workspace has no repos yet.",
+            reason="unknown_alias",
+            next_step="repowise workspace add <path>",
+        )
+    raise reasoned_error(
+        f"No repo in this workspace has the alias '{alias}'. Its aliases: {', '.join(aliases)}.",
+        reason="unknown_alias",
+    )
+
+
 @workspace_group.command("remove")
 @click.argument("alias")
 def workspace_remove(alias: str) -> None:
@@ -261,16 +282,18 @@ def workspace_remove(alias: str) -> None:
     """
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    _require_alias(ws_config, alias)
 
     is_default = alias == ws_config.default_repo
 
     removed = ws_config.remove_repo(alias)
     if removed is None:
-        raise click.ClickException(f"Failed to remove repo '{alias}'.")
+        # Gone between the check above and the write, e.g. the file was edited.
+        raise reasoned_error(
+            f"No repo in this workspace has the alias '{alias}' any more.",
+            reason="unknown_alias",
+            next_step="repowise workspace list",
+        )
 
     ws_config.save(ws_root)
     console.print(f"[green]✓[/green] Removed repo '{alias}' from workspace.")
@@ -426,10 +449,7 @@ def workspace_set_default(alias: str) -> None:
     """Change the default (primary) repo in the workspace."""
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    _require_alias(ws_config, alias)
 
     previous_default = ws_config.default_repo
 

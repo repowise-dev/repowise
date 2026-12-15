@@ -45,6 +45,7 @@ def coverage_suggest_gates(repo: str | None, fmt: str) -> None:
 
     Examples:
 
+    
         repowise coverage suggest-gates
         repowise coverage suggest-gates --format json
     """

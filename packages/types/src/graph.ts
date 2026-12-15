@@ -44,8 +44,10 @@ export interface GraphLink {
   source: string;
   target: string;
   imported_names: string[];
-  /** Edge kind from v0.4.0 framework-aware extractors (e.g. "spring.bean", "rails.route"). */
-  edge_type?: string;
+  /** Edge kind from v0.4.0 framework-aware extractors (e.g. "spring.bean", "rails.route").
+   *  `null` is a real value on the wire — the server's `GraphEdgeResponse` declares
+   *  it optional-but-nullable — so a consumer reading it has to handle both. */
+  edge_type?: string | null;
   /** Confidence score for resolved symbol-level call edges (v0.4.x). */
   confidence?: number;
 }
@@ -56,7 +58,12 @@ export interface GraphExport {
   /** Server flagged response as capped (PageRank fill + reserved dead/hot/flow
    *  slots). UI should banner. */
   truncated?: boolean;
+  /** Every node the cap ranks, third-party packages and import targets included. */
   total_node_count?: number;
+  /** Files the index read, repo-wide and in this response: the figures a
+   *  "files" label reads. Older servers omit them. */
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   /** Signal-overlay counts: repo-wide totals vs how many nodes are in this
    *  response. Lets the UI say "12 of 37 dead files in view" and distinguish
    *  "none in the repo" from "none in the loaded view". Optional — older
@@ -298,6 +305,7 @@ export type ResolutionOrigin =
   | "same_target"
   | "receiver_global"
   | "global_unique"
+  | "import_elsewhere"
   | "receiver_typed_same_file"
   | "receiver_typed_same_package"
   | "receiver_typed_import"

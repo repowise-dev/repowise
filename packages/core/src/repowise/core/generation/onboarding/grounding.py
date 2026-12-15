@@ -78,8 +78,12 @@ _CODE_EXTENSIONS = frozenset(
         "vue",
         "svelte",
         "astro",
+        "ets",
         "m",
         "mm",
+        "cls",
+        "trigger",
+        "apex",
     }
 )
 _DOCUMENT_EXTENSIONS = frozenset(
@@ -90,6 +94,7 @@ _DOCUMENT_EXTENSIONS = frozenset(
         "conf",
         "ini",
         "json",
+        "json5",
         "md",
         "mdx",
         "rst",

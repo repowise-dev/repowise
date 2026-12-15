@@ -6,6 +6,7 @@ import type { PerformanceScope } from "@repowise-dev/types/health";
 import { Segmented } from "../../shared/segmented";
 import type { ExcludedReview } from "./grouping";
 import { QUIET_LINK_CLS } from "./queue";
+import { formatNumber } from "../../lib/format";
 
 /**
  * The one scope control and the sentence that accounts for what the scope
@@ -14,7 +15,9 @@ import { QUIET_LINK_CLS } from "./queue";
  * link to the scope that lists it.
  */
 
-export type ScopeCounts = Record<PerformanceScope, number>;
+/** `investigate`: the production causes stored `investigate` that Fix first
+ *  lists (measured hotspots with no next step); never part of `now`. */
+export type ScopeCounts = Record<PerformanceScope, number> & { investigate?: number };
 
 const SCOPE_LABEL: Record<PerformanceScope, string> = {
   now: "Worth doing now",
@@ -45,7 +48,7 @@ export function ScopeControl({
       options={(["now", "production", "all"] as const).map((scope) => ({
         value: scope,
         label: SCOPE_LABEL[scope],
-        count: counts[scope].toLocaleString(),
+        count: formatNumber(counts[scope]),
         hint: SCOPE_HINT[scope],
       }))}
     />
@@ -67,12 +70,20 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  */
 export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): ScopeClause[] {
   const { now, production, all } = counts;
+  const investigate = Math.min(counts.investigate ?? 0, Math.max(0, production - now));
   const outside = all - production;
-  const waiting = production - now;
+  const waiting = production - now - investigate;
+  // Counted as the headline counts them: a measured hotspot no rule names a
+  // fix for is to investigate, not worth doing now (Fix first's rule). They
+  // are production causes, so their clause opens that scope.
+  const nowClauses = (link: PerformanceScope | null, here: boolean): ScopeClause[] => [
+    { count: now, text: "worth doing now", scope: link },
+    { count: investigate, text: "to investigate before acting", scope: here ? null : "production" },
+  ];
   const clauses: ScopeClause[] =
     scope === "now"
       ? [
-          { count: now, text: "worth doing now", scope: null },
+          ...nowClauses(null, false),
           {
             count: waiting,
             text: `more production ${plural(waiting, "cause is", "causes are")} not ready to act on`,
@@ -87,7 +98,7 @@ export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): Scop
       : scope === "production"
         ? [
             { count: production, text: plural(production, "production cause", "production causes"), scope: null },
-            { count: now, text: "worth doing now", scope: "now" },
+            ...nowClauses("now", true),
             {
               count: outside,
               text: `more ${plural(outside, "is", "are")} outside production code`,
@@ -97,7 +108,7 @@ export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): Scop
         : [
             { count: all, text: plural(all, "cause across all code", "causes across all code"), scope: null },
             { count: production, text: "in production", scope: "production" },
-            { count: now, text: "worth doing now", scope: "now" },
+            ...nowClauses("now", false),
           ];
   return clauses.filter((clause, index) => index === 0 || clause.count > 0);
 }
@@ -132,11 +143,11 @@ export function ScopeSentence({
             {index === 0 ? "" : scope === "now" ? ". " : ", "}
             {clause.scope ? (
               <button type="button" onClick={() => onScope(clause.scope!)} className={QUIET_LINK_CLS}>
-                <span className="tabular-nums">{clause.count.toLocaleString()}</span> {clause.text}
+                <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
               </button>
             ) : (
               <>
-                <span className="tabular-nums">{clause.count.toLocaleString()}</span> {clause.text}
+                <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
               </>
             )}
           </span>
@@ -173,7 +184,7 @@ function LeftOutBreakdown({
     <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
       {reviews.map((review) => (
         <li key={review.reason}>
-          <span className="tabular-nums">{review.count.toLocaleString()}</span>{" "}
+          <span className="tabular-nums">{formatNumber(review.count)}</span>{" "}
           <button type="button" onClick={() => onReview(review)} className={QUIET_LINK_CLS}>
             {review.label}
           </button>
