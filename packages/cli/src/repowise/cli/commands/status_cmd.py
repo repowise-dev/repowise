@@ -865,6 +865,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
         rows.append(row)
     return rows
 
+
 def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
     """Show status for all repos in a workspace."""
     ws_root = target.ws_root
@@ -938,6 +939,10 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
         behind = row["commits_behind"]
         stale_pages = row.get("stale_pages")
 
+        # Mapping validity is read before the count, because a broken mapping is
+        # what makes the count small: #1748's repo rendered as "[yellow]empty"
+        # on the strength of `files == 0`, which is the presentation the issue
+        # objects to. A false verdict is not a quiet repo.
         if row.get("mapping_valid") is False:
             status = "[red]mapping broken[/red]"
         elif row["stale"] and behind > 0:
