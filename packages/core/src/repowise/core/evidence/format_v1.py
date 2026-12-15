@@ -128,6 +128,7 @@ MAX_SPLIT_ITEMS = 3
 
 # A statement digest, never statement text: hex only, so SQL cannot pass.
 _DIGEST_RE = re.compile(r"[0-9a-f]{8,32}")
+_STATEMENT_DIGEST_RE = re.compile(r"[0-9a-f]{8,32}|[0-9a-f]{64}")
 #: Longest name, id or path an entry may carry; longer ones are skipped.
 _LONG_TEXT = 512
 # A tool name, version or unit is one token, so it cannot carry a command line.
@@ -222,13 +223,13 @@ def _envelope(text: str) -> tuple[dict[str, Any], str, list[Any]]:
     if data is None:
         raise EvidenceFormatError(
             "the file is not a JSON object",
-            f"write one JSON object with \"format\": \"{EVIDENCE_FORMAT}\"",
+            f'write one JSON object with "format": "{EVIDENCE_FORMAT}"',
         )
     tag = format_tag(data)
     if tag != EVIDENCE_FORMAT:
         raise EvidenceFormatError(
             f"format is {tag!r}, expected {EVIDENCE_FORMAT!r}",
-            f"set \"format\": \"{EVIDENCE_FORMAT}\", or convert the tool's output first",
+            f'set "format": "{EVIDENCE_FORMAT}", or convert the tool\'s output first',
         )
     kind = _member(data.get("kind"), ENTRY_LISTS)
     if kind is None and _member(data.get("kind"), RESERVED_KINDS):
@@ -246,7 +247,7 @@ def _envelope(text: str) -> tuple[dict[str, Any], str, list[Any]]:
     if not isinstance(raw_entries, list):
         raise EvidenceFormatError(
             f"a {kind} document needs a {ENTRY_LISTS[kind]!r} list",
-            f"put the entries under \"{ENTRY_LISTS[kind]}\": [...]",
+            f'put the entries under "{ENTRY_LISTS[kind]}": [...]',
         )
     return data, kind, raw_entries
 
@@ -296,9 +297,7 @@ def _window(raw: Any) -> tuple[datetime | None, datetime | None]:
     return start, end
 
 
-def _read_entries(
-    kind: str, raw_entries: list[Any], skipped: Counter[str]
-) -> list[dict[str, Any]]:
+def _read_entries(kind: str, raw_entries: list[Any], skipped: Counter[str]) -> list[dict[str, Any]]:
     """The valid entries in order; each one not read is counted in *skipped*.
 
     Two entries are one measurement when their kind's ``identity`` agrees. Two
@@ -343,7 +342,7 @@ def _value_kind_and_unit(kind: str, data: dict[str, Any]) -> tuple[str | None, s
         if unit is None:
             raise EvidenceFormatError(
                 "a profile needs a unit",
-                "set \"unit\" to one word naming what the values count: samples, ns, ms or s",
+                'set "unit" to one word naming what the values count: samples, ns, ms or s',
             )
         return value_kind, unit
     # Benchmarks carry a unit per entry; the document's is optional.
@@ -565,7 +564,9 @@ def test_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         "duration_s": duration,
         "outcome": outcome,
         "classname": classname,
-        "first_in_class": raw["first_in_class"] if isinstance(raw.get("first_in_class"), bool) else None,
+        "first_in_class": raw["first_in_class"]
+        if isinstance(raw.get("first_in_class"), bool)
+        else None,
     }, None
 
 
@@ -730,7 +731,7 @@ def statement_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
     """A ``statement_stats`` entry: one normalized statement's totals over the window."""
     fp = raw.get("statement_fp")
     fp = fp.lower() if isinstance(fp, str) else None
-    if fp is None or not _DIGEST_RE.fullmatch(fp):
+    if fp is None or not _STATEMENT_DIGEST_RE.fullmatch(fp):
         return None, "statement_not_digest"
     calls = _count(raw.get("calls"))
     if calls is None:
@@ -817,7 +818,9 @@ def _error_frames(raw: Any) -> list[dict[str, Any]]:
     """A sample's frames, outermost exception (``chain`` 0) first, leaf first
     within each exception, as the document orders them."""
     items = raw if isinstance(raw, list) else ()
-    frames = [_error_frame(f if isinstance(f, dict) else _BAD_FRAME, i) for i, f in enumerate(items)]
+    frames = [
+        _error_frame(f if isinstance(f, dict) else _BAD_FRAME, i) for i, f in enumerate(items)
+    ]
     if any(f["chain"] is None for f in frames):
         return []
     return sorted(frames, key=lambda f: f["chain"])

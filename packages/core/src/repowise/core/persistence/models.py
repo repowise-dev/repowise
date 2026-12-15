@@ -75,10 +75,7 @@ def _derive_decision_id_default(context: Any) -> str:
         # The same fallback ``upsert_decision`` uses: a path that supplies no
         # quote still pins something, and the two agree on what.
         identity_quote=(
-            params.get("identity_quote")
-            or params.get("decision")
-            or params.get("title")
-            or ""
+            params.get("identity_quote") or params.get("decision") or params.get("title") or ""
         ),
     )
 
@@ -355,7 +352,9 @@ class GraphNode(Base):
     is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_entry_point: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Dead-code exempt: reached from outside the graph. Every entry point is one.
-    is_reachability_root: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_reachability_root: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Why a test file runs with every selected subset (it walks the source tree
     # or runs the project in a child process). "" on a test checked and found
     # ordinary; NULL on a test never checked (an older index) and on non-tests.
@@ -718,7 +717,9 @@ class GitMetadata(Base):
     commit_count_capped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # A non-code file: history tier only (counts, span, authors), no blame or
     # churn signals, and left out of the repo-relative rankings.
-    history_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    history_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     # Diff size (Phase 2)
     lines_added_90d: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -1057,9 +1058,7 @@ class GitCommitHealthDelta(Base):
     """
 
     __tablename__ = "git_commit_health_deltas"
-    __table_args__ = (
-        UniqueConstraint("repository_id", "sha", name="uq_git_commit_health_delta"),
-    )
+    __table_args__ = (UniqueConstraint("repository_id", "sha", name="uq_git_commit_health_delta"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
     repository_id: Mapped[str] = mapped_column(
@@ -1394,9 +1393,7 @@ class DecisionRecord(Base):
     #: move the id of an unchanged decision every time a model phrased it
     #: differently. Empty on a record captured before the column existed;
     #: the id migration fills it from the strongest evidence row it holds.
-    identity_quote: Mapped[str] = mapped_column(
-        Text, nullable=False, default="", server_default=""
-    )
+    identity_quote: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     #: How ``affected_files_json`` was arrived at, and so whether this record
     #: may answer "what governs this path". ``commit_footprint`` means the
     #: files are the file list of the commit the record was mined from: kept
@@ -1424,7 +1421,9 @@ class DecisionRecord(Base):
     )
     staleness_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     # Every file and path the record names is absent at HEAD, renames followed.
-    artifacts_gone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    artifacts_gone: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Whether the rule itself still holds once the files moved, from
     # ``analysis.decisions.rule_check``: holds | drifted | unknown, NULL until
     # checked. ``holds`` clears a churn-only ``needs_review``; ``drifted`` sets it.
@@ -2282,7 +2281,9 @@ class PerformanceOpportunity(QueueVerdict, Base):
     execution_context: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
     boundary_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     biomarker_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
-    actionability_state: Mapped[str] = mapped_column(String(16), nullable=False, default="investigate")
+    actionability_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="investigate"
+    )
     evidence_confidence: Mapped[str] = mapped_column(String(16), nullable=False, default="low")
     # ``available`` | ``no_safe_plan`` | ``not_persisted``, decided once by the
     # writer that also decides whether a plan row exists.
@@ -2350,7 +2351,9 @@ class PerformanceOpportunity(QueueVerdict, Base):
             "actionability_state",
             "rank_position",
         ),
-        Index("ix_performance_opportunities_repo_status_path", "repository_id", "status", "file_path"),
+        Index(
+            "ix_performance_opportunities_repo_status_path", "repository_id", "status", "file_path"
+        ),
         Index(
             "ix_performance_opportunities_repo_status_queue",
             "repository_id",
@@ -2913,9 +2916,7 @@ class CoverageIngest(Base):
     # later measurement can tell whether it is comparable. NULL: not recorded.
     scope_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    __table_args__ = (
-        Index("ix_coverage_ingests_repo_ingested", "repository_id", "ingested_at"),
-    )
+    __table_args__ = (Index("ix_coverage_ingests_repo_ingested", "repository_id", "ingested_at"),)
 
 
 class ActionState(Base):
@@ -2945,9 +2946,7 @@ class ActionState(Base):
         DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
     )
 
-    __table_args__ = (
-        UniqueConstraint("repository_id", "action_id", name="uq_action_states"),
-    )
+    __table_args__ = (UniqueConstraint("repository_id", "action_id", name="uq_action_states"),)
 
 
 class ReadSnapshot(Base):
@@ -3399,7 +3398,7 @@ class EvidenceStatementStats(Base):
     __tablename__ = "evidence_statement_stats"
 
     run_id: Mapped[str] = mapped_column(String(32), _evidence_run_fk(), primary_key=True)
-    statement_fp: Mapped[str] = mapped_column(String(32), primary_key=True)
+    statement_fp: Mapped[str] = mapped_column(String(64), primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     query_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -3703,9 +3702,7 @@ class PackageAdvisory(Base):
     affected_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     fixed_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     ranges_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
-    versions_affected_json: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default="[]"
-    )
+    versions_affected_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     source_format: Mapped[str] = mapped_column(String(16), nullable=False)
     source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str | None] = mapped_column(Text, nullable=True)

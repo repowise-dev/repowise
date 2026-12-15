@@ -56,6 +56,7 @@ from . import (
     jfr,
     junit,
     micrometer,
+    mysql_digest,
     otlp_json,
     pg_stat_statements,
     pprof,
@@ -130,7 +131,10 @@ profile_formats.register(
 profile_formats.register(
     "go-test-json",
     ProfileFormat(
-        go_test_json.sniff, to_v1=go_test_json.to_v1, needs_checkout=True, run_time=go_bench.run_time
+        go_test_json.sniff,
+        to_v1=go_test_json.to_v1,
+        needs_checkout=True,
+        run_time=go_bench.run_time,
     ),
 )
 profile_formats.register(
@@ -141,7 +145,8 @@ profile_formats.register(
 )
 profile_formats.register("hyperfine", ProfileFormat(hyperfine.sniff, to_v1=hyperfine.to_v1))
 profile_formats.register(
-    "vitest-bench", ProfileFormat(vitest_bench.sniff, to_v1=vitest_bench.to_v1),
+    "vitest-bench",
+    ProfileFormat(vitest_bench.sniff, to_v1=vitest_bench.to_v1),
 )
 profile_formats.register(
     "junit", ProfileFormat(junit.sniff, to_v1=junit.to_v1, run_time=junit.run_time)
@@ -153,6 +158,9 @@ profile_formats.register(
 profile_formats.register(
     "pg-stat-statements",
     ProfileFormat(pg_stat_statements.sniff, to_v1=pg_stat_statements.to_v1),
+)
+profile_formats.register(
+    "mysql-digest", ProfileFormat(mysql_digest.sniff, to_v1=mysql_digest.to_v1)
 )
 profile_formats.register(
     "micrometer-prometheus", ProfileFormat(micrometer.sniff, to_v1=micrometer.to_v1)
