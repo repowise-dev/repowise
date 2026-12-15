@@ -449,3 +449,21 @@ def test_a_short_literal_run_names_no_branch_literal(query, branches) -> None:
     kind, pattern = query_pattern(query)
     assert kind == "regex"
     assert branch_literals(pattern) == branches
+
+
+def test_a_class_starting_with_a_bracket_keeps_its_bar_from_the_split() -> None:
+    """A ``]`` right after ``[`` (or ``[^``) is a class member, so a ``|``
+    inside such a class stays off the top-level split and each alternative
+    keeps its own text in the branch sources."""
+    import re
+
+    from repowise.server.mcp_server._query_shape import branch_literals
+
+    assert branch_literals(re.compile(r"[]a|b]|cool")) == [
+        (None, r"[]a|b]"),
+        ("cool", "cool"),
+    ]
+    assert branch_literals(re.compile(r"[^]x]|cool")) == [
+        (None, r"[^]x]"),
+        ("cool", "cool"),
+    ]

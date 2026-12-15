@@ -640,6 +640,15 @@ def _top_level_alternatives(source: str) -> list[str]:
             continue
         if ch in "([{":
             depth += 1
+            if ch == "[":
+                # A ``]`` right after ``[`` or ``[^`` is a member, not the
+                # class close, so the class keeps holding its own ``|``.
+                if source[i + 1 : i + 2] == "^" and source[i + 2 : i + 3] == "]":
+                    i += 3
+                    continue
+                if source[i + 1 : i + 2] == "]":
+                    i += 2
+                    continue
         elif ch in "])}":
             depth -= 1
         elif ch == "|" and depth == 0:

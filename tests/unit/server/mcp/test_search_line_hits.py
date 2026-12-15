@@ -1350,3 +1350,16 @@ async def test_an_alternation_branch_without_a_literal_keeps_the_full_scan(tree,
     assert out["complete"] is False
     assert any(r.startswith("time budget") for r in out["reasons"])
     assert "alternative with no required literal: \\d+" in out["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_an_alternation_branch_git_grep_cannot_answer_is_named(tree, monkeypatch):
+    """A branch whose literal git grep cannot answer (a non-ASCII one) keeps
+    today's full scan too, and a scan that stops on its budget names it."""
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+
+    out = await search_codebase("caf\u00e9 menu.*|hello there")
+
+    assert out["complete"] is False
+    assert any(r.startswith("time budget") for r in out["reasons"])
+    assert "alternative whose literal git grep could not answer: caf\u00e9 menu.*" in out["reasons"]

@@ -610,7 +610,7 @@ def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[
         files, reasons, raw, missing = _branch_narrowed_files(root, pattern)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
     if missing and any(r.startswith("time budget") for r in scan_reasons):
-        scan_reasons += [f"alternative with no required literal: {m}" for m in missing]
+        scan_reasons += missing
     return rows, reasons + scan_reasons
 
 
@@ -624,18 +624,28 @@ def _branch_narrowed_files(
     Each alternative's required literal narrows through :func:`_files_holding`,
     and the union of the answers covers every match. An alternative without a
     literal, or whose grep cannot answer, keeps today's full scan, so the
-    caller names the alternative when that scan still stops on its budget. A
-    pattern that is not a bare top-level alternation scans as today."""
+    caller names the alternative when that scan still stops on its budget.
+    *missing* holds one reason per such alternative, phrased by which side
+    failed. A pattern that is not a bare top-level alternation scans as today."""
     branches = branch_literals(pattern)
     if branches is None:
         files, reasons = _scan_files(root, None)
         return files, reasons, None, []
-    missing = [source for literal, source in branches if literal is None]
+    missing = [
+        f"alternative with no required literal: {source}"
+        for literal, source in branches
+        if literal is None
+    ]
     held: set[str] | None = set()
-    for literal, _ in branches:
+    for literal, source in branches:
         branch_held = _files_holding(root, literal) if literal else None
         if branch_held is None:
-            # A branch git cannot narrow: only the full scan answers it.
+            # A branch git cannot narrow (or that has no literal to narrow
+            # with): only the full scan answers it.
+            if literal is not None:
+                missing.append(
+                    f"alternative whose literal git grep could not answer: {source}"
+                )
             held = None
             break
         held.update(branch_held)
