@@ -100,6 +100,7 @@ from repowise.server.mcp_server._verify import (
     parse_live_symbols,
 )
 from repowise.server.mcp_server._workspace_routing import (
+    default_repo_in_scope,
     hint_misses,
     needs_routing,
     other_repo_roots,
@@ -115,12 +116,13 @@ from repowise.server.mcp_server.tool_symbol.body import (
     _CONTAINER_KINDS,
     _OUTLINE_HEADER_LINES,
     _OUTLINE_MEMBER_CHARS,
-    _OUTLINE_MIN_CHARS,
+    _OUTLINE_NAMES_CHARS,
     _OUTLINE_SUMMARY_CHARS,
     _container_outline,
     _note_continuation,
     _note_outline,
-    _outline_if_large,
+    _Outline,
+    _outline_container,
     _serve_symbol,
     _served_body,
     _ServedBody,

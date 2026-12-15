@@ -180,6 +180,53 @@ async def test_python_named_target_lists_every_caller(session, populated_db):
     assert ev.named and ev.graph_answered
 
 
+def _init(rid, node_id, *, lines=(10, 40)):
+    """A Python ``__init__`` node as the indexer stores it: leaf name, dotted qualified name."""
+    node = _sym(rid, node_id, lines=lines, kind="method", language="python")
+    node.name = "__init__"
+    path, _, local = node_id.partition("::")
+    node.qualified_name = ".".join([path[:-3].replace("/", "."), *local.split("::")])
+    return node
+
+
+@pytest.mark.asyncio
+async def test_python_constructor_callers_include_who_constructs_its_class(session, populated_db):
+    """``Factory(...)`` binds to the class node, so ``Factory.__init__``'s callers
+    add the class's call in-edges, labelled ``constructs Factory``."""
+    rid = populated_db
+    py = {"language": "python"}
+    init = "app/fmt.py::Factory::__init__"
+    session.add_all(
+        [
+            _sym(rid, "app/fmt.py::Factory", kind="class", **py),
+            _init(rid, init),
+            _init(rid, "app/sub.py::Sub::__init__", lines=(3, 9)),
+            _init(rid, "app/cli.py::Caller::__init__", lines=(5, 20)),
+            _edge(rid, "app/sub.py::Sub::__init__", init),
+            _edge(rid, "app/cli.py::Caller::__init__", "app/fmt.py::Factory", confidence=0.95),
+            _edge(rid, "app/noise.py::guess", "app/fmt.py::Factory", confidence=0.5),
+            _edge(rid, "app/types.py::hint", "app/fmt.py::Factory", edge_type="references"),
+        ]
+    )
+    await session.flush()
+
+    ev = await callers.caller_evidence(
+        session, rid, "Who calls Factory.__init__?", {"Factory.__init__"}, []
+    )
+    assert [(r["caller"], r.get("via")) for r in ev.rows] == [
+        ("app/sub.py::Sub::__init__", None),
+        ("app/cli.py::Caller::__init__", "constructs Factory"),
+    ]
+    assert ev.rows[1]["target"] == "app/fmt.py::Factory"
+    # An excluded constructing caller is dropped before anything reads it.
+    spec = SimpleNamespace(match_file=lambda p: p.startswith("app/cli.py"))
+    kept = await callers.caller_evidence(
+        session, rid, "Who calls Factory.__init__?", {"Factory.__init__"}, [], exclude_spec=spec
+    )
+    assert [r["caller"] for r in kept.rows] == ["app/sub.py::Sub::__init__"]
+    assert "__init__ (app/cli.py:5) constructs Factory." in callers.caller_sentence(ev.rows)
+
+
 @pytest.mark.asyncio
 async def test_qualified_name_keeps_its_qualifier(session, populated_db):
     """``Store.save`` picks the method under ``Store``; an unmatched qualifier drops the name."""

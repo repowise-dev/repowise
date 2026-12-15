@@ -209,6 +209,11 @@ def baseline_env(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(
         claude_config, "resolve_repowise_command", lambda script="repowise": PINNED_COMMAND
     )
+    # Hook commands pin their script the same way; the golden keeps the
+    # unpinned form, which is what a machine without the scripts writes.
+    from repowise.cli import mcp_config
+
+    monkeypatch.setattr(mcp_config, "resolve_repowise_command", lambda script="repowise": script)
 
     # Instruction-file bodies are out of scope (see the module docstring); the
     # decision logic around them is not.
@@ -229,6 +234,30 @@ def baseline_env(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(mcp_config, "is_codex_logged_in", lambda: True)
 
     return home, repo
+
+
+def _normalize_expected_user_paths(
+    expected_user: dict[str, dict[str, str]],
+    desktop_path: Path | None,
+    home: Path,
+) -> dict[str, dict[str, str]]:
+    """Adapt the Windows-recorded Claude Desktop baseline key to this OS.
+
+    Claude Desktop has no config location on Linux (dropped by design), while
+    macOS writes ``Library/Application Support/Claude/claude_desktop_config.json``
+    and Windows writes ``AppData/Roaming/Claude/claude_desktop_config.json``.
+    """
+    if desktop_path is None:
+        return {
+            rel: entry
+            for rel, entry in expected_user.items()
+            if "claude_desktop_config.json" not in rel
+        }
+    desktop_rel = desktop_path.relative_to(home).as_posix()
+    return {
+        (desktop_rel if rel.endswith("claude_desktop_config.json") else rel): entry
+        for rel, entry in expected_user.items()
+    }
 
 
 def test_integration_writes_match_baseline(baseline_env) -> None:
@@ -257,16 +286,13 @@ def test_integration_writes_match_baseline(baseline_env) -> None:
 
     expected = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
 
-    # Claude Desktop has no config location on Linux, so its file is absent
-    # there by design rather than by regression.
     from repowise.cli.editor_integrations import claude_config
 
-    if claude_config._claude_desktop_config_path() is None:
-        expected["user"] = {
-            rel: entry
-            for rel, entry in expected["user"].items()
-            if "claude_desktop_config.json" not in rel
-        }
+    expected["user"] = _normalize_expected_user_paths(
+        expected["user"],
+        claude_config._claude_desktop_config_path(),
+        home,
+    )
 
     for scope in ("project", "user"):
         assert sorted(actual[scope]) == sorted(expected[scope]), (
@@ -324,3 +350,28 @@ def test_normalization_covers_windows_separator_spellings() -> None:
     home = Path(r"C:\tmp\home")
     text = r"C:\tmp\repo C:/tmp/repo C:\\tmp\\repo"
     assert _normalize(text, repo, home) == f"{_REPO_PLACEHOLDER} " * 2 + _REPO_PLACEHOLDER
+
+
+def test_expected_user_paths_remap_claude_desktop_across_platforms(tmp_path) -> None:
+    """The Windows golden key remaps to macOS/Linux paths with content intact."""
+    entry = {"content": '{"mcpServers": {}}', "newlines": "platform"}
+    golden_user = {
+        ".claude.json": {"content": "{}", "newlines": "platform"},
+        "AppData/Roaming/Claude/claude_desktop_config.json": entry,
+    }
+
+    mac_path = (
+        tmp_path / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    )
+    remapped_mac = _normalize_expected_user_paths(golden_user, mac_path, tmp_path)
+    assert remapped_mac == {
+        ".claude.json": {"content": "{}", "newlines": "platform"},
+        "Library/Application Support/Claude/claude_desktop_config.json": entry,
+    }
+
+    win_path = tmp_path / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"
+    remapped_win = _normalize_expected_user_paths(golden_user, win_path, tmp_path)
+    assert remapped_win == golden_user
+
+    remapped_linux = _normalize_expected_user_paths(golden_user, None, tmp_path)
+    assert remapped_linux == {".claude.json": {"content": "{}", "newlines": "platform"}}

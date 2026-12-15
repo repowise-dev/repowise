@@ -11,7 +11,7 @@ from ..base import line_at
 from ..calls import code_matches
 from ..dialect import build_contract
 from ..langs import JAVA
-from .common import soap_contract_id
+from .common import build_soap_client_call, soap_contract_id
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -33,12 +33,8 @@ _INTERFACE_METHOD_RE = re.compile(
 )
 
 _WEB_SERVICE_CLIENT_RE = re.compile(r"@WebServiceClient\b(?:\s*\((?P<args>[^)]*)\))?")
-_PORT_VAR_RE = re.compile(
-    r"""(?:(\w+Port)\s+(\w+)|(\w+)\s*=\s*[^;\n]*\.get\w*Port\s*\()"""
-)
-_CHAINED_PORT_CALL_RE = re.compile(
-    r"""\.get\w*Port\s*\(\s*\)\s*\.\s*(?P<op>\w+)\s*\("""
-)
+_PORT_VAR_RE = re.compile(r"""(?:(\w+Port)\s+(\w+)|(\w+)\s*=\s*[^;\n]*\.get\w*Port\s*\()""")
+_CHAINED_PORT_CALL_RE = re.compile(r"""\.get\w*Port\s*\(\s*\)\s*\.\s*(?P<op>\w+)\s*\(""")
 
 
 def _default_namespace(package: str | None) -> str:
@@ -156,17 +152,15 @@ def _extract_port_variable_calls(
             if ctx.in_comment(cm.start()):
                 continue
             op_name = cm.group("op")
-            c = build_contract(
-                ctx,
-                contract_type="soap",
-                contract_id=soap_contract_id(namespace, op_name),
-                role="consumer",
-                symbol_name=f"{pv}.{op_name}",
-                origin=ContractOrigin.CLIENT_CALL,
-                line=line_at(ctx.content, cm.start()),
-                meta={"namespace": namespace, "operation": op_name},
+            out.append(
+                build_soap_client_call(
+                    ctx,
+                    namespace=namespace,
+                    op_name=op_name,
+                    symbol_name=f"{pv}.{op_name}",
+                    offset=cm.start(),
+                )
             )
-            out.append(c)
     return out
 
 
@@ -176,17 +170,15 @@ def _extract_chained_port_calls(ctx: ScanContext, namespace: str) -> list[Contra
         if ctx.in_comment(cm.start()):
             continue
         op_name = cm.group("op")
-        c = build_contract(
-            ctx,
-            contract_type="soap",
-            contract_id=soap_contract_id(namespace, op_name),
-            role="consumer",
-            symbol_name=f"port.{op_name}",
-            origin=ContractOrigin.CLIENT_CALL,
-            line=line_at(ctx.content, cm.start()),
-            meta={"namespace": namespace, "operation": op_name},
+        out.append(
+            build_soap_client_call(
+                ctx,
+                namespace=namespace,
+                op_name=op_name,
+                symbol_name=f"port.{op_name}",
+                offset=cm.start(),
+            )
         )
-        out.append(c)
     return out
 
 

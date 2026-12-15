@@ -11,7 +11,7 @@ from ..base import line_at
 from ..calls import code_matches
 from ..dialect import build_contract
 from ..langs import CSHARP
-from .common import soap_contract_id
+from .common import build_soap_client_call, soap_contract_id
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -31,20 +31,16 @@ _CHANNEL_FACTORY_RE = re.compile(r"ChannelFactory<(?P<iface>\w+)>")
 _FACTORY_DECL_RE = re.compile(
     r"(?:ChannelFactory\s*<\s*(?P<iface1>\w+)\s*>\s+(?P<var1>\w+)|(?P<var2>\w+)\s*=\s*(?:new\s+)?ChannelFactory\s*<\s*(?P<iface2>\w+)\s*>)"
 )
-_FACTORY_CHANNEL_RE = re.compile(
-    r"(?P<var>\w+)\s*=\s*(?P<factory>\w+)\s*\.\s*CreateChannel\s*\("
-)
+_FACTORY_CHANNEL_RE = re.compile(r"(?P<var>\w+)\s*=\s*(?P<factory>\w+)\s*\.\s*CreateChannel\s*\(")
 _DIRECT_CHANNEL_RE = re.compile(
     r"(?P<var>\w+)\s*=\s*[^;\n]*ChannelFactory\s*<\s*(?P<iface>\w+)\s*>[^;\n]*\.\s*CreateChannel\s*\("
 )
 _TYPED_CHANNEL_RE = re.compile(
     r"(?P<iface>[A-Za-z0-9_]+)\s+(?P<var>\w+)\s*=\s*[^;\n]*\.CreateChannel\s*\("
 )
-_CREATE_CHANNEL_RE = re.compile(
-    r"(?P<var>\w+)\s*=\s*[^;\n]*\.CreateChannel\s*\("
-)
+_CREATE_CHANNEL_RE = re.compile(r"(?P<var>\w+)\s*=\s*[^;\n]*\.CreateChannel\s*\(")
 _CHAINED_CHANNEL_CALL_RE = re.compile(
-    r"\.CreateChannel\s*\([^)]*\)\s*\.\s*(?P<op>\w+)\s*\("
+    r"(?P<receiver>[^;\n{}]*?)\.CreateChannel\s*\([^)]*\)\s*\.\s*(?P<op>\w+)\s*\("
 )
 
 
@@ -175,17 +171,15 @@ def _extract_channel_var_calls(
         if ctx.in_comment(cm.start()):
             continue
         op_name = cm.group("op")
-        c = build_contract(
-            ctx,
-            contract_type="soap",
-            contract_id=soap_contract_id(ns, op_name),
-            role="consumer",
-            symbol_name=f"{iface}.{op_name}",
-            origin=ContractOrigin.CLIENT_CALL,
-            line=line_at(ctx.content, cm.start()),
-            meta={"namespace": ns, "operation": op_name},
+        out.append(
+            build_soap_client_call(
+                ctx,
+                namespace=ns,
+                op_name=op_name,
+                symbol_name=f"{iface}.{op_name}",
+                offset=cm.start(),
+            )
         )
-        out.append(c)
     return out
 
 
@@ -202,34 +196,47 @@ def _extract_factory_calls(
     return out
 
 
-def _extract_chained_channel_calls(ctx: ScanContext, default_ns: str) -> list[Contract]:
+def _resolve_chained_iface(receiver: str, factories: dict[str, str]) -> str | None:
+    direct = _CHANNEL_FACTORY_RE.search(receiver)
+    if direct:
+        return direct.group("iface")
+    var = receiver.strip()
+    if var.isidentifier():
+        return factories.get(var)
+    return None
+
+
+def _extract_chained_channel_calls(
+    ctx: ScanContext,
+    contracts_by_iface: dict[str, str],
+    default_ns: str,
+    factories: dict[str, str],
+) -> list[Contract]:
     out: list[Contract] = []
     for cm in _CHAINED_CHANNEL_CALL_RE.finditer(ctx.content):
         if ctx.in_comment(cm.start()):
             continue
+        iface = _resolve_chained_iface(cm.group("receiver"), factories)
+        ns = contracts_by_iface.get(iface, default_ns) if iface else default_ns
         op_name = cm.group("op")
-        c = build_contract(
-            ctx,
-            contract_type="soap",
-            contract_id=soap_contract_id(default_ns, op_name),
-            role="consumer",
-            symbol_name=f"client.{op_name}",
-            origin=ContractOrigin.CLIENT_CALL,
-            line=line_at(ctx.content, cm.start()),
-            meta={"namespace": default_ns, "operation": op_name},
+        out.append(
+            build_soap_client_call(
+                ctx,
+                namespace=ns,
+                op_name=op_name,
+                symbol_name=f"{iface}.{op_name}" if iface else f"client.{op_name}",
+                offset=cm.start(),
+            )
         )
-        out.append(c)
     return out
 
 
-def _extract_consumers(
-    ctx: ScanContext, contracts_by_iface: dict[str, str]
-) -> list[Contract]:
+def _extract_consumers(ctx: ScanContext, contracts_by_iface: dict[str, str]) -> list[Contract]:
     default_ns = _resolve_default_ns(ctx, contracts_by_iface)
     factories = _collect_factory_vars(ctx)
     channel_vars = _collect_channel_vars(ctx, factories, contracts_by_iface)
     out = _extract_factory_calls(ctx, contracts_by_iface, default_ns, channel_vars)
-    out.extend(_extract_chained_channel_calls(ctx, default_ns))
+    out.extend(_extract_chained_channel_calls(ctx, contracts_by_iface, default_ns, factories))
     return out
 
 

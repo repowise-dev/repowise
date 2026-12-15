@@ -47,6 +47,14 @@ def test_only_collected_tests_are_selectors() -> None:
     # A case marked by an annotation cannot be read off a name: never guessed.
     assert runnable_selector("src/FooTest.java::FooTest::testParse") is None
     assert runnable_selector("src/lib_test.rs::test_parse") is None
+    # C++ ``TEST(...)`` / ``TEST_CASE(...)`` bodies sit on the module too; a named
+    # helper in the test file is walked through, never quoted.
+    assert runnable_selector("tests/parser_test.cpp::__module__") == "tests/parser_test.cpp"
+    assert runnable_selector("tests/parser_test.cpp::RunCase") is None
+    # GoogleTest's ``TEST(Suite, Name) { ... }`` parses as a function named ``TEST``.
+    assert runnable_selector("tests/parser_test.cpp::TEST") == "tests/parser_test.cpp"
+    assert runnable_selector("tests/parser_test.cpp::TEST_F#2(Fix,Two)") == "tests/parser_test.cpp"
+    assert runnable_selector("src/a.test.ts::test") is None
 
 
 def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> None:
@@ -77,6 +85,23 @@ def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> Non
     assert found["src/a.ts::load"] == (MappedTest("src/a.test.ts", 1),)
     # Test-file symbols are walked through, never mapped.
     assert not any(node.startswith(T) for node in found)
+
+
+def test_cpp_test_macros_map_through_the_test_files_module() -> None:
+    test = "UnitTests/ShapeTests.cpp"
+    index = _index(
+        {
+            f"{test}::__module__": ["Lib/Shape.cpp::Shape::Cast", f"{test}::sCheck"],
+            f"{test}::sCheck": ["Lib/Shape.cpp::Shape::Collide"],
+            "Lib/World.cpp::World::Step": ["Lib/Shape.cpp::Shape::Integrate"],
+        }
+    )
+    found = function_test_map(index, {test})
+    assert found["Lib/Shape.cpp::Shape::Cast"] == (MappedTest(test, 1),)
+    assert found["Lib/Shape.cpp::Shape::Collide"] == (MappedTest(test, 2),)
+    # Called, and no test edge reaches it: C++ call recall is too low to say untested.
+    assert "Lib/Shape.cpp::Shape::Integrate" not in found
+    assert "Lib/World.cpp::World::Step" not in found
 
 
 def test_each_function_keeps_k_tests_nearest_first_naming_it_first() -> None:
@@ -193,6 +218,69 @@ async def test_tests_are_stamped_on_every_row_and_read_back_nearest_first(store)
         )
     await session.flush()
     assert await tests_in_files(session, repo, ["a.py"]) == {"a.py::f": near, "a.py::g": near[1:]}
+
+
+async def test_tests_in_files_constrains_graph_nodes_by_repository(store) -> None:
+    """tests_in_files supplies the repository predicate on graph_nodes so the composite index is used."""
+    from sqlalchemy import event
+
+    from repowise.core.analysis.function_test_map import MappedTest, encode_tests
+    from repowise.core.persistence import upsert_repository
+    from repowise.core.persistence.crud.analysis.function_facts import tests_in_files
+    from repowise.core.persistence.models import FunctionFact, GraphNode
+
+    session, repo = store
+    target_tests = (MappedTest("tests/test_target.py::test_f", 1),)
+    other_tests = (MappedTest("tests/test_other.py::test_other_repo_only", 1),)
+
+    session.add(
+        GraphNode(repository_id=repo, node_id="x.py::f", node_type="symbol", file_path="x.py")
+    )
+    session.add(
+        FunctionFact(
+            repository_id=repo, symbol_id="x.py::f", tests_json=encode_tests(target_tests)
+        )
+    )
+    other = await upsert_repository(session, name="other_repo", local_path="/tmp/other")
+    session.add(
+        GraphNode(repository_id=other.id, node_id="x.py::f", node_type="symbol", file_path="x.py")
+    )
+    session.add(
+        FunctionFact(
+            repository_id=other.id, symbol_id="x.py::f", tests_json=encode_tests(other_tests)
+        )
+    )
+    # A symbol belonging only to the other repo at the same file path must not leak into results.
+    session.add(
+        GraphNode(
+            repository_id=other.id, node_id="x.py::other_f", node_type="symbol", file_path="x.py"
+        )
+    )
+    session.add(
+        FunctionFact(
+            repository_id=other.id,
+            symbol_id="x.py::other_f",
+            tests_json=encode_tests(other_tests),
+        )
+    )
+    await session.flush()
+
+    queries: list[str] = []
+    engine = session.bind.sync_engine
+
+    def record_query(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        results = await tests_in_files(session, repo, ["x.py"])
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+    assert results == {"x.py::f": target_tests}
+    assert other_tests[0] not in results.get("x.py::f", ())
+    assert "x.py::other_f" not in results
+    assert any("graph_nodes.repository_id =" in q for q in queries)
 
 
 def _extract(file_path: str = "core.py") -> RefactoringSuggestion:

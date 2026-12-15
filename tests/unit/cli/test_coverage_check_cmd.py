@@ -82,6 +82,10 @@ def test_gate_fails_below_threshold(repo) -> None:
     failed = _run(repo, "main...feat", "--report", report, "--fail-under", "80")
     assert failed.exit_code == 1
     assert "below the 80.0% gate" in failed.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(failed.exception, IntendedExit) and failed.exception.status == "check_failed"
 
 
 def test_threshold_defaults_to_repo_config(repo) -> None:
@@ -116,6 +120,21 @@ def test_github_format_writes_annotations_and_step_summary(repo, tmp_path_factor
     row = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     assert (row["gate"], row["verdict"]) == ("coverage", "pass")
     assert [f["file_path"] for f in row["findings"]] == ["src/app.py"]
+
+
+def test_markdown_format_leaves_the_same_row_for_gitlab(repo, tmp_path_factory) -> None:
+    report = _lcov(repo, {2: 1, 3: 0})
+    out = tmp_path_factory.mktemp("gl")
+
+    result = _run(
+        repo, "main...feat", "--report", report, "--format", "markdown",
+        env={"REPOWISE_GATE_SUMMARY_DIR": str(out)},
+    )  # fmt: skip
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("**Patch coverage 50.0%**")
+    row = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert (row["gate"], row["verdict"]) == ("coverage", "pass")
 
 
 def test_default_base_comes_from_ci_variables(repo) -> None:

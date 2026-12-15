@@ -12,24 +12,15 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.change_risk import (
-    SCORE_MEASURES,
-    SCORE_UNIT,
-    FixHistoryUnavailableError,
     RiskNormalizer,
-    assess_change,
-    baseline_samples,
     change_features_from_stored,
-    densities_excluding,
-    extract_range_features,
-    fix_pressure,
-    range_anchor,
-    review_priority_classification,
+    change_risk_payload,
+    ranks_before,
     score_change,
-    scores_excluding,
+    score_live_change,
 )
 from repowise.core.analysis.history import DeltaStamp, delta_currency
 from repowise.core.analysis.owners import people_resolver
-from repowise.core.analysis.risk_semantics import change_risk_authority
 from repowise.core.attribution import (
     AGENT,
     COVERAGE_FLOOR,
@@ -38,6 +29,7 @@ from repowise.core.attribution import (
     commit_label,
 )
 from repowise.core.co_change import MIN_CO_CHANGE_SUPPORT, parse_partners
+from repowise.core.git_refs import branch_change_range
 from repowise.core.ingestion.git_indexer._constants import (
     EVOLUTION_CATEGORIES,
     classify_commit_category,
@@ -58,7 +50,6 @@ from repowise.server.routers.held_origins import HOLD_QUERY, INCLUDE_QUERY
 from repowise.server.schemas import (
     AgentTrendBucket,
     AgentTrendResponse,
-    ChangeFeaturesResponse,
     CoChangeResponse,
     CommitDetailResponse,
     CommitEvolutionBucket,
@@ -68,8 +59,6 @@ from repowise.server.schemas import (
     CommitHealthResponse,
     CommitResponse,
     CommitStatsResponse,
-    FixHistoryFileResponse,
-    FixHistoryResponse,
     GitMetadataResponse,
     GitSummaryResponse,
     HotspotResponse,
@@ -95,7 +84,12 @@ from repowise.server.services.history.health import (
 )
 from repowise.server.services.hotspots import FILTERS as HOTSPOT_FILTERS
 from repowise.server.services.hotspots import SORTS as HOTSPOT_SORTS
-from repowise.server.services.hotspots import HotspotQuery, is_accelerating, list_hotspots
+from repowise.server.services.hotspots import (
+    HotspotQuery,
+    count_hotspots,
+    is_accelerating,
+    list_hotspots,
+)
 from repowise.server.services.module_health import top_level_module
 from repowise.server.services.reviewer_suggestions import suggest_reviewers
 
@@ -173,6 +167,23 @@ def _commit_risk(r: GitCommit):
     return score_change(feats)
 
 
+#: An unscored commit, or one with too few scored commits before it.
+_UNRANKED: tuple[None, None] = (None, None)
+
+#: A stored commit's (percentile, priority) by sha, from :func:`ranks_before`.
+CommitRanks = dict[str, tuple[float | None, str | None]]
+
+
+async def _commit_ranks(session: AsyncSession, repo_id: str) -> CommitRanks:
+    """Rank every stored commit against the commits before it.
+
+    The rule ``repowise risk`` follows for a live change: a commit never ranks
+    against itself or anything after it, so its row reads the same rank today
+    as on the day it landed.
+    """
+    return ranks_before(await crud.get_commit_risk_history(session, repo_id))
+
+
 async def _author_commit_counts(session: AsyncSession, repo_id: str) -> dict[str, int]:
     """Commits per author in the index, keyed by folded identity.
 
@@ -197,7 +208,7 @@ def _attribution_fields(r: GitCommit) -> dict:
 
 def _commit_fields(
     r: GitCommit,
-    normalizer: RiskNormalizer,
+    ranks: CommitRanks,
     author_counts: dict[str, int] | None = None,
     *,
     attribution_on: bool,
@@ -210,6 +221,7 @@ def _commit_fields(
     """
     risk = _commit_risk(r)
     top_driver = risk.top_driver.label if risk and risk.top_driver else None
+    percentile, priority = ranks.get(r.sha, _UNRANKED)
     return {
         "sha": r.sha,
         "short_sha": r.sha[:8],
@@ -226,8 +238,8 @@ def _commit_fields(
         "is_fix": bool(r.is_fix),
         "change_risk_score": r.change_risk_score,
         "change_risk_level": r.change_risk_level,
-        "risk_percentile": normalizer.percentile(r.change_risk_score),
-        "review_priority": normalizer.priority(r.change_risk_score),
+        "risk_percentile": percentile,
+        "review_priority": priority,
         "top_driver": top_driver,
         "author_experience": r.author_experience,
         "author_commit_count": (
@@ -242,15 +254,13 @@ def _commit_fields(
 
 def _commit_from_row(
     r: GitCommit,
-    normalizer: RiskNormalizer,
+    ranks: CommitRanks,
     author_counts: dict[str, int] | None = None,
     *,
     attribution_on: bool,
     history: CommitHistory | None = None,
 ) -> CommitResponse:
-    fields = _commit_fields(
-        r, normalizer, author_counts, attribution_on=attribution_on, history=history
-    )
+    fields = _commit_fields(r, ranks, author_counts, attribution_on=attribution_on, history=history)
     return CommitResponse(**fields)
 
 
@@ -311,7 +321,7 @@ async def _commit_health(
 
 def _commit_detail_from_row(
     r: GitCommit,
-    normalizer: RiskNormalizer,
+    ranks: CommitRanks,
     author_counts: dict[str, int] | None = None,
     files: list[CommitFileResponse] | None = None,
     health: CommitHealthResponse | None = None,
@@ -337,9 +347,7 @@ def _commit_detail_from_row(
         for d in (risk.top_drivers if risk else [])
     ]
     return CommitDetailResponse(
-        **_commit_fields(
-            r, normalizer, author_counts, attribution_on=attribution_on, history=history
-        ),
+        **_commit_fields(r, ranks, author_counts, attribution_on=attribution_on, history=history),
         drivers=drivers,
         agent_channel=r.agent_channel if attribution_on else None,
         files=files or [],
@@ -374,12 +382,12 @@ async def get_commits(
     attribution_on = await repo_attribution_on(session, repo_id)
     if not attribution_on:
         authorship = "all"
-    normalizer = RiskNormalizer.from_scores(await crud.get_commit_risk_scores(session, repo_id))
-    # The high band is a tercile of the repo's own scores, so the boundary has
-    # to be resolved before the page is cut rather than derived per row.
-    high_cut = normalizer.high_cut
+    ranks = await _commit_ranks(session, repo_id)
+    # Each commit's band comes from its own earlier history, so the high set is
+    # resolved before the page is cut rather than derived per row.
+    high_shas = frozenset(sha for sha, (_, priority) in ranks.items() if priority == "high")
     stamp = await current_stamp(session, repo_id)
-    where = params.commit_filter(authorship=authorship, kind=kind, high_cut=high_cut, stamp=stamp)
+    where = params.commit_filter(authorship=authorship, kind=kind, high_shas=high_shas, stamp=stamp)
     total = await crud.count_git_commits(session, repo_id, where=where)
     rows = await crud.get_git_commits(
         session,
@@ -392,9 +400,7 @@ async def get_commits(
     author_counts = await _author_commit_counts(session, repo_id)
     history = await commit_history(session, repo_id, [r.sha for r in rows], stamp)
     items = [
-        _commit_from_row(
-            r, normalizer, author_counts, attribution_on=attribution_on, history=history
-        )
+        _commit_from_row(r, ranks, author_counts, attribution_on=attribution_on, history=history)
         for r in rows
     ]
     next_offset = offset + limit if offset + limit < total else None
@@ -515,9 +521,11 @@ async def get_commit_stats(
             "attribution_coverage_pct": fields["coverage_pct"],
         }
 
-    scores = await crud.get_commit_risk_scores(session, repo_id)
-    normalizer = RiskNormalizer.from_scores(scores)
-    high_priority = sum(1 for s in scores if normalizer.priority(s) == "high")
+    history = await crud.get_commit_risk_history(session, repo_id)
+    high_priority = sum(1 for _, priority in ranks_before(history).values() if priority == "high")
+    # The chart shows the whole indexed distribution, so its cuts are that
+    # distribution's terciles; each row's band is its rank among earlier commits.
+    normalizer = RiskNormalizer.from_scores([score for _, score in history])
 
     return CommitStatsResponse(
         total_commits=total,
@@ -541,7 +549,9 @@ async def get_commit_health_summary(
     neither, and the findings behind it; improvements first."""
     where = params.commit_filter(stamp=await current_stamp(session, repo_id))
     summary = await commit_period_summary(session, repo_id, where)
-    return period_response(summary, params.since, params.until)
+    response = period_response(summary, params.since, params.until)
+    response.categories = await crud.count_commit_categories(session, repo_id, where)
+    return response
 
 
 _HISTOGRAM_BINS = 20  # 0.5-wide bins across the 0-10 supporting diff-shape score
@@ -654,14 +664,14 @@ async def get_commit(
     row = await crud.get_git_commit(session, repo_id, sha)
     if row is None:
         raise HTTPException(status_code=404, detail="Commit not found")
-    normalizer = RiskNormalizer.from_scores(await crud.get_commit_risk_scores(session, repo_id))
+    ranks = await _commit_ranks(session, repo_id)
     author_counts = await _author_commit_counts(session, repo_id)
     files = await _commit_files(session, repo_id, row.sha)
     stamp = await current_stamp(session, repo_id)
     health = await _commit_health(session, repo_id, row.sha, stamp)
     return _commit_detail_from_row(
         row,
-        normalizer,
+        ranks,
         author_counts,
         files,
         health,
@@ -852,91 +862,58 @@ async def get_reviewer_suggestions(
 @router.get("/{repo_id}/risk/range", response_model=RiskRangeResponse)
 def get_risk_range(
     repo_id: str,
-    base: str = Query(..., description="Base revision of the range"),
+    base: str | None = Query(
+        None,
+        description="Base revision of the range; omit to score *head* as one commit",
+    ),
     head: str = Query("HEAD", description="Head revision of the range"),
     baseline: int = Query(
         200,
         ge=0,
         description="Recent commits to sample for the repo-relative percentile (0 skips it)",
     ),
+    exclude: list[str] = Query(
+        [],
+        description="Gitignore-style paths to leave out, on top of the repository's .riskignore",
+    ),
     repo: Repository = Depends(resolve_local_repo),
 ) -> RiskRangeResponse:
-    """Assess a ``base..head`` range from its live diff shape and history.
+    """Assess a ``base..head`` range, or the commit *head* alone, from git.
 
-    Mirrors ``repowise risk <base>..<head> --format json``: same Kamei
-    change-risk model, scored on demand against the working tree instead of
-    the indexed commit table, so it also covers ranges that haven't been
-    indexed yet (an open PR branch). Runs sync so FastAPI dispatches it to
-    the threadpool, since it shells out to git.
+    The same call as ``repowise risk <base>..<head> --format json`` (or
+    ``repowise risk <head>``): scored on demand against the checkout rather
+    than the indexed commit table, so it also covers ranges that haven't been
+    indexed yet (an open PR branch). A commit scored alone needs no parent, so
+    a repository's root commit answers too. Runs sync so FastAPI dispatches it
+    to the threadpool, since it shells out to git.
     """
     local_path = repo.local_path
-    if not revision_exists(local_path, base) or not revision_exists(local_path, head):
-        raise HTTPException(status_code=400, detail=f"Unknown revision in range {base!r}..{head!r}")
+    revs = (head,) if base is None else (base, head)
+    revspec = head if base is None else f"{base}..{head}"
+    if not all(revision_exists(local_path, rev) for rev in revs):
+        raise HTTPException(status_code=400, detail=f"Unknown revision in {revspec!r}")
 
+    if base is not None:
+        # A base that moved past the fork point would diff the two tips; read the branch's change.
+        revspec, _ = branch_change_range(local_path, revspec)
     try:
-        features = extract_range_features(local_path, base, head)
+        result = score_live_change(
+            local_path, revspec, exclude_patterns=tuple(exclude), baseline=baseline
+        )
     except Exception as exc:
-        raise HTTPException(
-            status_code=400, detail=f"Could not read range {base!r}..{head!r}: {exc}"
-        ) from exc
+        raise HTTPException(status_code=400, detail=f"Could not read {revspec!r}: {exc}") from exc
 
-    # The fork point anchors both the baseline cohort and the fix record, so a
-    # range is ranked against the history it forked from and is never credited
-    # with fixes it brought in itself.
-    anchor = range_anchor(local_path, base, head)
-    samples = baseline_samples(local_path, anchor, baseline, ()) if baseline else []
-    try:
-        pressure: dict[str, float] | None = fix_pressure(local_path, anchor)
-    except FixHistoryUnavailableError:
-        pressure = None
-
-    assessed = assess_change(
-        features,
-        fix_pressure=pressure,
-        baseline_scores=scores_excluding(samples, ""),
-        baseline_fix_densities=densities_excluding(samples, "", pressure or {}),
-    )
-    risk, percentile, priority = assessed.risk, assessed.percentile, assessed.priority
-
+    payload = change_risk_payload(result)
+    # ``ref`` and ``working_tree`` restate the request here: a named revspec is
+    # always committed refs.
+    payload.pop("ref")
+    payload.pop("working_tree")
     return RiskRangeResponse(
         base=base,
         head=head,
-        fix_history=FixHistoryResponse(
-            available=assessed.fix_history_available,
-            density=assessed.fix_density,
-            percentile=assessed.fix_percentile,
-            files=[
-                FixHistoryFileResponse(path=path, churn=churn, fix_pressure=p)
-                for path, churn, p in assessed.hot_files
-            ],
-        ),
-        risk_authority=change_risk_authority(),
-        score=risk.score,
-        score_measures=SCORE_MEASURES,
-        score_unit=SCORE_UNIT,
-        risk_percentile=percentile,
-        review_priority=priority,
-        classification=review_priority_classification(priority),
-        fallback_band=risk.level if priority is None else None,
-        is_fix=features.is_fix,
-        features=ChangeFeaturesResponse(
-            la=features.la,
-            ld=features.ld,
-            nf=features.nf,
-            nd=features.nd,
-            ns=features.ns,
-            entropy=features.entropy,
-            exp=features.exp,
-        ),
-        drivers=[
-            RiskDriverResponse(
-                feature=d.feature,
-                value=d.value,  # already None for an unknown feature
-                contribution=d.contribution,
-                label=d.label,
-            )
-            for d in risk.top_drivers
-        ],
+        history_ref=result.history_ref,
+        baseline_as_of=result.baseline_as_of,
+        **payload,
     )
 
 
@@ -956,7 +933,7 @@ async def get_git_summary(
     result = await session.execute(select(GitMetadata).where(crud.code_file_rows(repo_id)))
     all_meta = list(result.scalars().all())
 
-    hotspot_count = sum(1 for m in all_meta if m.is_hotspot)
+    hotspot_count = await count_hotspots(session, repo_id)
     stable_count = sum(1 for m in all_meta if m.is_stable)
     # Normalize to 0-100 to match the rest of the HTTP API contract.
     avg_churn = (

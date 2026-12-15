@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
-from .models import CallSite
+from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
 
@@ -17,10 +18,25 @@ _EXTERNAL_PREFIX = "external:"
 # reach, so 3 reaches 4.
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
+# ``if TYPE_CHECKING:`` or ``elif typing.TYPE_CHECKING:``, the block a stub sits in.
+_TYPE_CHECKING_IF = re.compile(r"\s*(?:el)?if\s+(?:\w+\.)*TYPE_CHECKING\s*:")
+
+
+# A ``class`` or ``def`` header: where a walk out of nested blocks stops.
+_SCOPE_HEADER = re.compile(r"\s*(?:async\s+)?(?:def|class)\s")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
 
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Python's ``super().m()`` (a chained call), or Java's and Apex's ``super.m()``."""
-    if language in ("java", "apex"):
+    """Python's ``super().m()`` (a chained call), or Java's, Apex's and Kotlin's ``super.m()``.
+
+    Pascal's ``inherited m`` arrives with ``super`` as its receiver
+    (languages/pascal_names.py).
+    """
+    if language in ("java", "apex", "kotlin", "pascal"):
         return call.receiver_name == "super"
     receiver = call.receiver_call
     return (
@@ -47,6 +63,12 @@ def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
     return merged
 
 
+def _is_class(symbol: Symbol | None) -> bool:
+    """A class, or a C++ ``struct``, which differs from one only in default access."""
+    kind = getattr(symbol, "kind", None)
+    return kind == "class" or (kind == "struct" and symbol.language == "cpp")
+
+
 def _extract_class_id(symbol_id: str) -> str | None:
     """``path::Cls::meth`` -> ``path::Cls``; None when no class encloses it.
 
@@ -64,7 +86,8 @@ class InheritanceMixin:
     def _super_call(self, call: CallSite, caller_id: str) -> ResolvedCall | None:
         """``super().m()``: the first class after the caller's own in its MRO to declare ``m``.
 
-        Java's ``super.m()`` arrives here too, with ``super`` as its receiver.
+        Java's and Kotlin's ``super.m()`` arrive here too, with ``super`` as
+        their receiver.
 
         Never handed to the bare-name tiers, which answered with whichever
         same-named method the file declared last. A base outside the
@@ -89,16 +112,18 @@ class InheritanceMixin:
         return None
 
     def _qualified_super(self, caller_id: str, qualifier: str) -> tuple[str | None, int]:
-        """Where Java's ``S.super.m()`` starts its walk, and how many classes it skips.
+        """Where ``S.super.m()`` (Java) or ``super<S>.m()`` (Kotlin) starts its walk.
 
-        ``S`` names an enclosing class, whose superclass is meant, or a direct
-        superinterface of the caller's class, whose own ``m`` is.
+        Also how many classes it skips. Java's ``S`` names an enclosing class,
+        whose superclass is meant, or a direct superinterface of the caller's
+        class, whose own ``m`` is. Kotlin's ``S`` is always a direct supertype.
         """
         def named(type_id: str) -> bool:
             return getattr(self._symbols_by_id.get(type_id), "name", None) == qualifier
 
         class_id = self._caller_class_id(caller_id)
-        node = class_id
+        kotlin = getattr(self._symbols_by_id.get(caller_id), "language", None) == "kotlin"
+        node = "" if kotlin else class_id
         while "::" in node:
             if named(node):
                 return node, 1
@@ -167,7 +192,8 @@ class InheritanceMixin:
         Ambiguity is terminal: when two ancestors on different branches declare
         the name there is no way to tell which one the call means, and picking
         either mints an edge to a class the call may never reach. Refusing
-        costs an edge; guessing costs correctness.
+        costs an edge; guessing costs correctness. Python's MRO does tell, so
+        Python asks it first (``_python_inherited_method``).
         """
         if not self._heritage_parents:
             return None
@@ -179,6 +205,81 @@ class InheritanceMixin:
         if self._declares(class_id, method_name) is not None:
             return None
         return self._ancestor_method(class_id, method_name, caller_id)
+
+    def _python_inherited_method(self, caller_id: str, method_name: str) -> str | None:
+        """A Python ``self.m()``'s inherited target: the MRO's answer first.
+
+        Where the walk stops unanswered at a base outside the repository, the
+        unique-ancestor tier answers as for other languages, unless its one
+        declaration sits under ``if TYPE_CHECKING:`` and so never runs.
+        """
+        found = self._python_mro_method(caller_id, method_name)
+        if found is None:
+            found = self._inherited_method(caller_id, method_name)
+            if found is not None and self._type_checking_only(found):
+                return None
+        return found
+
+    def _python_mro_method(self, caller_id: str, method_name: str) -> str | None:
+        """The method a Python ``self.m()`` reaches through the caller's class's MRO.
+
+        ``_inherited_method`` declines an override up one chain
+        (``Env.get_paths`` and ``SystemEnv.get_paths`` both reach ``NullEnv``)
+        and anything past four hops, and can pick a near branch over a far one
+        the MRO puts first. The MRO orders all of those, so the first class
+        after the caller's own that declares the name is the one that runs.
+        A base outside the repository ends the walk unanswered, since it may
+        declare the name itself. Ceiling: such a base is an opaque leaf, so its
+        own ancestry cannot reorder the classes before it; that takes a library
+        class inheriting from a repository one. A def under
+        ``if TYPE_CHECKING:`` does not exist at runtime, so the walk passes
+        over it.
+        """
+        if _extract_class_id(caller_id) is None:
+            return None
+        class_id = self._caller_class_id(caller_id)
+        if self._declares(class_id, method_name) is not None:
+            return None
+        for ancestor in (self._mro(class_id) or ())[1:]:
+            if ancestor.startswith(_EXTERNAL_PREFIX):
+                return None
+            sym_id = self._declares(ancestor, method_name)
+            if sym_id is None or self._type_checking_only(sym_id):
+                continue
+            return None if sym_id == caller_id else sym_id
+        return None
+
+    def _type_checking_only(self, sym_id: str) -> bool:
+        """Whether a Python def sits inside an ``if TYPE_CHECKING:`` block of its class.
+
+        Walks the enclosing block headers outward and stops at the first
+        ``class`` or ``def`` one. Ceiling: the flag is matched by name, so a
+        module rebinding ``TYPE_CHECKING = True`` is read as the typing flag.
+        """
+        found = self._type_checking_defs.get(sym_id)
+        if found is None:
+            found = self._type_checking_defs[sym_id] = self._reads_type_checking_only(sym_id)
+        return found
+
+    def _reads_type_checking_only(self, sym_id: str) -> bool:
+        """``_type_checking_only`` read off the def's enclosing lines."""
+        symbol = self._symbols_by_id.get(sym_id)
+        file_path = self._symbol_paths_by_id.get(sym_id)
+        if symbol is None or file_path is None:
+            return False
+        lines = self._lines_of(file_path)
+        if not 0 < symbol.start_line <= len(lines):
+            return False
+        indent = _indent(lines[symbol.start_line - 1])
+        for line in reversed(lines[: symbol.start_line - 1]):
+            if not line.strip() or line.lstrip().startswith("#") or _indent(line) >= indent:
+                continue
+            if _TYPE_CHECKING_IF.match(line):
+                return True
+            if _SCOPE_HEADER.match(line):
+                return False
+            indent = _indent(line)
+        return False
 
     def _ancestor_method(
         self, class_id: str, method_name: str, caller_id: str, *, class_chain_first: bool = False
@@ -212,14 +313,14 @@ class InheritanceMixin:
         """*class_id*'s superclasses, nearest first.
 
         The walk stops where a type has no class parent, more than one, or
-        one already seen.
+        one already seen. A C++ ``struct`` is a class.
         """
         node, seen = class_id, {class_id}
         while True:
             parents = [
                 p
-                for p in self._heritage_parents.get(node, ())
-                if getattr(self._symbols_by_id.get(p), "kind", None) == "class"
+                for p in self._followed_parents(node)
+                if _is_class(self._symbols_by_id.get(p))
             ]
             if len(parents) != 1 or parents[0] in seen:
                 return
@@ -238,6 +339,13 @@ class InheritanceMixin:
         file_path, _, name = class_id.partition("::")
         return self._file_methods.get(file_path, {}).get((name.rpartition("::")[2], method_name))
 
+    def _followed_parents(self, type_id: str) -> list[str]:
+        """*type_id*'s resolved parents a walk follows, sorted."""
+        parents = self._heritage_parents.get(type_id, set())
+        if getattr(self._symbols_by_id.get(type_id), "language", None) == "cpp":
+            return self._cpp_followed_parents(type_id, parents)
+        return sorted(parents)
+
     def _ancestors_of(self, class_id: str) -> tuple[str, ...]:
         got = self._ancestors.get(class_id)
         if got is None:
@@ -247,7 +355,7 @@ class InheritanceMixin:
             # branch order decides the result and must be stable.
             reached = heritage_ancestors(
                 class_id,
-                lambda t: sorted(self._heritage_parents.get(t, ())),
+                self._followed_parents,
                 max_expand_depth=_MAX_ANCESTOR_EXPAND_DEPTH,
             )
             reached.discard(class_id)

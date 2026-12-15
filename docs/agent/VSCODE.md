@@ -1,10 +1,9 @@
 # Repowise for VS Code
 
-The Repowise extension puts your repository's structure, history, and health
-inside the editor, and registers the Repowise MCP server with VS Code so the
-same index serves both you and your AI coding agent. It is a thin client over
-the local `repowise` CLI and server: everything is computed on your machine and
-nothing about your code leaves it through the extension.
+Use the Repowise extension to see your repository's structure, history and
+health inside VS Code, and to give your AI coding agent the Repowise MCP
+tools. It is a thin client over the local `repowise` CLI and server, so
+everything is computed on your machine.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/packages/vscode/media/gifs/hero.gif" alt="Repowise for VS Code: the knowledge graph and health dashboard in an editor tab, gutter heat and a refactoring plan copied to your agent, and a change-risk read before you push, all from one local index" width="100%" />
@@ -18,36 +17,37 @@ nothing about your code leaves it through the extension.
 3. Open a repository and run **Repowise: Set Up This Repository** to build the
    index, or follow the **Get Started with Repowise** walkthrough.
 
-The extension activates only in trusted workspaces and does no work at startup
-beyond registering its commands. It discovers a running server automatically,
-or offers to start one when you first need data.
+The extension activates in trusted workspaces that hold an index
+(`.repowise/` or `.repowise-workspace/`), or when you open its view or run one
+of its commands. With no server running it asks once whether to start one
+(**Start**, **Always** or **Never**, the last two saved to
+`repowise.server.autoStart`).
+
+The server holds the index in memory for the editor views. Click the status bar
+item to start, stop or restart it. A server the extension started stops when
+you close that window. Your agent's MCP tools do not need it, since the MCP
+server runs straight from the CLI.
 
 ## Know before you push
 
-**Analyze Change Risk** (Source Control title bar or command palette) scores
-your uncommitted work against its base branch and opens a panel with the whole
-story of the change:
+**Review Change** (Source Control title bar or command palette) opens the
+**Review** panel, the same Review page as the web UI. It opens on the most
+relevant change, your uncommitted work or else the checked-out branch, and you
+can pick another branch or commit. For that change it shows:
 
-- A summary strip up top: how many files are affected downstream, how many
-  usual companion files you have not touched, and the test recommendations or
-  unavailable/partial/stale analysis state. Each chip jumps to its section.
-- **Riskiest files in this change**: your changed files ranked by how risky
-  history and structure say they are, so you review in the right order. Files
-  that change unusually often are marked as hotspots.
-- **Downstream of your changes**: the files that depend on what you edited.
-- **Usually changes together**: companion files your history says belong to
-  this change but are untouched. Advisory, not a rule.
-- **Test impact** with measured coverage evidence kept separate from inferred
-  candidates, and **suggested reviewers** with one-click copy for the PR description.
+- The findings and the files to look at first.
+- Its risk rank beside its review priority.
+- Where the change reaches downstream, which tests to run, and who to ask.
 
-While you edit, a quiet co-change hint can appear in the status bar when the
-files you are touching have a strong history of changing together with a file
-you have not opened. It is dismissible per change set, never a popup, and
-tunable or off in settings (`repowise.changeIntel.*`). Plenty of edits
-legitimately touch only part of a cluster, so it informs without nagging.
+Files open in an editor column.
+
+While you edit, a quiet status-bar hint names a file that has historically
+changed together with the files you are touching, when you have not opened it.
+It is dismissible per change set and tunable or off in settings
+(`repowise.changeIntel.*`).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/packages/vscode/media/screenshots/change-risk-panel.png" alt="The Change Risk panel: an 8.8/10 score, downstream and missing-test chips, and the riskiest files in the change ranked by hotspot" width="90%" />
+  <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/packages/vscode/media/screenshots/change-risk-panel.png" alt="The Review panel: an 8.8/10 score, downstream and missing-test chips, and the riskiest files in the change ranked by hotspot" width="90%" />
 </p>
 
 ## Editor-native signals
@@ -77,15 +77,13 @@ legitimately touch only part of a cluster, so it informs without nagging.
 
 ## Tree views
 
-A single Repowise activity-bar container with a **Home** overview, a
-**Findings** tree (health, hotspots, ownership, dead code), and a
-**Refactoring** tree. All lazy: data is fetched on first expand and refreshed
-only when the index moves.
+A Repowise activity-bar container holds a **Home** overview, a **Findings**
+tree (health, hotspots, ownership, dead code) and a **Refactoring** tree. Data
+is fetched on first expand and refreshed when the index moves.
 
 ## Dashboards
 
-Editor-tab webviews rendered from the same shared visualization library the web
-app uses (no duplicated components): **health overview**, **architecture map**,
+Editor-tab views matching the web app: **health overview**, **architecture map**,
 **knowledge graph** (with node search, path finder, and community detail),
 **refactoring plans**, **decision timeline**, and a **docs browser**. A theme
 switcher in the Home view keeps them matched to your editor or pinned light or
@@ -102,67 +100,46 @@ dark.
 ## MCP for your AI agent
 
 One install registers the Repowise MCP server with VS Code, so agent-mode
-assistants query the index through purpose-built tools instead of guessing from
-open files. For editors that read a config file, run **Repowise: Configure MCP
-for this Workspace** to write `.vscode/mcp.json`. `repowise init` and
+assistants query the index instead of guessing from open files. It runs
+`repowise mcp` over stdio, with or without the local server. For editors without the MCP provider API
+(several VS Code forks) or that read a config file, run **Repowise: Configure
+MCP for this Workspace** to write `.vscode/mcp.json`. `repowise init` and
 `repowise agents add --target=vscode` also add a managed section to <!-- repowise-drift-ignore -->
 `.github/copilot-instructions.md`, which Copilot Chat reads on every request.
 Your own text in that file is kept; `repowise agents remove` takes out only the
 managed section.
 
-VS Code sits at the **Good** support tier, and the honest version of that is
-worth knowing before you compare it to the Claude Code or Codex setup. You get
-the MCP tools, the config to reach them and the managed instructions. You do not get hook-level
-interception: repowise never sees a tool call before it runs, never rewrites a
-noisy command, and never annotates a result afterwards, and there is no
-transcript mining after the session. What the extension itself surfaces in the
-gutter, on hover and in the dashboards is unaffected. Full comparison:
+VS Code is at the **Good** support tier: the MCP tools, the config to reach
+them and the managed instructions, but no hook-level interception (no command
+rewrites or result annotations) and no transcript mining. The extension's own
+gutter, hovers and dashboards are unaffected. Full comparison:
 [INTEGRATIONS.md](INTEGRATIONS.md).
-
-## Language Model Tools (Copilot Chat)
-
-In addition to standard MCP tools, the VS Code extension registers **6 native Language Model Tools** via VS Code's `vscode.lm.registerTool` API. When using GitHub Copilot Chat in Agent mode, Copilot can call these tools directly to inspect the Repowise index without requiring external server processes:
-
-| Tool Name | Parameters | Purpose |
-|---|---|---|
-| `repowise_searchCodebase` | `query` (string), `limit` (optional number) | Hybrid semantic + full-text search over indexed wiki pages. Returns ranked snippets and file targets. |
-| `repowise_getFileHealth` | `filePath` (string) | Defect, maintainability, and performance scores for a file, plus active biomarker findings. |
-| `repowise_getRefactoringPlans` | `filePath` (string) | Refactoring plans targeting symbols in the file, including effort bucket, confidence, and blast radius. |
-| `repowise_getBranchRisk` | `base` (optional string) | Scores uncommitted changes / working HEAD against the base branch, returning risk percentile, review priority, and risk drivers. |
-| `repowise_getSymbolInfo` | `filePath` (string), `symbolName` (optional string) | Line bounds, primary owner, callers, callees, and governing ADR decisions for indexed symbols. |
-| `repowise_getFileDocs` | `filePath` (string) | Reads the generated Repowise wiki page content for a specified file. |
-
-All native LM tools are read-only, bounded (max 30,000 chars per payload to avoid token flooding), and respect workspace boundary checks. Toggle native LM tool availability via `repowise.agentTools.enabled` in settings.
 
 ## Settings
 
-The fastest way to tune everything is **Repowise: Open Settings**, a panel
-covering every surface with plain-language descriptions. The full list:
+**Repowise: Open Settings** opens a panel covering every surface. The full list:
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `repowise.server.autoStart` | `ask` | Start the local server automatically, ask first, or never |
+| `repowise.server.idleStopMinutes` | `0` | Stop a server the extension started after this many minutes without a request from the editor; `0` keeps it running |
 | `repowise.server.port` | discover | Override the server port instead of automatic discovery |
 | `repowise.cliPath` | PATH | Absolute path to the `repowise` executable |
-| `repowise.agentTools.enabled` | `true` | Enable or disable native VS Code Language Model Tools for Copilot Chat |
 | `repowise.diagnostics.enabled` | `false` | Publish health findings to the Problems panel |
 | `repowise.diagnostics.minSeverity` | `high` | Lowest severity surfaced in the Problems panel |
-| `repowise.diagnostics.dimensions` | defect, maintainability, performance | Health dimensions included in the Problems panel. `advisory` is selectable and off by default: it never deducts from a score, and it reaches the gutter, the hovers and the language-model tools regardless |
+| `repowise.diagnostics.dimensions` | defect, maintainability, performance | Health dimensions included in the Problems panel. `advisory` is selectable and off by default: it never deducts from a score, and it reaches the gutter and the hovers regardless |
 | `repowise.gutterHeat.enabled` | `true` | Shade the gutter next to findings |
 | `repowise.fileDecorations.enabled` | `true` | Badge the worst-health files in the explorer |
 | `repowise.fileDecorations.maxScore` | `4` | Health score at or below which a file is badged |
 | `repowise.codeLens.enabled` | `true` | Show refactoring plan lenses |
 | `repowise.hover.enabled` | `true` | Show health context on hover |
 | `repowise.hover.symbolDetail` | `true` | Callers, ownership, and decisions on symbol hover |
-| `repowise.risk.baseBranch` | default branch | Base branch change risk is scored against |
 | `repowise.changeIntel.cochangeNudge` | `true` | Show the quiet "usually change together" status-bar hint |
 | `repowise.changeIntel.cochangeMinScore` | `4` | Minimum historical co-change count before a related file is surfaced |
 
 ## Privacy
 
-The extension talks only to the local Repowise CLI and server on your machine
-and reads the index under `.repowise/`. It sends no telemetry of its own. The
-CLI's own telemetry opt-out is respected because the extension itself sends
-nothing.
+The extension talks only to the local Repowise CLI and server and reads the
+index under `.repowise/`. It sends no telemetry of its own.
 
 The extension source lives in [`packages/vscode`](../../packages/vscode).

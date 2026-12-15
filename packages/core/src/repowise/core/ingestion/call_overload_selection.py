@@ -6,26 +6,34 @@ member by argument count, then by the typed arguments (Java's most-specific rule
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import cache
 from types import MappingProxyType
 
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
 from .language_data import get_builtin_types
-from .languages.receiver_types import external_type_name
-from .models import CallSite, ParsedFile, Symbol
+from .languages.receiver_types import _CPP_TYPE, external_type_name
+from .models import CSHARP_INTEGER_CONSTANT, CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
     clr_parameter_type,
     erased_parameter_types,
     erased_type,
+    file_of_symbol,
+    non_const_twin_ids,
     pair_overloads,
     parameter_type_arity,
     split_symbol_id,
 )
+from .type_names import bare_type_name, csharp_extension_receiver
+
+# Languages whose prototypes and bodies pair member by member, and whose
+# ``static`` (or anonymous-namespace) symbols no other translation unit sees.
+C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
 
 
 def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> int | None:
@@ -102,7 +110,10 @@ _NO_REPO_TYPES: Mapping[str, bool] = MappingProxyType({})
 
 
 def _argument_fit(
-    parameter: str, argument: str, repo_types: Mapping[str, bool] = _NO_REPO_TYPES
+    parameter: str,
+    argument: str,
+    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
+    type_parameters: frozenset[str] = frozenset(),
 ) -> int | None:
     """How near a Java argument reaches *parameter*: 0 exactly, 1 widened, 2 boxed; None never.
 
@@ -119,12 +130,25 @@ def _argument_fit(
         return 0
     levels = _JAVA_LITERAL_LEVELS.get(argument)
     if levels is None:
-        return _reference_fit(parameter, argument)
+        return _reference_fit(parameter, argument, repo_types, type_parameters)
     if parameter.endswith("[]"):
         return 1 if argument == "null" else None
     if parameter not in _JAVA_JUDGED_PARAMETERS:
-        return _UNJUDGED_LEVEL[argument]
+        return _unjudged_literal_fit(parameter, argument, repo_types, type_parameters)
     return levels.get(parameter)
+
+
+def _unjudged_literal_fit(
+    parameter: str,
+    argument: str,
+    repo_types: Mapping[str, bool],
+    type_parameters: frozenset[str] = frozenset(),
+) -> int | None:
+    """A literal reaching a class parameter: by boxing, or as a String; None where its class cannot."""
+    boxed = _JAVA_BOXES.get(argument, argument)
+    if argument != "null" and not _final_may_reach(parameter, boxed, repo_types, type_parameters):
+        return None
+    return _UNJUDGED_LEVEL[argument]
 
 
 # JDK functional interfaces: (parameter count, whether the function returns a value).
@@ -178,24 +202,64 @@ _NO_LAMBDA_TARGETS = _JAVA_PRIMITIVES | _JAVA_FINAL_PARAMETERS | frozenset(
 )
 
 
-def _reference_fit(parameter: str, argument: str) -> int | None:
+# The supertypes every String and box shares, and the one each adds.
+_JAVA_FINAL_SUPERTYPES = frozenset({"Object", "Comparable", "Serializable", "Constable"})
+_JAVA_OWN_SUPERTYPE = {
+    "String": "CharSequence",
+    **{box: "Number" for box in _JAVA_UNBOXED if box not in ("Boolean", "Character")},
+}
+
+
+# JDK types a parameter commonly names; a String or a box reaches only its supertypes among them.
+_JAVA_KNOWN_TYPES = _NO_LAMBDA_TARGETS | frozenset(
+    {"CharSequence", "Collection", "List", "Set", "Map", "Iterable", "Iterator", "Queue",
+     "Deque", "Stream", "SortedSet", "SortedMap", "NavigableSet", "NavigableMap",
+     *_JAVA_FUNCTIONAL_SHAPES}
+)
+
+
+def _reference_fit(
+    parameter: str,
+    argument: str,
+    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
+    type_parameters: frozenset[str] = frozenset(),
+) -> int | None:
     """How a value of class or array type *argument* reaches *parameter*.
 
     0 as itself; 2 unboxed, 3 unboxed and widened; None where it never can
-    (a primitive, another final class, an array it is not). An array reaches
-    a covariant array at 1 and anything else (``Object``) at 2. Any other
-    parameter may be a supertype or a type variable: 1, which an exact
-    match beats and nothing else tells apart.
+    (a primitive, another final class, an array it is not, or a known type
+    that is no supertype of a String or a box). An array reaches a covariant
+    array at 1 and anything else (``Object``) at 2. Any other parameter may
+    be a supertype or a type variable: 1, which an exact match beats and
+    nothing else tells apart.
     """
     if parameter == argument:
         return 0
     if parameter in _JAVA_PRIMITIVES:
         return _unboxed_fit(parameter, argument)
     if argument.endswith("[]"):
-        return _array_fit(parameter, argument)
+        return _array_fit(parameter, argument, repo_types, type_parameters)
     if parameter in _JAVA_FINAL_PARAMETERS or parameter.endswith("[]"):
         return None
+    if argument in _JAVA_FINAL_PARAMETERS and not _final_may_reach(
+        parameter, argument, repo_types, type_parameters
+    ):
+        return None
     return 1
+
+
+def _final_may_reach(
+    parameter: str,
+    argument: str,
+    repo_types: Mapping[str, bool],
+    type_parameters: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether a String or box *argument* may reach *parameter*: a supertype or a type variable."""
+    if parameter in _JAVA_FINAL_SUPERTYPES or parameter == _JAVA_OWN_SUPERTYPE.get(argument):
+        return True
+    if parameter in type_parameters:
+        return True
+    return parameter not in _JAVA_KNOWN_TYPES and parameter not in repo_types
 
 
 def _unboxed_fit(parameter: str, argument: str) -> int | None:
@@ -206,17 +270,46 @@ def _unboxed_fit(parameter: str, argument: str) -> int | None:
     return 2 if parameter == unboxed else 3
 
 
-def _array_fit(parameter: str, argument: str) -> int | None:
+# The supertypes of every array type.
+_JAVA_ARRAY_SUPERTYPES = frozenset({"Object", "Cloneable", "Serializable"})
+
+
+def _array_fit(
+    parameter: str,
+    argument: str,
+    repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
+    type_parameters: frozenset[str] = frozenset(),
+) -> int | None:
     """``String[]`` reaches ``Object[]`` (1, covariance) and ``Object`` (2).
 
-    A primitive array reaches no other array, and no array a final class.
+    A primitive array reaches no other array, and no known type but an
+    array's supertypes; an unknown name may be a type variable.
     """
     if not parameter.endswith("[]"):
-        return None if parameter in _JAVA_FINAL_PARAMETERS else 2
+        if not parameter or parameter in _JAVA_ARRAY_SUPERTYPES:
+            return 2
+        if parameter in type_parameters:
+            return 2
+        return None if parameter in _JAVA_KNOWN_TYPES or parameter in repo_types else 2
     element, takes = argument.removesuffix("[]"), parameter.removesuffix("[]")
     if element in _JAVA_PRIMITIVES or takes in _JAVA_PRIMITIVES:
         return None
-    return None if _argument_fit(takes, element) is None else 1
+    return None if _argument_fit(takes, element, repo_types, type_parameters) is None else 1
+
+
+def _needs_java_type_parameters(
+    language: str,
+    typed: list[tuple[str, list[str]]],
+    repo_types: Mapping[str, bool],
+) -> bool:
+    """Whether any candidate Java member parameter might collide with known or repo types."""
+    if language != "java":
+        return False
+    return any(
+        p in repo_types or p in _JAVA_KNOWN_TYPES
+        for _, params in typed
+        for p in params
+    )
 
 
 def _closest_fit(
@@ -224,6 +317,7 @@ def _closest_fit(
     argument_types: tuple[str | None, ...],
     expanded: bool,
     repo_types: Mapping[str, bool] = _NO_REPO_TYPES,
+    type_parameters: Mapping[str, frozenset[str]] | None = None,
 ) -> str | None:
     """The one member the typed arguments fit most closely, or None on a tie.
 
@@ -235,9 +329,15 @@ def _closest_fit(
         return None
     ranked: dict[int, list[str]] = defaultdict(list)
     for member, parameters in members:
+        member_type_params = (
+            type_parameters.get(member, frozenset()) if type_parameters else frozenset()
+        )
         fits = [
             _argument_fit(
-                _parameter_taking(parameters, argument_types, index, expanded), argument, repo_types
+                _parameter_taking(parameters, argument_types, index, expanded),
+                argument,
+                repo_types,
+                member_type_params,
             )
             for index, argument in enumerate(argument_types)
             if argument is not None
@@ -299,6 +399,30 @@ def _exact_apex_fit(
         return _apex_may_take(parameter, argument, repo_types)
 
     return None if any(takes(parameters, may_take) for parameters in others) else exact[0]
+
+
+def _exact_kotlin_fit(
+    members: list[tuple[str, list[str]]], argument_types: tuple[str | None, ...]
+) -> str | None:
+    """The one Kotlin member whose parameters are exactly the typed arguments' types.
+
+    Kotlin converts no argument implicitly, and of the members an argument
+    could reach through a supertype the exact one is the most specific, so
+    an exact match decides. Only where the members agree on every untyped
+    argument, which may be one the exact member cannot take. An ``Any``
+    argument is left out: a smart cast may have narrowed it.
+    """
+    if not _untyped_agree(members, argument_types, False):
+        return None
+    typed = [(index, argument.rstrip("?")) for index, argument in enumerate(argument_types) if argument]
+    if any(argument == "Any" for _, argument in typed):
+        return None
+    exact = [
+        member
+        for member, parameters in members
+        if all(index < len(parameters) and parameters[index].rstrip("?") == argument for index, argument in typed)
+    ]
+    return exact[0] if len(exact) == 1 else None
 
 
 def _apex_may_take(parameter: str, argument: str, repo_types: frozenset[str]) -> bool:
@@ -383,6 +507,71 @@ def _kotlin_function_refusing(symbol: Symbol | None, argument_count: int | None)
     return not _takes(symbol, argument_count)
 
 
+def _could_recurse(symbol: Symbol | None, argument_count: int | None) -> bool:
+    """Whether a call of *argument_count* arguments to *symbol*'s own name may be *symbol*.
+
+    Not where arity binds (Java, C#, C++, Kotlin) and *symbol* cannot take the
+    count: the call means another overload of the name, an inherited one.
+    """
+    if symbol is None or argument_count is None:
+        return True
+    if symbol.language == "kotlin":
+        return not _kotlin_function_refusing(symbol, argument_count)
+    return symbol.language not in ("java", "csharp", "cpp") or _takes(symbol, argument_count)
+
+
+# ``va_list ap, aq`` up to the end of its declaration or parameter list.
+_VA_LIST_DECLARATION = re.compile(r"\b(?:__builtin_)?va_list\b([^;(){}]*)")
+# The last word of a parameter, before any array brackets: its name.
+_PARAMETER_NAME = re.compile(r"\b(\w+)\s*(?:\[[^\]]*\]\s*)*$")
+_VA_LIST_DECLARATOR = re.compile(r"\s*[&*]*\s*(\w+)\s*(?:=.*)?$", re.S)
+
+
+def _declarator_names(declarators: str) -> Iterator[str]:
+    """The names a declarator list (``ap, aq = x``) declares, up to a second word.
+
+    ``va_list ap, int n)``: a second word starts the next parameter.
+    """
+    for declarator in declarators.split(","):
+        named = _VA_LIST_DECLARATOR.match(declarator)
+        if named is None:
+            return
+        yield named.group(1)
+
+
+def _parameter_names(symbol: Symbol | None) -> frozenset[str]:
+    """The names a C-family callable's parameters declare (``const char* msg`` gives ``msg``)."""
+    parameters = signature_parameters(symbol.signature or "") if symbol else None
+    return frozenset(
+        named.group(1)
+        for parameter in parameters or ()
+        if (named := _PARAMETER_NAME.search(parameter.split("=", 1)[0]))
+    )
+
+
+def _refuses_without_va_list(
+    symbol: Symbol, argument_count: int, argument_types: _ArgumentTypes
+) -> bool:
+    """Does C++ *symbol* take a ``va_list`` at an argument that cannot be one?
+
+    Only a ``va_list`` variable passes as one, so ``Error("%s", s)`` calls
+    ``Error(const char*, ...)``, never its ``Error(const char*, va_list)`` twin.
+    An argument of unknown type (a field, ``*p``, a global) may be one.
+    """
+    if symbol.language != "cpp" or "va_list" not in (symbol.signature or ""):
+        return False
+    passed = argument_types or ()
+    return any(
+        parameter == "va_list" and i < len(passed) and _cpp_not_va_list(passed[i])
+        for i, parameter in enumerate(erased_parameter_types(symbol)[:argument_count])
+    )
+
+
+def _cpp_not_va_list(argument: str | None) -> bool:
+    """Is a C++ argument of type or mark *argument* (``_cpp_arguments``) proven no ``va_list``?"""
+    return argument is not None and argument.rstrip("&") != "va_list"
+
+
 def _takes(symbol: Symbol, argument_count: int) -> bool:
     """Whether *symbol*'s parameters admit *argument_count*; an unread signature does."""
     admitted = signature_parameter_range(symbol.signature or "", symbol.language)
@@ -396,6 +585,39 @@ _CSHARP_CLOSED_TYPES = frozenset(
      "ulong", "short", "ushort", "nint", "nuint", "string", "TimeSpan", "DateTime",
      "DateTimeOffset", "Guid", "CancellationToken"}
 )
+
+# Framework collection types: none converts to a closed type.
+_CSHARP_COLLECTIONS = frozenset(
+    {"IEnumerable", "ICollection", "IList", "IDictionary", "IReadOnlyCollection", "IReadOnlyList",
+     "IReadOnlyDictionary", "ISet", "List", "Dictionary", "HashSet", "Queue", "Stack"}
+)
+
+# The closed types a value of each C# builtin reaches: itself, and its implicit
+# numeric conversions. An unsuffixed integer constant reaches every numeric
+# type, which its value may fit.
+_CSHARP_NUMERIC = frozenset(
+    {"sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "nint", "nuint",
+     "float", "double", "decimal"}
+)
+_CSHARP_BUILTIN_REACH: dict[str, frozenset[str]] = {
+    name: frozenset({name, *wider.split()})
+    for name, wider in {
+        "sbyte": "short int long float double decimal nint",
+        "byte": "short ushort int uint long ulong float double decimal nint nuint",
+        "short": "int long float double decimal nint",
+        "ushort": "int uint long ulong float double decimal nint nuint",
+        "int": "long float double decimal nint",
+        "uint": "long ulong float double decimal nuint",
+        "long": "float double decimal",
+        "ulong": "float double decimal",
+        "char": "ushort int uint long ulong float double decimal nint nuint",
+        "float": "double",
+        "double": "",
+        "decimal": "",
+        "bool": "",
+        "string": "",
+    }.items()
+} | {CSHARP_INTEGER_CONSTANT: _CSHARP_NUMERIC}
 
 # How many parameters a lambda converting to ``Func`N`` / ``Action`N`` declares, past N.
 _CSHARP_LAMBDA_PARAMETERS = {"Func": -1, "Action": 0}
@@ -423,12 +645,122 @@ def _csharp_may_take(parameter: str, argument: str, shape_of: Callable[[str], st
         return True
     head = erased.rstrip("?")
     framework = shape_of(head) is None
+    if argument.startswith("async "):
+        if framework and _csharp_refuses_async(parameter, head):
+            return False
+        argument = argument.removeprefix("async ")
     if argument.startswith("=>") or "`" in argument:
         return framework and _csharp_delegate_fits(parameter, head, argument)
     written = argument.removeprefix("new ")
+    framework_verdict = _csharp_framework_reach(head, written, shape_of) if framework else None
+    if framework_verdict is not None:
+        return framework_verdict
     if written == head or shape_of(written) not in ("interface", "value"):
         return True
     return not framework or (head not in _CSHARP_CLOSED_TYPES and head not in _CSHARP_DELEGATES)
+
+
+_CSHARP_TYPE_PARAMETER = re.compile(r"T(?:[A-Z]\w*)?")
+
+
+def _csharp_refuses_async(parameter: str, head: str) -> bool:
+    """Does framework delegate *head* refuse an ``async`` lambda?
+
+    ``async void`` converts to an ``Action``; any other delegate must return a task.
+    """
+    return head in _CSHARP_DELEGATES and head != "Action" and not _csharp_may_return_task(parameter, head)
+
+
+def _csharp_may_return_task(parameter: str, head: str) -> bool:
+    """Could *parameter*, a framework delegate, return a task, as an ``async`` lambda does?
+
+    Only a ``Func`` can, and only when its result, the last type argument, is a
+    task or a type parameter (``Func<T>``), which may be inferred as one.
+    Ceiling: a type parameter is told by its conventional name (``T``, ``TResult``).
+    """
+    if head != "Func":
+        return False
+    written = parameter.partition("=")[0]
+    inner = written[written.find("<") + 1 : written.rfind(">")]
+    depth, last = 0, 0
+    for index, char in enumerate(inner):
+        depth += (char == "<") - (char == ">")
+        if char == "," and depth == 0:
+            last = index + 1
+    result = bare_type_name(inner[last:])
+    return result in ("Task", "ValueTask") or _CSHARP_TYPE_PARAMETER.fullmatch(result) is not None
+
+
+def _csharp_exact(parameter: str, argument: str) -> bool:
+    """Does *argument* reach C# *parameter* by identity, the best conversion there is?
+
+    A named value, construction or literal of the parameter's own type, or a
+    delegate value of its own delegate type and arity.
+    """
+    head = erased_type(parameter)
+    kind, tick, arity = argument.partition("`")
+    if tick:
+        return kind in _CSHARP_LAMBDA_PARAMETERS and (head, parameter_type_arity(parameter)) == (
+            kind,
+            int(arity),
+        )
+    written = argument.removeprefix("new ")
+    return written == head or (written == CSHARP_INTEGER_CONSTANT and head == "int")
+
+
+_Conversion = tuple[str, bool | None]
+
+
+def _csharp_conversion(parameter: str, argument: str | None) -> _Conversion:
+    """*parameter*'s type, and whether *argument* reaches it best; None when unjudged.
+
+    An ``async`` lambda converts better to a ``Func`` that may return its task
+    than to an ``Action``. Any other lambda, and a method group, is unjudged:
+    which conversion is better depends on its body. Ceiling: an ``async`` lambda
+    returning a value (``Func<Task<int>>``) is not told from one that returns none.
+    """
+    written = clr_parameter_type(parameter)
+    if argument is not None and argument.startswith("async "):
+        head = erased_type(parameter).rstrip("?")
+        if head in ("Func", "Action"):
+            return written, _csharp_may_return_task(parameter, head)
+        return written, None
+    if argument is None or argument.startswith(("=>", "group`")):
+        return written, None
+    return written, _csharp_exact(parameter, argument)
+
+
+def _csharp_better(mine: list[_Conversion], theirs: list[_Conversion]) -> bool:
+    """Is a member converting its arguments as *mine* better than one converting them as *theirs*?
+
+    Better when no argument converts worse and at least one converts better.
+    Where an argument is unjudged the two must take it as one type, since it
+    may fit only one of them.
+    """
+    if len(mine) != len(theirs):
+        return False
+    pairs = list(zip(mine, theirs, strict=True))
+    if any((a is None or b is None) and ta != tb for (ta, a), (tb, b) in pairs):
+        return False
+    return all(a or not b for (_, a), (_, b) in pairs) and any(a and not b for (_, a), (_, b) in pairs)
+
+
+def _csharp_framework_reach(
+    head: str, written: str, shape_of: Callable[[str], str | None]
+) -> bool | None:
+    """Whether a builtin or framework collection *written* reaches framework type *head*; None: unknown.
+
+    A builtin reaches the builtins its implicit conversions name and, a string
+    being chars, ``IEnumerable`` among collections; a collection reaches no builtin.
+    """
+    if written in _CSHARP_BUILTIN_REACH:
+        if head in _CSHARP_CLOSED_TYPES:
+            return head in _CSHARP_BUILTIN_REACH[written]
+        if head in _CSHARP_COLLECTIONS:
+            return (written, head) == ("string", "IEnumerable")
+    if head in _CSHARP_CLOSED_TYPES and written in _CSHARP_COLLECTIONS and shape_of(written) is None:
+        return False
+    return None
 
 
 def _csharp_delegate_fits(parameter: str, head: str, argument: str) -> bool:
@@ -453,12 +785,61 @@ def _csharp_count_fits(head: str, arity: int, count: int) -> bool:
     return count == arity + offset
 
 
-def _csharp_parameter_named(signature: str, name: str) -> str | None:
-    """The parameter of *signature* that declares *name*, as written, or None."""
-    for parameter in signature_parameters(signature) or []:
+def _csharp_filled(
+    parameters: list[str], arguments: list[str | None]
+) -> list[tuple[str, str | None]] | None:
+    """Each argument beside the parameter it fills, or None when one names no parameter.
+
+    A named argument (``onRetry:f``) fills the parameter of that name; a
+    positional one past the list (``params``) is left out.
+    """
+    pairs = []
+    for index, argument in enumerate(arguments):
+        label, colon, value = (argument or "").partition(":")
+        if colon:
+            named = _csharp_parameter_in(parameters, label)
+            if named is None:
+                return None
+            pairs.append((named, value or None))
+        elif index < len(parameters):
+            pairs.append((parameters[index], argument))
+    return pairs
+
+
+def _csharp_parameter_in(parameters: list[str], name: str) -> str | None:
+    """The parameter among *parameters* that declares *name*, as written, or None."""
+    for parameter in parameters:
         if parameter.partition("=")[0].split()[-1:] == [name]:
             return parameter
     return None
+
+
+def _csharp_parameter_named(signature: str, name: str) -> str | None:
+    """The parameter of *signature* that declares *name*, as written, or None."""
+    return _csharp_parameter_in(signature_parameters(signature) or [], name)
+
+
+_CPP_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def _line_offset(raw: bytes, line: int) -> int:
+    """The offset *line* (1-based) starts at in *raw*, or its length past the last line."""
+    offset = 0
+    for _ in range(line - 1):
+        found = raw.find(b"\n", offset)
+        if found < 0:
+            return len(raw)
+        offset = found + 1
+    return offset
+
+
+@cache
+def _cpp_declarations_of(name: str) -> re.Pattern[str]:
+    """``const T& name``, ``T const* name``, ``T name``: a C++ declaration of *name*, its const marked."""
+    return re.compile(
+        rf"(?<![\w.>:])(?:(?P<const>const)\s+)?{_CPP_TYPE}(?:\s+(?P<const_after>const))?"
+        rf"\s*[*&]{{0,2}}\s*{re.escape(name)}\s*[=;,){{\[]"
+    )
 
 
 class OverloadSelectionMixin:
@@ -468,11 +849,16 @@ class OverloadSelectionMixin:
         """Record overload sets and Rust build variants for one parsed file."""
         members: dict[tuple[str, str | None], list[Symbol]] = defaultdict(list)
         variants: dict[str, list[Symbol]] = defaultdict(list)
+        plain = {sym.id: sym for sym in parsed.symbols if split_symbol_id(sym.id)[1] is None}
 
         for sym in parsed.symbols:
             base, payload = split_symbol_id(sym.id)
             if payload is None:
                 continue
+            twin = self._record_const_twin(sym.id, plain)
+            if twin is not None:
+                # A plain-id twin joins the set, so a call chooses between the two.
+                members[(base, sym.extension_receiver)].append(twin)
             if payload[0].isdigit():
                 members[(base, sym.extension_receiver)].append(sym)
             else:
@@ -508,21 +894,66 @@ class OverloadSelectionMixin:
 
         return representatives
 
+    def _record_const_twin(self, symbol_id: str, plain: Mapping[str, Symbol]) -> Symbol | None:
+        """Link a C++ ``@const`` member and its non-const twin; the twin when it holds a plain id."""
+        candidates = non_const_twin_ids(symbol_id)
+        if candidates is None:
+            return None
+        typed, base = candidates
+        twin = typed if typed in self._symbols_by_id else base
+        if twin not in self._symbols_by_id:
+            return None
+        self._const_twins[symbol_id] = twin
+        self._const_twins[twin] = symbol_id
+        held = plain.get(base) if twin == base else None
+        if held is not None and held.id in self._overload_rep:
+            return None
+        return held
+
+    def _const_twin_target(self, target: str, caller_id: str, call: CallSite) -> str:
+        """*target*, or its const twin when the object the call runs on is const."""
+        twin = self._const_twins.get(target)
+        if twin is None:
+            return target
+        const_id, other = (target, twin) if non_const_twin_ids(target) else (twin, target)
+        return const_id if self._runs_on_const(caller_id, call) else other
+
+    def _runs_on_const(self, caller_id: str, call: CallSite) -> bool:
+        """Is the call's object const: ``this`` in a const member, or a receiver declared const?
+
+        A receiver is read off its last declaration between the caller's first
+        line and the call; a field or a global declared elsewhere reads as non-const.
+        """
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None:
+            return False
+        name = call.receiver_name
+        if name in (None, "this"):
+            return "const" in caller.modifiers
+        raw = self._raw_source(file_of_symbol(caller_id))
+        start = _line_offset(raw, caller.start_line)
+        # Up to the call itself, so a name redeclared later on its line is not read.
+        end = call.start_byte if call.start_byte > start else _line_offset(raw, call.line + 1)
+        span = _CPP_COMMENT.sub(" ", raw[start:end].decode("utf-8", "replace"))
+        declared = list(_cpp_declarations_of(name).finditer(span))
+        return bool(declared) and bool(declared[-1]["const"] or declared[-1]["const_after"])
+
     def _pair_overload_members(self) -> None:
         """Pair each member of a declared overload set with its definition.
 
-        ``_link_declarations`` pairs a declared set with a defined one by their
-        representatives; the members pair here by parameter count and types
-        (``pair_overloads``), so each declaration records its definition, even
-        when the source defines one plain-id member. The definition also admits
-        the defaults its declaration writes: C++ writes them on the header
-        declaration only, so ``f(int, int)`` alone would refuse the one-argument
-        call ``f(int, int = 0)`` admits.
+        Outside C, C++ and Objective-C, ``_link_declarations`` pairs a declared
+        set with a defined one by their representatives; the members pair here
+        by parameter count and types (``pair_overloads``), so each declaration
+        records its definition, even when the source defines one plain-id
+        member. The C family pairs member by member there already. Either way
+        the definition also admits the defaults its declaration writes: C++
+        writes them on the header declaration only, so ``f(int, int)`` alone
+        would refuse the one-argument call ``f(int, int = 0)`` admits.
         """
         symbols = self._symbols_by_id
         for declared, defined in list(self._decl_to_def.items()):
             declared_members = self._overload_members.get(declared, ())
-            if not declared_members:
+            if not declared_members or symbols[declared].language in C_LINKAGE_LANGUAGES:
                 continue
             defined_members = self._overload_members.get(defined, ())
             pairs = pair_overloads(
@@ -537,6 +968,39 @@ class OverloadSelectionMixin:
                 del self._decl_to_def[declared]
             if defined_members:
                 self._carry_declared_floors(defined, declared_members, pairs)
+        self._carry_member_floors()
+
+    def _carry_member_floors(self) -> None:
+        """Carry each C-family declared set's defaults onto the sets it pairs with.
+
+        Walked by set rather than by link, so a set whose first member has no
+        definition still lends its other members' defaults.
+        """
+        for rep, declared_members in list(self._overload_members.items()):
+            if self._symbols_by_id[rep].language not in C_LINKAGE_LANGUAGES:
+                continue
+            by_defined: dict[str, dict[str, str]] = defaultdict(dict)
+            for member, _ in declared_members:
+                target = self._decl_to_def.get(member)
+                if target is not None:
+                    by_defined[self._overload_rep.get(target, target)][member] = target
+            for defined, pairs in by_defined.items():
+                if defined in self._overload_members:
+                    self._carry_declared_floors(defined, declared_members, pairs)
+
+    def _paired_member(self, decl: Symbol, decl_index: str, members: list[Symbol]) -> str | None:
+        """The member of one definition set that C-family prototype *decl* declares.
+
+        A lone definition of a lone prototype pairs by name, as it always has.
+        Otherwise the parameter lists pair the way a declared set pairs with a
+        defined one (``pair_overloads``).
+        """
+        if len(members) == 1 and decl.id not in self._overload_rep:
+            return members[0].id
+        declared = [self._symbols_by_id[m] for m, _ in self._overload_members.get(decl_index, ())]
+        if all(sym.id != decl.id for sym in declared):
+            declared.append(decl)
+        return pair_overloads(declared, members).get(decl.id)
 
     def _carry_declared_floors(
         self,
@@ -556,29 +1020,123 @@ class OverloadSelectionMixin:
                 for member, (fewest, most) in self._overload_members[defined]
             )
 
-    def _build_variants(self, resolved: ResolvedCall) -> tuple[str, ...]:
+    def _build_variants(
+        self, resolved: ResolvedCall, call: CallSite | None = None
+    ) -> tuple[str, ...]:
         """The callees an edge fans out to: every build variant of its target.
 
         A variant calling its own name is recursion inside one build, where no
         sibling compiles, so it keeps its self edge and reaches no sibling.
+        Go variants live in separate files, and a call reaches only the ones
+        its own file can be built with (``GoBuildVariantsMixin``).
         """
-        variants = self._variant_siblings.get(resolved.callee_id, (resolved.callee_id,))
+        go_variants = self._go_build_variants(resolved, call)  # type: ignore[attr-defined]
+        variants = go_variants or self._variant_siblings.get(
+            resolved.callee_id, (resolved.callee_id,)
+        )
         return (resolved.caller_id,) if resolved.caller_id in variants else variants
+
+    def _refuses_recursion(self, sym_id: str | None, caller_id: str, call: CallSite) -> bool:
+        """Is *sym_id* the caller itself, with nothing to prove the call recursion?
+
+        Proof is a function that alone answers to its id and can take the
+        arguments. Otherwise the call may mean a twin of the id (an explicit
+        interface member, a generic or trait overload) or an inherited
+        overload, so an own-scope tier declines it as it always has.
+        """
+        if sym_id != caller_id:
+            return False
+        caller = self._symbols_by_id.get(caller_id)
+        return (
+            caller is None
+            or caller.kind not in _FUNCTION_KINDS
+            or caller_id in self._shared_ids
+            or not _could_recurse(caller, call.argument_count)
+        )
 
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Move an edge on an overload set onto the member its arguments call.
 
         Every tier answers with the set's representative; this is the one place
-        a member is chosen (``_overload_target``). An overload calling itself is
-        recursion, which draws no edge.
+        a member is chosen (``_overload_target``). Landing on the caller is
+        recursion only when the arguments pick it and the site reads as a call
+        to itself; a fallback onto it is no edge.
         """
+        partial = self._partial_constructor(resolved.callee_id, call)
+        if partial is not None:
+            return replace(resolved, callee_id=partial)
         rep = self._overload_rep.get(resolved.callee_id)
         if rep is None:
             return self._inherited_overload(resolved, call)
+        call = self._csharp_receiver_filled(rep, call)
         target = self._overload_target(rep, call.argument_count, call.argument_types)
-        if target == resolved.caller_id:
+        target = self._const_twin_target(target, resolved.caller_id, call)
+        if target != resolved.callee_id and not self._cpp_runnable_constructors(
+            ((target, None),), resolved.caller_id
+        ):
+            # A C++ construction already chose past a constructor it can never run.
+            return resolved
+        if target == resolved.caller_id and not self._picks_itself(rep, target, call):
             return None
         return resolved if target == resolved.callee_id else replace(resolved, callee_id=target)
+
+    def _csharp_receiver_filled(self, rep: str, call: CallSite) -> CallSite:
+        """*call* with its receiver counted when it fills a C# extension's ``this``.
+
+        ``x.Ext(a)`` passes two arguments to ``Ext(this T x, A a)``, so it never
+        means ``Ext(this T x)``. Called through its class (``Exts.Ext(x, a)``) or
+        bare, the count stands.
+        """
+        symbol = self._symbols_by_id.get(rep)
+        if symbol is None or symbol.language != "csharp" or call.argument_count is None:
+            return call
+        receiver = call.receiver_name or ("" if call.receiver_call is not None else None)
+        if receiver is None or receiver == symbol.parent_name or not self._extends_one_type(rep):
+            return call
+        return replace(call, argument_count=call.argument_count + 1)
+
+    def _extends_one_type(self, rep: str) -> bool:
+        """Does every member of *rep*'s C# set extend one type?
+
+        A static sibling, or one extending another arity of the type, never
+        takes the receiver as an argument.
+        """
+        extended = {
+            csharp_extension_receiver(self._symbols_by_id[member].signature or "")
+            for member, _ in self._overload_members.get(rep, ())
+        }
+        return len(extended) == 1 and None not in extended
+
+    def _partial_constructor(self, callee_id: str, call: CallSite) -> str | None:
+        """The one constructor of a C# ``partial`` type, across its files, the call's arguments take.
+
+        Each file's constructors form their own overload set, so the set the
+        tiers landed in may lack the one ``new T(..)`` means. None when the
+        callee is no such constructor or the arguments do not single one out.
+        """
+        callee = self._symbols_by_id.get(callee_id)
+        if callee is None or callee.language != "csharp" or callee.name != callee.parent_name:
+            return None
+        fragments = self._partial_fragments.get((self._symbol_paths_by_id[callee_id], callee.name))
+        if not fragments or len(fragments) < 2:
+            return None
+        members = [
+            member
+            for fragment in fragments
+            if (ctor := self._file_methods.get(fragment, {}).get((callee.name, callee.name)))
+            for member in self._overload_members.get(self._overload_rep.get(ctor, ctor))
+            or [(ctor, signature_parameter_range(self._symbols_by_id[ctor].signature or "", "csharp"))]
+        ]
+        found = self._deciding_members(members, call.argument_count, call.argument_types)
+        return found[0] if len(found) == 1 else None
+
+    def _picks_itself(self, rep: str, caller_id: str, call: CallSite) -> bool:
+        """Do the arguments pick the caller from its own set, at a site that reads as recursion?"""
+        if caller_id != self._pick_overload(rep, call.argument_count, call.argument_types):
+            return False
+        if self._refuses_recursion(caller_id, caller_id, call):
+            return False
+        return self._site_shows_recursion(call)
 
     def _inherited_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """A Java callee that cannot take the call's arguments yields to an inherited overload.
@@ -681,10 +1239,32 @@ class OverloadSelectionMixin:
         A tie there is broken by *argument_types* when the typed arguments
         fit exactly one member's parameters (``value(true)`` over ``value(String)``).
         """
-        if argument_count is None or rep in self._unranged_overload_sets:
+        if rep in self._unranged_overload_sets:
             return []
+        return self._deciding_members(self._overload_members.get(rep, ()), argument_count, argument_types)
+
+    def _deciding_members(
+        self,
+        members: Iterable[tuple[str, tuple[int, int | None] | None]],
+        argument_count: int | None,
+        argument_types: _ArgumentTypes = None,
+    ) -> list[str]:
+        """``_deciding_overloads`` over *members*, ``(id, admitted count range)`` pairs.
+
+        A member whose range is unread may take any count, so none is chosen.
+        """
+        members = list(members)
+        if argument_count is None or any(admitted is None for _, admitted in members):
+            return []
+        members = [
+            (member, admitted)
+            for member, admitted in members
+            if not _refuses_without_va_list(
+                self._symbols_by_id[member], argument_count, argument_types
+            )
+        ]
         phases: dict[int, list[str]] = defaultdict(list)
-        for member, admitted in self._overload_members.get(rep, ()):
+        for member, admitted in members:
             phase = _overload_phase(admitted, argument_count)
             if phase is not None:
                 phases[phase].append(member)
@@ -698,14 +1278,45 @@ class OverloadSelectionMixin:
         """*found* narrowed to the one member its typed arguments fit closest, if one does."""
         if len(found) < 2 or not argument_types:
             return found
+        if self._symbols_by_id[found[0]].language == "cpp":
+            # Past the declared parameters a varargs call is not ranked.
+            return found if expanded else self._cpp_typed_takers(found, argument_types)
         if self._symbols_by_id[found[0]].language == "csharp":
             return self._csharp_takers(found, argument_types)
         typed = [(m, erased_parameter_types(self._symbols_by_id[m])) for m in found]
-        if self._symbols_by_id[found[0]].language == "apex":
+        language = self._symbols_by_id[found[0]].language
+        if language == "apex":
             closest = _exact_apex_fit(typed, argument_types, self._folded_type_names())
+        elif language == "kotlin":
+            closest = _exact_kotlin_fit(typed, argument_types)
         else:
-            closest = _closest_fit(typed, argument_types, expanded, self._jvm_lambda_type_map())
+            repo_types = self._jvm_lambda_type_map()
+            type_params = (
+                self._member_type_parameters(found)
+                if _needs_java_type_parameters(language, typed, repo_types)
+                else None
+            )
+            closest = _closest_fit(
+                typed, argument_types, expanded, repo_types, type_params
+            )
         return found if closest is None else [closest]
+
+    def _member_type_parameters(self, members: list[str]) -> dict[str, frozenset[str]]:
+        """The type parameter names each Java member and its enclosing types declare."""
+        if not hasattr(self, "_java_type_parameters"):
+            return {}
+        cache = getattr(self, "_java_member_type_params_cache", None)
+        if cache is None:
+            cache = {}
+            self._java_member_type_params_cache = cache
+        result: dict[str, frozenset[str]] = {}
+        for m in members:
+            cached = cache.get(m)
+            if cached is None:
+                cached = frozenset(self._java_type_parameters(file_of_symbol(m), m))
+                cache[m] = cached
+            result[m] = cached
+        return result
 
     def _csharp_takers(self, found: list[str], argument_types: tuple[str | None, ...]) -> list[str]:
         """*found* narrowed to the C# members no argument's shape or type refuses.
@@ -715,17 +1326,29 @@ class OverloadSelectionMixin:
         was: the evidence is then about a call this set may not hold.
         """
         receiver, receiver_type, *arguments = argument_types
+        filled = {
+            member: _csharp_filled(self._csharp_parameters(member, receiver), arguments)
+            for member in found
+        }
         takers = [
             member
-            for member in found
-            if all(
+            for member, pairs in filled.items()
+            if pairs is not None
+            and all(
                 argument is None or _csharp_may_take(parameter, argument, self._csharp_shape)
-                for parameter, argument in zip(
-                    self._csharp_parameters(member, receiver), arguments, strict=False
-                )
+                for parameter, argument in pairs
             )
         ]
-        return self._csharp_exact_this(takers, receiver_type) or found
+        conversions = {
+            member: [_csharp_conversion(p, a) for p, a in filled[member] or ()] for member in takers
+        }
+        # A member another one beats is out; what remains may still tie.
+        best = [
+            member
+            for member in takers
+            if not any(_csharp_better(conversions[other], conversions[member]) for other in takers)
+        ]
+        return self._csharp_exact_this(best, receiver_type) or found
 
     def _csharp_exact_this(self, members: list[str], receiver_type: str | None) -> list[str]:
         """*members* narrowed to the extensions whose ``this`` is the receiver's own type.
@@ -834,9 +1457,17 @@ class OverloadSelectionMixin:
         So ``f(start, n)`` is judged as ``f(1L, 2)`` is. Asked only of a call
         to a name an overload set carries.
         """
+        language = self._language_of(file_path)
+        if language == "cpp":
+            # A class with one constructor or none: an implicit copy may still be what runs.
+            if call.target_name in self._overloaded_names or call.target_name in (
+                self._cpp_repo_type_names()
+            ):
+                return replace(call, argument_types=self._cpp_arguments(file_path, call))
+            return call
         if call.target_name not in self._overloaded_names:
             return call
-        if self._language_of(file_path) == "csharp":
+        if language == "csharp":
             return replace(call, argument_types=self._csharp_arguments(file_path, call))
         names = call.argument_names
         if not names:
@@ -849,6 +1480,24 @@ class OverloadSelectionMixin:
         )
         return replace(call, argument_types=types if any(types) else None)
 
+    def _cpp_va_list_names(self, file_path: str, caller_id: str) -> frozenset[str]:
+        """The names *caller_id* declares ``va_list``, parameters included (``va_list ap, aq;``).
+
+        Ceiling: a field or a ``typedef`` of ``va_list`` is not read.
+        """
+        key = (file_path, caller_id)
+        found = self._cpp_va_lists.get(key)
+        if found is None:
+            start, end = self._spans_for(file_path).get(caller_id, (1, 0))
+            body = "\n".join(self._text_of(file_path).splitlines()[start - 1 : end])
+            found = frozenset(
+                name
+                for declarators in _VA_LIST_DECLARATION.findall(body)
+                for name in _declarator_names(declarators)
+            )
+            self._cpp_va_lists[key] = found
+        return found
+
     def _csharp_arguments(self, file_path: str, call: CallSite) -> tuple[str | None, ...] | None:
         """The receiver (``""`` when chained, None when bare), its type, then each argument's shape or type.
 
@@ -857,13 +1506,37 @@ class OverloadSelectionMixin:
         names = call.argument_names or (None,) * len(call.argument_types or ())
         literals = call.argument_types or (None,) * len(names)
         caller_id = call.caller_symbol_id or ""
-        types = tuple(
-            literal or (self._argument_type(file_path, caller_id, name) if name else None)
+        types = [
+            self._csharp_argument(file_path, caller_id, literal, name)
             for literal, name in zip(literals, names, strict=True)
-        )
+        ]
         if not any(types):
             return None
         return (*self._csharp_receiver(file_path, call), *types)
+
+    def _csharp_argument(
+        self, file_path: str, caller_id: str, literal: str | None, name: str | None
+    ) -> str | None:
+        """One argument's shape, else its name's type; a named one keeps its ``label:``."""
+        label, colon, shape = (literal or "").partition(":")
+        found = (shape if colon else literal) or (
+            self._csharp_argument_type(file_path, caller_id, name) if name else None
+        )
+        return f"{label}:{found or ''}" if colon else found
+
+    def _csharp_argument_type(self, file_path: str, caller_id: str, name: str) -> str | None:
+        """``_argument_type`` for a C# argument; ``group`N`` for a method group ``owner.Method``.
+
+        The owner is a typed name or a repository type; its one method of that
+        name is the group. Ceiling: an inherited method is not read.
+        """
+        # An expression (value and member), not a type name: no type helper applies.
+        owner, dot, member = name.partition(".")
+        if not dot:
+            return self._argument_type(file_path, caller_id, name)
+        type_name = self._argument_type(file_path, caller_id, owner) or owner
+        type_id = self._unique_type_id(type_name, "csharp")
+        return self._csharp_group_in(type_id, member) if type_id is not None else None
 
     def _csharp_receiver(self, file_path: str, call: CallSite) -> tuple[str | None, str | None]:
         """A C# call's receiver (``""`` when chained, None when bare) and its declared type."""
@@ -899,8 +1572,9 @@ class OverloadSelectionMixin:
     def _csharp_delegate_argument(self, file_path: str, caller_id: str, name: str) -> str | None:
         """``Func`2`` when argument *name* is a ``Func<A, B>``, ``group`1`` for a method group; else None.
 
-        The declaration scan types no builtin, so a forwarded delegate is read
-        off the caller's own parameters, and a name the body neither binds
+        The declaration scan types no builtin, so a forwarded delegate, or a
+        parameter of a builtin type (``string id``), is read off the caller's
+        own parameters, and a name the body neither binds
         nor declares may be a method of the caller's class: one member, no
         overload set and no ``params``, whose parameter count a delegate
         conversion matches. Ceiling: a lambda parameter shadowing a caller
@@ -911,6 +1585,9 @@ class OverloadSelectionMixin:
         parameter = _csharp_parameter_named(caller.signature or "", name) if caller else None
         if parameter is not None:
             head = erased_type(parameter)
+            if head in _CSHARP_BUILTIN_REACH:
+                # A lambda parameter of the same name may shadow it, and its type is unread.
+                return None if name in self._bound_names_in(file_path, caller_id, "csharp") else head
             if head not in _CSHARP_LAMBDA_PARAMETERS:
                 return None
             return f"{head}`{parameter_type_arity(parameter)}"
@@ -922,7 +1599,11 @@ class OverloadSelectionMixin:
 
     def _csharp_method_group(self, caller_id: str, name: str) -> str | None:
         """``group`N`` when *name* is the caller class's one method of that name, of N fixed parameters."""
-        method_id = self._declares(self._caller_class_id(caller_id), name)
+        return self._csharp_group_in(self._caller_class_id(caller_id), name)
+
+    def _csharp_group_in(self, type_id: str, name: str) -> str | None:
+        """``group`N`` when *name* is *type_id*'s one method of that name, of N fixed parameters."""
+        method_id = self._declares(type_id, name)
         method = self._symbols_by_id.get(method_id) if method_id else None
         if method is None or method.kind != "method" or method_id in self._overload_rep:
             return None
@@ -936,6 +1617,7 @@ class OverloadSelectionMixin:
 
         The tiers answer such a call with the set's representative, which is
         refused as recursion when the caller is that representative itself.
+        The caller itself is left to the tiers, which judge its site.
         """
         caller_id = call.caller_symbol_id or ""
         rep = self._overload_rep.get(caller_id)

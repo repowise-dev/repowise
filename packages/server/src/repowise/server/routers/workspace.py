@@ -10,15 +10,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from repowise.core.agent_prompts import Flavor
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
-from repowise.core.workspace.repo_stats import member_stats, query_repo_stats
-from repowise.core.workspace.store import read_member_stats, store_path
+from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
+from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
     get_cross_repo_enricher,
     get_workspace_config,
@@ -53,6 +55,8 @@ from repowise.server.schemas.actions import (
     WorkspaceActionsResponse,
     WorkspaceCrossRepoAction,
     WorkspaceRepoActions,
+    WorkspaceSetupRepo,
+    WorkspaceSetupResponse,
 )
 from repowise.server.schemas.workspace import WorkspaceLinksBetweenResponse
 
@@ -79,9 +83,36 @@ def _member_stats(ws_config, ws_root: Path, read=query_repo_stats) -> dict[str, 
     wanted = {r.alias: (ws_root / r.path).resolve() for r in ws_config.repos}
     stored = read_member_stats(store_path(ws_root), wanted)
     return {
-        alias: stored[alias] if alias in stored else read(repo_db_path(repo))
+        alias: stored[alias] if alias in stored else _read_live(read, repo)
         for alias, repo in wanted.items()
     }
+
+
+#: The last live read per ``(reader, wiki.db)``: ``(stamp, stats)``. The store's
+#: row goes stale on the first write the server itself makes to an index, so
+#: without this every page load re-ran the aggregates (a second on a large one).
+_live_stats: dict[tuple[Callable[[Path], dict], Path], tuple[str, dict[str, Any]]] = {}
+
+
+def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
+    """*read* of *repo*'s ``wiki.db``, kept until the index or its state file
+    moves (the same stamps that make the store's row current), or the
+    checkout appears or goes."""
+    db = repo_db_path(repo)
+
+    def stamp() -> str:
+        return f"{int(repo.is_dir())}|{repo_stamp(repo)}|{db_stamp(db)}"
+
+    before = stamp()
+    hit = _live_stats.get((read, db))
+    if hit is not None and hit[0] == before:
+        return dict(hit[1])
+    stats = read(db)
+    # A write that landed mid-read leaves nothing kept, and so does a read that
+    # failed (an indexed repo with no repo row read): the next call reads again.
+    if stamp() == before and (stats.get("status") != "indexed" or stats.get("repo_id")):
+        _live_stats[(read, db)] = (before, stats)
+    return dict(stats)
 
 
 # ---------------------------------------------------------------------------
@@ -700,6 +731,110 @@ async def get_workspace_actions(
                 )
             )
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
+
+
+# ---------------------------------------------------------------------------
+# GET /api/workspace/setup
+# ---------------------------------------------------------------------------
+
+
+@router.get("/setup", response_model=WorkspaceSetupResponse)
+async def get_workspace_setup(
+    request: Request,
+    flavor: Flavor = Query("generic"),
+    ws_config=Depends(get_workspace_config),
+) -> WorkspaceSetupResponse:
+    """Setup across the workspace: one row per member, from the same steps its
+    own Setup page and Do next read, plus the workspace form of the agent pass."""
+    from repowise.core.agent_prompts import render_finish_setup_workspace
+
+    _require_workspace(ws_config)
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    ws_root_path = Path(ws_root) if ws_root else None
+    all_stats = (
+        await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
+    )
+    repos = [
+        await _member_setup(request, r, all_stats.get(r.alias, {}).get("repo_id"))
+        for r in ws_config.repos
+    ]
+    waiting = [r.path for r in repos if r.open > 0]
+    return WorkspaceSetupResponse(
+        repos=repos,
+        essentials_done=sum(r.essentials_done for r in repos),
+        open=sum(r.open for r in repos),
+        offer="finish_setup" if any(r.offer for r in repos) else None,
+        prompt=render_finish_setup_workspace(waiting, flavor) if waiting else None,
+    )
+
+
+async def _member_setup(request: Request, member, repo_id: str | None) -> WorkspaceSetupRepo:
+    from repowise.core.persistence import crud
+    from repowise.core.persistence.crud.analysis.actions import load_actions_view
+    from repowise.core.persistence.database import get_session
+    from repowise.server.services import setup_status
+
+    base = {"alias": member.alias, "path": member.path, "repo_id": repo_id}
+    if not repo_id:
+        return WorkspaceSetupRepo(**base, status="not_indexed", reason="Not indexed yet.")
+    try:
+        async with get_session(resolve_session_factory(request.app.state, repo_id)) as session:
+            repo = await crud.get_repository(session, repo_id)
+            facts = await setup_status.setup_facts(session, repo) if repo is not None else None
+            if facts is None:
+                return WorkspaceSetupRepo(
+                    **base, status="unavailable", reason="Its checkout is not on this machine."
+                )
+            index = await setup_status.index_section(session, repo)
+            view = await load_actions_view(session, repo_id, setup=facts, keep_setup=True)
+            evidence_stale = await _evidence_stale(session, repo_id, facts.runtime_stored)
+    except Exception as exc:  # one member must not cost the page
+        _log.warning("workspace setup: %s unavailable: %s", member.alias, exc)
+        return WorkspaceSetupRepo(
+            **base, status="unavailable", reason="Could not read this repository's index."
+        )
+    block = view.get("setup") or {}
+    calls = facts.agent_calls
+    steps = {a["rule"] for a in view["horizons"]["week"]["actions"]}
+    return WorkspaceSetupRepo(
+        **base,
+        status="available",
+        index_state=index["state"],
+        agent_calls=calls,
+        first_call_at=facts.first_call_at,
+        sync=facts.sync_hook,
+        coverage=_evidence_state(
+            facts.coverage_ingested, facts.coverage_reports, stale="coverage_stale" in steps
+        ),
+        evidence=_evidence_state(
+            facts.runtime_stored,
+            facts.evidence_files,
+            stale="runtime_stale" in steps or evidence_stale,
+        ),
+        open=int(block.get("open") or 0),
+        offer=block.get("offer"),
+        essentials_done=index["state"] == "up_to_date" and bool(calls) and facts.sync_hook is True,
+        rungs_done=list(block.get("rungs_done") or []),
+        rungs_open=list(block.get("rungs_open") or []),
+    )
+
+
+async def _evidence_stale(session: Any, repo_id: str, stored: bool | None) -> bool:
+    """Whether the stored runs were measured at another commit, so nothing ranks from them."""
+    if not stored:
+        return False
+    from repowise.core.persistence import crud
+
+    return await crud.measured_status(session, repo_id) == "stale"
+
+
+def _evidence_state(stored: bool | None, found: tuple, *, stale: bool = False) -> str | None:
+    """``stale`` when stored data no longer counts (measured at another commit, or old)."""
+    if stored is None:
+        return None
+    if stored:
+        return "stale" if stale else "on"
+    return "found" if found else "none"
 
 
 # ---------------------------------------------------------------------------

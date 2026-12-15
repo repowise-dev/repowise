@@ -127,7 +127,9 @@ class TestWsdlDialect:
 
 class TestJaxWsDialect:
     def test_extract_jaxws_endpoint(self) -> None:
-        ctx = _ctx("src/main/java/com/shop/stock/StockEndpoint.java", JAXWS_ENDPOINT_SOURCE, "soap_stock")
+        ctx = _ctx(
+            "src/main/java/com/shop/stock/StockEndpoint.java", JAXWS_ENDPOINT_SOURCE, "soap_stock"
+        )
         contracts = JaxWsDialect().extract(ctx)
         assert len(contracts) == 2
 
@@ -140,7 +142,9 @@ class TestJaxWsDialect:
         assert c_upd.contract_id == "soap::http://shop.com/stock/updatestock"
 
     def test_extract_wsimport_client(self) -> None:
-        ctx = _ctx("src/main/java/com/shop/client/PriceLookup.java", WSIMPORT_CLIENT_SOURCE, "soap_client")
+        ctx = _ctx(
+            "src/main/java/com/shop/client/PriceLookup.java", WSIMPORT_CLIENT_SOURCE, "soap_client"
+        )
         contracts = JaxWsDialect().extract(ctx)
         assert len(contracts) == 1
         assert contracts[0].contract_id == "soap::http://shop.com/stock/getstock"
@@ -241,14 +245,48 @@ namespace Shop.Client
         assert c_order.symbol_name == "IOrderService.PlaceOrder"
         assert c_order.origin == ContractOrigin.CLIENT_CALL
 
+    def test_extract_wcf_chained_channelfactory_uses_per_interface_namespace(self) -> None:
+        src = """
+using System.ServiceModel;
+
+[ServiceContract(Namespace = "http://shop.com/stock")]
+public interface IStockService { [OperationContract] decimal GetPrice(string sku); }
+
+[ServiceContract(Namespace = "http://shop.com/billing")]
+public interface IBillingService { [OperationContract] void Charge(string id); }
+
+public class Client {
+    public void Run() {
+        var billingFactory = new ChannelFactory<IBillingService>();
+        billingFactory.CreateChannel().Charge("ord-1");
+        new ChannelFactory<IBillingService>().CreateChannel().Charge("ord-2");
+    }
+}
+"""
+        contracts = SoapExtractor().extract(
+            Path("."), "wcf_client", files=[("src/Client.cs", ".cs", src)]
+        )
+        consumers = [c for c in contracts if c.role == "consumer"]
+        assert len(consumers) == 2
+        assert all(c.contract_id == "soap::http://shop.com/billing/charge" for c in consumers)
+        assert all(c.symbol_name == "IBillingService.Charge" for c in consumers)
+
 
 class TestSoapMatching:
     def test_wsdl_to_client_match(self) -> None:
         wsdl_ctx = _ctx("StockService.wsdl", WSDL_SOURCE, "soap_stock")
-        client_ctx = _ctx("src/main/java/com/shop/client/PriceLookup.java", WSIMPORT_CLIENT_SOURCE, "soap_client")
+        client_ctx = _ctx(
+            "src/main/java/com/shop/client/PriceLookup.java", WSIMPORT_CLIENT_SOURCE, "soap_client"
+        )
 
-        providers = SoapExtractor().extract(Path("."), "soap_stock", files=[(wsdl_ctx.rel_path, wsdl_ctx.suffix, wsdl_ctx.content)])
-        consumers = SoapExtractor().extract(Path("."), "soap_client", files=[(client_ctx.rel_path, client_ctx.suffix, client_ctx.content)])
+        providers = SoapExtractor().extract(
+            Path("."), "soap_stock", files=[(wsdl_ctx.rel_path, wsdl_ctx.suffix, wsdl_ctx.content)]
+        )
+        consumers = SoapExtractor().extract(
+            Path("."),
+            "soap_client",
+            files=[(client_ctx.rel_path, client_ctx.suffix, client_ctx.content)],
+        )
 
         links = match_contracts(providers + consumers)
         assert len(links) >= 1
@@ -263,8 +301,14 @@ class TestSoapMatching:
         svc_ctx = _ctx("StockService/IStockService.cs", WCF_SERVICE_SOURCE, "wcf_svc")
         client_ctx = _ctx("src/PriceClient.cs", WCF_CLIENT_SOURCE, "wcf_client")
 
-        providers = SoapExtractor().extract(Path("."), "wcf_svc", files=[(svc_ctx.rel_path, svc_ctx.suffix, svc_ctx.content)])
-        consumers = SoapExtractor().extract(Path("."), "wcf_client", files=[(client_ctx.rel_path, client_ctx.suffix, client_ctx.content)])
+        providers = SoapExtractor().extract(
+            Path("."), "wcf_svc", files=[(svc_ctx.rel_path, svc_ctx.suffix, svc_ctx.content)]
+        )
+        consumers = SoapExtractor().extract(
+            Path("."),
+            "wcf_client",
+            files=[(client_ctx.rel_path, client_ctx.suffix, client_ctx.content)],
+        )
 
         links = match_contracts(providers + consumers)
         assert len(links) == 1
