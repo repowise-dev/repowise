@@ -372,7 +372,7 @@ def _untracked_holding(
     if not needle.isascii():
         with contextlib.suppress(UnicodeEncodeError):
             raw.append(needle.encode("latin-1"))
-    body = b"|".join(re.escape(r) for r in raw)
+    body = b"(?:" + b"|".join(re.escape(r) for r in raw) + b")"
     held = re.compile(rb"(?<![A-Za-z0-9_])" + body + rb"(?![A-Za-z0-9_])" if word else body)
     # One pass per repo at a time, so each budget measures its own work and not
     # the prefetched passes it would share the interpreter with.

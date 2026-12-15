@@ -847,6 +847,16 @@ def test_non_ascii_needle_narrows_like_an_ascii_one(scan_repo, monkeypatch):
     assert _line_hits._scan_listed(scan_repo, needle, True) == (rows, reasons)
 
 
+def test_a_non_ascii_needle_in_a_longer_word_is_not_a_word_match(scan_repo):
+    (scan_repo / "notes.txt").write_bytes("a\u00e9 b\n".encode("latin-1"))
+
+    # The joined alternatives act as one unit, so the lookarounds bind the
+    # whole body: a latin-1 file holding the needle inside a longer word is
+    # not returned as holding the word.
+    assert _line_hits._files_holding(scan_repo, "\u00e9") == ["notes.txt"]
+    assert _line_hits._files_holding(scan_repo, "\u00e9", word=True) == []
+
+
 def test_non_ascii_needle_in_a_non_utf8_file_needs_the_python_scan(scan_repo):
     (scan_repo / "docs" / "guide.md").write_bytes(
         "Dernière mise à jour\n".encode("latin-1")
