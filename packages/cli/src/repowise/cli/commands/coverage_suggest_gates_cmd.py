@@ -49,11 +49,13 @@ def coverage_suggest_gates(repo: str | None, fmt: str) -> None:
         repowise coverage suggest-gates
         repowise coverage suggest-gates --format json
     """
+    from repowise.core.analysis.change_health.sources import pytest_roots_at
     from repowise.core.analysis.patch_coverage.suggest import render_yaml, unique_names
 
     root = repo_root(repo)
-    layout = _layout(root)
-    sources = [_codeowners(root), layout, _graph(root, {g.paths for g in layout.gates})]
+    roots = pytest_roots_at(str(root))
+    layout = _layout(root, roots)
+    sources = [_codeowners(root), layout, _graph(root, {g.paths for g in layout.gates}, roots)]
     unique_names(sources)
     if fmt == "json":
         emit_json({"sources": [s.to_dict() for s in sources]})
@@ -73,15 +75,15 @@ def _codeowners(root: Path):
     return GateSource("codeowners", rel if gates else f"{rel} names no owned paths", gates)
 
 
-def _layout(root: Path):
+def _layout(root: Path, roots):
     from repowise.core import git_refs
     from repowise.core.analysis.patch_coverage.suggest import GateSource, layout_gates
 
-    gates = layout_gates(git_refs.tracked_paths(str(root)))
+    gates = layout_gates(git_refs.tracked_paths(str(root)), roots=roots)
     return GateSource("layout", "git ls-files" if gates else "no source directories found", gates)
 
 
-def _graph(root: Path, layout_paths: set[tuple[str, ...]]):
+def _graph(root: Path, layout_paths: set[tuple[str, ...]], roots):
     """Community gates, minus any whose globs a layout gate already has."""
     from repowise.core.analysis.patch_coverage.suggest import (
         MIN_COMMUNITY_FILES,
@@ -97,14 +99,16 @@ def _graph(root: Path, layout_paths: set[tuple[str, ...]]):
     # One id for every file: the index never computed communities.
     if len(set(communities.values())) <= 1:
         return GateSource("graph", f"{at} has no communities computed")
-    gates, cut = community_gates(communities, _file_sizes(root, communities))
+    gates, cut = community_gates(communities, _file_sizes(root, communities), roots=roots)
     gates = [g for g in gates if g.paths not in layout_paths]
     if not gates:
         return GateSource(
             "graph",
             f"{at}: no community of {MIN_COMMUNITY_FILES}+ source files beyond the packages",
         )
-    return GateSource("graph", at + (f"; {cut} smaller communities not shown" if cut else ""), gates)
+    return GateSource(
+        "graph", at + (f"; {cut} smaller communities not shown" if cut else ""), gates
+    )
 
 
 def _file_sizes(root: Path, files) -> dict[str, int]:

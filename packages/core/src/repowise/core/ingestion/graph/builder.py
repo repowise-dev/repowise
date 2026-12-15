@@ -55,6 +55,7 @@ from ._stem import build_stem_map
 
 log = structlog.get_logger(__name__)
 
+
 def _clear_resolved_imports(parsed: ParsedFile) -> None:
     """Undo what a raising import resolution may have written onto *parsed*."""
     for imp in parsed.imports:
@@ -339,6 +340,10 @@ class GraphBuilder(
         """Hand the builder where pytest collects (the traverser's ``pytest_roots``)."""
         self._pytest_roots = roots
 
+    @property
+    def pytest_roots(self) -> Any | None:
+        return self._pytest_roots
+
     def resolver_context(self, graph: nx.DiGraph) -> ResolverContext:
         """The import-resolution context :meth:`build` resolves against.
 
@@ -348,7 +353,9 @@ class GraphBuilder(
         path_set = set(self._parsed_files.keys())
         if self._context_inputs is None:
             go_modules = read_go_modules(self._repo_path, prune_nested_git=self._prune_nested_git)
-            go_module_path = go_modules[-1][1] if go_modules else read_go_module_path(self._repo_path)
+            go_module_path = (
+                go_modules[-1][1] if go_modules else read_go_module_path(self._repo_path)
+            )
             self._context_inputs = (build_stem_map(path_set), go_modules, go_module_path)
         stem_map, go_modules, go_module_path = self._context_inputs
         return ResolverContext(

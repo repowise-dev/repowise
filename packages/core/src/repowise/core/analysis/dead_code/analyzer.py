@@ -24,6 +24,7 @@ import structlog
 from ...code_origin import code_origin
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
+from ...pytest_roots import PytestRoots
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
@@ -156,7 +157,9 @@ _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 
 #: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
 #: ``'../lib/util'``): at least two segments, so a bare package name never matches.
-_UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
+_UNINDEXED_SPECIFIER_RE = re.compile(
+    rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']"""
+)
 
 #: The ceiling for a file an unread file imports by path, such as
 #: a generated registry index. Stronger evidence of use than a shared name
@@ -183,8 +186,11 @@ class DeadCodeAnalyzer:
         unindexed_source_files: list[tuple[str, str]] | None = None,
         dotnet_index: Any | None = None,
         as_of: datetime | None = None,
+        *,
+        pytest_roots: PytestRoots | None = None,
     ) -> None:
         self.graph = graph
+        self._pytest_roots = pytest_roots
         # "Now" for git-age checks; resolved from the repo on first use.
         self._as_of = as_of
         # The C# resolver's project index (``GraphBuilder.dotnet_index``):
@@ -355,9 +361,7 @@ class DeadCodeAnalyzer:
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
         findings = [f for f in findings if f.confidence >= min_conf]
 
-        return DeadCodeReport.from_findings(
-            findings, hidden_below_threshold=hidden_below_threshold
-        )
+        return DeadCodeReport.from_findings(findings, hidden_below_threshold=hidden_below_threshold)
 
     def _run_passes(
         self,
@@ -368,14 +372,26 @@ class DeadCodeAnalyzer:
     ) -> list[DeadCodeFindingData]:
         """Run each enabled detection pass in order, reporting each stage to *on_step*."""
         passes: tuple[tuple[str, str, Callable[[], list[DeadCodeFindingData]]], ...] = (
-            ("detect_unreachable_files", "unreachable_files",
-             lambda: self._detect_unreachable_files(whitelist)),
-            ("detect_unused_exports", "unused_exports",
-             lambda: self._detect_unused_exports(dynamic_patterns, whitelist)),
-            ("detect_unused_internals", "unused_internals",
-             lambda: self._detect_unused_internals(dynamic_patterns, whitelist)),
-            ("detect_zombie_packages", "zombie_packages",
-             lambda: self._detect_zombie_packages(whitelist)),
+            (
+                "detect_unreachable_files",
+                "unreachable_files",
+                lambda: self._detect_unreachable_files(whitelist),
+            ),
+            (
+                "detect_unused_exports",
+                "unused_exports",
+                lambda: self._detect_unused_exports(dynamic_patterns, whitelist),
+            ),
+            (
+                "detect_unused_internals",
+                "unused_internals",
+                lambda: self._detect_unused_internals(dynamic_patterns, whitelist),
+            ),
+            (
+                "detect_zombie_packages",
+                "zombie_packages",
+                lambda: self._detect_zombie_packages(whitelist),
+            ),
         )
         findings: list[DeadCodeFindingData] = []
         for flag, stage, run in passes:
@@ -431,13 +447,12 @@ class DeadCodeAnalyzer:
             for n, d in self.graph.nodes.items()
             if "is_test" in d
         }
-        pytest_roots = getattr(getattr(self.graph, "graph", None), "get", lambda *_: None)("pytest_roots")
         findings = drop_named_modules(
             findings,
             self._source_map,
             self._dynamic_import_files,
             is_test_by_path=is_test_by_path,
-            roots=pytest_roots,
+            roots=self._pytest_roots,
         )
         findings = clamp_entry_shaped(
             findings, self._source_map, self._public_top_level_names(findings)
@@ -534,12 +549,17 @@ class DeadCodeAnalyzer:
         definition's header lines. An occurrence there is not a use of it."""
         sites: dict[str, list[tuple[str, int, int]]] = {}
         for _, data in self.graph.nodes(data=True):
-            if data.get("node_type") != "symbol" or data.get("language") not in _PREPROCESSED_LANGUAGES:
+            if (
+                data.get("node_type") != "symbol"
+                or data.get("language") not in _PREPROCESSED_LANGUAGES
+            ):
                 continue
             start, end = data.get("start_line") or 0, data.get("end_line") or 0
             if not data.get("is_declaration"):
                 end = min(end, start + DEFINITION_HEADER_LINES - 1)
-            sites.setdefault(data.get("name", ""), []).append((data.get("file_path", ""), start, end))
+            sites.setdefault(data.get("name", ""), []).append(
+                (data.get("file_path", ""), start, end)
+            )
         return sites
 
     def _unindexed_identifier_tokens(self) -> frozenset[str]:
@@ -582,7 +602,9 @@ class DeadCodeAnalyzer:
             budget -= len(blob)
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
-            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
+            file_tokens = {
+                m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)
+            }
             tokens.update(file_tokens)
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
@@ -801,9 +823,7 @@ class DeadCodeAnalyzer:
         ``X::X#0`` and ``X::X#2``.
         """
         if self._overload_units is None:
-            self._overload_units = overload_sets(
-                n for n in self.graph.nodes if isinstance(n, str)
-            )
+            self._overload_units = overload_sets(n for n in self.graph.nodes if isinstance(n, str))
         return self._overload_units.get(base_symbol_id(node), [])
 
     def _has_inbound_use(self, node: str, _visiting: frozenset[str] = frozenset()) -> bool:
@@ -858,7 +878,6 @@ class DeadCodeAnalyzer:
             node_span["start_line"] <= pred_span["start_line"]
             and pred_span["end_line"] <= node_span["end_line"]
         )
-
 
     # ------------------------------------------------------------------
     # Helpers

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
-from ...pytest_roots import PYTEST_CONFIG_NAMES
+from ...pytest_roots import PYTEST_CONFIG_NAMES, PytestRoots, read_pytest_roots
 from ..changed_lines import FileDiff, is_shallow_root, parse_unified_diff, untracked_diffs
 from ..git_cat_file import cat_file_batch
 from ..git_cli import path_filter, run_git, split_revspec, untracked_paths
@@ -300,6 +300,16 @@ class GitRevisionSource:
             )
             return sorted(p for p in out.split("\0") if p and PurePosixPath(p).name in names)
         return []
+
+
+def pytest_roots_at(repo_path: str, revision: str | None = None) -> PytestRoots:
+    """Read pytest config files from one revision or the working tree."""
+    source = GitRevisionSource(repo_path, hunks=False)
+    paths = source.config_paths(revision, working_tree=revision is None)
+    texts = source.read_working_tree(paths) if revision is None else source.read(revision, paths)
+    return read_pytest_roots(
+        (path, data.decode("utf-8", errors="replace")) for path, data in texts.items()
+    )
 
 
 class MappingRevisionSource:

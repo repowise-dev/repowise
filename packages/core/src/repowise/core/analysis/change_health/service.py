@@ -381,16 +381,7 @@ class ChangeHealthDeltaService:
         """
         head_paths = [c.head_path for c in eligible if c.head_path]
         base_paths = [c.base_path for c in eligible + departed if c.base_path]
-        if hasattr(self.source, "config_paths"):
-            config_candidates = [
-                p
-                for p in self.source.config_paths(pair.head_sha, working_tree=pair.working_tree)
-                if p not in head_paths
-            ]
-        else:
-            config_candidates = [
-                name for name in sorted(PYTEST_CONFIG_NAMES) if name not in head_paths
-            ]
+        config_candidates = self._extra_configs(pair.head_sha, head_paths, pair.working_tree)
         head_sources = (
             self.source.read_working_tree(head_paths + config_candidates)
             if pair.working_tree
@@ -414,6 +405,16 @@ class ChangeHealthDeltaService:
         if caches is not None:
             caches.save()
         return _Sides(head_paths, head_sources, base_sources, head_run, base_run, rename)
+
+    def _extra_configs(
+        self, sha: str | None, paths: list[str], working_tree: bool = False
+    ) -> list[str]:
+        listing = getattr(self.source, "config_paths", None)
+        candidates = (
+            listing(sha, working_tree=working_tree) if listing else sorted(PYTEST_CONFIG_NAMES)
+        )
+        existing = set(paths)
+        return [path for path in candidates if path not in existing]
 
     def _base_side(
         self,
@@ -439,7 +440,7 @@ class ChangeHealthDeltaService:
                 if hit is not None:
                     self._base_cache.move_to_end(key)
                     return hit
-        sources = self.source.read(base_sha, base_paths)
+        sources = self.source.read(base_sha, base_paths + self._extra_configs(base_sha, base_paths))
         run = analyzer.analyze(
             sources, subject_paths=set(base_paths), dependents=dependents, **cached
         )
@@ -473,7 +474,6 @@ class ChangeHealthDeltaService:
         sides: _Sides,
         subject: set[str],
         pair: RevisionPair,
-        test_paths: set[str] | None = None,
     ) -> list[ChangeFinding]:
         """The introduced and worsened findings, attributed and in priority order."""
         by_file: dict[str, list[HealthFindingData]] = {}
@@ -496,7 +496,7 @@ class ChangeHealthDeltaService:
             )
             for m in surfaced
         ]
-        findings.sort(key=lambda f: _priority(f, test_paths))
+        findings.sort(key=lambda f: _priority(f, sides.head_run.test_paths))
         return findings
 
     def _to_change_finding(

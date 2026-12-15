@@ -84,6 +84,7 @@ async def _run_dead_code_analysis(
             repo_root=repo_path,
             unindexed_source_files=unindexed_source_files,
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            pytest_roots=getattr(graph_builder, "pytest_roots", None),
         )
 
         def _step(_stage: str) -> None:
@@ -279,7 +280,6 @@ async def _run_health_analysis(
             # walk tick the bar sits at 0 through the duplication scan and
             # the entire pre-walk — most of the phase's wall-clock.
             progress.on_phase_start("health", 2 * len(parsed_files))
-
 
         # Ingest coverage (auto-discovered or explicitly passed) so biomarkers
         # see real line/branch coverage instead of the has_test_file fallback.
@@ -587,9 +587,7 @@ def _report_decision_sources(
         and _found_nothing(source, bs, not_run=not_run, failures=failures, staged=staged)
     ]
     if staged:
-        progress.on_message(
-            "info", f"→ {staged} session-discovery candidate(s) staged for review"
-        )
+        progress.on_message("info", f"→ {staged} session-discovery candidate(s) staged for review")
     if empty:
         progress.on_message("info", f"→ Nothing found in: {', '.join(empty)}")
     for source, label in _DECISION_SOURCE_LABELS:
@@ -631,8 +629,7 @@ def _decision_headline(report: Any) -> str:
     summary = ", ".join(found) if found else ""
     candidates = sum(bs.values())
     headline = (
-        f"→ {report.total_found} architectural decisions kept from "
-        f"{candidates} candidates"
+        f"→ {report.total_found} architectural decisions kept from {candidates} candidates"
         if candidates > report.total_found
         else f"→ {report.total_found} architectural decisions found"
     )

@@ -401,6 +401,18 @@ def test_nested_pytest_config_collects_nearest_first(make_repo):
     assert any(f.path == "sub/pkg/test_paths.py" for f in perf_findings)
 
 
+def test_an_existing_performance_finding_is_compared_with_base_pytest_config(make_repo):
+    repo = make_repo()
+    path = "sub/pkg/test_paths.py"
+    source = python_io_in_loop(in_loop=True)
+    repo.commit("seed", {"sub/pytest.ini": "[pytest]\ntestpaths = tests\n", path: source})
+    repo.commit("edit", {path: source + "\n# an unrelated edit\n"})
+
+    delta = compare(repo)
+
+    assert not [f for f in delta.findings if f.path == path and f.dimension == "performance"]
+
+
 def test_test_file_findings_sort_below_source_findings(make_repo):
     repo = make_repo()
     repo.commit("seed", {"app.py": "x = 1\n", "tests/test_app.py": "y = 1\n"})
@@ -478,8 +490,12 @@ def test_data_and_markup_with_logic_still_make_the_run_partial(make_repo, path):
 
 def test_docs_beside_an_unsupported_code_file_are_still_partial(make_repo):
     repo = make_repo()
-    repo.commit("seed", {"app.py": "x = 1\n", "README.md": "a\n", "lib.ex": "defmodule A do\nend\n"})
-    repo.commit("edit", {"app.py": "x = 2\n", "README.md": "b\n", "lib.ex": "defmodule B do\nend\n"})
+    repo.commit(
+        "seed", {"app.py": "x = 1\n", "README.md": "a\n", "lib.ex": "defmodule A do\nend\n"}
+    )
+    repo.commit(
+        "edit", {"app.py": "x = 2\n", "README.md": "b\n", "lib.ex": "defmodule B do\nend\n"}
+    )
 
     delta = compare(repo)
 

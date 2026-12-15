@@ -69,6 +69,7 @@ async def stored_patch_coverage(
         load_file_coverage,
     )
 
+    from ..change_health.sources import pytest_roots_at
     from ..health.coverage.discovery import CoverageConfig
 
     rows = await load_coverage_for_repo(session, repository_id, include_covered_lines=False)
@@ -89,6 +90,8 @@ async def stored_patch_coverage(
     wanted = sorted(set(changed) & measured - stale)
     coverage = await load_file_coverage(session, repository_id, file_paths=wanted) if wanted else {}
     cfg = config or CoverageConfig()
+    revision = head_commit if working_tree_mtime is None else None
+    roots = await asyncio.to_thread(pytest_roots_at, repo_path, revision) if repo_path else None
     return compute_patch_coverage(
         changed,
         coverage,
@@ -96,6 +99,7 @@ async def stored_patch_coverage(
         min_coverable_lines=cfg.min_coverable_lines,
         ignore=cfg.ignore,
         gates=cfg.gates,
+        roots=roots,
         judge_gates=freshness == "current" and not cfg.gate_errors,
         report_paths=measured,
         stale=stale,
@@ -135,9 +139,7 @@ async def file_on_disk_freshness(
     """
     if not repo_path or not measured_commit:
         return "unknown"
-    since = await asyncio.to_thread(
-        _changed_since, repo_path, measured_commit, None, (file_path,)
-    )
+    since = await asyncio.to_thread(_changed_since, repo_path, measured_commit, None, (file_path,))
     if since is None:
         return "unknown"
     return "stale" if file_path in since else "current"
