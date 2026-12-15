@@ -282,6 +282,20 @@ class TestPatternSubscriptions:
         assert links[0].provider_file == "pub.js"
         assert links[0].consumer_file == "sub.js"
 
+    @pytest.mark.parametrize(("name", "pattern"), [("Sensors/Temp", None), ("Sensors/+", "mqtt")])
+    def test_mqtt_links_only_the_matching_case(self, name: str, pattern: str | None) -> None:
+        sub = _topic("dashboard", "consumer", name, "sub.js", broker="mqtt")
+        if pattern:
+            sub.meta["pattern"] = pattern
+        links = match_contracts(
+            [
+                _topic("device", "provider", "Sensors/Temp", "upper.js", broker="mqtt"),
+                _topic("device", "provider", "sensors/Temp", "lower.js", broker="mqtt"),
+                sub,
+            ]
+        )
+        assert [link.provider_file for link in links] == ["upper.js"]
+
     def test_a_pattern_reaches_only_its_own_broker(self) -> None:
         kafka = _topic("orders", "provider", "orders.created", "a.ts", kind="topic")
         kafka.meta["broker"] = "kafka"

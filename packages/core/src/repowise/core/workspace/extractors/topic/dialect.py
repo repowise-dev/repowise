@@ -135,10 +135,11 @@ def topic_contract(
 ) -> Contract:
     """One topic contract for destination *name*; *extra* goes into ``meta``."""
     meta: dict[str, str | bool] = {"topic": name, "broker": broker, "kind": kind, **extra}
+    destination = name if broker == "mqtt" else name.lower()
     return build_contract(
         ctx,
         contract_type="topic",
-        contract_id=f"{TOPIC_PREFIX}{name.lower()}",
+        contract_id=f"{TOPIC_PREFIX}{destination}",
         role=role,
         symbol_name=f"{label}('{name}')",
         origin=origin,
