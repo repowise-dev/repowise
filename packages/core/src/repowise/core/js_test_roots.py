@@ -10,7 +10,7 @@ so ingestion reads each config once during the walk it already makes and passes 
 resulting roots into classification.
 
 Each config governs its own directory and any files beneath it, nearest first.
-A file that any config above it collects counts as collected.
+A file that any config above it collects counts as collected, stopping at an unknown config.
 
 Promotion semantics:
 Unlike pytest, JVM, and PHPUnit runner configs that demote test-shaped names outside
@@ -86,13 +86,15 @@ _JS_CONFIG_PRECEDENCE: dict[str, int] = {
 class _JsCollection:
     patterns: tuple[str, ...] = ()
     regexes: tuple[str, ...] = ()
+    root: PurePosixPath = field(default_factory=PurePosixPath)
 
 
 @dataclass(frozen=True, slots=True)
 class JsTestRoots:
     """Test collection patterns for each directory holding a Vitest or Jest config."""
 
-    by_dir: Mapping[str, _JsCollection] = field(default_factory=dict)
+    by_dir: Mapping[str, tuple[_JsCollection, ...]] = field(default_factory=dict)
+    unreadable: frozenset[str] = frozenset()
 
     def collects(self, path: str) -> bool | None:
         """Whether a governing Vitest or Jest config collects *path*.
@@ -103,12 +105,22 @@ class JsTestRoots:
             None: no config governs *path*, or governing config is unknown.
         """
         p = PurePosixPath(path)
-        verdicts = [
-            _js_collected(p, p.relative_to(parent), rules)
-            for parent in p.parents
-            if (rules := self.by_dir.get("" if str(parent) == "." else str(parent))) is not None
-        ]
-        return any(verdicts) if verdicts else None
+        seen = False
+        for parent in p.parents:
+            key = "" if str(parent) == "." else str(parent)
+            if key in self.unreadable:
+                break
+            if (collections := self.by_dir.get(key)) is None:
+                continue
+            seen = True
+            if any(_project_collects(p, parent, rules) for rules in collections):
+                return True
+        return False if seen else None
+
+
+def _project_collects(path: PurePosixPath, parent: PurePosixPath, rules: _JsCollection) -> bool:
+    root = parent / rules.root
+    return path.is_relative_to(root) and _js_collected(path, path.relative_to(root), rules)
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -325,255 +337,261 @@ def _node_value(pair: Node) -> Node | None:
     return pair.child_by_field_name("value")
 
 
-def _parse_vitest_ast(root: Node, *, is_workspace: bool = False) -> dict[str, Any] | None:
-    patterns: list[str] = []
-
-    if is_workspace:
-        # Array export at top level: export default [...]
-        # Search for arrays in export or expression statements
-        arrays: list[Node] = []
-
-        def find_top_arrays(n: Node) -> None:
-            if n.type == "array":
-                arrays.append(n)
-                return
-            for c in n.children:
-                find_top_arrays(c)
-
-        find_top_arrays(root)
-        if not arrays:
-            return None
-        for elem in arrays[0].children:
-            if elem.type in ("[", "]", ",", "comment"):
-                continue
-            if elem.type in ("string", "template_string"):
-                # Project pattern like "packages/*", valid in workspace
-                continue
-            if elem.type == "object":
-                # Inline object
-                opt = _parse_vitest_object(elem)
-                if opt is None:
-                    return None
-                patterns.extend(opt.get("patterns", ()))
-            else:
-                return None
-        return {"patterns": tuple(patterns), "regexes": ()}
-
-    return _parse_vitest_object(root)
-
-
-def _parse_vitest_object(node: Node) -> dict[str, Any] | None:
-    def find_pairs(n: Node, target_key: str) -> list[Node]:
-        # Stop at every pair: a ``test`` key inside another option (a plugin's
-        # options, say) is not this config's test block.
-        found: list[Node] = []
-        for c in n.children:
-            if c.type == "pair":
-                if _node_key(c) == target_key:
-                    found.append(c)
-                continue
-            found.extend(find_pairs(c, target_key))
-        return found
-
-    test_pairs = find_pairs(node, "test")
-    patterns: list[str] = []
-    has_test_block = bool(test_pairs)
-
-    # Check top-level include if this is an inline project object
-    for child in node.children:
-        if child.type == "pair" and _node_key(child) == "include":
-            v = _node_value(child)
-            if v:
-                arr = _extract_ast_string_array(v)
-                if arr is None:
-                    return None
-                patterns.extend(arr)
-
-    for tp in test_pairs:
-        val = _node_value(tp)
-        if not val or val.type != "object":
+def _config_export(root: Node) -> Node | None:
+    for statement in root.named_children:
+        if (
+            statement.type == "export_statement"
+            and (value := statement.child_by_field_name("value")) is not None
+        ):
+            return value
+        if statement.type != "expression_statement" or not statement.named_children:
             continue
-        for child in val.children:
-            if child.type != "pair":
-                continue
-            k = _node_key(child)
-            v = _node_value(child)
-            if not v:
-                continue
-            if k == "include":
-                arr = _extract_ast_string_array(v)
-                if arr is None:
-                    return None
-                patterns.extend(arr)
-            elif k == "projects" and v.type == "array":
-                for proj_elem in v.children:
-                    if proj_elem.type in ("[", "]", ",", "comment"):
-                        continue
-                    if proj_elem.type == "object":
-                        p_opt = _parse_vitest_object(proj_elem)
-                        if p_opt is None:
-                            return None
-                        patterns.extend(p_opt.get("patterns", ()))
-                    elif proj_elem.type not in ("string", "template_string"):
-                        return None
-
-    if not has_test_block and not patterns:
-        return None
-    return {"patterns": tuple(patterns), "regexes": ()}
-
-
-def _parse_jest_ast(root: Node) -> dict[str, Any] | None:
-    def find_pairs(n: Node, target_keys: set[str]) -> list[Node]:
-        found: list[Node] = []
-        if n.type == "pair" and _node_key(n) in target_keys:
-            found.append(n)
-        for c in n.children:
-            found.extend(find_pairs(c, target_keys))
-        return found
-
-    pairs = find_pairs(root, {"testMatch", "testRegex"})
-    if not pairs:
-        return None
-
-    patterns: list[str] = []
-    regexes: list[str] = []
-
-    for p in pairs:
-        k = _node_key(p)
-        v = _node_value(p)
-        if not v:
-            continue
-        if k == "testMatch":
-            arr = _extract_ast_string_array(v)
-            if arr is None:
-                return None
-            patterns.extend(_normalize_jest_glob(g) for g in arr)
-        elif k == "testRegex":
-            if v.type in ("string", "template_string"):
-                s = _extract_ast_string(v)
-                if s is None:
-                    return None
-                regexes.append(s)
-            elif v.type == "array":
-                arr = _extract_ast_string_array(v)
-                if arr is None:
-                    return None
-                regexes.extend(arr)
-            else:
-                return None
-
-    return {"patterns": tuple(patterns), "regexes": tuple(regexes)}
-
-
-def js_test_options(
-    name: str,
-    text: str = "",
-    *,
-    json_data: Mapping[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """The Vitest or Jest test options from one config file, or ``None``.
-
-    Read only string-literal arrays. A spread, a variable, an import, or a
-    function call makes that config unknown (``None``), never an empty list.
-    """
-    if name not in JS_TEST_CONFIG_NAMES:
-        return None
-
-    if name == "package.json":
-        data = json_data
-        if data is None and text:
-            try:
-                data = json.loads(text)
-            except Exception:
-                return None
-        if not isinstance(data, dict):
-            return None
-        jest_block = data.get("jest")
-        if not isinstance(jest_block, dict):
-            return None
-        patterns: list[str] = []
-        regexes: list[str] = []
-        if "testMatch" in jest_block:
-            tm = jest_block["testMatch"]
-            if not isinstance(tm, list) or not all(isinstance(x, str) for x in tm):
-                return None
-            patterns.extend(_normalize_jest_glob(x) for x in tm)
-        if "testRegex" in jest_block:
-            tr = jest_block["testRegex"]
-            if isinstance(tr, str):
-                regexes.append(tr)
-            elif isinstance(tr, list) and all(isinstance(x, str) for x in tr):
-                regexes.extend(tr)
-            else:
-                return None
-        if not patterns and not regexes:
-            return None
-        return {"patterns": tuple(patterns), "regexes": tuple(regexes)}
-
-    if name.endswith(".json"):
-        try:
-            data = json_data if json_data is not None else json.loads(text)
-        except Exception:
-            return None
-        if name == "vitest.workspace.json":
-            if not isinstance(data, list):
-                return None
-            patterns = []
-            for item in data:
-                if isinstance(item, dict):
-                    inc = item.get("include") or item.get("test", {}).get("include")
-                    if inc is not None:
-                        if not isinstance(inc, list) or not all(isinstance(x, str) for x in inc):
-                            return None
-                        patterns.extend(inc)
-            return {"patterns": tuple(patterns), "regexes": ()}
-        if name == "jest.config.json":
-            if not isinstance(data, dict):
-                return None
-            patterns = []
-            regexes = []
-            if "testMatch" in data:
-                tm = data["testMatch"]
-                if not isinstance(tm, list) or not all(isinstance(x, str) for x in tm):
-                    return None
-                patterns.extend(_normalize_jest_glob(x) for x in tm)
-            if "testRegex" in data:
-                tr = data["testRegex"]
-                if isinstance(tr, str):
-                    regexes.append(tr)
-                elif isinstance(tr, list) and all(isinstance(x, str) for x in tr):
-                    regexes.extend(tr)
-                else:
-                    return None
-            return {"patterns": tuple(patterns), "regexes": tuple(regexes)}
-
-    # JS/TS configs: parse with tree-sitter
-    try:
-        import tree_sitter_typescript
-        from tree_sitter import Language, Parser
-
-        ts_lang = Language(tree_sitter_typescript.language_typescript())
-        parser = Parser(ts_lang)
-        tree = parser.parse(text.encode("utf-8"))
-    except Exception:
-        return None
-
-    if name.startswith("vitest.workspace"):
-        return _parse_vitest_ast(tree.root_node, is_workspace=True)
-    if name.startswith("vitest.config") or name.startswith("vite.config"):
-        return _parse_vitest_ast(tree.root_node)
-    if name.startswith("jest.config"):
-        return _parse_jest_ast(tree.root_node)
-
+        assignment = statement.named_children[0]
+        left = assignment.child_by_field_name("left")
+        if assignment.type == "assignment_expression" and left and left.text == b"module.exports":
+            return assignment.child_by_field_name("right")
     return None
 
 
-def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any]]]) -> JsTestRoots:
-    """Build from ``(config path, options)`` pairs (:func:`js_test_options`).
+def _config_argument(value: Node) -> Node | None:
+    if value.type != "call_expression":
+        return value
+    call = value.child_by_field_name("function")
+    args = value.child_by_field_name("arguments")
+    if call is None or call.text not in (b"defineConfig", b"defineWorkspace", b"defineProject"):
+        return None
+    children = [child for child in args.named_children if child.type != "comment"] if args else []
+    return children[0] if len(children) == 1 else None
 
-    The highest-precedence config in each directory wins.
-    """
-    chosen: dict[str, tuple[int, Mapping[str, Any]]] = {}
+
+def _config_fields(node: Node | None) -> dict[str, Node] | None:
+    if node is None or node.type != "object":
+        return None
+    fields: dict[str, Node] = {}
+    for child in node.named_children:
+        if child.type == "comment":
+            continue
+        if child.type != "pair":
+            return None
+        key, value = _node_key(child), _node_value(child)
+        if key is None or value is None:
+            return None
+        fields[key] = value
+    return fields
+
+
+def _ast_patterns(fields: Mapping[str, Node], key: str) -> tuple[str, ...] | None:
+    value = fields.get(key)
+    if value is None:
+        return ()
+    items = _extract_ast_string_array(value)
+    return tuple(items) if items is not None else None
+
+
+def _static_root(root: str | None) -> str | None:
+    if root is None:
+        return None
+    path = PurePosixPath(root)
+    if path.is_absolute() or ".." in path.parts or "\\" in root:
+        return None
+    return str(path)
+
+
+def _ast_root(node: Node | None) -> str | None:
+    return "." if node is None else _static_root(_extract_ast_string(node))
+
+
+def _vitest_rules(config: Mapping[str, Node], *, project: bool) -> dict[str, Any] | None:
+    test = _config_fields(config["test"]) if "test" in config else config if project else None
+    if test is None:
+        return None
+    root = _ast_root(test.get("root", config.get("root")))
+    include = _ast_patterns(test, "include")
+    exclude = _ast_patterns(test, "exclude")
+    if root is None or include is None or exclude is None:
+        return None
+    return {"root": root, "patterns": (*include, *(f"!{p}" for p in exclude)), "regexes": ()}
+
+
+def _vitest_projects(array: Node) -> tuple[dict[str, Any], ...] | None:
+    if array.type != "array":
+        return None
+    projects = []
+    for child in array.named_children:
+        if child.type == "comment":
+            continue
+        # Separate config paths are found by the regular manifest walk.
+        if _extract_ast_string(child) is not None:
+            continue
+        fields = _config_fields(_config_argument(child))
+        if fields is None or (rules := _vitest_rules(fields, project=True)) is None:
+            return None
+        projects.append(rules)
+    return tuple(projects)
+
+
+def _parse_vitest_ast(root: Node, *, is_workspace: bool = False) -> dict[str, Any] | None:
+    value = _config_export(root)
+    config = _config_argument(value) if value is not None else None
+    if config is None:
+        return None
+    if is_workspace:
+        projects = _vitest_projects(config)
+        return {"projects": projects} if projects is not None else None
+    fields = _config_fields(config)
+    if fields is None or (rules := _vitest_rules(fields, project=False)) is None:
+        return None
+    test = _config_fields(fields.get("test"))
+    if test and "projects" in test:
+        projects = _vitest_projects(test["projects"])
+        if projects is None:
+            return None
+        rules["projects"] = projects
+    return rules
+
+
+def _parse_jest_ast(root: Node) -> dict[str, Any] | None:
+    value = _config_export(root)
+    fields = _config_fields(_config_argument(value)) if value is not None else None
+    if fields is None or not {"testMatch", "testRegex"}.intersection(fields):
+        return None
+    patterns = _ast_patterns(fields, "testMatch")
+    root_dir = _ast_root(fields.get("rootDir"))
+    regexes = _jest_ast_regexes(fields.get("testRegex"))
+    if patterns is None or regexes is None or root_dir is None:
+        return None
+    return _jest_options(patterns, regexes, root_dir)
+
+
+def _jest_ast_regexes(value: Node | None) -> tuple[str, ...] | None:
+    if value is None:
+        return ()
+    if (regex := _extract_ast_string(value)) is not None:
+        return (regex,)
+    return _ast_patterns({"testRegex": value}, "testRegex")
+
+
+def _jest_options(
+    patterns: tuple[str, ...], regexes: tuple[str, ...], root_dir: str
+) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "patterns": tuple(_normalize_jest_glob(p) for p in patterns),
+        "regexes": regexes,
+    }
+    if root_dir != ".":
+        options["root"] = root_dir
+    return options
+
+
+def _json_strings(value: object) -> tuple[str, ...] | None:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    return None
+
+
+def _jest_json_options(data: object) -> dict[str, Any] | None:
+    if not isinstance(data, Mapping) or not {"testMatch", "testRegex"}.intersection(data):
+        return None
+    patterns = _json_strings(data.get("testMatch", []))
+    raw_regexes = data.get("testRegex", [])
+    regexes = (raw_regexes,) if isinstance(raw_regexes, str) else _json_strings(raw_regexes)
+    raw_root = data.get("rootDir", ".")
+    root_dir = _static_root(raw_root) if isinstance(raw_root, str) else None
+    if patterns is None or regexes is None or root_dir is None:
+        return None
+    return _jest_options(patterns, regexes, root_dir)
+
+
+def _vitest_json_project(item: object) -> dict[str, Any] | None:
+    if not isinstance(item, Mapping):
+        return None
+    test = item.get("test", item)
+    if not isinstance(test, Mapping):
+        return None
+    raw_root = test.get("root", item.get("root", "."))
+    root = _static_root(raw_root) if isinstance(raw_root, str) else None
+    patterns = _json_strings(test.get("include", []))
+    if root is None or patterns is None:
+        return None
+    return {"root": root, "patterns": patterns, "regexes": ()}
+
+
+def _vitest_json_options(data: object) -> dict[str, Any] | None:
+    if not isinstance(data, list):
+        return None
+    projects = []
+    for item in data:
+        if isinstance(item, str):
+            continue
+        options = _vitest_json_project(item)
+        if options is None:
+            return None
+        projects.append(options)
+    return {"projects": tuple(projects)}
+
+
+def _json_config(
+    name: str, text: str, data: Mapping[str, Any] | None
+) -> tuple[bool, dict[str, Any] | None]:
+    if data is None:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return name != "package.json", None
+    if name == "package.json":
+        if not isinstance(data, Mapping) or "jest" not in data:
+            return False, None
+        return True, _jest_json_options(data["jest"])
+    if name == "vitest.workspace.json":
+        return True, _vitest_json_options(data)
+    return True, _jest_json_options(data)
+
+
+def js_test_config(
+    name: str, text: str = "", *, json_data: Mapping[str, Any] | None = None
+) -> tuple[bool, dict[str, Any] | None]:
+    """Whether a config governs a directory, and its statically known options."""
+    if name not in JS_TEST_CONFIG_NAMES:
+        return False, None
+    if name.endswith(".json"):
+        return _json_config(name, text, json_data)
+
+    import tree_sitter_typescript
+    from tree_sitter import Language, Parser
+
+    parser = Parser(Language(tree_sitter_typescript.language_typescript()))
+    root = parser.parse(text.encode("utf-8")).root_node
+    if root.has_error:
+        return True, None
+    if name.startswith("jest.config"):
+        return True, _parse_jest_ast(root)
+    if name.startswith("vite.config"):
+        value = _config_export(root)
+        config = _config_argument(value) if value is not None else None
+        fields = _config_fields(config)
+        if fields is not None and "test" not in fields:
+            return False, None
+    return True, _parse_vitest_ast(root, is_workspace=name.startswith("vitest.workspace"))
+
+
+def js_test_options(
+    name: str, text: str = "", *, json_data: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Literal collection options, or None for an absent or dynamic config."""
+    return js_test_config(name, text, json_data=json_data)[1]
+
+
+def _collection(options: Mapping[str, Any]) -> _JsCollection:
+    return _JsCollection(
+        tuple(options.get("patterns", ())),
+        tuple(options.get("regexes", ())),
+        PurePosixPath(options.get("root", ".")),
+    )
+
+
+def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any] | None]]) -> JsTestRoots:
+    """Build roots from configs, including unknown configs that shadow ancestors."""
+    chosen: dict[str, tuple[int, Mapping[str, Any] | None]] = {}
     for path, options in configs:
         p = PurePosixPath(path)
         key = "" if str(p.parent) == "." else str(p.parent)
@@ -582,19 +600,19 @@ def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any]]]) -> JsTestRoo
             chosen[key] = (rank, options)
     return JsTestRoots(
         {
-            key: _JsCollection(
-                tuple(o.get("patterns", ())),
-                tuple(o.get("regexes", ())),
-            )
-            for key, (_, o) in chosen.items()
-        }
+            key: (_collection(options), *map(_collection, options.get("projects", ())))
+            for key, (_, options) in chosen.items()
+            if options is not None
+        },
+        frozenset(key for key, (_, options) in chosen.items() if options is None),
     )
 
 
 def read_js_test_roots(texts: Iterable[tuple[str, str]]) -> JsTestRoots:
     """:func:`js_test_roots` from ``(config path, text)`` pairs."""
-    return js_test_roots(
-        (path, options)
-        for path, text in texts
-        if (options := js_test_options(PurePosixPath(path).name, text)) is not None
-    )
+    configs = []
+    for path, text in texts:
+        present, options = js_test_config(PurePosixPath(path).name, text)
+        if present:
+            configs.append((path, options))
+    return js_test_roots(configs)

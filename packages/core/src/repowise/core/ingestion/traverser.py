@@ -50,7 +50,7 @@ from ..fs_walk import INDEX_BLOCKED_DIRS
 from ..js_test_roots import (
     JS_TEST_CONFIG_NAMES,
     JsTestRoots,
-    js_test_options,
+    js_test_config,
     js_test_roots,
 )
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
@@ -1809,7 +1809,7 @@ def _collect_console_scripts(
     phpunit_configs: list[tuple[str, Any]] = []
     phpunit_unreadable: list[str] = []
     csproj_files: list[tuple[str, str]] = []
-    js_configs: list[tuple[str, dict]] = []
+    js_configs: list[tuple[str, dict | None]] = []
     config_texts: dict[str, str] = {}
     manifest_patterns = (
         *PYTEST_CONFIG_NAMES,
@@ -1862,20 +1862,11 @@ def _collect_console_scripts(
                         inits.add(init)
                 _add_script_targets(project, names, modules)
         if name in JS_TEST_CONFIG_NAMES:
-            text = config_texts.get(rel)
-            if text is None:
-                try:
-                    text = config_file.read_text(encoding="utf-8")
-                    config_texts[rel] = text
-                except Exception:
-                    text = None
-            if text:
-                try:
-                    js_opts = js_test_options(name, text)
-                    if js_opts is not None:
-                        js_configs.append((rel, js_opts))
-                except Exception:
-                    pass
+            present, options, text = _read_js_test_config(config_file)
+            if text is not None:
+                config_texts[rel] = text
+            if present:
+                js_configs.append((rel, options))
     return ConsoleScriptTables(
         names=frozenset(names),
         modules=frozenset(modules),
@@ -1887,6 +1878,15 @@ def _collect_console_scripts(
         js_test_roots=js_test_roots(js_configs),
         config_texts=config_texts,
     )
+
+
+def _read_js_test_config(path: Path) -> tuple[bool, dict | None, str | None]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return path.name != "package.json", None, None
+    present, options = js_test_config(path.name, text)
+    return present, options, text
 
 
 def _distribution_init(repo_root: Path, base: Path, dist: str) -> str | None:
