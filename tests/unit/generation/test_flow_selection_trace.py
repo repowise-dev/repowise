@@ -8,7 +8,13 @@ from types import SimpleNamespace
 import networkx as nx
 
 from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
-from repowise.core.generation.flow_pages import plans_for_index, select_flow_plans
+from repowise.core.generation.flow_pages import (
+    _select_flows,
+    _selection_for_index,
+    changed_route_page_ids,
+    plans_for_index,
+    select_flow_plans,
+)
 from repowise.core.generation.flow_trace import call_context
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
@@ -53,6 +59,27 @@ def test_a_declared_command_is_picked_even_when_production_code_calls_it():
     assert init.kind == CLI
     assert init.public == "tool init"
     assert init.title == "How tool init works"
+
+
+def test_route_outside_the_walkthrough_budget_still_invalidates_its_old_title(tmp_path):
+    graph = nx.DiGraph()
+    node = "api.py::status"
+    _add(graph, node, 2, 2, decorators=['@app.get("/status")'])
+    selection = _select_flows(
+        graph, package_roots=(), read=None, repo_root=None, program="", scripts=None, docs=()
+    )
+    assert not selection.plans
+    assert selection.routes[node].public == "/status"
+
+    builder = SimpleNamespace(
+        graph=lambda: graph, _graph=graph, _repo_path=tmp_path, _built=True, _flow_plan_cache=None
+    )
+    cached = _selection_for_index(builder, [])
+    pid = f"flow_page:{node}"
+    assert changed_route_page_ids(builder, [], {pid: "How a request to /old is handled"}) == {pid}
+    assert _selection_for_index(builder, []) is cached
+    graph.add_node("extra.py", node_type="file")
+    assert _selection_for_index(builder, []) is not cached
 
 
 def test_indexed_route_title_and_prose_reuse_follow_the_fastapi_mount(tmp_path: Path):
