@@ -208,10 +208,11 @@ def _segment_regex(seg: str) -> str | None:
             end = _closing_paren(seg, i + 1)
             if end is None:
                 return None
-            alts = [_segment_regex(alt) for alt in _split_alternatives(seg[i + 2 : end])]
-            if any(a is None for a in alts):
+            raw_alts = [_segment_regex(alt) for alt in _split_alternatives(seg[i + 2 : end])]
+            alts = [a for a in raw_alts if a is not None]
+            if len(alts) != len(raw_alts):
                 return None
-            out.append(f"(?:{'|'.join(alts)}){_EXTGLOB_QUANTIFIERS[c]}")  # type: ignore[arg-type]
+            out.append(f"(?:{'|'.join(alts)}){_EXTGLOB_QUANTIFIERS[c]}")
             i = end + 1
         elif c == "*":
             out.append("[^/]*")
