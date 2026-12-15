@@ -535,6 +535,15 @@ class _FlowSelection:
     plans: list[FlowPlan]
     routes: dict[str, Entry]
 
+    def route_title_changed(self, graph: Any, page_id: str, title: str) -> bool:
+        node = page_id.removeprefix(f"{FLOW_PAGE_TYPE}:")
+        route = self.routes.get(node)
+        if route is not None:
+            return _route_title(route) != title
+        # A handler whose only mount disappears can still have a function
+        # walkthrough. Only its former HTTP title is stale.
+        return title.startswith(_ROUTE_TITLE_PREFIX) and has_empty_route(graph.nodes.get(node, {}))
+
 
 def select_flow_plans(
     graph: Any,
@@ -577,22 +586,35 @@ def _select_flows(
     docs: Collection[DocSection],
     code_file_count: int | None = None,
 ) -> _FlowSelection:
-    if graph is None or graph.number_of_nodes() == 0:
+    if not graph:
         return _FlowSelection([], {})
+    # Cross-file mounts need both a source reader and a checkout.
+    entry_reader, checkout = (read, repo_root) if read else (_no_lines, None)
+    entries = declared_entries(graph, entry_reader, program, scripts, repo_root=checkout)
+    routes = {e.node: e for e in entries if e.kind == ROUTE}
+    plans = _ranked_plans(graph, set(package_roots), entries, docs, program, read, code_file_count)
+    return _FlowSelection(plans, routes)
+
+
+def _ranked_plans(
+    graph: Any,
+    roots: set[str],
+    entries: list[Entry],
+    docs: Collection[DocSection],
+    program: str,
+    read: LineReader | None,
+    code_file_count: int | None,
+) -> list[FlowPlan]:
     out_deg, in_deg = build_call_degree_maps(graph)
-    roots = set(package_roots)
     index = _CallIndex(graph, out_deg, in_deg, roots)
     if code_file_count is None:
         code_file_count = _code_file_count(graph)
-    entries = declared_entries(
-        graph, read or _no_lines, program, scripts, repo_root=repo_root if read else None
-    )
     cands = _candidates(index, roots, entries, docs, program)
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.entry.node, read) for c in picked]
     titles = _titles([c.entry for c in picked], [steps[0] for steps, _ in traced])
-    plans = [
+    return [
         FlowPlan(
             entry_id=c.entry.node,
             title=title,
@@ -605,7 +627,6 @@ def _select_flows(
         )
         for c, (steps, skipped), title in zip(picked, traced, titles, strict=True)
     ]
-    return _FlowSelection(plans, {e.node: e for e in entries if e.kind == ROUTE})
 
 
 def _no_lines(_path: str) -> list[str]:
@@ -625,18 +646,18 @@ def changed_route_page_ids(
         return set()
     selection = _selection_for_index(graph_builder, parsed_files)
     graph = graph_builder.graph()
-    changed = set()
-    for pid, title in stored_titles.items():
-        node = pid.removeprefix(f"{FLOW_PAGE_TYPE}:")
-        route = selection.routes.get(node)
-        if route is not None:
-            if _route_title(route) != title:
-                changed.add(pid)
-        # A handler whose only mount disappears can still have a function
-        # walkthrough. Only its former HTTP title is stale.
-        elif title.startswith(_ROUTE_TITLE_PREFIX) and has_empty_route(graph.nodes.get(node, {})):
-            changed.add(pid)
-    return changed
+    return {
+        pid
+        for pid, title in stored_titles.items()
+        if selection.route_title_changed(graph, pid, title)
+    }
+
+
+def _flow_cache_key(graph_builder: Any, parsed_files: list[Any]) -> tuple[Any, ...] | None:
+    if not hasattr(graph_builder, "_flow_plan_cache") or not graph_builder._built:
+        return None
+    graph = graph_builder._graph
+    return (tuple(map(id, parsed_files)), id(graph), len(graph), graph.number_of_edges())
 
 
 def _selection_for_index(graph_builder: Any, parsed_files: list[Any]) -> _FlowSelection:
@@ -646,10 +667,9 @@ def _selection_for_index(graph_builder: Any, parsed_files: list[Any]) -> _FlowSe
     and graph size; a build or patch clears it. Repo files (scripts, docs) are
     read once per graph, which holds within one run.
     """
-    if not hasattr(graph_builder, "_flow_plan_cache") or not graph_builder._built:
+    key = _flow_cache_key(graph_builder, parsed_files)
+    if key is None:
         return _select_for_index(graph_builder, parsed_files)
-    graph = graph_builder._graph
-    key = (tuple(map(id, parsed_files)), id(graph), len(graph), graph.number_of_edges())
     cached = graph_builder._flow_plan_cache
     if cached is None or cached[0] != key:
         # The file list rides along so the ids in the key stay unique while cached.
