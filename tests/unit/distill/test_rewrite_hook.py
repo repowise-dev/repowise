@@ -800,6 +800,57 @@ class TestMain:
         assert _run_main(monkeypatch, "") == ""
 
 
+class TestPermissionMode:
+    """A rewrite never asks in a mode where Claude Code would not have asked."""
+
+    @pytest.mark.parametrize("mode", ["default", "acceptEdits", "plan", ""])
+    def test_prompting_modes_still_ask(self, repo, mode) -> None:
+        assert decide("pytest -x", str(repo), permission_mode=mode).permission == "ask"
+
+    @pytest.mark.parametrize("mode", ["auto", "dontAsk"])
+    def test_auto_and_dont_ask_pass_the_original_through(self, repo, mode) -> None:
+        # The repro: `cd` out of the repo fails the read-only check, and a
+        # hook `ask` forced a prompt in an auto-mode session.
+        assert decide("pytest -x", str(repo), permission_mode=mode) is None
+        reason = rewrite_hook._decide("pytest -x", str(repo), permission_mode=mode)[1]
+        assert reason == rewrite_hook.BAIL_PERMISSION
+
+    def test_bypass_allows_the_rewrite(self, repo) -> None:
+        result = decide("pytest -x", str(repo), permission_mode="bypassPermissions")
+        assert result.permission == "allow"
+
+    @pytest.mark.parametrize("mode", ["default", "auto", "dontAsk", "bypassPermissions"])
+    def test_read_only_and_allow_rules_still_allow(self, repo, mode) -> None:
+        assert decide("git status", str(repo), permission_mode=mode).permission == "allow"
+        _allow_in_claude("Bash(pytest *)")
+        assert decide("pytest -x", str(repo), permission_mode=mode).permission == "allow"
+
+    @pytest.mark.parametrize("mode", ["default", "auto", "dontAsk", "bypassPermissions"])
+    def test_deny_and_ask_rules_pass_through_in_every_mode(self, repo, mode) -> None:
+        path = Path.home() / ".claude" / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rules = {"deny": ["Bash(make *)"], "ask": ["Bash(pytest *)"]}
+        path.write_text(json.dumps({"permissions": rules}), encoding="utf-8")
+        assert decide("make all", str(repo), permission_mode=mode) is None
+        assert decide("pytest -x", str(repo), permission_mode=mode) is None
+
+    def test_repo_ask_is_never_turned_into_allow(self, repo) -> None:
+        _write_config(repo, {"commands": {"permission": "ask"}})
+        assert decide("pytest -x", str(repo), permission_mode="bypassPermissions") is None
+        assert decide("pytest -x", str(repo), permission_mode="auto") is None
+        assert decide("pytest -x", str(repo), permission_mode="default").permission == "ask"
+
+    def test_hook_reads_the_mode_from_the_payload(self, monkeypatch, repo) -> None:
+        auto = _payload("pytest -x", str(repo), permission_mode="auto")
+        assert _run_main(monkeypatch, auto) == ""
+        bypass = _payload("pytest -x", str(repo), permission_mode="bypassPermissions")
+        hso = json.loads(_run_main(monkeypatch, bypass))["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "allow"
+        default = _payload("pytest -x", str(repo), permission_mode="default")
+        hso = json.loads(_run_main(monkeypatch, default))["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "ask"
+
+
 class TestMainCodex:
     """--agent codex: rewrite only what Codex's protocol can honor.
 

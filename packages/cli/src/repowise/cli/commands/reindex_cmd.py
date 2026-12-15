@@ -91,7 +91,10 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
 
     with holding_update_lock(repo_path) as locked:
         if not locked:
-            raise click.ClickException("Another update is writing this index. Retry reindex when it finishes.")
+            raise reasoned_error(
+                "Another update is writing this index. Retry reindex when it finishes.",
+                reason="update_running",
+            )
         await _reindex_locked(repo_path, embedder_name, batch_size)
 
 
@@ -116,16 +119,16 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
 
     store_dir = vectors_dir(repo_path)
     _refuse_mock_over_semantic_store(store_dir, embedder_impl)
-    # No conversion of a LanceDB store from an earlier version: this run writes
-    # every row itself, and it is the recovery when that store cannot be read.
-    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
+    # A LanceDB store from before 0.63 is not refused: this run writes every
+    # row itself, and it is the fix for an index that has only that store.
+    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, refuse_legacy=False)
     # An interrupted decision rekey is settled before anything below resets
     # or rewrites the store.
     try:
         await recover_pending_decision_vectors(Path(repo_path), vector_store)
     except DecisionVectorRecoveryError as exc:
         await vector_store.close()
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
     from repowise.core.persistence.vector_store import numpy_store
 
     if isinstance(vector_store, numpy_store.NumpyVectorStore):

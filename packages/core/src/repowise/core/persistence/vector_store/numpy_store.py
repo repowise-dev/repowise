@@ -44,10 +44,12 @@ Why this shape:
   when it changed, so a long-lived MCP or ``serve`` process sees an
   ``update``'s vectors on its next search.
 
-A store written by LanceDB (``.repowise/lancedb``) is converted once, without
-any embedding call, the first time this store is opened (see
-:mod:`.lancedb_convert`). The old directory is left in place; ``doctor``
-offers to remove it.
+A store written by LanceDB (``.repowise/lancedb``, repowise before 0.63) is
+not read: 0.63 converted it into this store, and lancedb is no longer installed. An
+index that still has only that store opens as unreadable with
+:data:`LEGACY_STORE_MESSAGE`, whose fix is ``repowise reindex`` (embedding calls
+only). A store the 0.63 converter wrote says so in its manifest's
+``converted_from`` field, and ``doctor --repair`` removes the old directory.
 """
 
 from __future__ import annotations
@@ -86,6 +88,7 @@ if TYPE_CHECKING:
 __all__ = [
     "KEYLESS_MARKER",
     "LEGACY_LANCEDB_DIRNAME",
+    "LEGACY_STORE_MESSAGE",
     "VECTORS_DIRNAME",
     "MockWouldReplaceStoreError",
     "NumpyVectorStore",
@@ -94,9 +97,10 @@ __all__ = [
     "embedder_identity",
     "has_pending_decision_rekey",
     "keyless_store_marked",
+    "legacy_recorded_dim",
+    "legacy_store_needs_reindex",
     "legacy_store_present",
     "mark_keyless_store",
-    "needs_conversion",
     "read_recorded_vector_dim",
     "read_vector_manifest",
     "store_on_disk",
@@ -111,9 +115,15 @@ logger = logging.getLogger(__name__)
 #: beside it, rather than misreading converted state.
 VECTORS_DIRNAME = "vectors"
 
-#: Where LanceDB stores lived, read once by the converter.
+#: Where LanceDB stores lived before 0.63. Never read, only detected.
 LEGACY_LANCEDB_DIRNAME = "lancedb"
 LEGACY_TABLE_NAME = "wiki_pages"
+
+#: Why an index whose only store is a LanceDB one has no semantic search.
+LEGACY_STORE_MESSAGE = (
+    "the vector store in .repowise/lancedb is from a repowise version before 0.63, "
+    "which this version no longer reads"
+)
 
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
@@ -169,14 +179,36 @@ def legacy_store_present(store_dir: str | Path) -> bool:
     return (_legacy_dir(store_dir) / f"{LEGACY_TABLE_NAME}.lance").is_dir()
 
 
+def legacy_recorded_dim(store_dir: str | Path) -> int | None:
+    """The width the LanceDB store beside *store_dir* recorded, or ``None``.
+
+    Read from the plain-text record LanceDB-era versions wrote beside the
+    table. A store written before that record existed answers ``None``.
+    """
+    if not legacy_store_present(store_dir):
+        return None
+    record = _legacy_dir(store_dir) / f"{LEGACY_TABLE_NAME}.vector_dim"
+    try:
+        dim = int(record.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    return dim if dim > 0 else None
+
+
+def legacy_store_needs_reindex(store_dir: str | Path) -> bool:
+    """Whether *store_dir* has no store of its own, only a LanceDB one to rebuild.
+
+    A LanceDB store of keyless (mock-width) vectors carried no signal, so it
+    needs nothing: the index is simply keyless.
+    """
+    if (Path(store_dir) / MANIFEST_NAME).is_file() or not legacy_store_present(store_dir):
+        return False
+    return legacy_recorded_dim(store_dir) != MockEmbedder.dimensions
+
+
 def store_on_disk(store_dir: str | Path) -> bool:
-    """Whether *store_dir* has a store, or a LanceDB store waiting to be converted."""
-    return (Path(store_dir) / MANIFEST_NAME).is_file() or legacy_store_present(store_dir)
-
-
-def needs_conversion(store_dir: str | Path) -> bool:
-    """Whether opening *store_dir* will convert a LanceDB store first."""
-    return not (Path(store_dir) / MANIFEST_NAME).is_file() and legacy_store_present(store_dir)
+    """Whether *store_dir* has a store, or a LanceDB one that needs a reindex."""
+    return (Path(store_dir) / MANIFEST_NAME).is_file() or legacy_store_needs_reindex(store_dir)
 
 
 def store_open_fix_hint(exc: BaseException) -> str:
@@ -735,17 +767,19 @@ class NumpyVectorStore(VectorStore):
         db_path: str | Path,
         embedder: Embedder,
         *,
-        convert_legacy: bool = True,
+        refuse_legacy: bool = True,
     ) -> None:
         self._dir = Path(db_path)
         self._embedder = embedder
-        # ``reindex`` rebuilds every row itself, so it skips the converter:
-        # it is also the recovery when a LanceDB store cannot be converted.
-        self._convert_legacy = convert_legacy
+        # With only a LanceDB store beside it, opening or writing raises
+        # VectorStoreUnreadableError rather than starting a store that would
+        # hide the old one's vectors. ``reindex`` rebuilds every row, so it
+        # passes False: it is the fix.
+        self._refuse_legacy = refuse_legacy
         # ``_state_lock`` guards the loaded view and is held only to search it
         # or swap in a new one, never while reading files, so a search on the
         # event loop never waits behind a reload. ``_refresh_lock`` keeps one
-        # reload (or conversion) at a time.
+        # reload at a time.
         self._state_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._manifest_key: tuple[int, int, int] | None = None
@@ -808,12 +842,9 @@ class NumpyVectorStore(VectorStore):
         with self._refresh_lock:
             key = self._manifest_stat()
             if key is None:
-                if self._convert_legacy and legacy_store_present(self._dir):
-                    self._convert_from_legacy()
-                    key = self._manifest_stat()
-                if key is None:
-                    self._forget_view()
-                    return
+                self._check_legacy()
+                self._forget_view()
+                return
             if key == self._manifest_key:
                 return
             # A segment named by the manifest can be merged away and swept
@@ -885,7 +916,7 @@ class NumpyVectorStore(VectorStore):
             self._ordered = ordered
 
     async def open(self) -> None:
-        """Load the store now (and convert a LanceDB store once), off the loop."""
+        """Load the store now, off the loop."""
         await asyncio.to_thread(self._refresh)
 
     # -- search -------------------------------------------------------------
@@ -1039,7 +1070,7 @@ class NumpyVectorStore(VectorStore):
     async def holds_current_vectors(self) -> bool:
         width = getattr(self._embedder, "dimensions", None)
         try:
-            await self.open()  # converts a LanceDB store first, which holds vectors
+            await self.open()
         except Exception:
             return False
         manifest = read_vector_manifest(self._dir)
@@ -1380,19 +1411,18 @@ class NumpyVectorStore(VectorStore):
                     path.unlink()
 
     def _holds_anything(self) -> bool:
-        """Whether a store exists here, or a LanceDB one this store will convert."""
-        return self._manifest_stat() is not None or (
-            self._convert_legacy and legacy_store_present(self._dir)
-        )
+        """Whether a store exists here. A LanceDB one has nothing to delete."""
+        return self._manifest_stat() is not None
+
+    def _check_legacy(self) -> None:
+        """Refuse a missing store whose only vectors are in a LanceDB one."""
+        if self._refuse_legacy and legacy_store_needs_reindex(self._dir):
+            raise VectorStoreUnreadableError(LEGACY_STORE_MESSAGE)
 
     def _manifest_for_write(self) -> dict[str, Any]:
-        """The current manifest, converting a LanceDB store first. Under the lock."""
-        if (
-            self._manifest_stat() is None
-            and self._convert_legacy
-            and legacy_store_present(self._dir)
-        ):
-            self._convert_locked()
+        """The current manifest. Under the lock."""
+        if self._manifest_stat() is None:
+            self._check_legacy()
         manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
         if manifest.get("store_id") != self._metas_store_id:
             self._metas.clear()
@@ -1567,7 +1597,7 @@ class NumpyVectorStore(VectorStore):
 
         For ``reindex`` when the store cannot be read: every row is about to
         be written again, and an unreadable manifest would otherwise fail each
-        of those writes. A LanceDB store beside it is not converted.
+        of those writes. A LanceDB store beside it is left alone.
 
         Returns the old segment files another running process still maps
         (Windows will not delete them); the next write removes them once that
@@ -1593,7 +1623,7 @@ class NumpyVectorStore(VectorStore):
 
     def _reset_sync(self) -> list[Path]:
         # The refresh lock is held throughout (taken before the writer lock,
-        # the order a converting refresh uses), so this instance cannot map the
+        # the order a refresh would take them), so this instance cannot map the
         # old view again before the sweep.
         with self._refresh_lock:
             self._forget_view()
@@ -1602,40 +1632,3 @@ class NumpyVectorStore(VectorStore):
                 self._write_manifest(_empty_manifest(generation=1))
                 _fsync_dir(self._dir)
                 return self._sweep_after_commit(set())
-
-    # -- conversion from LanceDB --------------------------------------------
-
-    def _convert_from_legacy(self) -> None:
-        """Convert the LanceDB store beside this one, under the writer lock."""
-        with _writer_lock(self._dir):
-            if self._manifest_stat() is None:
-                self._convert_locked()
-
-    def _convert_locked(self) -> None:
-        from .lancedb_convert import convert_lancedb_store
-
-        store_id = uuid.uuid4().hex
-        name = _segment_name(store_id, 1)
-        try:
-            names, metas, dim, source = convert_lancedb_store(
-                _legacy_dir(self._dir), self._dir, name
-            )
-            for meta in metas:
-                self._metas[meta.name] = meta
-            self._write_manifest(
-                {
-                    **_manifest_for(names, metas, dim=dim, generation=1),
-                    "store_id": store_id,
-                    "embedder": None,
-                    "converted_from": source,
-                }
-            )
-        except BaseException:
-            self._metas.clear()
-            # Only this attempt's files (its full name, and its ``-dup``
-            # staging copy): a segment an earlier store committed may still be
-            # recovered. A killed attempt's copy is swept once one succeeds.
-            self._remove_unpublished(name)
-            raise
-        _fsync_dir(self._dir)
-        self._sweep_after_commit(set(names))

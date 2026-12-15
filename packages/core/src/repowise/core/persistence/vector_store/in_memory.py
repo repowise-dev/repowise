@@ -31,7 +31,7 @@ class InMemoryVectorStore(VectorStore):
 
     async def embed_batch(self, items: list[tuple[str, str, dict]]) -> None:
         # Chunked like the persistent stores: this store is also the runtime
-        # fallback when LanceDB isn't installed, so it can sit in front of a
+        # fallback when the local store cannot be used, so it can sit in front of a
         # real embedder with real request limits.
         if not items:
             return

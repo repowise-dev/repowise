@@ -97,6 +97,7 @@ export function useBulkGenerate(repoId: string) {
   const noProvider = !!estimate && estimate.provider.name == null;
 
   return {
+    repoId,
     confirmOpen,
     setConfirmOpen,
     cascade,

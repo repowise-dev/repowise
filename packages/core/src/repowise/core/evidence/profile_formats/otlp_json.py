@@ -101,6 +101,9 @@ def read(data: bytes) -> ErrorRun:
             # Tempo returned part of the trace: an error in the rest is not in the file.
             state.skipped["partial_trace"] = state.skipped.get("partial_trace", 0) + 1
         request = _request(record)
+        # An empty list is an export of nothing (an empty window); odd elements
+        # alone are not, and are refused, never read as "no errors".
+        found = found or any(request.get(k) == [] for k in ("resourceSpans", "resourceLogs"))
         for resource in _mappings(request.get("resourceSpans")):
             found = True
             traced.extend(_index_spans(resource, state))

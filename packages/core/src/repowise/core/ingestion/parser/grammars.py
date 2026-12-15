@@ -434,7 +434,10 @@ _KOTLIN_DECLARATION_HEAD = re.compile(
 #   getter takes no parameter: the last indent byte becomes ``;``;
 # - an assignment to a property named like a modifier (``final``, ``open``,
 #   ``override``, ...) at statement start, read as a class modifier: five
-#   indent bytes become ``this.``.
+#   indent bytes become ``this.``;
+# - a lambda whose first parameter is named like a modifier (``{ open ->``,
+#   ``{ final: Int ->``): the first byte of the name becomes ``_``. The body
+#   keeps its references, which parse as plain names.
 _KOTLIN_MISPARSED_SPANS = re.compile(
     rb"(?m)^[ \t]*(?P<ctor>(?:(?:@[\w.]+|public|private|internal|protected|expect|actual)[ \t]+)+)"
     rb"constructor[ \t]*\("
@@ -442,6 +445,10 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
     rb"|(?m:^[ \t]*va[lr][ \t][^\n]*\n[ \t]*)(?P<stmt>[ \t])(?=get[ \t]*\([ \t]*[^)\s])"
     rb"|(?m:^[ \t]*?)(?P<prop>[ \t]{5})"
     rb"(?=(?:final|open|abstract|sealed|override|lateinit|internal)\b[ \t]*[+\-*/%]?=(?!=))"
+    rb"|(?<=\{)[ \t]*(?P<lparam>"
+    rb"(?:public|private|internal|protected|abstract|open|final|sealed|inline|noinline|"
+    rb"crossinline|tailrec|infix|external|suspend|override|lateinit|vararg)\b)"
+    rb"(?=[ \t]*(?:[,:][^\n{}]*)?->)"
 )
 
 
@@ -463,6 +470,8 @@ def _recover_kotlin_misparsed_spans(
                 rewritten[start:end] = b";"
             elif m.lastgroup == "prop":
                 rewritten[start:end] = b"this."
+            elif m.lastgroup == "lparam":
+                rewritten[start : start + 1] = b"_"
             else:
                 rewritten[start:end] = b" " * (end - start)
     if rewritten == source:

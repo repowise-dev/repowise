@@ -73,6 +73,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _symbol_span,
 )
 from .go_name_uses import drop_go_package_uses
+from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
 from .meta_annotations import MetaAnnotations
@@ -391,6 +392,7 @@ class DeadCodeAnalyzer:
         # uses. Each settles the finding before any clamp re-scores it.
         findings = settle_apex_findings(findings, self._apex(), self._source_map)
         findings = self._drop_csharp_named_exports(findings)
+        findings = drop_reflections_findings(findings, self.graph, self._source_map)
         findings = drop_preprocessed_named_elsewhere(
             findings,
             self._source_map,

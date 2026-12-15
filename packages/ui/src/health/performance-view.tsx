@@ -46,6 +46,7 @@ import {
 import { QUIET_LINK_CLS, type RowCallbacks } from "./performance/queue";
 import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
 import {
+  asksForEvidence,
   ConnectEvidenceRow,
   ConnectEvidenceState,
   FilteredEmpty,
@@ -56,6 +57,7 @@ import {
   QueueSkeleton,
   StaleModelNotice,
   UnavailableQueue,
+  type StepAsks,
 } from "./performance/states";
 import { usePerformanceFilters } from "./performance/use-filters";
 import { usePerformanceQueue } from "./performance/use-queue";
@@ -75,7 +77,7 @@ import { formatNumber } from "../lib/format";
  * pure derivation over the loaded page (`performance/grouping`).
  */
 
-export type { PerformanceViewAdapter, PerformanceFilterState };
+export type { PerformanceViewAdapter, PerformanceFilterState, StepAsks };
 export { readFilters as readPerformanceFilters, writeFilters as writePerformanceFilters };
 
 const OpportunityDrawer = lazy(() => import("./performance/drawer"));
@@ -98,6 +100,7 @@ export function PerformanceView({
   connectEvidenceHint,
   lowSignalPrompt,
   errorsCopy,
+  stepAsks,
 }: {
   adapter: PerformanceViewAdapter;
   /** The tab's URL parameters (or a pre-flat `perf` blob), so a shared link opens the same view. */
@@ -146,6 +149,13 @@ export function PerformanceView({
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
   /** The Production errors section's words, for a host that translates them. Omitted, English. */
   errorsCopy?: ErrorsCopy | undefined;
+  /**
+   * Setup steps the host asks for on the page itself (a step band, say), so
+   * the view leaves out its own ask for them: `connect` drops the connect
+   * row, the no-evidence state and the tests-only prompt; `stale` drops the
+   * "measured at another commit" notice. Omitted, the view asks for both.
+   */
+  stepAsks?: StepAsks | undefined;
 }) {
   const { filters, current, apply } = usePerformanceFilters(initialFilters, onFiltersChange);
 
@@ -266,6 +276,7 @@ export function PerformanceView({
           lowSignalPrompt={lowSignalPrompt}
           errorsCopy={errorsCopy}
           errorsTracker={runtimeEvidence?.errorsTracker}
+          stepAsks={stepAsks}
         />
         <UnavailableQueue summary={summary} />
         {promptModal}
@@ -355,6 +366,7 @@ export function PerformanceView({
         lowSignalPrompt={lowSignalPrompt}
         errorsCopy={errorsCopy}
         errorsTracker={runtimeEvidence?.errorsTracker}
+        stepAsks={stepAsks}
       />
 
       <section aria-label="Performance causes" className="space-y-4">
@@ -366,6 +378,7 @@ export function PerformanceView({
           runtimeEvidence={runtimeEvidence}
           hasCauses={items.length > 0}
           prompt={connectEvidencePrompt}
+          stepAsks={stepAsks}
         />
 
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -397,9 +410,9 @@ export function PerformanceView({
           // A scope with no causes is clean, not a failed filter.
           narrowingCount(filters) > 0 && repositoryTotal > 0 ? (
             <FilteredEmpty onClear={() => apply(clearNarrowing(filters))} />
-          ) : runtimeEvidence && !runtimeEvidence.connected ? (
+          ) : asksForEvidence(runtimeEvidence, stepAsks) ? (
             <ConnectEvidenceState
-              found={runtimeEvidence.found}
+              found={runtimeEvidence?.found}
               prompt={connectEvidencePrompt}
               hint={connectEvidenceHint}
             />

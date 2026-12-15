@@ -304,6 +304,8 @@ def generate_command(
     .repowise/config.yaml once it has written a page.
 
     Examples:
+
+    
       repowise generate                 # write the unwritten concept pages
       repowise generate --unwritten     # same, explicitly
       repowise generate --all           # rewrite the prose on every concept page
@@ -391,7 +393,10 @@ def run_generate(
 
     with contextlib.nullcontext(True) if dry_run else holding_update_lock(repo_path) as locked:
         if not locked:
-            raise click.ClickException("Another update is writing this index. Retry generate when it finishes.")
+            raise reasoned_error(
+                "Another update is writing this index. Retry generate when it finishes.",
+                reason="update_running",
+            )
         outcome = run_async(
             run_scoped_generation(
                 repo_path,

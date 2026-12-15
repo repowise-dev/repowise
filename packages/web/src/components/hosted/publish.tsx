@@ -5,6 +5,7 @@ import { Check, X } from "lucide-react";
 import { SettingsRow } from "@repowise-dev/ui/settings";
 import { useTranslations } from "next-intl";
 import { Button } from "@repowise-dev/ui/ui/button";
+import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { ConfirmDialog } from "@repowise-dev/ui/ui/confirm-dialog";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { publishRepo, type PublishResult } from "@/lib/api/platform";
@@ -81,14 +82,16 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
   );
 }
 
+/** Signing in is a browser OAuth flow the CLI starts, so this is the command
+ *  to copy, not a button that would only pretend to sign in. */
 const SIGN_IN_FIRST = (
-  <>
-    Sign in first: run{" "}
-    <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-xs">
-      repowise login
-    </code>{" "}
-    in a terminal.
-  </>
+  <div>
+    <p className="text-sm font-medium text-[var(--color-text-primary)]">Sign in to publish</p>
+    <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+      Run this in a terminal where the repowise server runs. It opens a browser to sign in.
+    </p>
+    <CommandLine command="repowise login" />
+  </div>
 );
 
 /** The "Publish to repowise.dev" button with its result, for a repo page. */
@@ -107,13 +110,13 @@ export function PublishPanel({ repoId }: { repoId: string }) {
           </Button>
         </div>
       ) : (
-        <p className="text-sm text-[var(--color-text-secondary)]">{SIGN_IN_FIRST}</p>
+        SIGN_IN_FIRST
       )}
       <PublishOutcome result={result} error={error} />
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {/* True on every plan: the panel doesn't know which one this account has. */}
         Only what&apos;s pushed to GitHub is published. On a free account, public repos are
-        free (up to 2); private repos and more repos need Pro, free for 10 days, card required.
+        free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.
       </p>
       {confirmDialog}
     </div>

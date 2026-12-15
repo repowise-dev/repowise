@@ -174,6 +174,27 @@ _TYPE_ARGS = r"(?:<[^<>()]*(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>[^<>()]*)*>)?"
 _CALLEE_BEFORE_RE = re.compile(r"\b(\w+)" + _TYPE_ARGS + r"\s*$")
 _CALLEE_WINDOW = 200
 
+
+def _callee_before(content: str, end: int) -> re.Match[str] | None:
+    """:data:`_CALLEE_BEFORE_RE` ending at *end*, the callee of the call opening there.
+
+    A search over the window tries the pattern at every character, and this
+    runs at every string-argument call of every file. With no type arguments
+    the callee is the identifier just before *end*, so it is matched there
+    directly.
+    """
+    lo = max(0, end - _CALLEE_WINDOW)
+    i = end
+    while i > lo and content[i - 1].isspace():
+        i -= 1
+    if i > lo and content[i - 1] == ">":
+        return _CALLEE_BEFORE_RE.search(content, lo, end)
+    start = i
+    while start > lo and (content[start - 1].isalnum() or content[start - 1] == "_"):
+        start -= 1
+    return _CALLEE_BEFORE_RE.match(content, start, end) if start < i else None
+
+
 # The callee names that read as an HTTP wrapper rather than navigation/util.
 _HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 
@@ -199,18 +220,23 @@ def _enclosing_paren(content: str, before: int) -> int:
     Walks backwards from *before* over balanced ``)``/``(`` pairs, so the first
     unmatched ``(`` met is the immediately-enclosing call's own. The scan stops
     after ``_CALLEE_WINDOW`` characters: a truly enclosing call is nearby, and
-    a boundless walk is quadratic on long call chains.
+    a boundless walk is quadratic on long call chains. It steps from paren to
+    paren instead of character by character, because it runs at every
+    string-argument call.
     """
+    lo = max(0, before - _CALLEE_WINDOW)
     depth = 0
-    for i in range(before - 1, max(-1, before - 1 - _CALLEE_WINDOW), -1):
-        c = content[i]
-        if c == ")":
+    i = before
+    while (opening := content.rfind("(", lo, i)) > -1:
+        closing = content.rfind(")", opening + 1, i)
+        if closing > -1:
             depth += 1
-        elif c == "(":
-            if depth:
-                depth -= 1
-            else:
-                return i
+            i = closing
+        elif depth:
+            depth -= 1
+            i = opening
+        else:
+            return opening
     return -1
 
 
@@ -247,13 +273,59 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
+def _method_after(content: str, paren: int, last_key: int) -> str | None:
+    """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
+
+    *last_key* is where the file's last ``method`` starts. The options are read
+    after the URL, so a call that opens past it names no verb, and the argument
+    scan, the costly part of most string-argument calls, is spared.
+    """
+    return _options_method(content, paren) if last_key > paren else None
+
+
+def _outer_wrapper(
+    content: str, head: re.Match[str], clients: frozenset[str], last_key: int
+) -> tuple[re.Match[str], str | None] | None:
+    """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
+
+    One call outward, as in `request(withQuery(`${base}/x`))`, where the callee
+    before the URL literal is the query builder and the HTTP wrapper is the call
+    around it.
+    """
+    outer = _enclosing_paren(content, head.start())
+    if outer < 0:
+        return None
+    if re.search(r"=>|\bfunction\b", content[outer + 1 : head.start()]):
+        # The inner literal sits in a callback handed to the outer call
+        # (apiRequest(opts, () => track(`${base}/users`))), it is not a
+        # URL argument flowing outward to the wrapper.
+        return None
+    head2 = _callee_before(content, outer)
+    if head2 is None or not _is_http_wrapper_callee(content, head2, clients):
+        return None
+    # The outer call's options carry the verb when there are any:
+    # `request(withQuery('/x'), { method: 'POST' })` is a POST.
+    return head2, _method_after(content, outer, last_key)
+
+
+def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
+    """*head* names an HTTP-ish callee that is no skipped name and none of the file's *clients*."""
+    callee = head.group(1)
+    if not _HTTP_NAME_RE.search(callee) or callee in _WRAPPER_SKIP:
+        return False
+    if _callee(content, head.start(1), head.end(1)) in clients:
+        return False
+    return not (clients and _receiver(content, head.start(1)) in clients)
+
+
 def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallMatch]:
     """``fetchJSON(`${BASE}/path`, { method: "POST" })`` and its relatives.
 
     *clients* are the client names the file calls, read with their base elsewhere.
     """
+    last_key = content.rfind("method")
     for m in _WRAPPER_ARG_RE.finditer(content):
-        head = _CALLEE_BEFORE_RE.search(content, max(0, m.start() - _CALLEE_WINDOW), m.start())
+        head = _callee_before(content, m.start())
         if head is None:
             continue
         callee = head.group(1)
@@ -262,48 +334,22 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
         if clients and _receiver(content, head.start(1)) in clients:
             continue  # `http.post(url, { method })`, a client's own verb
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _options_method(content, m.start())
+        method = _method_after(content, m.start(), last_key)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
         if not (_HTTP_NAME_RE.search(callee) or method):
-            # One call outward: `request(withQuery(`${base}/x`))` — the callee
-            # before the URL literal is the query builder, the HTTP wrapper is
-            # the call that wraps it. Read the outer call and, when its own
-            # callee is the HTTP signal, attribute the consumer to it.
-            outer = _enclosing_paren(content, head.start())
-            if outer > -1 and re.search(r"=>|\bfunction\b", content[outer + 1 : head.start()]):
-                # The inner literal sits in a callback handed to the outer call
-                # (apiRequest(opts, () => track(`${base}/users`))), it is not a
-                # URL argument flowing outward to the wrapper.
+            # When its own callee is the HTTP signal, the consumer is the outer
+            # call's, and the outer call's options carry the verb.
+            outer = _outer_wrapper(content, head, clients, last_key)
+            if outer is None:
                 continue
-            head2 = (
-                _CALLEE_BEFORE_RE.search(content, max(0, outer - _CALLEE_WINDOW), outer)
-                if outer > -1
-                else None
-            )
-            callee2 = head2.group(1) if head2 else ""
-            if not (head2 and _HTTP_NAME_RE.search(callee2) and callee2 not in _WRAPPER_SKIP):
-                continue
-            if _callee(content, head2.start(1), head2.end(1)) in clients:
-                continue
-            if clients and _receiver(content, head2.start(1)) in clients:
-                continue
-            # The outer call's options carry the verb when there are any:
-            # `request(withQuery('/x'), { method: 'POST' })` is a POST.
-            method = _options_method(content, outer)
-            # The factory skip applies to the adopted callee too:
-            # `createUsersApi(withPrefix('/api/v1'))` still only builds.
-            if (
-                _FACTORY_NAME_RE.search(callee2)
-                and not method
-                and _bare_prefix(m.group(1))
-            ):
-                continue
-            head, callee = head2, callee2
-        elif _FACTORY_NAME_RE.search(callee) and not method and _bare_prefix(m.group(1)):
-            # `createUsersApi('/api/v1')`: an HTTP-sounding factory name with a
-            # bare prefix argument and no method option builds a client, it
-            # does not call one. A bare prefix carries no path parameter and
-            # no query, so a template like `/overview/${id}?x=1` still reads.
+            head, method = outer
+            callee = head.group(1)
+        # `createUsersApi('/api/v1')`: an HTTP-sounding factory name with a
+        # bare prefix argument and no method option builds a client, it does
+        # not call one, adopted from one call outward or not
+        # (`createUsersApi(withPrefix('/api/v1'))`). A bare prefix carries no
+        # path parameter and no query, so `/overview/${id}?x=1` still reads.
+        if _FACTORY_NAME_RE.search(callee) and not method and _bare_prefix(m.group(1)):
             continue
         # No `method:` option: the callee name is the only verb evidence there
         # is, and `apiPost`/`apiDelete` carry it.

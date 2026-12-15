@@ -958,6 +958,11 @@ async def store_evidence(
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
+    if window is not None and doc.kind == "error_event":
+        # The run key digests the text, which names no window: put it in, so
+        # two empty error windows of one source are two runs, never one
+        # restamped. (A profile re-added under a corrected window still is.)
+        text = f"{text} {window[0].isoformat()}..{window[1].isoformat()}"
     _check_window(doc)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:

@@ -835,7 +835,22 @@ def _persist_index_only_update(
         template_wiki=template_wiki,
         changed_paths=changed_paths,
         upgrade_command=upgrade_command(new_state.get("index_scope")),
+        ladder_step=_ladder_step(repo_path),
     )
+
+
+def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
+    """The setup ladder's next step as a ``(command, what it does)`` row; None unread."""
+    from repowise.cli.commands.next_cmd import next_pointer
+
+    pointer = next_pointer(Path(repo_path))
+    if pointer is None:
+        return None
+    if pointer["command"] is None:  # restart the configured agent and ask it
+        return pointer["title"] or "", pointer["impact"] or ""
+    title = pointer["title"] or ""
+    # A gloss beside a command, lower case like the serve row under it.
+    return pointer["command"], title[:1].lower() + title[1:]
 
 
 class PageCheckpointer:

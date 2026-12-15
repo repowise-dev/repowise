@@ -13,8 +13,10 @@ its ``register()``::
 
 A plain setting is keyed ``plugins.<plugin>.<name>`` in ``.repowise/config.yaml``
 and can also come from ``REPOWISE_PLUGIN_<PLUGIN>_<NAME>`` (the file wins). A
-secret is read from that variable only and keyed by it, as every repowise
-credential is, so no file or listing ever holds its value. A destination
+secret is read from that variable (or the repository's git-ignored
+``.repowise/.env``, where ``repowise config set-secret`` saves it) and keyed by
+it, as every repowise credential is, so no config file or listing ever holds
+its value. A destination
 (``destination=True``: a URL or host a secret is sent to) is read from the
 process environment only, keyed by its variable too: neither the repository's
 config nor its ``.repowise/.env`` can choose where the secret goes, since a
@@ -37,9 +39,11 @@ __all__ = [
     "fix_command",
     "is_destination",
     "is_destination_var",
+    "is_plugin_secret",
     "is_set",
     "plugin_setting",
     "register_settings",
+    "set_secret_command",
     "source_values",
 ]
 
@@ -94,6 +98,16 @@ def is_destination(s: Setting) -> bool:
     return s.area == "plugins" and s.scope == "env" and not s.secret
 
 
+def is_plugin_secret(s: Setting) -> bool:
+    """*s* is a plugin's secret, which ``repowise config set-secret`` saves in ``.repowise/.env``."""
+    return s.area == "plugins" and s.scope == "env" and s.secret
+
+
+def set_secret_command(variable: str) -> str:
+    """The command that asks for *variable*'s value and saves it in ``.repowise/.env``."""
+    return f"repowise config set-secret {variable}"
+
+
 def is_destination_var(name: str) -> bool:
     """True for the variable of a destination setting, which a ``.env`` file never sets.
 
@@ -143,9 +157,16 @@ def source_values(
 
 
 def fix_command(s: Setting) -> str:
-    """The one command that gives *s* a value: an ``export`` for a variable, else ``config set``."""
+    """The one command that gives *s* a value.
+
+    ``config set-secret`` for a secret, which then persists across shells and
+    agent sessions. An ``export`` for a destination, which the process
+    environment alone may set. ``config set`` for the rest.
+    """
     from repowise.core.settings.views import set_command
 
+    if is_plugin_secret(s):
+        return set_secret_command(s.key)
     if s.scope == "env" and s.env is not None:
         return f"export {s.env.name}=<value>"
     return set_command(s.key, "<value>")

@@ -1,4 +1,4 @@
-"""Checks 11-13: distill, Claude Code MCP registration and launch, agents."""
+"""Checks 11-13: distill, Claude Code MCP registration and launch, agents and their calls."""
 
 from __future__ import annotations
 
@@ -32,7 +32,42 @@ def integration_checks(ctx: CheckContext) -> list[DoctorCheck]:
     firing_row = _hooks_firing_row(ctx.repo_path)
     if firing_row is not None:
         checks.append(firing_row)
+    checks.append(_agent_calls_check(ctx.repo_path))
     return checks
+
+
+def _agent_calls_check(repo_path: _DoctorPath) -> DoctorCheck:
+    """Whether an agent has called this index (``setup.agent_fact``): a warning until one has.
+
+    Configured but not called means the agent has not loaded the tools yet:
+    restart it and ask it one question. Neither fails the run.
+    """
+    from repowise.cli.commands.next_cmd import _connected_agents
+    from repowise.core.analysis.actions.setup import (
+        SetupFacts,
+        agent_fact,
+        agent_usage,
+        onboarding_step,
+    )
+
+    name, check_id = "Agent calls", "agent-calls"
+    try:
+        usage = agent_usage(repo_path)
+        calls = usage["agent_calls"]
+        configured = () if calls else _connected_agents(repo_path)
+    except Exception as exc:
+        return _check(name, True, f"Could not check: {exc}", check_id=check_id, warn=True)
+    facts = SetupFacts(
+        agent_calls=calls, first_call_at=usage["first_call_at"], configured_agents=configured
+    )
+    data = agent_fact(facts)
+    if calls:
+        first = f", the first on {data['first_call_at'][:10]}" if data["first_call_at"] else ""
+        return _check(name, True, f"{calls} calls{first}", check_id=check_id, data=data)
+    step = onboarding_step(None, 0, connected=configured)
+    return _check(
+        name, True, step.impact, check_id=check_id, warn=True, fix=step.command or None, data=data
+    )
 
 
 def _agent_target_checks(

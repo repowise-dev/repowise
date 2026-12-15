@@ -111,44 +111,21 @@ log = structlog.get_logger(__name__)
 # Not a licence to move a calibrated scoring weight — those are frozen
 # independently of this stamp.
 #
-# v45 (released in 0.61.0): Astro joins the TypeScript family in constant-flag
-# gating, Extract Method plans (render and helper naming) and the
-# move-destination language family. The Astro projection the walker parses
-# changed too: a string or comment in a markup ``{expr}`` (``{"<style>"}``) no
-# longer blanks a later ``<script>`` function. The walk cache keys on file bytes,
-# so unchanged ``.astro`` files re-score only on this stamp.
-#
-# The same stamp carries the cycle's other scoring changes: markers advisory per
-# language from the blind precision review, ``low_cohesion`` advisory everywhere,
-# cold-path loop markers unscored (#5426, #5434, #5436, #5463); guard runs,
-# literal data and view trees counted once or as data, and per-language
-# parameter and god-class rules (#5427 to #5471); Fix first gains priced with the
-# hidden findings (#5453); and the contributor rules for Ruby, Swift, Dart and
-# Scala catches, C++ out-of-line methods, F#, Objective-C, Razor and Dart loops
-# (#4832, #5258, #5486, #5487, #5489, #5490, #5494, #5544, #5547).
-#
-# v46 (0.62): code a data folder holds for the product to read is ``data``, and
-# the queues, the health map and the security scan hold it like the other
-# non-production origins (#6009, #6086). A measured share stays inside its own
-# interval (#6058); measured runs, test runs included, admit causes to the perf
-# queue (#6066); a leading run that measured a cold role or name above the bar
-# may lead (#6093); and a measured hotspot with no static cause becomes a perf
-# work item (#6097). ``PERFORMANCE_MODEL_VERSION`` moved with it. The re-score
-# also writes each cause's ``static_cost`` beside ``cost_proof`` (#6112). A
-# third-party import no longer contradicts a test named for a file (#5958), and
-# coverage names the indexed production files a report leaves out (#5917).
-#
-# v47 (0.63): benchmark runs stop confirming, admitting, ordering and minting
-# measured hotspots in the perf queue (#6317), and a measured hotspot carries
-# its function's measured row onto Fix first (#6390).
-# ``PERFORMANCE_MODEL_VERSION`` moved with it. A build folder inside source code
-# is shipped code, not tooling (#6228), and a large repo that overruns the
-# duplication window budget still gets clones found in its production code
-# (#6357).
+# v48 (0.64): a file's health_impact is summed with ``math.fsum`` (#7116), a
+# COBOL handler's body nests one level like a WHEN arm (#4607), an F# function's
+# span and NLOC leave out trailing comments and xml docs (#6721), and a JSX
+# attribute on its own line is no assignment (#6554). A Python comprehension
+# that reads per item is an ``io_in_loop`` (#7024); a measured hotspot with no
+# next step is stored ``investigate`` (#6954, #6968); a production statement
+# row's N+1 step confirms its database loop (#6912). Same-symbol
+# ``canonical_order`` ties break by line (#7064). Code origin reads Go
+# build-ignore tools as tooling (#7178), BMS copybooks as generated (#4493) and
+# copied libraries as vendored (#7180). Perf ids name the same causes, so
+# ``PERFORMANCE_MODEL_VERSION`` stays.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 47
+HEALTH_ANALYZER_VERSION = 48
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

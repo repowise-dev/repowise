@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 
 from ..base import line_at
 from ..calls import FileStrings
@@ -308,7 +308,6 @@ def extract_consumers(
         origin = ContractOrigin.INSTANCE_BASE if client.base else ContractOrigin.TYPED_CLIENT
         resolved.append((client.library, url, verb.upper(), line, origin, m.start()))
 
-    from ..from_index import EXTRACTION_LAYER_KEY, LAYER_INDEX
 
     out: list[Contract] = []
     for callee, url, method, line, origin, offset in resolved:

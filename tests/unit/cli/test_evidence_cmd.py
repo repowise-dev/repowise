@@ -163,6 +163,8 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     assert payload["stored"] is True
     assert (payload["matched"], payload["stale"], payload["dirty"]) == (1, False, False)
     assert payload["skipped"] == {"outside_repo": 5, "unknown_symbol": 1}
+    # The next rung, as `repowise next` leads with it.
+    assert payload["next"]["command"] == "repowise agents add"
 
     (run,), (cost,) = _stored(root)
     assert (run.kind, run.workload_name, run.workload_class) == ("profile", "cli build",

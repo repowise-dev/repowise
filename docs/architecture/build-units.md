@@ -2,9 +2,11 @@
 
 A build unit is one thing a build tool declares: a .NET project, a Cargo
 crate, an npm workspace package, a Gradle project, a Go module, a Maven
-module, a Python distribution, a Dart package, a Swift package, a Composer package, a Delphi or Lazarus project
-or package, a CMake target. `repowise.core.build_units` reads them once, from the resolver indexes the graph build
-already holds, and stores one answer to three questions:
+module, a Python distribution, a Dart package, a Swift package, a Composer
+package, a Delphi or Lazarus project or package, a Ruby gem, an sbt project, a
+CMake target. `repowise.core.build_units` reads them once, from the resolver
+indexes the graph build already holds, and stores one answer to three
+questions:
 
 - What units does this repo build?
 - Which units own this file?
@@ -238,17 +240,11 @@ and edge precision and recall are 1.0 on every repo. File ownership agrees
 with the oracle's deepest unit on 50 of 50 sampled source files per repo. No
 adapter fails on any of them.
 
-CMake is not measured yet. Its oracle is the CMake File API codemodel of a
-configured build (targets, their sources and their link dependencies); so far
-the adapter is checked only against `tests/fixtures/cmake_build_units`, which
-builds with CMake.
+CMake is checked against `tests/fixtures/cmake_build_units`, which builds with
+CMake. Its oracle for a public-repo measurement is the CMake File API codemodel
+of a configured build (targets, their sources and their link dependencies).
 
 ## Adding an adapter
-
-Open adapter requests: Elixir
-([#5806](https://github.com/repowise-dev/repowise/issues/5806)). Bazel
-`cc_*` targets are tracked with the build-graph partitioner in
-[#5775](https://github.com/repowise-dev/repowise/issues/5775).
 
 1. **Check the manifest names.** The ecosystem's package manifests must be in
    its `LanguageSpec.manifest_files` (or `manifest_globs`), and files that only

@@ -180,3 +180,50 @@ def test_latency_table_prints_p50_and_p90_per_tool(tmp_path: Path) -> None:
     Console(file=out, width=80).print(table)
     text = out.getvalue()
     assert "get_answer" in text and "5 ms" in text and "9 ms" in text
+
+
+def _lone_lancedb_store(repo: Path) -> None:
+    """An index from before 0.63: a LanceDB table and no ``.repowise/vectors``."""
+    legacy = repo / ".repowise" / "lancedb"
+    (legacy / "wiki_pages.lance").mkdir(parents=True)
+    (legacy / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
+
+
+class TestStatusLegacyVectorStore:
+    """An index whose only vectors are in a pre-0.63 LanceDB store says to reindex, once."""
+
+    def _invoke(self, monkeypatch, tmp_path: Path, *args: str, legacy: bool = True):
+        from click.testing import CliRunner
+
+        (tmp_path / ".repowise").mkdir(parents=True, exist_ok=True)
+        if legacy:
+            _lone_lancedb_store(tmp_path)
+        monkeypatch.setattr(status_cmd, "load_state", lambda _p: {"docs_mode": "llm"})
+        monkeypatch.setattr(status_cmd, "load_config", lambda _p: {})
+        monkeypatch.setattr(status_cmd, "db_configured", lambda: False)
+        return CliRunner().invoke(
+            status_cmd.status_command,
+            [str(tmp_path), "--no-workspace", *args],
+            terminal_width=400,
+        )
+
+    def test_text(self, monkeypatch, tmp_path) -> None:
+        result = self._invoke(monkeypatch, tmp_path)
+        assert result.exit_code == 0, result.output
+        assert result.output.count("before 0.63") == 1
+        assert "Run repowise reindex" in result.output
+
+    def test_json(self, monkeypatch, tmp_path) -> None:
+        import json
+
+        result = self._invoke(monkeypatch, tmp_path, "--format", "json")
+        assert result.exit_code == 0, result.output
+        notice = json.loads(result.stdout)["legacy_vector_store"]
+        assert "before 0.63" in notice and "repowise reindex" in notice
+
+    def test_none_without_one(self, monkeypatch, tmp_path) -> None:
+        import json
+
+        result = self._invoke(monkeypatch, tmp_path, "--format", "json", legacy=False)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["legacy_vector_store"] is None

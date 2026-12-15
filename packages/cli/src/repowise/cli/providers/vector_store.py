@@ -45,40 +45,31 @@ async def recover_pending_decision_vectors(repo_path: Path, store: Any = None) -
         await recover_decision_vector_undo(session, repository_id, store)
 
 
-def _legacy_recorded_dim(store_dir: Path) -> int | None:
-    """The width a LanceDB store beside *store_dir* recorded, without lancedb.
-
-    Only consulted before that store is converted (the first open of the new
-    store converts it). A store written before the record existed answers
-    ``None``, which every caller treats as "do not act".
-    """
-    from repowise.core.persistence.vector_store.numpy_store import (
-        LEGACY_LANCEDB_DIRNAME,
-        LEGACY_TABLE_NAME,
-        legacy_store_present,
-    )
-
-    if not legacy_store_present(store_dir):
-        return None
-    record = store_dir.parent / LEGACY_LANCEDB_DIRNAME / f"{LEGACY_TABLE_NAME}.vector_dim"
-    try:
-        dim = int(record.read_text(encoding="ascii").strip())
-    except (OSError, ValueError):
-        return None
-    return dim if dim > 0 else None
-
-
 def store_holds_vectors(store_dir: Path) -> bool:
-    """Whether *store_dir*, or a LanceDB store waiting to convert into it, holds vectors."""
-    from repowise.core.persistence.vector_store.numpy_store import (
-        legacy_store_present,
-        read_vector_manifest,
-    )
+    """Whether the store at *store_dir* holds vectors. A LanceDB one from before 0.63 does not."""
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
 
     manifest = read_vector_manifest(store_dir)
-    if manifest is not None:
-        return bool(manifest.get("segments"))
-    return legacy_store_present(store_dir)
+    return manifest is not None and bool(manifest.get("segments"))
+
+
+#: Stores whose "run repowise reindex" notice this process already printed.
+_LEGACY_NOTICE_SHOWN: set[Path] = set()
+
+
+def legacy_store_notice(store_dir: Path) -> str | None:
+    """The one notice for an index whose only vectors are in a pre-0.63 LanceDB store."""
+    from repowise.core.persistence.vector_store.numpy_store import (
+        LEGACY_STORE_MESSAGE,
+        legacy_store_needs_reindex,
+    )
+
+    if not legacy_store_needs_reindex(store_dir):
+        return None
+    return (
+        f"Semantic search is off: {LEGACY_STORE_MESSAGE}. Run repowise reindex to "
+        "rebuild it (embedding calls only, no LLM). Full-text search still works."
+    )
 
 
 def existing_vector_dim(store_dir: Path) -> int | None:
@@ -107,7 +98,9 @@ def existing_vector_dim(store_dir: Path) -> int | None:
 
         return MockEmbedder.dimensions
     if read_vector_manifest(store_dir) is None:
-        return _legacy_recorded_dim(store_dir)
+        from repowise.core.persistence.vector_store.numpy_store import legacy_recorded_dim
+
+        return legacy_recorded_dim(store_dir)
     return read_recorded_vector_dim(store_dir)
 
 
@@ -199,7 +192,10 @@ def build_vector_store(repo_path: Path, embedder: Any, *, summaries: bool = Fals
     fails on first use with a named error, which the embed step reports as a
     failed embed rather than a run that only looked healthy.
 
-    Returns ``None`` when handing back a store would destroy the existing one
+    Returns ``None`` when the index has only a LanceDB store from before 0.63
+    (printing :func:`legacy_store_notice` once: ``repowise reindex`` is the
+    fix, and writing a new store here would hide the old one's pages), when
+    handing back a store would destroy the existing one
     (see :func:`_mock_would_clobber`), and for the keyless embedder on a repo
     with no vectors yet: nothing searches its vectors, and writing them cost a
     store on disk for no reader. Every caller already treats ``None`` as "embedding
@@ -214,6 +210,16 @@ def build_vector_store(repo_path: Path, embedder: Any, *, summaries: bool = Fals
     from repowise.core.providers.embedding.base import is_semantic_embedder
 
     store_dir = vectors_dir(repo_path)
+    notice = legacy_store_notice(store_dir)
+    if notice is not None:
+        from repowise.cli.helpers import err_console
+
+        # stderr for the same reason as the notice below. Once per process:
+        # one run can build the store several times.
+        if store_dir not in _LEGACY_NOTICE_SHOWN:
+            _LEGACY_NOTICE_SHOWN.add(store_dir)
+            err_console.print(f"[yellow]{notice}[/yellow]", markup=True, highlight=False)
+        return None
     if _mock_would_clobber(store_dir, embedder):
         # Say it once, here, rather than in each caller: skipping silently is
         # how someone ends up wondering why search went quiet. Worded as

@@ -268,14 +268,15 @@ def _instant(value: Any, name: str) -> datetime:
     """An ISO 8601 time with its offset, in UTC."""
     try:
         at = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        at = None
-    if at is None or at.tzinfo is None:
+        utc = at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        utc = None
+    if utc is None:
         raise EvidenceFormatError(
             f"{name} is not an ISO 8601 time with its UTC offset",
             'write it like "2026-11-26T09:00:00Z", or leave the window out',
         )
-    return at.astimezone(UTC)
+    return utc
 
 
 def _window(raw: Any) -> tuple[datetime | None, datetime | None]:

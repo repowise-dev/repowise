@@ -62,13 +62,23 @@ def dialect_for_hook_source(source: str) -> str | None:
 class RewriteRequest:
     """Agent-agnostic view of one shell command an agent is about to run."""
 
-    __slots__ = ("command", "cwd", "session_id", "shell")
+    __slots__ = ("command", "cwd", "permission_mode", "session_id", "shell")
 
     def __init__(
-        self, command: str, cwd: str, shell: str = "posix", session_id: str = ""
+        self,
+        command: str,
+        cwd: str,
+        shell: str = "posix",
+        session_id: str = "",
+        permission_mode: str = "",
     ) -> None:
         self.command = command
         self.cwd = cwd
+        #: The agent's permission mode as its payload names it (Claude Code:
+        #: ``default``, ``plan``, ``acceptEdits``, ``auto``, ``dontAsk``,
+        #: ``bypassPermissions``). Empty when the harness does not send one,
+        #: which reads as a mode that prompts.
+        self.permission_mode = permission_mode
         #: The agent's session id, carried solely so the rewrite hook can
         #: count itself in the ledger. Empty means "not offered by this
         #: harness", and an unattributable count is not written at all.

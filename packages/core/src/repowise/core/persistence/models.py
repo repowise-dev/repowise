@@ -443,6 +443,10 @@ class ExternalSystem(Base):
     version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     declared_in: Mapped[str] = mapped_column(Text, nullable=False)
     is_dev_dep: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Registry package when ``name`` is a manifest alias or rename of it (npm
+    # ``npm:<pkg>@<range>``, Cargo ``package = "..."``); NULL when ``name`` is
+    # the package. ``name`` keeps the manifest key, which imports link to.
+    package: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )

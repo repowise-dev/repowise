@@ -1,7 +1,7 @@
 """Vector store abstract base class and shared helpers.
 
 The concrete implementations live in sibling modules
-(:mod:`in_memory`, :mod:`lancedb_store`, :mod:`pgvector_store`) and are
+(:mod:`in_memory`, :mod:`numpy_store`, :mod:`pgvector_store`) and are
 re-exported from the package ``__init__`` so the historical import path
 ``repowise.core.persistence.vector_store`` keeps working unchanged.
 """

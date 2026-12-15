@@ -24,6 +24,7 @@ import { getMcpToolSurface } from "@/lib/api/mcp-tools";
 import type { SetupResponse } from "@/lib/api/setup";
 import { useRepo } from "@/lib/hooks/use-repo";
 import { useSetupData, useSetupView } from "@/components/setup/use-setup";
+import { allRows } from "@/components/setup/setup-rows";
 import { useSetupText } from "@/components/setup/setup-row";
 import { setupHref } from "@/components/settings/settings-groups";
 import type { SetupRow } from "@/components/setup/setup-rows";
@@ -95,7 +96,7 @@ export default function CostsPage() {
   );
   const { repo } = useRepo(id);
   const view = useSetupView(id, repo?.name ?? id, setup);
-  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view?.optional ?? []);
+  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view ? allRows(view) : []);
 
   const usage = {
     summary: summary.data,
@@ -107,7 +108,7 @@ export default function CostsPage() {
         <SpendFallback failed={Boolean(summary.error)} retry={summary.mutate} />
       ) : undefined,
   };
-  const agentRow = view?.essentials.find((row) => row.id === "agent");
+  const agentRow = view ? allRows(view).find((row) => row.id === "agent") : undefined;
 
   return (
     <PageShell

@@ -786,7 +786,8 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
                     **base, status="unavailable", reason="Its checkout is not on this machine."
                 )
             index = await setup_status.index_section(session, repo)
-            view = await load_actions_view(session, repo_id, setup=facts)
+            view = await load_actions_view(session, repo_id, setup=facts, keep_setup=True)
+            evidence_stale = await _evidence_stale(session, repo_id, facts.runtime_stored)
     except Exception as exc:  # one member must not cost the page
         _log.warning("workspace setup: %s unavailable: %s", member.alias, exc)
         return WorkspaceSetupRepo(
@@ -794,6 +795,7 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
         )
     block = view.get("setup") or {}
     calls = facts.agent_calls
+    steps = {a["rule"] for a in view["horizons"]["week"]["actions"]}
     return WorkspaceSetupRepo(
         **base,
         status="available",
@@ -801,18 +803,38 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
         agent_calls=calls,
         first_call_at=facts.first_call_at,
         sync=facts.sync_hook,
-        coverage=_evidence_state(facts.coverage_ingested, facts.coverage_reports),
-        evidence=_evidence_state(facts.runtime_stored, facts.evidence_files),
+        coverage=_evidence_state(
+            facts.coverage_ingested, facts.coverage_reports, stale="coverage_stale" in steps
+        ),
+        evidence=_evidence_state(
+            facts.runtime_stored,
+            facts.evidence_files,
+            stale="runtime_stale" in steps or evidence_stale,
+        ),
         open=int(block.get("open") or 0),
         offer=block.get("offer"),
         essentials_done=index["state"] == "up_to_date" and bool(calls) and facts.sync_hook is True,
+        rungs_done=list(block.get("rungs_done") or []),
+        rungs_open=list(block.get("rungs_open") or []),
     )
 
 
-def _evidence_state(stored: bool | None, found: tuple) -> str | None:
+async def _evidence_stale(session: Any, repo_id: str, stored: bool | None) -> bool:
+    """Whether the stored runs were measured at another commit, so nothing ranks from them."""
+    if not stored:
+        return False
+    from repowise.core.persistence import crud
+
+    return await crud.measured_status(session, repo_id) == "stale"
+
+
+def _evidence_state(stored: bool | None, found: tuple, *, stale: bool = False) -> str | None:
+    """``stale`` when stored data no longer counts (measured at another commit, or old)."""
     if stored is None:
         return None
-    return "on" if stored else "found" if found else "none"
+    if stored:
+        return "stale" if stale else "on"
+    return "found" if found else "none"
 
 
 # ---------------------------------------------------------------------------

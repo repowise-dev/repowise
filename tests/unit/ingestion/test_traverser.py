@@ -174,6 +174,20 @@ class TestLanguageDetection:
     def test_special_makefile(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "Makefile") == "makefile"
 
+    @pytest.mark.parametrize("name", ["SConstruct", "SConscript"])
+    def test_scons_build_scripts_are_python(self, tmp_path: Path, name: str) -> None:
+        assert _detect_language(tmp_path / name) == "python"
+
+    def test_scons_build_scripts_are_traversed(self, tmp_path: Path) -> None:
+        (tmp_path / "SConstruct").write_text("SConscript(['sys/SConscript'])\n")
+        (tmp_path / "sys").mkdir()
+        (tmp_path / "sys" / "SConscript").write_text("Import('env')\nenv.Library('l', ['a.cc'])\n")
+        (tmp_path / "sys" / "a.cc").write_text("int a() { return 0; }\n")
+        files = {info.path: info.language for info in FileTraverser(tmp_path).traverse()}
+        assert files["SConstruct"] == "python"
+        assert files["sys/SConscript"] == "python"
+        assert files["sys/a.cc"] == "cpp"
+
     def test_unknown_extension(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "binary.elf") == "unknown"
 

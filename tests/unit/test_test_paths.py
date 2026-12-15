@@ -740,3 +740,12 @@ def test_a_jsx_family_component_pairs_with_every_jsx_test_spelling(source: str) 
 def test_a_non_js_file_does_not_pair_with_jsx_test_names() -> None:
     names = paired_test_names("app/button.py")
     assert not names & {"button.spec.tsx", "button.spec.jsx", "button.test.jsx"}
+
+
+@pytest.mark.parametrize("source", ["src/lib/util.mjs", "src/lib/util.cjs"])
+def test_a_js_module_file_pairs_with_its_mjs_and_cjs_test_spellings(source: str) -> None:
+    # util.test.mjs is a test (Vitest and node --test collect it), and the .mts
+    # and .cts tails pair, but the .mjs and .cjs ones did not
+    names = paired_test_names(source)
+    assert {"util.test.mjs", "util.spec.mjs", "util.test.cjs", "util.spec.cjs"} <= names
+    assert names_test_for(f"src/lib/util.test{source[-4:]}", source)

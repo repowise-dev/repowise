@@ -17,7 +17,8 @@ every other ``to_v1`` takes the bytes alone. When the run was measured is
 read from the file only where the tool records an instant: a profile's
 ``read`` puts it on the run (pprof ``time_nanos``), any other format's
 ``run_time`` returns it (a JUnit suite's ``timestamp`` with its offset). An
-error format (Sentry events, OTLP traces and logs) has ``read_errors``: the
+error format (Sentry events, OTLP traces and logs, any tracker's
+``errors-export``) has ``read_errors``: the
 whole file as an :class:`~.error_run.ErrorRun` (groups and raw frames,
 nothing joined), joined by :mod:`..error_convert`. A new format is one module plus one
 ``register`` call below. A plugin adds one the same way from its
@@ -46,6 +47,7 @@ from . import (
     collapsed,
     cpuprofile,
     criterion,
+    errors_export,
     go_bench,
     go_test_json,
     google_benchmark,
@@ -168,7 +170,10 @@ profile_formats.register(
     ProfileFormat(criterion.sniff, to_v1=criterion.to_v1, to_v1_from_path=criterion.to_v1),
 )
 profile_formats.register("pstats", ProfileFormat(pstats.sniff, pstats.read))
-# The export before the event: each of its issues carries a sample event.
+# The exports before the event: each of their issues carries a sample event.
+profile_formats.register(
+    "errors-export", ProfileFormat(errors_export.sniff, read_errors=errors_export.read)
+)
 profile_formats.register(
     "sentry-issues", ProfileFormat(sentry.sniff_export, read_errors=sentry.read_export)
 )
