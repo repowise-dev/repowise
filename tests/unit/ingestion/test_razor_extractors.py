@@ -165,7 +165,7 @@ class TestCalls:
 <button @onclick="BlazorClick">Click</button>
 <button onclick="@ExplicitClick">Click</button>
 <button onclick="@@EscapedClick">Click</button>
-<Child OnClickCallback="ComponentClick" />
+<Child OnClickCallback="@ComponentClick" OnValueChanged="UnprovenCallback" />
 @code {
     void RealClick() {}
     void CustomEvent() {}
@@ -173,6 +173,7 @@ class TestCalls:
     void ExplicitClick() {}
     void EscapedClick() {}
     void ComponentClick() {}
+    void UnprovenCallback() {}
 }
 """
         parsed = parser.parse_file(_file("Pages/Test.razor"), content)
@@ -180,6 +181,7 @@ class TestCalls:
         assert {"BlazorClick", "ExplicitClick", "CustomEvent", "ComponentClick"} <= targets
         assert "RealClick" not in targets
         assert "EscapedClick" not in targets
+        assert "UnprovenCallback" not in targets
         assert "Nope" not in targets
         assert "Ghost" not in targets
 
