@@ -74,6 +74,10 @@ class IncrementalPersist(PersistRun):
     # Refusals from the deleted-file prune: the prune ran and stopped rather
     # than failing. The caller uses them to hold the sync pointer (#5410).
     prune_refusals: list[str] = field(default_factory=list)
+    # SQL-side ids the page vector store must keep, read after the last page
+    # write so the orphan sweep that runs once the session has closed compares
+    # against the rows this run committed, not the ones it replaced.
+    vector_keep_ids: set[str] = field(default_factory=set)
 
 
 # --- Steps inside the session -------------------------------------------------
@@ -683,6 +687,82 @@ async def delete_vector_rows(ctx: IncrementalPersist) -> None:
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
 
 
+async def _vector_keep_ids(session: object, repository_id: str) -> set[str]:
+    """The SQL-side ids a page vector store must keep.
+
+    This repository's live (non-tombstone) pages, every other repository's
+    pages in a store shared through ``REPOWISE_DB_URL``, and this repository's
+    decision vectors, which live in the same store under the ``decision:``
+    namespace (see ``doctor``'s ``_sql_side`` for the same three rules). A
+    store id outside this set has no row behind it and is an orphan.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence.models import (
+        REKEYED_REASON,
+        DecisionAlias,
+        DecisionRecord,
+        Page,
+    )
+
+    live = select(Page.id).where(
+        Page.repository_id == repository_id, Page.freshness_status != "tombstone"
+    )
+    other = select(Page.id).where(Page.repository_id != repository_id)
+    pages = set(await session.scalars(live.union(other)))  # type: ignore[attr-defined]
+    # An older migration can leave a decision's only vector at a retired
+    # alias; the rekey verifies that copy before it retires the source.
+    canonical = select(DecisionRecord.id).where(DecisionRecord.repository_id == repository_id)
+    retained = (
+        select(DecisionAlias.alias_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
+        .where(
+            DecisionAlias.repository_id == repository_id,
+            DecisionAlias.reason == REKEYED_REASON,
+            DecisionRecord.repository_id == repository_id,
+        )
+    )
+    decisions = {
+        f"{DECISION_VECTOR_PREFIX}{key}"
+        for key in await session.scalars(canonical.union(retained))  # type: ignore[attr-defined]
+    }
+    return pages | decisions
+
+
+async def prune_vector_orphans(ctx: IncrementalPersist) -> None:
+    """Delete store ids whose page is gone, as the FTS sweep does for text.
+
+    A vector whose page row is gone — left by an older version, or by a
+    delete that stopped halfway — made ``doctor`` fail its SQL ↔ Vector row
+    and nothing but ``doctor --repair`` cleared it, while the full-text
+    index heals the same residue on every command
+    (:meth:`FullTextSearch.prune_orphans`). ``update`` sweeps the store too,
+    so a clean update leaves doctor green and the orphan can no longer
+    surface in semantic search.
+
+    Ids another repository in a shared store holds are kept, a pending
+    decision rekey is left for the run that finishes it (its undo journal
+    names the ids to restore), nothing is embedded, and missing vectors —
+    the other half of drift — stay ``--repair``'s or ``reindex``'s to fill.
+    """
+    vs = ctx.vector_store
+    if vs is None:
+        if not _vector_store_present(ctx):
+            return
+        # Delete-only access never embeds or checks dimensions.
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        vs = NumpyVectorStore(_vectors_dir(ctx), embedder=MockEmbedder())
+    pending = getattr(vs, "decision_rekey_pending", None)
+    if pending is None or pending():
+        return
+    orphans = await vs.list_page_ids() - ctx.vector_keep_ids
+    if orphans:
+        await vs.delete_many(sorted(orphans))
+
+
 def _vectors_dir(ctx: IncrementalPersist) -> Path:
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
@@ -742,6 +822,14 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         delete_vector_rows,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.vector_store is not None,
         on_error=_record_debt("vectors"),
+    ),
+    # Not range_scoped: the sweep compares the whole store against the whole
+    # page table, so a widened re-run has nothing extra to find and a skipped
+    # one leaves every orphan for the next run to retry.
+    Step(
+        "Vector orphan sweep",
+        prune_vector_orphans,
+        when=lambda ctx: ctx.vector_store is not None or _vector_store_present(ctx),
     ),
 )
 
@@ -905,6 +993,9 @@ async def _write(ctx: IncrementalPersist) -> None:
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, INCREMENTAL_STEPS)
             deleted_decisions = await take_deleted_decision_vector_ids(session)
+            # After every page write above, so a row this run retired is not
+            # kept: the sweep reads the ids the transaction is about to commit.
+            ctx.vector_keep_ids = await _vector_keep_ids(session, ctx.repo_id)
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
