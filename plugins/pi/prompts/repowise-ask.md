@@ -4,10 +4,8 @@ description: Ask a codebase question and get a cited, synthesised answer with a 
 
 # Repowise Ask
 
-Answer a question about this codebase with citations. This is the same
-synthesis the `get_answer` MCP tool performs: hybrid retrieval followed by an
-LLM answer over what it found. Unlike `/repowise-search`, this **costs an LLM
-call** — use it when the user wants an answer, not a hit list.
+Answer a question about this codebase with citations. Repowise retrieves
+relevant context and uses an LLM to synthesize the answer.
 
 ## Steps
 
@@ -37,7 +35,7 @@ the other tool-adapter commands.
 
 - `confidence: high` is content-grounded — cite it directly.
 - `medium` / `low`: say so, and follow any `best_guesses` / `fallback_targets` / `candidate_files`
-  into `/repowise-context` or `get_context` rather than inventing detail.
+  into `/repowise-context` and inspect the cited source.
 - If a `note` warns that numbers may be synthesised, surface that caveat.
 - Prefer this over `/repowise-search` when the user asked a *question*. Prefer
   search when they want a list of matching pages / symbols.

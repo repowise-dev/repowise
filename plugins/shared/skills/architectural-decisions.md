@@ -25,6 +25,7 @@ merges to the default branch; after that, an agent editing those files is told
 about it in one line. People pin the decisions that are law and veto the wrong
 ones; you maintain the rest.
 
+{{only:claude-code,codex}}
 `get_why` picks its mode from what you pass:
 
 1. `get_why(query="why is auth using JWT?")`: decision search.
@@ -40,10 +41,24 @@ commits, comments) are background: `get_why` serves them when asked, labelled
 as not in force. When no decision covers a path, `get_why` falls back to git
 history. If it answers that decisions are off for this repository, do not
 record or settle any.
+{{end}}
+{{only:pi}}
+Use `repowise why "why is auth using JWT?"` to search decisions,
+`repowise why src/auth/service.py` to see decisions that govern a file, or
+`repowise why "why was caching added?" --target src/auth/cache.py` to limit a
+search to a path. Run `repowise why` without arguments for the decision-health
+dashboard. Treat git history as background when no decision covers a path.
+If decisions are disabled for the repository, skip recording and settling.
+{{end}}
 
 ## Before an architectural change
 
+{{only:claude-code,codex}}
 1. Call `get_why(targets=["<the files you are changing>"])`.
+{{end}}
+{{only:pi}}
+1. Run `repowise why <file>` for each changed file.
+{{end}}
 2. If a decision in force covers them, follow it, or tell the user before you
    diverge. A pinned decision is law: never retire or replace it yourself; ask
    the user.

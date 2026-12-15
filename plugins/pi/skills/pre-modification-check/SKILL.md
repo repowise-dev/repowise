@@ -40,7 +40,7 @@ If the risk report shows:
 
 ## Before refactoring or moving code
 
-Call `get_context(targets=["file.py"])` first to understand the full context: what uses this file, what decisions govern it, and why it's structured this way. This prevents accidentally violating architectural decisions.
+Run `repowise context <file>` to see what uses the file and which decisions govern it.
 
 For a heavy refactor, also run `repowise health --file file.py` — the
 marker findings (complexity, deep nesting, low cohesion, duplication) tell

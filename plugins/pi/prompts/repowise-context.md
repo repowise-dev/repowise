@@ -4,10 +4,7 @@ description: Triage card for files, modules, or symbols — layer, hotspot, fix 
 
 # Repowise Context
 
-Pull a triage card for one or more files, modules, or symbols. This is the CLI
-adapter over `get_context`: title, summary, architectural layer, hotspot /
-bug-fix history, doc freshness, and optional relationship blocks. Relationships
-and risk signals — **not** source bytes by default.
+Pull a triage card for one or more files, modules, or symbols. It includes summaries, architectural layers, hotspots, history, and optional relationships.
 
 ## Steps
 
@@ -34,7 +31,7 @@ repowise context src/api/routes.py --include skeleton
 ```
 
 `--include skeleton` adds the body-elided, line-verified file shape. For the
-exact function body, prefer `/repowise-symbol` (or `get_symbol`) with a
+exact function body, use `/repowise-symbol` with a
 `symbol_id` from the card; a symbol row without one is addressed as
 `path::name`.
 

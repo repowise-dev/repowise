@@ -4,9 +4,7 @@ description: Why the code is shaped this way — decisions, rationale, and git a
 
 # Repowise Why
 
-Answer *why* the code looks the way it does: decision records, rationale, and
-git archaeology. This is the CLI adapter over `get_why`. Worth running before a
-refactor or a deliberate divergence from a pattern.
+Find the decisions, rationale, and git history behind the code before refactoring or changing a pattern.
 
 `/repowise-decision` manages decision records (list / add / confirm). This
 command **queries** why something is shaped a certain way.

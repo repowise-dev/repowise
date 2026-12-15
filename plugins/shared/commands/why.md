@@ -7,9 +7,14 @@ frontmatter: |
 
 # Repowise Why
 
+{{only:claude-code,codex}}
 Answer *why* the code looks the way it does: decision records, rationale, and
 git archaeology. This is the CLI adapter over `get_why`. Worth running before a
 refactor or a deliberate divergence from a pattern.
+{{end}}
+{{only:pi}}
+Find the decisions, rationale, and git history behind the code before refactoring or changing a pattern.
+{{end}}
 
 `{{cmd:decision}}` manages decision records (list / add / confirm). This
 command **queries** why something is shaped a certain way.

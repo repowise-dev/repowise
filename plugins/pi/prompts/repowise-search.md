@@ -22,7 +22,7 @@ The default mode is `auto`: an identifier goes to the symbol index, prose to fus
 - `--mode fulltext`: fused keyword and semantic search, the same search as `--mode semantic`
 - `--mode semantic`: fused keyword and semantic search. The semantic half needs an embedding provider; without one it warns and shows full-text results. If it errors, suggest running `/repowise-reindex` first.
 - `--mode symbol`: fuzzy match on symbol names (functions, classes, variables)
-- `--mode concept`, `--mode path`, `--mode hybrid`: the `search_codebase` modes of the same names
+- `--mode concept`, `--mode path`, and `--mode hybrid` select the search mode.
 
 Other flags:
 - `--limit N`: max results (default: 5)

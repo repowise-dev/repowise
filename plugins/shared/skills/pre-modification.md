@@ -69,7 +69,12 @@ If the risk report shows:
 
 ## Before refactoring or moving code
 
+{{only:claude-code,codex}}
 Call `get_context(targets=["file.py"])` first to understand the full context: what uses this file, what decisions govern it, and why it's structured this way. This prevents accidentally violating architectural decisions.
+{{end}}
+{{only:pi}}
+Run `repowise context <file>` to see what uses the file and which decisions govern it.
+{{end}}
 
 {{only:claude-code}}
 For a heavy refactor, also call `get_health(targets=["file.py"])` — the

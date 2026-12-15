@@ -56,6 +56,22 @@ def test_the_check_reads_the_codex_skills() -> None:
     }
 
 
+def test_pi_prompts_and_skills_leave_mcp_tool_names_out() -> None:
+    tools = {entry.name for entry in _registered()}
+    pi = ROOT / "plugins" / "pi"
+    paths = sorted(pi.glob("prompts/*.md")) + sorted(pi.glob("skills/*/SKILL.md"))
+    assert any(path.parent.name == "prompts" for path in paths)
+    assert any(path.name == "SKILL.md" for path in paths)
+
+    named: dict[str, set[str]] = {}
+    for path in paths:
+        words = set(re.findall(r"\b[a-z_]+\b", path.read_text(encoding="utf-8")))
+        if words & tools:
+            named[path.relative_to(pi).as_posix()] = words & tools
+
+    assert not named, f"Pi prompts or skills naming unavailable MCP tools: {named}"
+
+
 @pytest.mark.parametrize("tool", ["get_dead_code", "get_overview"])
 def test_the_opt_in_line_names_a_tool_the_override_can_list(tool: str) -> None:
     entries = _registered()

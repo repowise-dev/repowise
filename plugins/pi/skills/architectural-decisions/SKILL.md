@@ -11,25 +11,16 @@ merges to the default branch; after that, an agent editing those files is told
 about it in one line. People pin the decisions that are law and veto the wrong
 ones; you maintain the rest.
 
-`get_why` picks its mode from what you pass:
-
-1. `get_why(query="why is auth using JWT?")`: decision search.
-2. `get_why(targets=["src/auth/service.py"])`: the decisions in force over that
-   file first, then at most two labelled background records.
-   `include=["history"]` adds the origin story, alignment and withdrawn records.
-3. `get_why(query="why was caching added?", targets=["src/auth/cache.py"])`:
-   search anchored on the targets.
-4. `get_why()`: the decision-health dashboard.
-
-Records mined from history (ADR files, pull request bodies, inline markers,
-commits, comments) are background: `get_why` serves them when asked, labelled
-as not in force. When no decision covers a path, `get_why` falls back to git
-history. If it answers that decisions are off for this repository, do not
-record or settle any.
+Use `repowise why "why is auth using JWT?"` to search decisions,
+`repowise why src/auth/service.py` to see decisions that govern a file, or
+`repowise why "why was caching added?" --target src/auth/cache.py` to limit a
+search to a path. Run `repowise why` without arguments for the decision-health
+dashboard. Treat git history as background when no decision covers a path.
+If decisions are disabled for the repository, skip recording and settling.
 
 ## Before an architectural change
 
-1. Call `get_why(targets=["<the files you are changing>"])`.
+1. Run `repowise why <file>` for each changed file.
 2. If a decision in force covers them, follow it, or tell the user before you
    diverge. A pinned decision is law: never retire or replace it yourself; ask
    the user.

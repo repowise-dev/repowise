@@ -77,9 +77,7 @@ and a brand-new file is "unknown, run the full suite", never "no tests needed".
 
 ## Then go deeper where it matters
 
-1. **Why does this code exist?** For any non-trivial changed file, call
-   `get_why(query="<file>")` — don't let a change silently contradict a recorded
-   architectural decision. Surface `conflicts_with` / `supersedes` hits.
+1. **Why does this code exist?** Run `repowise why <file>` for non-trivial changes and surface conflicts with recorded decisions.
 2. **Did the change make health worse?** `repowise health --score <changed file>
    --against main` (repeat `--score` per file) scores each file now and at the
    base — call out new complexity, deep nesting, or duplication the diff

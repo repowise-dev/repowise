@@ -4,9 +4,7 @@ description: Read one symbol's body with live-verified line bounds (path::Name, 
 
 # Repowise Symbol
 
-Read one function, class, or constant with live-verified line bounds. This is
-the CLI adapter over `get_symbol`. Prefer it over a raw file Read when you
-already have a `symbol_id` from `/repowise-context` or `search_codebase`.
+Read one function, class, or constant with verified line bounds. Use a `symbol_id` from `/repowise-context` or `/repowise-search`.
 
 ## Steps
 

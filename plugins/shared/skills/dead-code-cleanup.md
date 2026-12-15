@@ -42,6 +42,8 @@ Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags
 - `--kind zombie_package` — monorepo packages with no consumers
 - `--min-confidence 0.7` — raise the floor for a release-ready cleanup
 - `--format json` — machine output
+{{end}}
+{{only:codex}}
 
 To roll findings up by directory or owner, the `get_dead_code` MCP tool takes
 `group_by="directory"` or `group_by="owner"`. To list it, add `+get_dead_code`

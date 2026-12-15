@@ -7,9 +7,14 @@ frontmatter: |
 
 # Repowise Symbol
 
+{{only:claude-code,codex}}
 Read one function, class, or constant with live-verified line bounds. This is
 the CLI adapter over `get_symbol`. Prefer it over a raw file Read when you
 already have a `symbol_id` from `{{cmd:context}}` or `search_codebase`.
+{{end}}
+{{only:pi}}
+Read one function, class, or constant with verified line bounds. Use a `symbol_id` from `{{cmd:context}}` or `{{cmd:search}}`.
+{{end}}
 
 ## Steps
 

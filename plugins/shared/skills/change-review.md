@@ -149,9 +149,14 @@ and a brand-new file is "unknown, run the full suite", never "no tests needed".
 
 ## Then go deeper where it matters
 
+{{only:claude-code,codex}}
 1. **Why does this code exist?** For any non-trivial changed file, call
    `get_why(query="<file>")` — don't let a change silently contradict a recorded
    architectural decision. Surface `conflicts_with` / `supersedes` hits.
+{{end}}
+{{only:pi}}
+1. **Why does this code exist?** Run `repowise why <file>` for non-trivial changes and surface conflicts with recorded decisions.
+{{end}}
 {{only:claude-code}}
 2. **Did the change make health worse?** `get_health(targets=<changed files>,
    include=["biomarkers"])` — call out new complexity, deep nesting, or

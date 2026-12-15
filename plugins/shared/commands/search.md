@@ -25,7 +25,12 @@ The default mode is `auto`: an identifier goes to the symbol index, prose to fus
 - `--mode fulltext`: fused keyword and semantic search, the same search as `--mode semantic`
 - `--mode semantic`: fused keyword and semantic search. The semantic half needs an embedding provider; without one it warns and shows full-text results. If it errors, suggest running `{{cmd:reindex}}` first.
 - `--mode symbol`: fuzzy match on symbol names (functions, classes, variables)
+{{only:claude-code,codex}}
 - `--mode concept`, `--mode path`, `--mode hybrid`: the `search_codebase` modes of the same names
+{{end}}
+{{only:pi}}
+- `--mode concept`, `--mode path`, and `--mode hybrid` select the search mode.
+{{end}}
 
 Other flags:
 - `--limit N`: max results (default: 5)

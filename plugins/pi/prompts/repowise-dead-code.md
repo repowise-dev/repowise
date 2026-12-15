@@ -31,10 +31,6 @@ scan; higher false-positive rate), `--include-zombie-packages` /
 `--no-include-zombie-packages`, `--no-unreachable`, `--no-unused-exports`,
 `--repo <alias>` / `--no-workspace`.
 
-For per-directory or per-owner rollups, use the `get_dead_code` MCP tool with
-`group_by="directory"` or `group_by="owner"` (these are tool params, not CLI flags).
-If your client does not list `get_dead_code`, add `+get_dead_code` to `mcp.tools`
-in `.repowise/config.yaml` and restart the MCP server.
 
 ## Before suggesting any deletion
 

@@ -17,10 +17,6 @@ Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags
 - `--min-confidence 0.7` — raise the floor for a release-ready cleanup
 - `--format json` — machine output
 
-To roll findings up by directory or owner, the `get_dead_code` MCP tool takes
-`group_by="directory"` or `group_by="owner"`. To list it, add `+get_dead_code`
-to `mcp.tools` in `.repowise/config.yaml` and restart the MCP server.
-
 ## How to present findings
 
 - Only suggest deletion for findings with `safe_to_delete: true`
