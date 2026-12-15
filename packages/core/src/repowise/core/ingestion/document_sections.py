@@ -359,7 +359,7 @@ def _build_page(
         source_hash=fp,
         content_hash=content_hash,
         model_name="extractor" if is_extracted else "markdown",
-        provider_name="deterministic",
+        provider_name="template",
         freshness_status="fresh",
         metadata_json=meta_json,
         created_at=now,
