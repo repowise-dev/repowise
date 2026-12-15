@@ -3,9 +3,9 @@
 Three lists used to answer it and disagree: the traverser's hardcoded four, the
 registry's every-manifest union, and health's own six. The registry is now the
 single source, and package roots are scanned from the filesystem rather than
-inferred from the indexed file list — because the traverser drops 18 manifest
+inferred from the indexed file list — because the traverser drops manifest
 names it cannot language-detect, which silently cost Go, Maven, Groovy-Gradle,
-Ruby, Scala, Clojure and Erlang monorepos any package attribution at all.
+Scala, Clojure and Erlang monorepos any package attribution at all.
 
 .NET's package file is the ``.csproj`` glob, which an exact-filename list
 cannot express: the scan matches it in the same walk and records each project's
@@ -29,7 +29,7 @@ from repowise.core.ingestion.traverser import FileTraverser
 
 # Names the traverser drops as files but which unambiguously declare a package.
 # Measured by running FileTraverser over a directory holding one of each.
-DROPPED_BUT_REAL = ("go.mod", "pom.xml", "build.gradle", "Gemfile", "build.sbt")
+DROPPED_BUT_REAL = ("go.mod", "pom.xml", "build.gradle", "build.sbt")
 
 
 def _write(root: Path, rel: str, body: str = "x = 1\n") -> None:
@@ -127,6 +127,9 @@ def test_registry_manifest_queries_follow_one_matching_rule():
     assert REGISTRY.is_package_manifest("Package.swift")
     assert REGISTRY.is_package_manifest("app\\pubspec.yaml")
     assert REGISTRY.is_package_manifest("src/Shop/Shop.CSPROJ")
+    assert REGISTRY.is_package_manifest("backend/requirements-dev.txt")
+    assert REGISTRY.is_package_manifest("Requirements.TXT")
+    assert not REGISTRY.is_package_manifest("requirements/base.txt")
     assert not REGISTRY.is_package_manifest("Cargo.TOML")
     assert not REGISTRY.is_package_manifest("vite.config.js")
     assert REGISTRY.is_manifest("vite.config.js")
@@ -139,17 +142,21 @@ def test_registry_manifest_queries_follow_one_matching_rule():
 # ---------------------------------------------------------------------------
 
 
-def test_the_scan_finds_manifests_the_traverser_drops_as_files(tmp_path):
-    """The whole point. These never reach ``parsed_files``, but they are roots."""
+def test_the_scan_finds_parsed_and_unparsed_manifests(tmp_path):
+    """Package roots do not depend on whether a manifest can be parsed."""
     for i, name in enumerate(DROPPED_BUT_REAL):
         _write(tmp_path, f"pkg{i}/{name}", "<x/>\n")
         _write(tmp_path, f"pkg{i}/code.py", "y = 1\n")
+    _write(tmp_path, "ruby/Gemfile", "gem 'rack'\n")
 
     emitted = {fi.path.replace("\\", "/") for fi in FileTraverser(tmp_path).traverse()}
     for i, name in enumerate(DROPPED_BUT_REAL):
         assert f"pkg{i}/{name}" not in emitted, name
+    assert "ruby/Gemfile" in emitted
 
-    assert scan_package_roots(tmp_path) == {f"pkg{i}" for i in range(len(DROPPED_BUT_REAL))}
+    assert scan_package_roots(tmp_path) == {
+        f"pkg{i}" for i in range(len(DROPPED_BUT_REAL))
+    } | {"ruby"}
 
 
 def test_a_repo_root_manifest_is_not_a_package_root(tmp_path):
@@ -301,3 +308,77 @@ def test_roots_above_some_paths_agree_with_the_full_scan(tmp_path):
     above = package_roots_above(tmp_path, paths)
     assert above == {"services/api", "services/api/internal/tools", "web/Shop", "packages/tool"}
     assert [module_for(p, above) for p in paths] == [module_for(p, full) for p in paths]
+
+
+def test_cargo_manifest_publishes() -> None:
+    from repowise.core.analysis.published_packages import cargo_manifest_publishes
+
+    assert cargo_manifest_publishes({}) is False
+    assert cargo_manifest_publishes({"package": "not-a-dict"}) is False
+    assert cargo_manifest_publishes({"package": {"name": "foo"}}) is True
+    assert cargo_manifest_publishes({"package": {"name": "foo", "publish": True}}) is True
+    assert cargo_manifest_publishes({"package": {"name": "foo", "publish": ["crates-io"]}}) is True
+    assert cargo_manifest_publishes({"package": {"name": "foo", "publish": ["none"]}}) is False
+    assert cargo_manifest_publishes({"package": {"name": "foo", "publish": False}}) is False
+    assert cargo_manifest_publishes({"package": {"name": "foo", "publish": []}}) is False
+
+
+def test_traverser_package_root_cargo_published(tmp_path: Path) -> None:
+    _write(tmp_path, "crates/pub/Cargo.toml", '[package]\nname = "pub"\nversion = "0.1.0"\n')
+    _write(tmp_path, "crates/unpub/Cargo.toml", '[package]\nname = "unpub"\npublish = false\n')
+    _write(tmp_path, "crates/unpub_list/Cargo.toml", '[package]\nname = "unpub_list"\npublish = []\n')
+    _write(tmp_path, "crates/unpub_none/Cargo.toml", '[package]\nname = "unpub_none"\npublish = ["none"]\n')
+    _write(tmp_path, "crates/virtual_ws/Cargo.toml", '[workspace]\nmembers = ["a", "b"]\n')
+    _write(tmp_path, "crates/mixed/Cargo.toml", '[package]\nname = "mixed"\npublish = false\n')
+    _write(tmp_path, "crates/mixed/package.json", '{"name": "mixed-node"}\n')
+    _write(tmp_path, "crates/corrupt/Cargo.toml", "not valid toml ::: [[\n")
+
+    traverser = FileTraverser(tmp_path)
+    assert traverser._is_package_root_dir("crates/pub") is True
+    assert traverser._is_package_root_dir("crates/unpub") is False
+    assert traverser._is_package_root_dir("crates/unpub_list") is False
+    assert traverser._is_package_root_dir("crates/unpub_none") is False
+    assert traverser._is_package_root_dir("crates/virtual_ws") is True
+    assert traverser._is_package_root_dir("crates/mixed") is True
+    assert traverser._is_package_root_dir("crates/corrupt") is False
+
+
+def test_traverser_rust_tests_harness_crate_is_test_origin(tmp_path: Path) -> None:
+    _write(tmp_path, "tests-build/Cargo.toml", '[package]\nname = "tests-build"\npublish = false\n')
+    _write(tmp_path, "tests-build/src/main.rs", "fn main() {}\n")
+    _write(tmp_path, "tests-shipped/Cargo.toml", '[package]\nname = "tests-shipped"\n')
+    _write(tmp_path, "tests-shipped/src/main.rs", "fn main() {}\n")
+
+    traverser = FileTraverser(tmp_path)
+    files = {f.path: f.is_test for f in traverser.traverse()}
+    assert files["tests-build/src/main.rs"] is True
+    assert files["tests-shipped/src/main.rs"] is False
+
+
+def test_a_flutter_apps_platform_hosts_are_not_packages(tmp_path):
+    """``flutter create`` writes Gradle and Xcode projects beside pubspec.yaml;
+    they build the one app, so a single Flutter app is not a monorepo."""
+    _write(tmp_path, "pubspec.yaml", "name: quiz\ndependencies:\n  flutter:\n    sdk: flutter\n")
+    _write(tmp_path, "lib/main.dart", "void main() {}\n")
+    _write(tmp_path, "android/settings.gradle.kts", 'include(":app")\n')
+    _write(tmp_path, "android/build.gradle.kts", "\n")
+    _write(tmp_path, "android/app/build.gradle.kts", "\n")
+    _write(tmp_path, "packages/shared/pubspec.yaml", "name: shared\nflutter:\n")
+    _write(tmp_path, "packages/shared/android/build.gradle", "\n")
+    assert scan_package_roots(tmp_path) == {"packages/shared"}
+    paths = ["android/app/src/A.kt", "packages/shared/android/B.kt", "packages/shared/lib/c.dart"]
+    assert package_roots_above(tmp_path, paths) == {"packages/shared"}
+    traverser = FileTraverser(tmp_path)
+    assert not traverser.get_repo_structure(list(traverser.traverse())).is_monorepo
+
+
+def test_an_android_dir_without_a_pubspec_beside_it_is_still_a_package(tmp_path):
+    _write(tmp_path, "android/build.gradle.kts", "\n")
+    _write(tmp_path, "server/go.mod", "module x\n")
+    assert scan_package_roots(tmp_path) == {"android", "server"}
+
+
+def test_a_plain_dart_packages_web_dir_can_be_a_package(tmp_path):
+    _write(tmp_path, "pubspec.yaml", "name: tool\n")
+    _write(tmp_path, "web/package.json", "{}\n")
+    assert scan_package_roots(tmp_path) == {"web"}

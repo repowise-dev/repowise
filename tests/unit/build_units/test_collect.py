@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import networkx as nx
 import pytest
 
+from repowise.core.build_units import BuildUnit
+from repowise.core.build_units import collect as collect_mod
+from repowise.core.build_units.adapters import Found
 from repowise.core.build_units.adapters import cargo as cargo_adapter
+from repowise.core.build_units.adapters import cmake as cmake_adapter
 from repowise.core.build_units.adapters import dart as dart_adapter
 from repowise.core.build_units.adapters import dotnet as dotnet_adapter
 from repowise.core.build_units.adapters import go as go_adapter
@@ -16,6 +21,7 @@ from repowise.core.build_units.adapters import maven as maven_adapter
 from repowise.core.build_units.adapters import pascal as pascal_adapter
 from repowise.core.build_units.adapters import php as php_adapter
 from repowise.core.build_units.adapters import python as python_adapter
+from repowise.core.build_units.adapters import scala as scala_adapter
 from repowise.core.build_units.adapters import swift as swift_adapter
 from repowise.core.build_units.collect import collect_build_units
 from repowise.core.ingestion.graph import build_stem_map
@@ -193,6 +199,23 @@ def test_go_modules_replace_does_not_leak_across_modules(tmp_path):
     }
 
 
+def test_go_replace_of_a_dropped_duplicate_links_its_manifest(tmp_path):
+    index = _collect(tmp_path, {
+        "a/go.mod": "module example.com/dup\n\ngo 1.22\n",
+        "a/a.go": "package dup\n",
+        "b/go.mod": "module example.com/dup\n\ngo 1.22\n",
+        "b/b.go": "package dup\n",
+        "app/go.mod": "module example.com/app\n\ngo 1.22\n\nreplace example.com/dup => ../b\n",
+        "app/main.go": "package main\n",
+        "web/go.mod": "module example.com/web\n\ngo 1.22\n\nreplace example.com/dup => ../a\n",
+        "web/web.go": "package web\n",
+    })
+    assert index.unit("go:example.com/dup").root == "a"
+    assert index.unit("go:example.com/app").deps == ("manifest:b",)
+    assert index.unit("go:example.com/web").deps == ("go:example.com/dup",)
+    assert _owners(index, "b/b.go") == ["manifest:b"]
+
+
 def test_go_modules_outside_repo_replace_does_not_fall_back_to_same_named_module(tmp_path):
     index = _collect(tmp_path, {
         "a/go.mod": "module example.com/a\n\ngo 1.22\n\nreplace example.com/b => ../../outside/b\n",
@@ -238,10 +261,70 @@ def test_adapter_beats_fallback_and_nested_roots_deepest_wins(tmp_path):
         "rb/sub/Gemfile": "",
         "rb/sub/x.rb": "",
     })
-    assert set(index.units) == {"manifest:rb", "manifest:rb/sub", "npm:a"}
-    assert index.unit("manifest:rb/sub").manifest == "rb/sub/Gemfile"
-    assert _owners(index, "rb/sub/x.rb") == ["manifest:rb/sub"]
-    assert _owners(index, "rb/y.rb") == ["manifest:rb"]
+    assert set(index.units) == {"npm:a", "ruby:a", "ruby:rb", "ruby:sub"}
+    assert index.unit("ruby:sub").manifest == "rb/sub/Gemfile"
+    assert _owners(index, "rb/sub/x.rb") == ["ruby:sub"]
+    assert _owners(index, "rb/y.rb") == ["ruby:rb"]
+
+
+def _cmake_target(monkeypatch, root: str = "") -> None:
+    """Register a stand-in adapter declaring ``cmake:core`` at *root*, listing its ``c.cpp``."""
+    prefix = f"{root}/" if root else ""
+    unit = BuildUnit(
+        id="cmake:core", ecosystem="cmake", name="core", root=root,
+        manifest=f"{prefix}CMakeLists.txt", source="t",
+    )
+    monkeypatch.setattr(
+        collect_mod, "_ADAPTERS",
+        (*collect_mod._ADAPTERS, ("cmake", lambda ctx: Found([(unit, (f"{prefix}c.cpp",))]))),
+    )
+
+
+def test_build_file_unit_keeps_the_same_root_fallback(tmp_path, monkeypatch):
+    # #6141: a CMakeLists.txt is no package manifest, so the root Gemfile
+    # keeps its gem unit and the Ruby files stay out of the C++ target.
+    _cmake_target(monkeypatch)
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "", "c.cpp": "", "util.h": "", "Gemfile": "", "lib/x.rb": "",
+    })
+    assert set(index.units) == {"cmake:core", "ruby:."}
+    assert _owners(index, "c.cpp") == ["cmake:core"]
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
+    assert _owners(index, "CMakeLists.txt") == ["cmake:core", "ruby:."]
+    # The gem is a package root, so like any two units at one root it
+    # shares the unlisted C/C++ files with the target (a gem's C extension).
+    assert _owners(index, "util.h") == ["cmake:core", "ruby:."]
+
+
+def test_build_file_unit_does_not_co_own_a_same_root_package(tmp_path, monkeypatch):
+    _cmake_target(monkeypatch)
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "", "c.cpp": "",
+        "pyproject.toml": "[project]\nname = 'pkg'\n", "pkg/__init__.py": "",
+    })
+    assert set(index.units) == {"cmake:core", "python:pkg"}
+    assert _owners(index, "pkg/__init__.py") == ["python:pkg"]
+    assert _owners(index, "c.cpp") == ["cmake:core"]
+
+
+def test_build_file_unit_nested_in_a_package_root(tmp_path, monkeypatch):
+    # A CMake extension inside a Python package: its C++ and build files are
+    # the target's, a Python file beside them walks up to the package.
+    _cmake_target(monkeypatch, root="pkg/native")
+    index = _collect(tmp_path, {
+        "pyproject.toml": "[project]\nname = 'pkg'\n",
+        "pkg/__init__.py": "",
+        "pkg/native/CMakeLists.txt": "",
+        "pkg/native/c.cpp": "",
+        "pkg/native/src/impl.cpp": "",
+        "pkg/native/cmake/flags.cmake": "",
+        "pkg/native/build.py": "",
+    })
+    assert set(index.units) == {"cmake:core", "python:pkg"}
+    for path in ("pkg/native/CMakeLists.txt", "pkg/native/src/impl.cpp", "pkg/native/cmake/flags.cmake"):
+        assert _owners(index, path) == ["cmake:core"], path
+    assert _owners(index, "pkg/native/build.py") == ["python:pkg"]
+    assert _owners(index, "pkg/__init__.py") == ["python:pkg"]
 
 
 def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
@@ -252,10 +335,14 @@ def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
     monkeypatch.setattr(go_adapter, "get_or_build_go_index", boom)
     monkeypatch.setattr(python_adapter, "package_manifests", boom)
     monkeypatch.setattr(maven_adapter, "load_maven_reactor", boom)
+    monkeypatch.setattr(scala_adapter, "get_or_build_scala_index", boom)
+    monkeypatch.setattr(cmake_adapter, "get_or_build_cpp_index", boom)
     monkeypatch.setattr(dart_adapter, "package_manifests", boom)
     monkeypatch.setattr(swift_adapter, "package_manifests", boom)
     monkeypatch.setattr(php_adapter, "repo_composer_manifests", boom)
     index = _collect(tmp_path, {
+        # A Gemfile wakes the ruby adapter, which builds no index: it reads
+        # path_set and the Gemfile itself.
         "pkg/Gemfile": "",
         "pkg/m.rb": "",
         # Manifests alone do not wake an adapter: there is no source for it to own.
@@ -265,8 +352,8 @@ def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
         "spm/Package.swift": _PACKAGE_SWIFT_LIB,
         "composer.json": '{"name": "acme/test"}',
     })
-    assert list(index.units) == ["manifest:.", "manifest:pkg", "manifest:spm"]
-    assert _owners(index, "pkg/m.rb") == ["manifest:pkg"]
+    assert list(index.units) == ["manifest:.", "manifest:spm", "ruby:pkg"]
+    assert _owners(index, "pkg/m.rb") == ["ruby:pkg"]
     assert index.failed_ecosystems == frozenset()
 
 
@@ -355,9 +442,9 @@ def test_duplicate_id_keeps_the_shallowest_root(tmp_path):
         "b/copy/go.mod": "module example.com/same\n",
         "b/copy/b.go": "package b\n",
     })
-    assert list(index.units) == ["go:example.com/same"]
+    assert list(index.units) == ["go:example.com/same", "manifest:b/copy"]
     assert index.unit("go:example.com/same").root == "a"
-    assert _owners(index, "b/copy/b.go") == []
+    assert _owners(index, "b/copy/b.go") == ["manifest:b/copy"]
 
 
 def test_cargo_crates_outside_the_workspace_get_units(tmp_path):
@@ -472,6 +559,45 @@ def test_root_binary_outside_src_is_one_crate(tmp_path):
     index = collect_build_units(_ctx(tmp_path))
     assert index.unit("cargo:rg").deps == ("cargo:globset",)
     assert _owners(index, "crates/core/main.rs") == ["cargo:rg"]
+
+
+def test_cargo_path_dep_on_a_dropped_duplicate_links_its_manifest(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/Cargo.toml": '[package]\nname = "dup"\n',
+        "a/dup/src/lib.rs": "",
+        "b/dup/Cargo.toml": '[package]\nname = "dup"\n',
+        "b/dup/src/lib.rs": "",
+        "app/Cargo.toml": (
+            '[package]\nname = "app"\n[dependencies]\n'
+            'other = { path = "../b/dup" }\n'
+            'kept = { path = "../a/dup" }\n'
+        ),
+        "app/src/main.rs": "",
+    })
+    assert index.unit("cargo:dup").root == "a/dup"
+    assert index.unit("cargo:app").deps == ("cargo:dup", "manifest:b/dup")
+    assert _owners(index, "b/dup/src/lib.rs") == ["manifest:b/dup"]
+
+
+def test_cargo_path_dep_on_a_dropped_root_keeps_manifest_beside_go(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/Cargo.toml": '[package]\nname = "dup"\n',
+        "a/dup/src/lib.rs": "",
+        "b/dup/Cargo.toml": '[package]\nname = "dup"\n',
+        "b/dup/src/lib.rs": "",
+        "b/dup/go.mod": "module example.com/bdup\n\ngo 1.22\n",
+        "b/dup/dup.go": "package bdup\n",
+        "app/Cargo.toml": (
+            '[package]\nname = "app"\n[dependencies]\n'
+            'other = { path = "../b/dup" }\n'
+        ),
+        "app/src/main.rs": "",
+    })
+    assert index.unit("cargo:dup").root == "a/dup"
+    assert index.unit("go:example.com/bdup").root == "b/dup"
+    assert index.unit("manifest:b/dup").manifest == "b/dup/Cargo.toml"
+    assert index.unit("cargo:app").deps == ("manifest:b/dup",)
+    assert _owners(index, "b/dup/src/lib.rs") == ["go:example.com/bdup", "manifest:b/dup"]
 
 
 def test_cargo_path_dep_outside_the_repo_links_no_same_named_crate(tmp_path):
@@ -653,7 +779,7 @@ def test_python_unreadable_pyproject_falls_back_alone(tmp_path):
     assert set(index.units) == {"manifest:bad", "python:good"}
 
 
-def test_python_path_source_to_a_dropped_duplicate_links_nothing(tmp_path):
+def test_python_path_source_to_a_dropped_duplicate_links_its_manifest(tmp_path):
     index = _collect(tmp_path, {
         "a/dup/pyproject.toml": '[project]\nname = "dup"\n',
         "b/dup/pyproject.toml": '[project]\nname = "Dup"\n',
@@ -666,9 +792,124 @@ def test_python_path_source_to_a_dropped_duplicate_links_nothing(tmp_path):
         ),
     })
     assert index.unit("python:dup").root == "a/dup"
-    assert index.unit("python:app").deps == ()
+    assert index.unit("python:app").deps == ("manifest:b/dup",)
     assert index.unit("python:web").deps == ("python:dup",)
     assert _owners(index, "b/dup/d.py") == ["manifest:b/dup"]
+
+
+def test_ruby_path_linked_gems(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": 'source "https://rubygems.org"\ngem "lib", path: "../lib"\n',
+        "app/app.rb": "",
+        "lib/lib.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "lib"\nend\n'
+        ),
+        "lib/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {
+        "ruby:app": ("ruby:lib",),
+        "ruby:lib": (),
+    }
+    app = index.unit("ruby:app")
+    assert (app.name, app.root, app.manifest, app.source) == (
+        "app", "app", "app/Gemfile", "gemfile",
+    )
+    lib = index.unit("ruby:lib")
+    assert (lib.name, lib.root, lib.manifest, lib.source) == (
+        "lib", "lib", "lib/lib.gemspec", "gemspec",
+    )
+    assert _owners(index, "lib/lib.rb") == ["ruby:lib"]
+    assert [u.id for u in index.dependents("ruby:lib")] == ["ruby:app"]
+
+
+def test_ruby_path_dep_outside_the_repo_links_nothing(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": (
+            "gem 'lib', path: '../lib'\n"
+            "gem 'gone', :path => '../../elsewhere'\n"
+        ),
+        "lib/lib.gemspec": 'Gem::Specification.new "lib", "1.0" do |s|\nend\n',
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {"ruby:app": ("ruby:lib",), "ruby:lib": ()}
+    assert index.unit("ruby:lib").name == "lib"
+
+
+def test_ruby_unreadable_gemfile_and_gemspec_fall_back(tmp_path):
+    _write(tmp_path, {
+        "good/good.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "good"\nend\n'
+        ),
+        "good/g.rb": "",
+    })
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "bad.gemspec").write_bytes(
+        b'Gem::Specification.new do |spec|\n  spec.name = "caf\xe9"\nend\n'
+    )
+    (tmp_path / "bad" / "Gemfile").write_text("", encoding="utf-8")
+    (tmp_path / "bad" / "b.rb").write_text("", encoding="utf-8")
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "Gemfile").write_bytes(b'gem "x", path: "../go\xffod"\n')
+    (tmp_path / "broken" / "k.rb").write_text("", encoding="utf-8")
+    index = collect_build_units(_ctx(tmp_path))
+    assert set(index.units) == {"manifest:bad", "manifest:broken", "ruby:good"}
+
+
+def test_ruby_duplicate_gem_name_keeps_first_root(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/dup.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "dup"\nend\n'
+        ),
+        "a/dup/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "a/dup/d.rb": "",
+        "b/dup/dup.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "dup"\nend\n'
+        ),
+        "b/dup/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "b/dup/d.rb": "",
+        "app/Gemfile": 'gem "dup", path: "../a/dup"\ngem "dup", path: "../b/dup"\n',
+    })
+    assert index.unit("ruby:dup").root == "a/dup"
+    assert index.unit("ruby:app").deps == ("ruby:dup",)
+    assert _owners(index, "b/dup/d.rb") == ["manifest:b/dup"]
+
+
+def test_ruby_multiline_path_dep_links(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": (
+            'source "https://rubygems.org"\n'
+            'gem "lib",\n'
+            '  path: "../lib"\n'
+            'gem "gone",\n'
+            '  git: "https://example.com/gone.git"\n'
+        ),
+        "app/app.rb": "",
+        "lib/lib.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "lib"\nend\n'
+        ),
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {"ruby:app": ("ruby:lib",), "ruby:lib": ()}
+
+
+def test_ruby_interpolated_spec_name_falls_back_to_stem(tmp_path):
+    index = _collect(tmp_path, {
+        "lib/railsy.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "rails_#{x}"\nend\n'
+        ),
+        "lib/lib.rb": "",
+    })
+    assert index.unit("ruby:railsy").name == "railsy"
+    assert index.unit("ruby:railsy").manifest == "lib/railsy.gemspec"
+
+
+def test_ruby_files_without_manifests_get_no_unit(tmp_path):
+    index = _collect(tmp_path, {
+        "lib/a.rb": "",
+        "Gemfile.lock": "GEM\n  specs:\n    rake (13.0.0)\n",
+    })
+    assert set(index.units) == set()
 
 
 def test_python_poetry_legacy_dev_dependencies(tmp_path):
@@ -716,6 +957,553 @@ def test_maven_unparsed_or_unresolved_module_falls_back(tmp_path):
     index = collect_build_units(_ctx(tmp_path))
     assert set(index.units) == {"manifest:bad", "manifest:prop", "maven:g:a", "maven:g:root"}
     assert _owners(index, "prop/src/main/java/P.java") == ["manifest:prop"]
+
+
+def test_sbt_projects_with_depends_on(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:app": ("scala:core",)}
+    app = index.unit("scala:app")
+    assert (app.root, app.manifest, app.name, app.source) == ("app", "build.sbt", "app", "sbt")
+    assert _owners(index, "app/src/main/scala/App.scala") == ["scala:app"]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_depends_on_multiple_dependencies(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val util = project.in(file("util"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core, util)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {
+        "manifest:.": (),
+        "scala:core": (),
+        "scala:util": (),
+        "scala:app": ("scala:core", "scala:util"),
+    }
+    assert [u.id for u in index.dependents("scala:core")] == ["scala:app"]
+
+
+def test_sbt_depends_on_with_configuration_mapping(tmp_path):
+    """Test dependsOn with configuration mappings like core % Test."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core % "test->test")\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:app": ("scala:core",)}
+
+
+def test_sbt_aggregate_from_issue_5807(tmp_path):
+    """Root aggregate without own sources gives no scala:root; with sources it does."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file(".")).aggregate(core, app)\n'
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ("scala:core",), "scala:core": ()}
+    assert "scala:root" not in index.units  # aggregate-only root without sources
+    # The aggregate-only root keeps a manifest:. unit so root-level files have an owner.
+    assert set(index.units) == {"scala:core", "scala:app", "manifest:."}
+    assert index.unit("scala:app") is not None
+
+
+def test_sbt_aggregate_root_owns_root_level_files(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file(".")).aggregate(core)\n'
+            'lazy val core = project.in(file("core"))\n'
+        ),
+        "project/Deps.scala": "object Deps",
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+    })
+    assert _owners(index, "project/Deps.scala") == ["manifest:."]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_root_project_with_own_sources_is_a_unit(tmp_path):
+    """Root project with src/main/scala files gives scala:root."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file("."))\n'
+        ),
+        "src/main/scala/R.scala": "package r\nclass R",
+    })
+    assert "scala:root" in index.units
+    root = index.unit("scala:root")
+    assert root.root == ""
+    assert root.manifest == "build.sbt"
+
+
+def test_sbt_single_project_build_falls_back(tmp_path):
+    """Single-project build falls back to manifest:. when no subprojects."""
+    index = _collect(tmp_path, {
+        "build.sbt": "ThisBuild / scalaVersion := \"3.3.0\"\n",  # No subproject definitions
+        "src/main/scala/x/X.scala": "package x; class X {}",
+    })
+    assert set(index.units) == {"manifest:."}
+    assert _owners(index, "src/main/scala/x/X.scala") == ["manifest:."]
+
+
+def test_sbt_depends_on_self_not_included(tmp_path):
+    """A project's self-dependency is not included in its deps."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val app = project.in(file("app")).dependsOn(app)\n'
+        ),
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ()}
+
+
+def test_sbt_depends_on_missing_project_not_included(tmp_path):
+    """dependsOn to a project not in the repo doesn't create a missing dep."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val app = project.in(file("app")).dependsOn(missing)\n'
+        ),
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ()}
+
+
+def test_sbt_multiple_depends_on_calls(tmp_path):
+    """Test multiple dependsOn calls in the same project."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val util = project.in(file("util"))\n'
+            'lazy val app = project.in(file("app"))'
+            '.dependsOn(core)'
+            '.dependsOn(util)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:util": (), "scala:app": ("scala:core", "scala:util")}
+
+
+_SBT_THREE = (
+    'lazy val core = project.in(file("core"))\n'
+    'lazy val util = project.in(file("util"))\n'
+)
+
+
+def _sbt_app_deps(tmp_path, tail: str):
+    index = _collect(tmp_path, {
+        "build.sbt": _SBT_THREE + tail,
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    return index.unit("scala:app").deps
+
+
+def test_sbt_depends_on_seq_keeps_every_dependency(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path, 'lazy val app = project.in(file("app")).dependsOn(Seq(core, util): _*)\n'
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_depends_on_seq_with_configuration_mapping(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        '  .dependsOn(Seq(core % "test->test", util): _*)\n',
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_depends_on_of_unmatched_declaration_is_not_attributed(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        'lazy val other = (project in file("other")).dependsOn(core)\n',
+    )
+    assert deps == ()
+
+
+def test_sbt_modifier_prefixed_declaration_ends_the_previous_project(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app"))\n'
+            'private lazy val util = project.in(file("util"))\n'
+            '  .dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {
+        "manifest:.": (),
+        "scala:core": (),
+        "scala:app": (),
+        "scala:util": ("scala:core",),
+    }
+
+
+def test_sbt_infix_depends_on(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path, 'lazy val app = project.in(file("app")) dependsOn core dependsOn (util)\n'
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_commented_out_depends_on_adds_no_edge(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        '  // .dependsOn(core)\n'
+        '  /* .dependsOn(util) */\n',
+    )
+    assert deps == ()
+
+
+def test_sbt_parent_relative_project_claims_nothing_in_the_repo(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val common = project.in(file("../common"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(common)\n'
+        ),
+        "common/src/main/scala/C.scala": "package c; class C {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert "scala:common" not in index.units
+    assert index.unit("scala:app").deps == ()
+    assert _owners(index, "common/src/main/scala/C.scala") == ["manifest:."]
+
+
+def test_sbt_implicit_root_sources_keep_an_owner(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": 'lazy val core = project.in(file("core"))\n',
+        "src/main/scala/R.scala": "package r; class R {}",
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+    })
+    assert _owners(index, "src/main/scala/R.scala") == ["manifest:."]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_unreadable_build_sbt_falls_back(tmp_path, monkeypatch):
+    """Unreadable build.sbt falls back to manifest:."""
+    # Monkeypatch Path.read_text to raise OSError for build.sbt files
+    original_read = Path.read_text
+
+    def mock_read(self, *args, **kwargs):
+        if self.name == "build.sbt":
+            raise OSError("Permission denied")
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", mock_read)
+
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    # Unreadable build.sbt falls back to manifest:.
+    assert set(index.units) == {"manifest:."}
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["manifest:."]
+    assert _owners(index, "app/src/main/scala/App.scala") == ["manifest:."]
+
+
+_CMAKE_FIXTURE = Path(__file__).parents[2] / "fixtures" / "cmake_build_units"
+
+
+def test_cmake_targets_link_deps_and_shared_library(tmp_path):
+    # Issue #5775's layout: An -> Bn -> Cn slices, A1-A3 sharing ACommon.
+    shutil.copytree(_CMAKE_FIXTURE, tmp_path, dirs_exist_ok=True)
+    index = collect_build_units(_ctx(tmp_path))
+    deps = _deps(index)
+
+    assert deps["cmake:ACommon"] == ()
+    assert deps["cmake:A1"] == ("cmake:ACommon", "cmake:B1")
+    assert deps["cmake:A2"] == ("cmake:ACommon", "cmake:B2")
+    assert deps["cmake:B1"] == ("cmake:C1",)
+    assert deps["cmake:C1"] == ()  # Threads::Threads is third-party
+    assert deps["cmake:app"] == ("cmake:A1", "cmake:A2", "cmake:A3")
+    assert "cmake:B1" not in deps["cmake:A2"]
+    assert _owners(index, "A/A2/src/a2_model.cpp") == ["cmake:A2"]
+    assert _owners(index, "A/ACommon/include/acommon/acommon.h") == ["cmake:ACommon"]
+    assert index.unit("cmake:A1").manifest == "A/A1/CMakeLists.txt"
+
+
+def test_cmake_targets_at_the_repo_root_own_only_their_sources(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": (
+            "add_library(core src/core/a.cpp)\n"
+            "add_executable(tool src/tool/main.cpp)\n"
+            "target_link_libraries(tool PRIVATE core)\n"
+        ),
+        "src/core/a.cpp": "",
+        "src/tool/main.cpp": "",
+        "src/core/a.h": "",
+    })
+    assert index.unit("cmake:core").manifest == "CMakeLists.txt"
+    assert index.unit("cmake:core").root == ""
+    assert _deps(index)["cmake:tool"] == ("cmake:core",)
+    assert _owners(index, "src/core/a.cpp") == ["cmake:core"]
+    assert _owners(index, "src/tool/main.cpp") == ["cmake:tool"]
+    # A file no target lists falls to the root, which both targets share.
+    assert _owners(index, "src/core/a.h") == ["cmake:core", "cmake:tool"]
+
+
+def test_cmake_adapter_leaves_bazel_targets_out(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_library(core a.cpp)\n",
+        "a.cpp": "",
+        "MODULE.bazel": "",
+        "lib/BUILD": 'cc_library(name = "util", srcs = ["u.cc"])\n',
+        "lib/u.cc": "",
+    })
+    assert [u.id for u in index.units.values() if u.ecosystem == "cmake"] == ["cmake:core"]
+    assert _owners(index, "lib/u.cc") == ["cmake:core"]
+
+
+def test_cmake_headers_under_a_public_include_dir_outside_the_root(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_subdirectory(src/foo)\nadd_subdirectory(src/bar)\n",
+        "src/foo/CMakeLists.txt": (
+            "add_library(foo foo.cpp)\n"
+            "target_include_directories(foo PUBLIC ../../include)\n"
+        ),
+        "src/foo/foo.cpp": "",
+        "src/bar/CMakeLists.txt": "add_library(bar bar.cpp)\n",
+        "src/bar/bar.cpp": "",
+        "include/foo/foo.h": "",
+        "include/foo/detail/impl.hpp": "",
+        "include/README.md": "",
+    })
+    assert _owners(index, "include/foo/foo.h") == ["cmake:foo"]
+    assert _owners(index, "include/foo/detail/impl.hpp") == ["cmake:foo"]
+    assert _owners(index, "include/README.md") == []  # not a header
+
+
+def test_cmake_include_dir_two_targets_declare_gives_both_its_headers(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_subdirectory(src/foo)\nadd_subdirectory(src/bar)\n",
+        "src/foo/CMakeLists.txt": (
+            "add_library(foo foo.cpp)\n"
+            "target_include_directories(foo PUBLIC ../../include/)\n"
+        ),
+        "src/foo/foo.cpp": "",
+        "src/bar/CMakeLists.txt": (
+            "add_library(bar bar.cpp)\n"
+            "target_include_directories(bar INTERFACE ../../include)\n"
+        ),
+        "src/bar/bar.cpp": "",
+        "include/shared.h": "",
+    })
+    assert _owners(index, "include/shared.h") == ["cmake:bar", "cmake:foo"]
+    assert _owners(index, "src/foo/foo.cpp") == ["cmake:foo"]
+
+
+_CORE_AND_UTIL = {
+    "src/core/CMakeLists.txt": "add_library(core core.cpp)\ntarget_link_libraries(core PUBLIC util)\n",
+    "src/core/core.cpp": "",
+    "src/util/CMakeLists.txt": "add_library(util u.cpp)\n",
+    "src/util/u.cpp": "",
+    "src/fmt/CMakeLists.txt": "add_library(fmt f.cpp)\n",
+    "src/fmt/f.cpp": "",
+}
+
+
+_SUBDIRS = "add_subdirectory(src/core)\nadd_subdirectory(src/util)\nadd_subdirectory(src/fmt)\n"
+_EXTEND_CORE = "target_sources(core PRIVATE extra.cpp)\ntarget_link_libraries(core PRIVATE fmt)\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "extra"),
+    [
+        # The stub's root "" sorts before "src/core".
+        ({"CMakeLists.txt": _SUBDIRS + _EXTEND_CORE, "extra.cpp": ""}, "extra.cpp"),
+        # The stub's root "tests" sorts after "src/core".
+        (
+            {
+                "CMakeLists.txt": _SUBDIRS + "add_subdirectory(tests)\n",
+                "tests/CMakeLists.txt": _EXTEND_CORE,
+                "tests/extra.cpp": "",
+            },
+            "tests/extra.cpp",
+        ),
+    ],
+    ids=["stub-sorts-first", "stub-sorts-last"],
+)
+def test_cmake_target_sources_from_another_file_merge_into_the_declared_target(
+    tmp_path, files, extra
+):
+    index = _collect(tmp_path, {**_CORE_AND_UTIL, **files})
+    core = index.unit("cmake:core")
+    assert (core.root, core.manifest) == ("src/core", "src/core/CMakeLists.txt")
+    assert core.deps == ("cmake:fmt", "cmake:util")
+    assert _owners(index, "src/core/core.cpp") == ["cmake:core"]
+    assert _owners(index, extra) == ["cmake:core"]
+
+
+def test_cmake_stub_without_a_declaring_file_gives_no_unit(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_library(core core.cpp)\ntarget_sources(ghost PRIVATE g.cpp)\n",
+        "core.cpp": "",
+        "g.cpp": "",
+    })
+    assert list(index.units) == ["cmake:core"]
+
+
+def test_cmake_duplicate_target_name_keeps_the_root_that_sorts_first(tmp_path):
+    index = _collect(tmp_path, {
+        "z/CMakeLists.txt": "add_library(core z.cpp)\n",
+        "z/z.cpp": "",
+        "a/b/CMakeLists.txt": "add_library(core ab.cpp)\n",
+        "a/b/ab.cpp": "",
+    })
+    # Not the shallower one: "a/b" sorts before "z".
+    assert index.unit("cmake:core").root == "a/b"
+
+
+def test_cmake_half_written_file_keeps_its_target_and_its_siblings(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_subdirectory(good)\nadd_subdirectory(bad)\n",
+        "good/CMakeLists.txt": "add_library(good g.cpp)\n",
+        "good/g.cpp": "",
+        # Unclosed calls: the tokenizer recovers what it can.
+        "bad/CMakeLists.txt": "add_library(bad b.cpp\n  target_link_libraries(\n",
+        "bad/b.cpp": "",
+    })
+    assert set(index.units) == {"cmake:bad", "cmake:good"}
+    assert _owners(index, "good/g.cpp") == ["cmake:good"]
+    assert _owners(index, "bad/b.cpp") == ["cmake:bad"]
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_cmake_file_declaring_no_target_gives_no_unit(tmp_path):
+    index = _collect(tmp_path, {"CMakeLists.txt": "))((( $<\n", "a.cpp": ""})
+    assert list(index.units) == []
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_cmake_deps_outside_the_repo_are_dropped(tmp_path):
+    outside = tmp_path / "outside"
+    _write(outside, {"CMakeLists.txt": "add_library(ext e.cpp)\n", "e.cpp": ""})
+    index = _collect(tmp_path / "repo", {
+        "CMakeLists.txt": (
+            "add_subdirectory(../outside outside)\n"
+            "add_executable(app main.cpp)\n"
+            "target_link_libraries(app PRIVATE ext fmt::fmt -lm)\n"
+        ),
+        "main.cpp": "",
+    })
+    assert list(index.units) == ["cmake:app"]
+    assert _deps(index)["cmake:app"] == ()
+
+
+def test_cmake_target_declared_in_if_and_else_arms_owns_both_arms(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": (
+            "if(WIN32)\n  add_executable(tool win.cpp)\n"
+            "else()\n  add_executable(tool posix.cpp)\nendif()\n"
+            "target_link_libraries(tool PRIVATE core)\n"
+            "add_library(core c.cpp)\n"
+        ),
+        "win.cpp": "",
+        "posix.cpp": "",
+        "c.cpp": "",
+    })
+    assert _owners(index, "win.cpp") == ["cmake:tool"]
+    assert _owners(index, "posix.cpp") == ["cmake:tool"]
+    assert _deps(index)["cmake:tool"] == ("cmake:core",)
+
+
+def test_cmake_include_dir_with_a_colon_is_read_and_a_drive_path_is_not():
+    # In-memory: Windows cannot create a directory named ``a:b``.
+    headers = ["C/x.h", "third_party/a:b/include/x.h"]
+    assert cmake_adapter._headers_under(["third_party/a:b/include"], headers) == [
+        "third_party/a:b/include/x.h"
+    ]
+    assert cmake_adapter._headers_under(["C:/x", "C:"], headers) == []
+
+
+def test_cmake_consumer_include_dir_leaves_a_nested_library_its_headers(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": (
+            "add_subdirectory(src/lib)\n"
+            "add_executable(app src/main.cpp)\n"
+            "target_include_directories(app PUBLIC src)\n"
+            "target_link_libraries(app PRIVATE lib)\n"
+        ),
+        "src/main.cpp": "",
+        "src/app.h": "",
+        "src/lib/CMakeLists.txt": "add_library(lib lib.cpp)\n",
+        "src/lib/lib.cpp": "",
+        "src/lib/lib.h": "",
+    })
+    assert _owners(index, "src/lib/lib.h") == ["cmake:lib"]
+    assert _owners(index, "src/app.h") == ["cmake:app"]
+
+
+def test_cmake_target_call_before_its_declaration_keeps_the_target(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": (
+            "if(X)\n  target_include_directories(foo PUBLIC inc)\nendif()\n"
+            "add_library(foo a.cpp)\n"
+        ),
+        "a.cpp": "",
+    })
+    assert list(index.units) == ["cmake:foo"]
+    assert _owners(index, "a.cpp") == ["cmake:foo"]
+
+
+def test_cmake_root_target_keeps_the_root_gem_unit(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": "add_library(core c.cpp)\n",
+        "c.cpp": "",
+        "Gemfile": "",
+        "lib/x.rb": "",
+    })
+    assert set(index.units) == {"cmake:core", "ruby:."}
+    assert _owners(index, "c.cpp") == ["cmake:core"]
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the CMake parser reads add_library(<name> ALIAS <target>) as a library of its own",
+)
+def test_cmake_dep_on_an_alias_links_the_aliased_target(tmp_path):
+    index = _collect(tmp_path, {
+        "CMakeLists.txt": (
+            "add_library(core c.cpp)\n"
+            "add_library(proj::core ALIAS core)\n"
+            "add_executable(app m.cpp)\n"
+            "target_link_libraries(app PRIVATE proj::core)\n"
+        ),
+        "c.cpp": "",
+        "m.cpp": "",
+    })
+    assert set(index.units) == {"cmake:app", "cmake:core"}
+    assert _deps(index)["cmake:app"] == ("cmake:core",)
 
 
 def test_dart_path_deps_and_dev_deps_linked(tmp_path):
@@ -841,6 +1629,27 @@ def test_dart_duplicate_name_keeps_first_root(tmp_path):
     assert set(index.units) == {"dart:same", "manifest:b"}
     assert index.unit("dart:same").root == "a"
     assert _owners(index, "b/b.dart") == ["manifest:b"]
+
+
+def test_dart_path_dep_on_a_dropped_duplicate_links_its_manifest(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/pubspec.yaml": "name: dup\n",
+        "a/dup/dup.dart": "",
+        "b/dup/pubspec.yaml": "name: dup\n",
+        "b/dup/dup.dart": "",
+        "app/pubspec.yaml": (
+            "name: app\n"
+            "dependencies:\n"
+            "  other:\n"
+            "    path: ../b/dup\n"
+            "  kept:\n"
+            "    path: ../a/dup\n"
+        ),
+        "app/main.dart": "",
+    })
+    assert index.unit("dart:dup").root == "a/dup"
+    assert index.unit("dart:app").deps == ("dart:dup", "manifest:b/dup")
+    assert _owners(index, "b/dup/dup.dart") == ["manifest:b/dup"]
 
 
 def test_dart_adapter_beats_fallback(tmp_path):
@@ -1069,7 +1878,7 @@ def test_swift_duplicate_name_keeps_first_root(tmp_path):
         "App/Sources/App/main.swift": "",
     })
     assert index.unit("swift:Dup").root == "a/Dup"
-    assert index.unit("swift:App").deps == ()
+    assert index.unit("swift:App").deps == ("manifest:b/Dup",)
     assert _owners(index, "b/Dup/Sources/Dup/Dup.swift") == ["manifest:b/Dup"]
 
 
@@ -1298,10 +2107,185 @@ def test_php_duplicate_name_keeps_the_first_root(tmp_path):
     })
     # The first (in sorted order by rel_dir) root "a" wins the id "php:acme/dup"
     assert index.unit("php:acme/dup").root == "a"
-    # Sorted by root, "a" comes first; "b/dup" falls back.
+    # Sorted by root, "a" comes first; "b/dup" falls back, and the path
+    # repository that points at it links that unit.
     assert "manifest:b/dup" in index.units
-    assert index.unit("php:acme/app").deps == ()
+    assert index.unit("php:acme/app").deps == ("manifest:b/dup",)
     assert _owners(index, "b/dup/B.php") == ["manifest:b/dup"]
+
+
+_MIX_UMBRELLA_ROOT = (
+    "defmodule Umbrella.MixProject do\n"
+    "  use Mix.Project\n\n"
+    "  def project do\n"
+    "    [apps_path: \"apps\", version: \"0.1.0\"]\n"
+    "  end\n"
+    "end\n"
+)
+
+_MIX_CORE = (
+    "defmodule Core.MixProject do\n"
+    "  use Mix.Project\n\n"
+    "  def project do\n"
+    "    [app: :core, version: \"0.1.0\", elixir: \"~> 1.14\"]\n"
+    "  end\n"
+    "end\n"
+)
+
+_MIX_WEB = (
+    "defmodule Web.MixProject do\n"
+    "  use Mix.Project\n\n"
+    "  def project do\n"
+    "    [\n"
+    "      app: :web,\n"
+    "      version: \"0.1.0\",\n"
+    "      deps: deps()\n"
+    "    ]\n"
+    "  end\n\n"
+    "  defp deps do\n"
+    "    [\n"
+    "      {:core, in_umbrella: true, only: :test},\n"
+    "      {:missing, in_umbrella: true},\n"
+    "      {:ecto, \"~> 3.9\"}\n"
+    "    ]\n"
+    "  end\n"
+    "end\n"
+)
+
+
+def test_elixir_umbrella_apps_linked_by_in_umbrella(tmp_path):
+    index = _collect(tmp_path, {
+        "mix.exs": _MIX_UMBRELLA_ROOT,
+        "apps/web/mix.exs": _MIX_WEB,
+        "apps/web/lib/web.ex": "defmodule Web do\nend\n",
+        "apps/core/mix.exs": _MIX_CORE,
+        "apps/core/lib/core.ex": "defmodule Core do\nend\n",
+    })
+    assert _deps(index) == {"elixir:web": ("elixir:core",), "elixir:core": ()}
+    web = index.unit("elixir:web")
+    assert (web.root, web.manifest, web.name, web.source) == (
+        "apps/web", "apps/web/mix.exs", "web", "mix",
+    )
+    # The umbrella root is ruled out, not a unit; no manifest: fallback anywhere.
+    assert "manifest:." not in index.units
+    assert "manifest:apps/web" not in index.units
+    assert "manifest:apps/core" not in index.units
+    assert _owners(index, "apps/web/lib/web.ex") == ["elixir:web"]
+    assert [u.id for u in index.dependents("elixir:core")] == ["elixir:web"]
+
+
+@pytest.mark.parametrize("apps_path", ["apps/", "./apps"])
+def test_elixir_umbrella_apps_path_written_loosely(tmp_path, apps_path):
+    index = _collect(tmp_path, {
+        "mix.exs": _MIX_UMBRELLA_ROOT.replace('"apps"', f'"{apps_path}"'),
+        "apps/web/mix.exs": _MIX_WEB,
+        "apps/core/mix.exs": _MIX_CORE,
+    })
+    assert _deps(index) == {"elixir:web": ("elixir:core",), "elixir:core": ()}
+
+
+def test_elixir_path_dep_links_in_repo_app(tmp_path):
+    index = _collect(tmp_path, {
+        "app/mix.exs": (
+            "defmodule App.MixProject do\n"
+            "  use Mix.Project\n\n"
+            "  def project do\n"
+            "    [app: :app, deps: deps()]\n"
+            "  end\n\n"
+            "  defp deps do\n"
+            "    [\n"
+            "      {:shared, \"~> 1.0\", path: \"../shared\"},\n"
+            "      {:core, in_umbrella: true}\n"
+            "    ]\n"
+            "  end\n"
+            "end\n"
+        ),
+        "app/lib/app.ex": "",
+        "shared/mix.exs": (
+            "defmodule Shared.MixProject do\n"
+            "  use Mix.Project\n\n"
+            "  def project do\n"
+            "    [app: :shared, version: \"0.1.0\"]\n"
+            "  end\n"
+            "end\n"
+        ),
+        "shared/lib/shared.ex": "",
+    })
+    # in_umbrella: true with no umbrella root links nothing.
+    assert _deps(index) == {"elixir:app": ("elixir:shared",), "elixir:shared": ()}
+
+
+def test_elixir_path_dep_outside_repo_links_nothing(tmp_path):
+    index = _collect(tmp_path, {
+        "app/mix.exs": (
+            "defmodule App.MixProject do\n"
+            "  use Mix.Project\n\n"
+            "  def project do\n"
+            "    [\n"
+            "      app: :app,\n"
+            "      deps: [\n"
+            "        {:gone, path: \"../../elsewhere\"},\n"
+            "        {:abs, path: \"/opt/shared\"}\n"
+            "      ]\n"
+            "    ]\n"
+            "  end\n"
+            "end\n"
+        ),
+        "app/lib/app.ex": "",
+    })
+    assert index.unit("elixir:app").deps == ()
+
+
+def test_elixir_unreadable_mix_exs_falls_back(tmp_path):
+    _write(tmp_path, {
+        "good/mix.exs": _MIX_CORE,
+        "good/lib/core.ex": "",
+    })
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "mix.exs").write_bytes(
+        b"defmodule Bad.MixProject do\n  app: :caf\xe9\nend\n"
+    )
+    (tmp_path / "bad" / "lib").mkdir()
+    (tmp_path / "bad" / "lib" / "bad.ex").write_text("")
+    (tmp_path / "noname").mkdir()
+    (tmp_path / "noname" / "mix.exs").write_text("# Nothing Mix can read here\n")
+    (tmp_path / "noname" / "lib").mkdir()
+    (tmp_path / "noname" / "lib" / "noname.ex").write_text("")
+    index = collect_build_units(_ctx(tmp_path))
+    assert set(index.units) == {"elixir:core", "manifest:bad", "manifest:noname"}
+    assert _owners(index, "bad/lib/bad.ex") == ["manifest:bad"]
+    assert _owners(index, "noname/lib/noname.ex") == ["manifest:noname"]
+
+
+def test_elixir_duplicate_app_name_keeps_first_root(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/mix.exs": _MIX_CORE,
+        "a/dup/lib/dup.ex": "",
+        "b/dup/mix.exs": _MIX_CORE,
+        "b/dup/lib/dup.ex": "",
+    })
+    assert index.unit("elixir:core").root == "a/dup"
+    assert "manifest:b/dup" in index.units
+    assert _owners(index, "b/dup/lib/dup.ex") == ["manifest:b/dup"]
+
+
+def test_elixir_repo_without_mix_exs_has_no_elixir_units(tmp_path):
+    index = _collect(tmp_path, {
+        "lib/app.ex": "defmodule App do\nend\n",
+        "lib/other.ex": "defmodule Other do\nend\n",
+    })
+    assert index.units == {}
+
+
+def test_elixir_standalone_app_at_root(tmp_path):
+    index = _collect(tmp_path, {
+        "mix.exs": _MIX_CORE,
+        "lib/core.ex": "",
+    })
+    assert _deps(index) == {"elixir:core": ()}
+    core = index.unit("elixir:core")
+    assert (core.root, core.manifest) == ("", "mix.exs")
+    assert "manifest:." not in index.units
 
 
 _PAS = "unit U;\ninterface\nimplementation\nend.\n"
@@ -1710,5 +2694,18 @@ def test_repo_without_pascal_never_builds_the_pascal_index(tmp_path, monkeypatch
 
     monkeypatch.setattr(pascal_adapter, "get_pascal_index", boom)
     index = _collect_pascal(tmp_path, {"pkg/Gemfile": "", "pkg/Stray.lpk": _lpk("Stray")})
-    assert list(index.units) == ["manifest:pkg"]
+    # The empty Gemfile is a Ruby root, not a manifest fallback.
+    assert list(index.units) == ["ruby:pkg"]
     assert index.failed_ecosystems == frozenset()
+
+
+def test_a_pip_application_in_a_subdirectory_is_a_unit(tmp_path):
+    """A requirements file and no pyproject still makes its directory a unit."""
+    index = _collect(tmp_path, {
+        "backend/requirements.txt": "fastapi\n",
+        "backend/requirements-dev.txt": "pytest\n",
+        "backend/app.py": "",
+        "frontend/package.json": json.dumps({"name": "web"}),
+    })
+    assert index.unit("manifest:backend").manifest == "backend/requirements-dev.txt"
+    assert _owners(index, "backend/app.py") == ["manifest:backend"]

@@ -8,12 +8,14 @@ from dataclasses import replace
 from tree_sitter import Node
 
 from ..extractors import node_text
+from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
     _argument_literal_types,
     _argument_names,
     _count_arguments,
+    _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
     _objc_call_is_block_variable,
@@ -26,9 +28,12 @@ _node_text = node_text
 
 # ``Outer.Inner``: capitalised names, each after the first holding a lower-case
 # letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
-_JAVA_MEMBER_TYPE_PATH = re.compile(r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+")
+_JAVA_MEMBER_TYPE_PATH = re.compile(
+    r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+"
+)
 
 _KOTLIN_STRING_LITERALS = ("string_literal", "multiline_string_literal")
+
 
 def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     """Describe an inner call captured as another call's receiver.
@@ -45,6 +50,8 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         and node.child_by_field_name("function") is None
         and node.child_by_field_name("arguments") is None
     ):
+        if any(child.type == "call_suffix" for child in node.named_children):
+            return _swift_call_receiver(node, src)
         return _kotlin_call_receiver(node, src)
     arguments = node.child_by_field_name("arguments")
     argument_count = _count_arguments(arguments) if arguments is not None else None
@@ -82,13 +89,60 @@ def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> Cal
     return replace(inner, receiver_name=path)
 
 
+def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
+    """Describe a Swift call captured as another call's receiver."""
+    named = call.named_children
+    callee = named[0] if named else None
+    suffix = next((child for child in named if child.type == "call_suffix"), None)
+    if callee is None or suffix is None:
+        return None
+    count = _swift_suffix_arg_count(suffix)
+    if count is None:
+        return None
+
+    if callee.type == "simple_identifier":
+        return CallReceiver(_node_text(callee, src).strip(), None, count)
+    if callee.type != "navigation_expression" or len(callee.named_children) != 2:
+        return None
+
+    receiver, nav_suffix = callee.named_children
+    target = next((c for c in nav_suffix.named_children if c.type == "simple_identifier"), None)
+    if target is None:
+        return None
+    receiver_name = _swift_receiver_name(receiver, src)
+    if receiver.type != "call_expression" and receiver_name is None:
+        return None
+    return CallReceiver(_node_text(target, src).strip(), receiver_name, count)
+
+
+def _swift_suffix_arg_count(suffix: Node) -> int | None:
+    """Argument count for a Swift ``call_suffix``, or ``None`` for a ``[...]`` subscript."""
+    value_args = next((c for c in suffix.named_children if c.type == "value_arguments"), None)
+    if value_args is not None:
+        if any(c.type == "[" for c in value_args.children):
+            return None
+        return _count_arguments(value_args)
+    if any(c.type == "lambda_literal" for c in suffix.named_children):
+        return 1
+    return None
+
+
+def _swift_receiver_name(receiver: Node, src: str) -> str | None:
+    """Receiver text for a Swift inner call, or ``None`` when chained or unsupported."""
+    if receiver.type == "call_expression":
+        return None
+    if receiver.type in ("simple_identifier", "self_expression"):
+        return _node_text(receiver, src).strip() or None
+    if receiver.type == "navigation_expression":
+        return _receiver_text("swift", receiver, src)
+    return None
+
+
 def _kotlin_call_receiver(call: Node, src: str) -> CallReceiver | None:
     """Describe a Kotlin call captured as another call's receiver."""
     named = call.named_children
     callee = named[0] if named else None
-    arguments = next(
-        (child for child in named if child.type == "value_arguments"), None
-    )
+    arguments = next((child for child in named if child.type == "value_arguments"), None)
     if callee is None or arguments is None:
         return None
     count = _count_arguments(arguments)
@@ -108,8 +162,7 @@ def _kotlin_call_receiver(call: Node, src: str) -> CallReceiver | None:
         receiver_name = None
     elif receiver.type in ("identifier", "this_expression", *_KOTLIN_STRING_LITERALS) or (
         receiver.type == "navigation_expression"
-        and [child.type for child in receiver.named_children]
-        == ["this_expression", "identifier"]
+        and [child.type for child in receiver.named_children] == ["this_expression", "identifier"]
     ):
         receiver_name = _receiver_text("kotlin", receiver, src)
     else:
@@ -201,7 +254,6 @@ def _dart_argument_count(selector: Node | None) -> int | None:
     return _count_arguments(found[0]) if found else None
 
 
-
 def _dart_receiver_path(head: Node, target: Node, src: str) -> str | None:
     """The Dart receiver as a plain dotted path: ``r``, or ``r.item`` for ``r.item.m()``.
 
@@ -235,7 +287,9 @@ _PATH_RECEIVERS = frozenset(
         ("python", "attribute"),
         ("apex", "field_access"),
         ("java", "field_access"),
+        ("csharp", "member_access_expression"),
         ("kotlin", "navigation_expression"),
+        ("swift", "navigation_expression"),
     }
 )
 _DOTTED_PATH = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
@@ -303,7 +357,11 @@ def _jsx_supplied_props(site_node: Node, src: str) -> frozenset[str] | None:
     for child in site_node.children:
         if child.type == "jsx_attribute":
             name = next(
-                (sub for sub in child.children if sub.type in ("property_identifier", "identifier")),
+                (
+                    sub
+                    for sub in child.children
+                    if sub.type in ("property_identifier", "identifier")
+                ),
                 None,
             )
             if name is not None:
@@ -416,6 +474,8 @@ def _call_from_match(
         return None
 
     site_node = site_nodes[0]
+    if language == "tcl" and (is_tcl_switch_arm(site_node) or is_tcl_package_operand(site_node)):
+        return None
     names = _call_names(
         capture_dict, site_node, target_nodes[0], config, language, src, call_builtins
     )
@@ -436,17 +496,21 @@ def _call_from_match(
         if perl_names is None:
             return None
         target_name, receiver_name, perl_scope = perl_names
+    qualifier = tcl_namespace = None
+    if language == "tcl":
+        target_name, qualifier = _split_tcl_command(target_name)
+        if not target_name:
+            return None
+        tcl_namespace = tcl_call_namespace(site_node)
 
     arg_nodes = capture_dict.get("call.arguments", [])
     receiver_call_nodes = capture_dict.get("call.receiver_call", [])
     receiver_call = (
-        _call_receiver_from_node(receiver_call_nodes[0], src)
-        if receiver_call_nodes
-        else None
+        _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
         receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
-    if receiver_call_nodes and receiver_call is None and language == "kotlin":
+    if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
@@ -468,16 +532,16 @@ def _call_from_match(
         start_byte=target_nodes[0].start_byte,
         argument_types=_argument_literal_types(arguments, src, language),
         argument_names=_argument_names(arguments, src),
-        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else perl_scope,
-        edge_type=(
-            "references" if site_node.type in config.reference_call_node_types else "calls"
-        ),
+        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
+        namespace=tcl_namespace,
+        edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
         # own function only (see ``python_tasks``).
         spawned=language == "python" and is_fire_and_forget(site_node, src),
         program_call=language == "cobol" and site_node.type == "call_statement",
         bare_name_fallback=on_unnamed_object,
+        is_construction=site_node.type in config.construction_call_node_types,
     )
     return (site_node.start_byte, site_node.end_byte, target_name), call
 
@@ -511,16 +575,37 @@ def _split_perl_call_name(
     return target_name, receiver_name, receiver_name if function_form else None
 
 
+def _split_tcl_command(name: str) -> tuple[str, str | None]:
+    """``(proc, qualifier)``: ``a::f`` -> ``("f", "a")``, ``::a::f`` -> ``("f", "::a")``, ``::f`` -> ``("f", "::")``."""
+    if "::" not in name:
+        return name, None
+    qualifier, _, leaf = name.rpartition("::")
+    return leaf, qualifier or "::"
+
+
 def _call_arguments(
     language: str, site_node: Node, arg_nodes: list[Node]
 ) -> tuple[list[Node], int | None]:
     """A call's argument expressions for overload reading, and how many it passes.
 
     A Kotlin infix call's argument capture is its right operand, the one argument.
+    A C++ call written with template arguments (``f<int>(x)``) names its member
+    by them, so its arguments are not read.
     """
     if language == "kotlin" and site_node.type == "infix_expression":
         return arg_nodes, 1
+    if (
+        language == "csharp"
+        and not arg_nodes
+        and site_node.type == "object_creation_expression"
+        and site_node.child_by_field_name("arguments") is None
+    ):
+        # ``new X { A = 1 }``: an initializer with no argument list runs the
+        # parameterless constructor.
+        return [], 0
     count = _count_arguments(arg_nodes[0]) if arg_nodes else None
+    if language == "cpp" and _cpp_explicit_template_call(site_node):
+        return [], count
     return _overload_arguments(language, arg_nodes), count
 
 
@@ -540,6 +625,87 @@ def _java_object_is_unnamed(site_node: Node) -> bool:
         return False
     field = obj.child_by_field_name("field") if obj.type == "field_access" else None
     return field is None or field.type != "this"
+
+
+# Words before a name a macro declares, or a type it spells, in its tokens.
+_RUST_ITEM_WORDS = frozenset(
+    {"fn", "struct", "enum", "trait", "impl", "type", "mod", "static", "const", "union", "dyn"}
+)
+_RUST_FN_TRAITS = frozenset({"Fn", "FnMut", "FnOnce"})
+# Where a Rust token tree holds no code that runs.
+_RUST_NON_CODE_TOKEN_TREES = frozenset(
+    {"macro_definition", "attribute_item", "inner_attribute_item"}
+)
+
+
+def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | None:
+    """``(target, receiver)`` of a call written as tokens in a Rust macro's arguments.
+
+    The name must be followed by a ``(...)`` group, not ``[...]``, ``!`` or
+    ``{...}``. Before it, nothing is a bare call, ``a::b::`` a path and
+    ``self.`` or ``x.`` a receiver. Any other shape (a chained receiver, a
+    turbofish) is dropped rather than read as a bare call, and so are a macro
+    definition's body, a template rather than code that runs, an attribute
+    (``#[cfg(all(unix))]``), which calls nothing, and a name the tokens
+    declare (``fn foo(``, ``struct S(``) or a closure type (``dyn Fn(i32)``).
+    Ceiling: a tuple-struct pattern (``matches!(e, Kind(_))``) reads as a call.
+    """
+    group = name.next_sibling
+    if group is None or group.type != "token_tree" or group.child(0).type != "(":
+        return None
+    if not _rust_tokens_run(name):
+        return None
+    before = name.prev_sibling
+    if target_name in _RUST_FN_TRAITS or (before is not None and before.type in _RUST_ITEM_WORDS):
+        return None
+    if before is None or before.type not in (".", "::"):
+        return target_name, None
+    receiver = _rust_token_receiver(before)
+    return None if receiver is None else (target_name, receiver)
+
+
+def _rust_tokens_run(node: Node) -> bool:
+    """Whether a token sits in code that runs, outside a macro definition or attribute."""
+    parent = node.parent
+    while parent is not None:
+        if parent.type in _RUST_NON_CODE_TOKEN_TREES or _rust_token_attribute(parent):
+            return False
+        parent = parent.parent
+    return True
+
+
+def _rust_token_attribute(node: Node) -> bool:
+    """Whether *node* is the ``[...]`` of an attribute written as macro tokens.
+
+    Inside a macro's tokens ``#[cfg(all(unix))]`` is a ``#`` (``#!`` for an
+    inner one) before a bracket group, never an attribute node.
+    """
+    if node.type != "token_tree" or node.child(0) is None or node.child(0).type != "[":
+        return False
+    before = node.prev_sibling
+    if before is not None and before.type == "!":
+        before = before.prev_sibling
+    return before is not None and before.type == "#"
+
+
+def _rust_token_receiver(joint: Node) -> str | None:
+    """The path or variable before a ``::`` or ``.`` *joint* in macro tokens, or None.
+
+    ``a::b::`` gives ``a::b`` and ``x.`` gives ``x``; a chained receiver
+    (``a.b().``) or a turbofish (``T::<U>::``) gives None.
+    """
+    path: list[str] = []
+    word = joint.prev_sibling
+    while word is not None and word.type in ("identifier", "self", "super", "crate"):
+        path.append((word.text or b"").decode())
+        link = word.prev_sibling
+        if joint.type == "::" and link is not None and link.type == "::":
+            word = link.prev_sibling
+            continue
+        if link is not None and link.type in (".", "::"):
+            return None
+        break
+    return "::".join(reversed(path)) or None
 
 
 def _call_names(
@@ -562,15 +728,19 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl method named like a builtin (``$self->open()``) is the class's own:
-    # only a receiver-less call can mean the builtin.
-    if target_name in call_builtins and not (language == "perl" and receiver_nodes):
+    # A Perl or Python method named like a builtin (``$self->open()``,
+    # ``loader.all()``) is the receiver's own: only a receiver-less call can
+    # mean the builtin. Ceiling: other languages still drop it, until each
+    # one's builtin list is checked against its member calls.
+    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
     # would call itself.
     if language == "elixir" and _elixir_call_is_definitional(site_node, src):
         return None
+    if language == "rust" and site_node.type == "identifier":
+        return _rust_token_call(site_node, target_name)
     receiver_name = None
     if receiver_nodes:
         receiver_name = (

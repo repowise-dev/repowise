@@ -301,7 +301,7 @@ export interface HealthFileMetric {
   is_test?: boolean;
   /**
    * Where the file's code comes from (`production`, `test`, `vendored`,
-   * `generated`, `docs_example`, `tooling`, `build`). `null` on rows scored
+   * `generated`, `docs_example`, `tooling`, `build`, `data`). `null` on rows scored
    * before the column existed; absent on payloads that do not carry it.
    */
   code_origin?: string | null;
@@ -414,7 +414,8 @@ export interface PerformanceOpportunityFix {
 }
 
 export interface PerformanceOpportunityEvidence {
-  finding_id: string;
+  /** Null for a measured hotspot, which comes from runtime evidence, not a static finding. */
+  finding_id: string | null;
   file_path: string;
   biomarker_type: string;
   function_name: string | null;
@@ -466,6 +467,13 @@ export interface PerformanceOpportunityFacets {
   growth_source?: PerformanceGrowthSource;
   /** Absent on rows stored before the fact existed. */
   execution_role?: PerformanceExecutionRole;
+  /** The workload whose stored run measured the cause's function; absent when none did. */
+  measured?: string;
+  /** The unit-test workload that measured it, when no leading workload did. */
+  measured_in_tests?: string;
+  /** What confirmed the cause: a measured run, a measured test run, or query
+   *  counts that grow. Absent otherwise. */
+  confirmed?: "measured" | "measured_in_tests" | "query_count";
 }
 
 /**
@@ -514,6 +522,29 @@ export interface PerformanceOpportunityPlanEconomics {
   risk: number;
 }
 
+/** `confirmed` and `measured` lead the queue, except a cause measured
+ *  against its cold name (startup, migration), which keeps its static place
+ *  like the rest. `not_exercised` names the leading workloads that ran ("not
+ *  exercised in <workload>"). */
+export type PerformanceEvidenceState =
+  | "confirmed"
+  | "measured"
+  | "counter_evidence"
+  | "ran"
+  | "not_exercised";
+
+export interface PerformanceEvidenceMark {
+  state: PerformanceEvidenceState;
+  /** `query_count`, `measured` or `measured_in_tests` for `confirmed`;
+   *  `measured_in_tests` for `measured` when only a unit-test run ranks it;
+   *  `query_count` for `counter_evidence` and `ran`. */
+  basis?: "query_count" | "measured" | "measured_in_tests";
+  /** The workload that ranks the cause's loop owner (`measured`). */
+  workload?: string;
+  /** The leading workloads that ran and never reached it (`not_exercised`). */
+  workloads?: string[];
+}
+
 export interface PerformanceOpportunity {
   opportunity_id: string;
   /** Ids are stable within a model version and never translated across one. */
@@ -552,7 +583,9 @@ export interface PerformanceOpportunity {
   /** What fixing this cause buys, in the words Fix first uses. Absent on an older server. */
   gain_text?: string;
   actionability_state: PerformanceActionabilityState;
-  actionability_reason: string;
+  /** Why the cause sits in its state. The detail view only: a summary row
+   *  (the queue's list) leaves it out. */
+  actionability_reason?: string;
   prerequisites: string[];
   rank_score: number;
   /** 0-based place in the ranked list that served the row; another sort or a
@@ -564,12 +597,20 @@ export interface PerformanceOpportunity {
   /** Whether this cause may lead the dashboard. False for a marker below the
    *  leading bar (lazy loads outside Django). Absent on an older store. */
   may_lead?: boolean;
+  /** A measured hotspot with no next step: no rule names its fix, so it is
+   *  read before acting, as Fix first's `investigate` items are. Present
+   *  only when true. */
+  investigate?: boolean;
   /** Why the opportunity can wait ("lower priority: ..."); null when its
    *  production loop is known to grow with the data. */
   lower_priority?: string | null;
   /** The measurement note when the row's language cell is served as a preview;
    *  null or absent for a validated cell. */
   preview?: string | null;
+  /** What runtime evidence says about this cause (`perf.serving.evidence_mark`).
+   *  On the dashboard's rows only; absent when the repository has no runtime
+   *  evidence. */
+  runtime_evidence?: PerformanceEvidenceMark;
   /** Exact stored match. Never inferred from file, marker, or rank. */
   plan_id: string | null;
   plan_status: PerformancePlanStatus;
@@ -637,15 +678,33 @@ export type PerformanceFacetKey =
   | "actionability"
   | "plan_state"
   | "proof"
+  | "static_cost"
   | "role";
 
 /**
- * Whether anything measured that a cause's cost grows with the data
- * (`eligibility.QUEUE_PROOFS`). The queue holds `proven` causes unless asked
- * for another value. `background_unproven` is a scheduled job whose loop is
- * not shown to grow; neither unproven kind leads.
+ * Whether the code or a run shows a cause's cost (`eligibility.QUEUE_PROOFS`).
+ * The queue holds `proven` causes unless asked for another value. `unproven`
+ * is a loop whose size the code does not show and nothing measured;
+ * `background_unproven` is a scheduled job whose loop is not shown to grow;
+ * neither unproven kind leads. What the code alone shows is
+ * {@link PerformanceStaticCost}.
  */
 export type PerformanceCostProof = "proven" | "unproven" | "background_unproven";
+
+/**
+ * What the code alone shows about a cause's cost (`worth.STATIC_COSTS`),
+ * never what a run measured: a loop that grows with the data, a shape that
+ * grows by itself, a per-call cost an entry point does or does not reach, a
+ * bounded loop, or a loop whose size the code does not show. Counted only on
+ * the dashboard's scoped facets.
+ */
+export type PerformanceStaticCost =
+  | "grows_with_data"
+  | "grows_by_shape"
+  | "per_call_reached"
+  | "per_call_unreached"
+  | "bounded"
+  | "size_unknown";
 
 export type PerformanceFacets = Partial<Record<PerformanceFacetKey, PerformanceFacetCount[]>>;
 
@@ -672,6 +731,8 @@ export type PerformanceOpportunityQuery = {
   /** Absent means `proven`; `unproven` lists the causes the default queue leaves out;
    *  `all` lifts the proof filter. */
   proof?: PerformanceCostProof | "all";
+  /** Narrows to one static cost inside the chosen scope; absent is every value (REST only). */
+  static_cost?: PerformanceStaticCost;
   /** Keep to the default queue's stored verdict whatever state is chosen (REST only). */
   queue?: boolean;
   /** One area (a directory) at any depth (REST only). */
@@ -778,8 +839,10 @@ export interface PerformanceOpportunityPage extends Paginated<PerformanceOpportu
   /** Counted inside the requested scope and filters on the REST queue, so a
    *  facet with no own selection sums to `total`. */
   facets: PerformanceFacets;
-  /** Causes per scope, unfiltered. Absent from a server that predates scopes. */
-  scopes?: Partial<Record<PerformanceScope, number>>;
+  /** Causes per scope, unfiltered. Absent from a server that predates scopes.
+   *  `investigate`: the measured hotspots with no next step that Fix first
+   *  lists, stored `investigate` and so not in `now`; only when some are. */
+  scopes?: Partial<Record<PerformanceScope | "investigate", number>>;
   /** The causes by area. Absent from a server that predates it. */
   areas?: PerformanceAreaFacet;
   /** What a language gate held back, by language. Empty or absent when nothing was. */
@@ -823,6 +886,12 @@ export interface PerformanceCauses {
   all: number;
   /** Every open cause per 10K lines a performance detector ran on. */
   per_10k_loc: number | null;
+  /**
+   * Default-queue causes to read before acting: measured hotspots with no
+   * next step, which Fix first labels `investigate`. Not in `now`. Absent
+   * when there are none, and on an agent surface or an older server.
+   */
+  investigate?: number;
 }
 
 export interface HealthOverviewSummary {
@@ -1574,7 +1643,7 @@ export interface ImpactEffortPoint {
   /** Health points. */
   recoverable_health: number;
   /** The tier of the file's first Fix-first item, when it holds one. */
-  tier?: "now" | "next" | "later" | null;
+  tier?: "now" | "next" | "later" | "investigate" | null;
   /** That item's place in the Fix-first list, from 1. */
   fix_rank?: number | null;
 }

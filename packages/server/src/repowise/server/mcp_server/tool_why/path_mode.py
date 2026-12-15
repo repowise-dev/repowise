@@ -256,6 +256,9 @@ async def _path_not_found(
             "path": path,
             "error": f"Path not found: '{path}' is neither in the checkout "
             "nor in the indexed git history.",
+            "remedy": "Pass a repo-relative path. "
+            + render_call("search_codebase", {"query": PurePosixPath(path).name, "mode": "path"})
+            + " finds it.",
         },
     )
     if hint.get("removed_by_commit"):

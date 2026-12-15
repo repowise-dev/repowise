@@ -7,12 +7,18 @@
 {% set health = listed is none or 'get_health' in listed %}
 {% set decision_pointer = 'decisions' in s and (data.decisions_in_force or data.decisions) and why %}
 {% set lean = 'how_to_work' in s and 'how_to_work_full' not in s %}
+{#- `get_answer` is listed to every client and leads a speed question with the measured rows; `get_health` is not listed to every client. -#}
+{% set measured = data.measured_evidence and (listed is none or 'get_answer' in listed) %}
+{% set measured_rows = 'runtime evidence is stored here. Ask `get_answer` what is slow and it leads with what that evidence measured.' %}
+{#- Production error runs (Sentry, OpenTelemetry): `get_context` lists a file's groups. -#}
+{% set errors = data.error_evidence and context %}
+{% set error_groups = '`get_context(targets=["<file>"], include=["errors"])` lists the stored production error groups raised in a file.' %}
 {% set checks = '- **Before an edit:** `get_risk(targets=["<file>"])`, plus `get_why(query="why ...", targets=["<file>"])` before changing a pattern. **Before finishing:** `get_change_risk(revspec="<base>..HEAD")` once for the whole range, then `get_health(targets=["<each file you touched>"])`.' %}
 ## Codebase Intelligence for {{ data.repo_name }} (Repowise)
 
 Last indexed: {{ data.indexed_at }}{% if data.indexed_commit %} (commit {{ data.indexed_commit }}){% endif %}.
 
-{{ data.steer }}
+{{ data.steer(client) }}
 {% if lean %}
 {% if context %}
 - Before a rename: `get_context(targets=["<symbol>"], include=["references"])`.
@@ -26,6 +32,12 @@ Last indexed: {{ data.indexed_at }}{% if data.indexed_commit %} (commit {{ data.
 {% endif %}
 {% if change_risk %}
 - Before finishing: `get_change_risk(revspec="<base>..HEAD")`.
+{% endif %}
+{% if measured %}
+- Speed work (slow code, hot paths): {{ measured_rows }}
+{% endif %}
+{% if errors %}
+- Production errors: {{ error_groups }}
 {% endif %}
 - Noisy commands (tests, builds): `repowise distill <cmd>`.
 - Settings: `repowise config list`, then `config explain <key>`.
@@ -116,6 +128,12 @@ Fix first:
 {% if health %}
 - **After editing:** `get_health(targets=["<each file you touched>"])`.
 {% endif %}
+{% endif %}
+{% if measured %}
+- **Speed work** (slow code, hot paths): {{ measured_rows }}
+{% endif %}
+{% if errors %}
+- **Production errors**: {{ error_groups }}
 {% endif %}
 - **Noisy commands** (tests, builds, `git log`/`diff`, searches, listings): prefer `repowise distill <cmd>`, the same command with its exit code preserved and errors-first output. A `[repowise#<ref>: N lines omitted]` marker is recoverable via `repowise expand <ref>` (add `-q <regex>` to filter); never re-run the command to see omitted output.
 - **Settings** (options, cost, turning something off): `repowise config list` (`--area <area>` or `--changed`) and `repowise config explain <key>`; ask the user before `repowise config set <key> <value>`.

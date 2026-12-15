@@ -243,7 +243,9 @@ Notes:
 - **`prior_defect`** counts non-merge fix commits in the trailing ~6 months, classified by
   the **same keyword rule the defect benchmark labels with** (`_constants.is_fix_commit`)
   and anchored to the index's `as_of` (the indexed commit's date), so a T0 checkout never
-  sees post-T0 fixes. Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
+  sees post-T0 fixes. The count also includes commits that an `issue-source` plugin
+  linked to a `bug` or `incident` issue.
+  Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
   `change_entropy` and +0.38 with churn, coefficient ≈ +0.02, Popt gain within noise. It
   ships for its **explanatory** value and catches a few files the others miss.
 - **`coverage_gradient`** makes coverage **continuous**: the binary gates fire only below
@@ -266,7 +268,10 @@ Notes:
   the judged CCN, plus the raw CCN when they differ.
 - **`error_handling`** (advisory maintainability) flags empty or comment-only `catch` /
   `except: pass`, Python `except:` / `except Exception:`, Rust `.unwrap()` / `.expect()` /
-  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. A
+  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. An
+  empty handler whose comment gives a reason (three words or more, not a pragma or to-do)
+  is not reported; an `except Exception` that supplies a fallback or states its reason is
+  listed with that label and deducts nothing, so it never leads Fix first. A
   whole-tree walker pass (module code included) reuses the catch kinds of the seven
   catch-shaped languages plus Rust and Go recognizers; unsupported or unparsable is "no
   signal". One LOW finding per occurrence (0.15 after the 0.5 floor); its 0.5-cap
@@ -352,8 +357,11 @@ findings decided (TP / (TP + FP), unsure left out), from its latest blind judgin
 | `complex_conditional` | c 2/5, cpp 3/8, csharp 2/8, dart 1/5, fsharp 3/5, go 3/8, java 3/8, javascript 2/5, kotlin 2/8, objectivec 3/5, php 3/5, python 3/8, ruby 2/5, rust 1/8, typescript 1/8 |
 | `god_class` | csharp 3/8, kotlin 1/5, python 3/6, scala 3/5, typescript 2/7 |
 
-Languages are file tags: `.tsx` files are `typescript`, `.jsx` files `javascript`; Vue,
-Svelte, Astro and Razor files keep their own tags and are not listed.
+Languages are file tags: `.tsx` files are `typescript`, `.jsx` files `javascript`. Vue and
+Svelte files keep their own tags but are parsed as TypeScript buffers (their `<script>`
+blocks sit at byte-identical offsets in a valid TS buffer), so their cells are aliased to
+the `typescript` cells: a `.vue` or `.svelte` file never scores differently from the `.ts`
+it contains. Astro and Razor files keep their own tags and are not listed.
 
 The inverse, `scoring._SCORED_ONLY_IN`, maps a marker to the only languages where it
 scores; in every other language it behaves like an `_ADVISORY_BY_LANGUAGE` cell. It holds
@@ -426,7 +434,7 @@ would need a written rationale and a recalibration corpus.
 ### 6.2 Validation and calibration
 
 Headline results (jEdit 4.0 / 4.1 held out with no git history, structural markers only): [layer page](../layers/CODE_HEALTH.md#accuracy-and-limits) and
-[BENCHMARKS.md](../BENCHMARKS.md#code-health-predicts-defects).
+[BENCHMARKS.md](../BENCHMARKS.md#code-health-that-predicts-bugs).
 
 - **Protocol.** Files scored at a commit T0 before the bug window, in a detached worktree
   whose history stops at T0; labels are the next six months of fix commits;
@@ -471,7 +479,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 
 | Reason | What it leaves out |
 |---|---|
-| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below) |
+| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below); `test` also covers a Rust `#[test]` or `#[cfg(test)]` function in a production file (`test_code` on its findings) |
 | `unknown`, `expected`, `no_strategy`, `no_plan` | Performance causes: no classified context, expected repetition, no strategy, no safe plan ([PERFORMANCE.md](../layers/PERFORMANCE.md)) |
 | `below_min_worth` | Under `MIN_WORTH` (0.5) recovered, or no steps |
 | `unmeasured_cost`, `cold_role`, `background_unproven`, `unconfirmed_cost` | Dropped by the default queue, or not confirmed by `perf_confident_verdict` (registry or cold-path growth only, or no role and no reaching entry point) |
@@ -490,6 +498,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 <details>
 <summary>Path-role and dormant-function details</summary>
 
+- Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
+  scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
+  any depth; a lower-case nested `tools/` is often a product package and stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -497,7 +508,19 @@ decided with the performance queue's in `analysis/health/queue/`:
   product's `app/docs/` route is production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
-  say how many they left out and why.
+  say how many they left out and why. So is a file that opens with the comment terser
+  leaves when it moves the licenses out (`/*! For license information please see
+  x.js.LICENSE.txt */`), even when it was reformatted onto short lines afterwards.
+- Vendored includes a library copied in under its release below a `lib/` or `libs/`
+  folder (`libs/reveal.js/6.0.1/`, `lib/jquery-3.6.0/`), a project with its own license
+  or package manifest right below a root `vendors/` folder, and a file whose
+  `SPDX-License-Identifier` names the license a file beside it is named for
+  (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
+  not a package of its own. The last two read the checkout. A file named for the repository
+  stays production inside a copied release folder when the repository's name is known.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -514,7 +537,8 @@ decided with the performance queue's in `analysis/health/queue/`:
    importers). A performance fix's value is its cost; production, entry-reachable,
    data-growing DB or network calls are the top band.
 2. **Tier** `now` / `next` / `later`; at most `HEAD_PER_KIND` (3) of the first `HEAD` (5)
-   per kind.
+   per kind. A measured hotspot with no next step ranks by its value tier but is labelled
+   `investigate` (`fix_first.model.INVESTIGATE_TIER`), which is never due.
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead
@@ -533,11 +557,15 @@ runs it over growing data).
 
 - A "Break up" reason says what splitting buys: smaller, easier parts, and less
   duplication when part is a copy. "Due" means `now` or `next`.
+- A function-size finding borrows a stored Extract Method plan as its step only when the
+  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller
+  (a staged plan counts every stage; `plan_steps._meaningful_step`). With no such plan
+  the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
-- An Extract Method step finds its lines by their start and end text (line numbers move
-  with the first edit); if that text repeats in the file, it says to stay inside the
-  function.
+- An Extract Method step names its span by its lines and the helper it becomes, in one
+  line with no source quoted. The stored plan and its agent prompt keep the span's start
+  and end text for a string-matching edit, since line numbers move with the first edit.
 - An Extract Method step carries the plan's `notes`. A stage that takes the shared parameter
   object shows the object's declaration above its helper and the line building it above
   its call. A plan missing either is not offered as a Fix first step, since its call would
@@ -578,6 +606,13 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   cross-file model index and a lazy relation the query does not eager-load. Its weight
   comes from `details.orm` (`_PERFORMANCE_ORM_WEIGHT`): Django 0.7 (29/32, 90.6% held
   out), SQLAlchemy 0.4 (under 30 labels).
+  A Django manager read that filters, excludes, orders or `get`s per row names
+  `prefetch_related(Prefetch(..., to_attr=...))`, since a plain prefetch cache does not
+  serve it. No finding when no eager load serves the read or would break the query: a
+  filter on the row or a name the loop binds, a per-row `values`, `values_list` or
+  `iterator()`, a key read on rows loaded with `only`/`defer`, a manager read on rows
+  from `iterator()` without `chunk_size`, or one row (a one-row slice, a filter on the
+  primary key).
 - **Dialects.** `perf/dialects/` has 12 dialects over 19 language tags (TS/JS also cover
   Vue, Svelte and Astro scripts; C# covers Razor); C shares the C++ grammar but has no
   dialect, so it emits nothing.
@@ -587,6 +622,55 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   Benchmarks: [repowise-bench/perf-detection](https://github.com/repowise-dev/repowise-bench/tree/master/perf-detection).
 
 ---
+
+#### Detector edge cases
+
+Rules the user page ([PERFORMANCE.md](../layers/PERFORMANCE.md)) summarises:
+
+- A `+=` onto the name the loop header binds each pass (`for p in ps: p += "/32"`)
+  is not flagged, because each pass grows a different string.
+
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
+In Python a comprehension is such a loop too, for `io_in_loop` only: a list, set
+or dict comprehension, or a generator expression that a call such as `tuple`,
+`list`, `sum`, `any` or `"".join` iterates where it is written, runs its element
+once per item (`tuple(self._record(c) for c in page.items)`). A generator handed
+on or read once (`next(...)`), and an iterable that is constant or already
+chunked (`batched(ids, 500)`, a stepped `range`), are not loops. A comprehension
+inside a `for` loop changes nothing: that loop's findings stand.
+
+An I/O call is recognised by the library its receiver was imported from. In
+TypeScript and JavaScript only the module name counts, so a local variable named
+like a package (`ws`) or a module path that contains a library name
+(`plugin-sdk/provider-http`) is not read as that library.
+
+In Java, any call on a Spring Data repository or a MyBatis mapper inside a `for`
+loop counts as a database call, whatever the method is named. The receiver's
+declared type decides: an interface that extends a Spring Data repository, carries
+`@Mapper`, or sits in a `@MapperScan` package.
+
+A loop that grows only by reading SQLAlchemy tables is judged by those models' declared
+columns. In a schema keyed by files, commits, graph nodes or symbols, a table with
+such a key (or a foreign key to one) grows with the repository and one without
+(registered repositories, decision records) is small, so the loop is bounded and
+names the tables (`loop_small_tables`). Elsewhere, a registry table name alone
+leaves the loop unknown.
+
+Work a request hands to `asyncio.create_task` and never waits for is a background
+job, not part of the request, even when the task is kept in a map on shared app
+state. An opportunity takes its role and loop size from the same live call sites,
+so a call site switched off by a constant flag or already chunked never leads it.
+
+Code in a package path that only looks
+like an example tree (`com/example/...`) is judged as production when the index
+read it as production.
 
 ## 7. KPIs
 
@@ -757,11 +841,13 @@ counts split-less rows in `unscored_files`, and writes nothing.
 
 `packages/web/src/app/repos/[id]/code-health/page.tsx`: a map whose lens shows health,
 maintainability, performance or churn (paired with `ChurnComplexityQuadrant` from
-`churn-complexity`), `scope` and `counts` controls, and four tabs by `?tab=` (`tabs.ts`): Map
+`churn-complexity`), `scope` and `counts` controls, and three tabs by `?tab=` (`tabs.ts`): Map
 (default, leads with Fix first; `triage`, `heatmap`, `hotspots`, `modules`, `trend` alias
-to it), Findings, Performance, Dead code. Tests and Security are pages, Doc drift a Docs
+to it), Findings, Dead code. Tests, Security and Production (`/repos/[id]/production`,
+performance causes, runtime evidence and production errors) are pages, Doc drift a Docs
 view and blast radius the Commits page's "Review a change"; old tab ids (`coverage`,
-`security`, `doc-drift`, `impact`) and `/repos/[id]/health/*` redirect. Sub-pages:
+`security`, `doc-drift`, `impact`, `performance`, and `?pillar=performance`) and
+`/repos/[id]/health/*` redirect. Sub-pages:
 `coverage`, `refactoring-targets`, `trend`. The file Health tab has the "Functions by
 churn" table. Primitives in `packages/ui/src/health/` let the hosted `frontend/` repo
 reuse them.

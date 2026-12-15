@@ -26,6 +26,8 @@ LanguageTag = Literal[
     "svelte",
     "vue",
     "astro",
+    # HarmonyOS ArkTS (.ets) — sanitized to byte-identical TypeScript via sfc_source.
+    "arkts",
     "go",
     "rust",
     "java",
@@ -43,6 +45,7 @@ LanguageTag = Literal[
     "dart",
     "pascal",
     "perl",
+    "tcl",
     "cobol",
     "gdscript",
     "vbnet",
@@ -80,6 +83,8 @@ LanguageTag = Literal[
     "sql",
     "openapi",
     "xaml",
+    # Delphi / FireMonkey / Lazarus forms: no symbols, read for the event handlers they bind.
+    "pascal_form",
     # Markup with no symbols, but <script src>/<link href> are real edges.
     "html",
     # Salesforce Visualforce (.page/.component): markup that names its Apex controller.
@@ -103,10 +108,12 @@ LanguageTag = Literal[
     "unknown",
 ]
 
-# TypeScript, JavaScript and the single-file components whose script blocks
+# TypeScript, JavaScript, ArkTS and the single-file components whose code
 # ``sfc_source`` projects into a TS buffer at identical offsets, so every TS/JS
 # code path applies to them verbatim.
-TS_JS_LANGUAGES: frozenset[str] = frozenset({"typescript", "javascript", "svelte", "vue", "astro"})
+TS_JS_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "javascript", "svelte", "vue", "astro", "arkts"}
+)
 
 # ---------------------------------------------------------------------------
 # Extension → language map (used by FileTraverser and ASTParser)
@@ -261,9 +268,19 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
-    # C# type declarations only: how many type parameters it declares, which is
-    # what tells ``IFoo<T>`` from a same-named ``IFoo``. None elsewhere.
+    # C# type and method declarations only: how many type parameters it
+    # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
+    # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
     type_parameter_count: int | None = None
+    # The interface or trait a member implements by name, as written: a C#
+    # explicit interface implementation (``IEnumerable``, ``Gen.IHook<int>``)
+    # or a Rust ``fn`` inside ``impl Trait for Type``. What tells the member
+    # from a same-named public or inherent one. None elsewhere.
+    explicit_interface: str | None = None
+    # C++ only: the ``template <...>`` parameter list written directly over
+    # the declaration (``<typename T, int N>``), else None. What tells
+    # same-signature SFINAE overloads apart.
+    template_parameters: str | None = None
     # Kotlin functions only: the bare type an extension dispatches on (``Byte``
     # for ``fun Byte.toHexString()``), None for a receiver that is its own type
     # parameter; and the receiver as the id spells it, nullable mark and type
@@ -324,6 +341,15 @@ class Import:
     type_only: bool = False  # True when the statement is purely type-level (e.g. TypeScript import type)
     # Inside a function or lambda body: runs on first call, not at module load.
     deferred: bool = False
+    # Python: in a ``try`` body with an ``except ImportError`` handler; runs at
+    # load, but the module already survives it failing.
+    guarded: bool = False
+    # Python: ``import b`` / ``import a.b`` (not ``from``) whose bound name no
+    # module-level code mentions, so it cannot fail at import inside a cycle.
+    module_form: bool = False
+    # Python: the ``(start_line, end_line)`` of each function whose body holds
+    # the statement, the only code its names are bound for. None: file-wide.
+    scopes: tuple[tuple[int, int], ...] | None = None
 
     @property
     def local_names(self) -> list[str]:
@@ -342,6 +368,17 @@ class Import:
         being the token that appears in this file.
         """
         return [b.local_name for b in self.bindings] or list(self.imported_names)
+
+
+@dataclass
+class GlobImport(Import):
+    """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
+
+    ``module_path`` is the first pattern; ``glob_patterns`` holds all of them in
+    order, ``!`` negations included.
+    """
+
+    glob_patterns: tuple[str, ...] = ()
 
 
 @dataclass
@@ -372,6 +409,16 @@ STRING_LITERAL_RECEIVER = '""'
 #: numeric type its value fits, unlike an ``int`` value.
 CSHARP_INTEGER_CONSTANT = "int constant"
 
+#: A C++ argument that cannot be a ``va_list``: a literal, a call's result, or
+#: a name its caller declares with another type.
+CPP_NOT_VA_LIST = "not va_list"
+
+#: A C++ argument that is a call's result, a temporary of a type not read.
+CPP_TEMPORARY = "temporary"
+
+#: Leads a C++ argument expression the resolver types from declarations (``=&x``, ``=this``).
+CPP_EXPRESSION = "="
+
 
 @dataclass
 class CallSite:
@@ -392,6 +439,10 @@ class CallSite:
     # and cpp has none -- a scoped call must stay on the free-call path. Java
     # writes the ``S`` of ``S.super.m()`` here.
     scope_name: str | None = None
+    # Tcl: the ``namespace eval`` blocks around the call, inside its proc (so
+    # relative to the proc's namespace) or, outside any proc, from the global
+    # one; ``::a`` when one is absolute. None when there are none.
+    namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
     supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
     # The grammar's bare-call pattern also matched this member call (Java
@@ -407,11 +458,16 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
-    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"new Foo"``).
+    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"async =>2"``,
+    # ``"new Foo"``), after the parameter a named argument names (``"onRetry:=>2"``).
     argument_types: tuple[str | None, ...] | None = None
-    # Java and C#: each argument that is a bare name (``start``), else None; None overall
-    # when no argument is one. The resolver reads its declared type.
+    # Java and C#: each argument that is a bare name (``start``), or in C# a member
+    # of one (``strategy.GetKey``), else None; None overall when no argument is one.
+    # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
+    # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
+    # resolution must not bind it to a same-named member method.
+    is_construction: bool = False
 
     @property
     def on_unnamed_object(self) -> bool:
@@ -555,6 +611,10 @@ ResolutionOrigin = Literal[
     # named for Rust trait impls but is gated on no language.
     "receiver_global",
     "global_unique",  # 0.50 — the name is unique repo-wide. A guess.
+    # 0.50 — Python: the name is imported only inside another function of
+    # this file, so here it is a local or a global that import never binds.
+    # The one such import is read as a guess.
+    "import_elsewhere",
     # The four below reach the same scopes as their untyped twins, but through
     # a receiver whose type was read off its declaration rather than written at
     # the call. They share their twin's confidence deliberately: the inferred
@@ -745,19 +805,24 @@ def is_dynamic_edge(edge_type: str | None) -> bool:
 
 
 def combine_load_kinds(
-    first: tuple[bool, bool], second: tuple[bool, bool]
-) -> tuple[bool, bool]:
-    """``(type_only, deferred)`` for two imports of one target folded together.
+    first: tuple[bool, bool, bool], second: tuple[bool, bool, bool]
+) -> tuple[bool, bool, bool]:
+    """``(type_only, deferred, guarded)`` for two imports of one target folded together.
 
-    Each side is runtime ``R`` (neither flag), type-only ``T`` or deferred
-    ``D``; the result is the one that runs earliest::
+    Each side is runtime ``R`` (no flag), type-only ``T``, deferred ``D`` or
+    guarded ``G`` (runs at load, failure caught); the result is the one that
+    runs earliest, and an unguarded load beats a guarded one::
 
-        T + T -> T      T + D -> D      D + T -> D
-        D + D -> D      D + R -> R      R + D -> R      T + R -> R
+        T + T -> T      T + D -> D      D + T -> D      D + D -> D
+        G + T -> G      G + D -> G      G + G -> G
+        R + anything -> R
     """
+    if not any(first) or not any(second):
+        return False, False, False
+    if first[2] or second[2]:
+        return False, False, True
     type_only = first[0] and second[0]
-    deferred = not type_only and any(first) and any(second)
-    return type_only, deferred
+    return type_only, not type_only, False
 
 
 @dataclass
@@ -784,6 +849,8 @@ class TypeReference:
         "generic_constraint",  # TS/JS
         "extends",
         "implements",  # TS heritage clauses (file-level type_use)
+        "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
+        "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
 
 
@@ -801,6 +868,12 @@ class SchemaReference:
     object_name: str
     line: int
     path: tuple[str, ...] = ()
+
+
+#: The ``ParsedFile.grammar_tag`` values that parse JSX. A ``.ts`` file reads with
+#: ``typescript`` and has none, as does a ``.vue`` script, unless the parser read it again
+#: as ``tsx``.
+JSX_GRAMMARS = frozenset({"tsx", "javascript"})
 
 
 @dataclass
@@ -845,6 +918,9 @@ class ParsedFile:
     # Parsed without its language's grammar (not installed, or a download
     # failed): a stand-in the parse cache must not keep once the grammar loads.
     grammar_missing: bool = False
+    # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
+    # as TSX because it holds JSX. Empty where no grammar read the file.
+    grammar_tag: str = ""
 
     @property
     def symbol_count(self) -> int:

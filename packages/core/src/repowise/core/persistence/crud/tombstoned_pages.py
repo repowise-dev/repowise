@@ -28,6 +28,20 @@ from ..models import Page
 
 TOMBSTONE = "tombstone"
 
+#: The pages the wiki holds, for a raw-SQL reader: every page but a tombstone,
+#: which stays in ``wiki_pages`` only for stale-path tracking.
+LIVE_PAGE_SQL = "freshness_status != 'tombstone'"
+
+
+def live_page() -> Any:
+    """``WHERE`` clause for the pages the wiki holds, the form of :data:`LIVE_PAGE_SQL`.
+
+    Every page count reads one of the two, so the Docs tree, Overview, the
+    dashboard and the workspace count the same pages and share of fresh ones.
+    """
+    return Page.freshness_status != TOMBSTONE
+
+
 # Why a page became a tombstone, in its metadata.
 TOMBSTONE_REASON_KEY = "tombstone_reason"
 TOMBSTONE_DELETED = "deleted"

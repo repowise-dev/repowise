@@ -29,7 +29,12 @@ from typing import TYPE_CHECKING
 from ..asserts.lexicon import AssertDialect
 from ..mocks.lexicon import MOCK_DIALECTS, MOCK_IDENTIFIER_TOKENS, MockDialect
 from .assertions import _is_assertion_statement
-from .ast_utils import _callee_names, _identifier_chain, _receiver_method_verdict
+from .ast_utils import (
+    _callee_names,
+    _identifier_chain,
+    _receiver_method_verdict,
+    is_extra_function_unit,
+)
 from .languages import LanguageNodeMap
 
 if TYPE_CHECKING:
@@ -109,7 +114,11 @@ def _contains_mock_call(node: Node, lmap: LanguageNodeMap, dialect: MockDialect)
         if cur.type in lmap.call_kinds and _is_mock_call(cur, dialect):
             return True
         for child in cur.children:
-            if child.type in lmap.function_kinds or child.type in lmap.block_kinds:
+            if (
+                child.type in lmap.function_kinds
+                or child.type in lmap.block_kinds
+                or is_extra_function_unit(child, lmap)
+            ):
                 continue
             stack.append(child)
     return False

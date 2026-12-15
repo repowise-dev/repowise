@@ -46,6 +46,13 @@ def upgrade_command(scope: Mapping[str, Any] | None) -> str | None:
     return None
 
 
+def model_free(scope: Mapping[str, Any] | None) -> bool:
+    """No model wrote *scope*'s documentation: Index only, or pages built from code."""
+    return upgrade_command(scope) is not None or (
+        isinstance(scope, Mapping) and scope.get("content_provenance") == "template"
+    )
+
+
 def model_command(scope: Mapping[str, Any] | None) -> str:
     """The command that has a model write *scope*'s documentation, for its mode."""
     return upgrade_command(scope) or MODEL_COMMAND
@@ -82,26 +89,25 @@ def answers_upgrade_line(
 ) -> str | None:
     """How an index with no model-written prose gets answers and docs; None once it has them.
 
-    The one wording the MCP server, ``status`` and ``doctor`` share. With
+    The one wording the MCP server, ``status`` and ``doctor`` share, as a
+    whole sentence. With
     *route* it names the signed-in CLI and its plan quota, else it falls back
     to :data:`NO_FREE_ROUTE`. The server resolves its provider at start, hence
     the restart.
     """
-    fast = upgrade_command(scope)
-    if fast is None and not (
-        isinstance(scope, Mapping) and scope.get("content_provenance") == "template"
-    ):
+    if not model_free(scope):
         return None
+    fast = upgrade_command(scope)
     command = fast or MODEL_COMMAND
     if route is not None:
         return (
-            f"answers and docs: `{command} --provider {route.provider}` {route.uses()}; "
-            "then restart the MCP server"
+            f"For answers and docs, run `{command} --provider {route.provider}`; "
+            f"it {route.uses()}. Then restart the MCP server."
         )
     no_reindex = "" if fast else " (no re-index)"
     return (
-        f"answers and docs: `{command}`{no_reindex} with {NO_FREE_ROUTE}, "
-        "then restart the MCP server"
+        f"For answers and docs, run `{command}`{no_reindex} with {NO_FREE_ROUTE}, "
+        "then restart the MCP server."
     )
 
 
@@ -109,19 +115,19 @@ def answers_key_line(route: FreeRoute | None = None) -> str:
     """For an index a model already wrote, served with no model: what answers need."""
     if route is not None:
         return (
-            "answers are not synthesized without a model: "
-            f"`repowise config set provider {route.provider}` {route.uses(timed=False)}; "
-            "then restart the MCP server"
+            f"Answers need a model: `repowise config set provider {route.provider}` "
+            f"{route.uses(timed=False)}. Then restart the MCP server."
         )
     return (
-        f"answers are not synthesized without a model: set {NO_FREE_ROUTE} "
-        "(`repowise config set provider`), then restart the MCP server"
+        f"Answers need a model: set {NO_FREE_ROUTE} "
+        "(`repowise config set provider`), then restart the MCP server."
     )
 
 
 def upgrade_line(scope: Mapping[str, Any] | None, route: FreeRoute | None = None) -> str:
     """The line for any keyless index: the docs upgrade, else what answers need."""
     return answers_upgrade_line(scope, route) or answers_key_line(route)
+
 
 # repo dir -> (identity of the files it was built from, scope). Every MCP
 # response embeds this, so without a cache each one re-reads state.json and
@@ -378,6 +384,7 @@ _ANALYSIS_ID_RE = re.compile(r"[a-z][a-z0-9_]*")
 def _free_text_last(entry: str) -> bool:
     """Sort key putting bare analysis ids (``health``) ahead of free-text run warnings."""
     return _ANALYSIS_ID_RE.fullmatch(entry) is None
+
 
 #: Set to ``full`` to serve the canonical scope everywhere, as builds before
 #: the compact projection did. The compatibility window for a reader that

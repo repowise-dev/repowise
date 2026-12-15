@@ -55,6 +55,7 @@ async def refresh_external_systems(
             "version": r.version,
             "declared_in": r.declared_in,
             "is_dev_dep": r.is_dev_dep,
+            "package": r.package,
         }
         for r in records
     ]

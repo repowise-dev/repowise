@@ -29,6 +29,7 @@ _WORKSPACE_VIEWS = (
     "contracts",
     "coChanges",
     "estateReport",
+    "setup",
 )
 _REPO_VIEWS = (
     "overview",
@@ -40,6 +41,7 @@ _REPO_VIEWS = (
     "files",
     "codeHealth",
     "refactoring",
+    "production",
     "tests",
     "security",
     "contributors",
@@ -48,6 +50,9 @@ _REPO_VIEWS = (
     "stats",
     "usageAndSavings",
     "settings",
+    # Settings tabs with a view of their own (``viewIdFor``'s sub-views).
+    "setup",
+    "plugins",
 )
 
 #: Every value a ``view_opened`` event may carry.
@@ -70,4 +75,11 @@ async def view_opened(body: ViewOpenedRequest) -> Response:
     if body.view not in VIEWS:
         raise HTTPException(status_code=422, detail="Unknown view.")
     telemetry.record_event("view_opened", {"view": body.view})
+    return Response(status_code=204)
+
+
+@router.post("/upgrade-notice", status_code=204)
+async def upgrade_notice_shown() -> Response:
+    """Record that the web upgrade banner was shown. It carries nothing but the surface."""
+    telemetry.record_event("update_notice_shown", {"surface": "web"})
     return Response(status_code=204)

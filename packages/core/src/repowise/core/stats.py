@@ -143,15 +143,58 @@ def bootstrap_median_ratio(
         median(rng.choices(head, k=len(head))) / median(rng.choices(base, k=len(base)))
         for _ in range(resamples)
     )
-    # The same number of resampled ratios is cut from each tail, so the
-    # interval is symmetric in rank.
-    cut = int((1.0 - confidence) / 2 * resamples)
+    low, high = _rank_cut(ratios, confidence)
     return RatioInterval(
         estimate=median(head) / median(base),
-        low=ratios[cut],
-        high=ratios[resamples - 1 - cut],
+        low=low,
+        high=high,
         n_head=len(head),
         n_base=len(base),
         method=f"bootstrap_median_ratio ({resamples} resamples)",
         confidence=confidence,
     )
+
+
+def bootstrap_paired_median_ratio(
+    head: Sequence[float],
+    base: Sequence[float],
+    *,
+    confidence: float = 0.95,
+    resamples: int = 5000,
+    seed: int = 0,
+) -> RatioInterval:
+    """The median of per-pair ratios ``head[i] / base[i]``, with a bootstrap interval.
+
+    For runs taken in pairs (a round of base and head run back to back): each
+    pair's ratio cancels whatever the machine was doing during that round, so
+    drift across the session moves both sides of a pair and drops out. Pairs
+    are resampled whole. *head* and *base* must be the same length and positive.
+    """
+    if len(head) != len(base) or not head:
+        raise ValueError("paired samples need the same, non-zero length")
+    if not all(math.isfinite(v) and v > 0 for v in (*head, *base)):
+        raise ValueError("run times must be positive and finite")
+    if resamples < 1:
+        raise ValueError(f"resamples must be at least 1, got {resamples}")
+    _two_sided_z(confidence)  # validates the range
+    pairs = [h / b for h, b in zip(head, base, strict=True)]
+    rng = random.Random(seed)
+    median = statistics.median
+    medians = sorted(median(rng.choices(pairs, k=len(pairs))) for _ in range(resamples))
+    low, high = _rank_cut(medians, confidence)
+    return RatioInterval(
+        estimate=median(pairs),
+        low=low,
+        high=high,
+        n_head=len(head),
+        n_base=len(base),
+        method=f"bootstrap_paired_median_ratio ({resamples} resamples)",
+        confidence=confidence,
+    )
+
+
+def _rank_cut(ordered: Sequence[float], confidence: float) -> tuple[float, float]:
+    # The same number of resampled values is cut from each tail, so the
+    # interval is symmetric in rank.
+    cut = int((1.0 - confidence) / 2 * len(ordered))
+    return ordered[cut], ordered[len(ordered) - 1 - cut]

@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.generation.nav_titles import apply_outline_labels
@@ -38,6 +38,12 @@ router = APIRouter(
     tags=["pages"],
     dependencies=[Depends(verify_api_key)],
 )
+
+# The listing encodes its rows with the models' own serializer: the generic
+# encoder walks every field of every row in Python, which was ~40% of a
+# 2,000-row summary request.
+_SUMMARY_LIST = TypeAdapter(list[PageSummaryResponse])
+_FULL_LIST = TypeAdapter(list[PageResponse])
 
 # Names the id the reader actually asked for when they were moved. Without it a
 # redirect is indistinguishable from having requested the successor directly,
@@ -153,7 +159,7 @@ async def list_pages(
         "pages — and adds 'content_chars' in their place.",
     ),
     session: AsyncSession = Depends(get_db_session),
-) -> list[PageResponse] | list[PageSummaryResponse]:
+) -> Response:
     """List wiki pages for a repository."""
     if fields not in ("full", "summary"):
         raise HTTPException(
@@ -173,11 +179,13 @@ async def list_pages(
     if fields == "summary":
         rows = await crud.list_page_summaries(session, repo_id, listing)
         out: list = [PageSummaryResponse.from_row(r) for r in rows]
+        adapter: TypeAdapter = _SUMMARY_LIST
     else:
         pages = await crud.list_pages(session, repo_id, **vars(listing))
         out = [PageResponse.from_orm(p) for p in pages]
+        adapter = _FULL_LIST
     await _label_in_place(session, repo_id, out)
-    return out
+    return Response(content=adapter.dump_json(out), media_type="application/json")
 
 
 async def _label_in_place(session: AsyncSession, repo_id: str, rows: list) -> None:
@@ -227,14 +235,17 @@ async def get_page_by_query(
     page = await _get_page_or_successor(session, page_id, response)
     if page is None:
         await _raise_retired_miss(session, page_id, repo_id)
-    if page is None or _outside_scope(request, page.repository_id):
+    if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     return PageResponse.from_orm(page)
 
 
-def _outside_scope(request: Request, repository_id: str) -> bool:
+async def _outside_scope(request: Request, session: AsyncSession, repository_id: str) -> bool:
     scoped = scoped_repo_id(request)
-    return scoped is not None and repository_id != scoped
+    if scoped is None or repository_id == scoped:
+        return False
+    repo = await crud.get_repository(session, repository_id)
+    return repo is None or repo.name != scoped
 
 
 async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str | None) -> None:
@@ -259,11 +270,16 @@ async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str 
 
 @router.get("/lookup/versions", response_model=list[PageVersionResponse])
 async def get_page_versions_by_query(
+    request: Request,
     page_id: str = Query(..., description="Page ID"),
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[PageVersionResponse]:
     """Get version history for a wiki page (page_id as query param)."""
+    if scoped_repo_id(request) is not None:
+        page = await crud.get_page(session, page_id)
+        if page is None or await _outside_scope(request, session, page.repository_id):
+            raise HTTPException(status_code=404, detail="Page not found")
     versions = await crud.get_page_versions(session, page_id, limit=limit)
     return [PageVersionResponse.from_orm(v) for v in versions]
 
@@ -276,6 +292,7 @@ class PageNotesUpdate(BaseModel):
 
 @router.patch("/lookup/notes", response_model=PageResponse)
 async def update_page_notes(
+    request: Request,
     body: PageNotesUpdate,
     page_id: str = Query(..., description="Page ID"),
     session: AsyncSession = Depends(get_db_session),
@@ -283,7 +300,7 @@ async def update_page_notes(
     """Set or clear the human-curated note pinned above a page's generated
     content. Notes survive regeneration, so this never touches versions."""
     page = await crud.get_page(session, page_id)
-    if page is None:
+    if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     note = (body.human_notes or "").strip()
     page.human_notes = note or None
@@ -326,7 +343,7 @@ async def regenerate_page_by_query(
     from repowise.server.routers.repos import _accepted, _ensure_no_active_job, _launch_job_task
 
     page = await crud.get_page(session, page_id)
-    if page is None or _outside_scope(request, page.repository_id):
+    if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
 
     if cascade not in ("none", "dependents", "full"):
@@ -364,6 +381,7 @@ async def regenerate_page_by_query(
 
 @router.get("/{page_id:path}", response_model=PageResponse)
 async def get_page(
+    request: Request,
     page_id: str,
     response: Response,
     repo_id: str | None = Query(None, description="Repository owning a retired page identity"),
@@ -379,5 +397,6 @@ async def get_page(
     page = await _get_page_or_successor(session, page_id, response)
     if page is None:
         await _raise_retired_miss(session, page_id, repo_id)
+    if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     return PageResponse.from_orm(page)

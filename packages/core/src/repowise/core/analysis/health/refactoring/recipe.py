@@ -72,6 +72,7 @@ _STRATEGY_SUMMARY: dict[str, str] = {
     "buffer_string_accumulation": "Join the string once instead of growing it in a loop",
     "shrink_lock_scope": "Move the I/O out of the locked section",
     "push_reduction_into_query": "Let the query do the reduction",
+    "reduce_measured_self_time": "Cut the work a measured run spends in this function",
 }
 
 Step = dict[str, Any]
@@ -174,7 +175,7 @@ _RENAME_EACH = RENAME_NOTE.replace("The helper's name", "Each stage's helper nam
     "rename it", "rename each one"
 )
 #: The placeholder ``helper_naming.placeholder_names`` writes, in any casing.
-_PLACEHOLDER = re.compile(r"_?extracted_?[hH]elper_?\d*")
+_PLACEHOLDER = re.compile(r"_?[eE]xtracted_?[hH]elper_?\d*")
 
 
 def _rename_note(plan: Mapping[str, Any], helpers: int) -> str | None:

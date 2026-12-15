@@ -251,6 +251,16 @@ export interface ChangeBlastRadiusRequest {
   /** The page of `transitive_affected`: rows `offset` to `offset + limit` (server default 500, at most 5,000). */
   offset?: number;
   limit?: number;
+  /** Score and select tests on a first page (default true); false when the page reads `review` on its own. */
+  review?: boolean;
+}
+
+/** A change's `review` on its own (`POST /blast-radius/change/review`), as a change reply carries it. */
+export interface ChangeReviewResponse {
+  /** The change reviewed; a merge or pull request comes back pinned. */
+  change_id: string;
+  review?: ChangeReview | null;
+  review_unavailable?: string | null;
 }
 
 export interface ChangeBlastRadiusResponse extends BlastRadiusResponse {

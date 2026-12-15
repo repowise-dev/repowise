@@ -19,6 +19,7 @@ descriptor file and a registry line.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,9 +57,9 @@ def resolve_repowise_command(script: str = "repowise") -> str:
     session start, so any shadow install (conda, old pip, pipx, uv tool)
     silently hijacks the MCP server. For **per-user** config files we pin
     the absolute path of the install that ran ``init`` instead. Repo-shared
-    files (``.mcp.json``, ``.codex/config.toml``) must keep the bare name —
-    they may be committed, and one contributor's absolute path would break
-    everyone else's checkout.
+    files (``.mcp.json``, ``.codex/config.toml``) use
+    :func:`repo_shared_repowise_command`, which keeps the bare name whenever
+    it launches.
 
     The lookup is the running interpreter's scripts directory (``Scripts``
     on Windows, ``bin`` elsewhere) — i.e. the venv/conda/pipx/uv-tool
@@ -73,6 +74,41 @@ def resolve_repowise_command(script: str = "repowise") -> str:
             return str(candidate.resolve()).replace("\\", "/")
     except OSError:
         pass
+    return script
+
+
+def repo_shared_repowise_command(script: str = "repowise") -> str:
+    """The command for a repo-shared file: the bare name when it launches, else pinned.
+
+    Repo-shared files (``.mcp.json``, ``.vscode/mcp.json``, ``.cursor/mcp.json``,
+    ``.codex/config.toml``) may be committed, so the bare name is preferred:
+    every contributor's own install answers it. It is only a preference. When
+    the bare name finds nothing on PATH, or only finds this install because a
+    virtualenv or conda environment is activated in this shell (an editor
+    started from the desktop does not inherit that), the entry would never start, so it gets the
+    absolute path from :func:`resolve_repowise_command`. These files already
+    name this checkout by absolute path, so the pinned command adds no new
+    machine-specific detail.
+    """
+    import os
+    import shutil
+
+    pinned = resolve_repowise_command(script)
+    if pinned == script:
+        return script
+    found = shutil.which(script)
+    if found is None:
+        return pinned
+    # An activated virtualenv or conda environment is on this shell's PATH only.
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env = os.environ.get(name, "").strip()
+        if not env:
+            continue
+        try:
+            if Path(found).resolve().is_relative_to(Path(env).resolve()):
+                return pinned
+        except (OSError, ValueError):
+            pass
     return script
 
 
@@ -107,6 +143,17 @@ def hook_direct_command(script: str, args: str) -> str:
     return f"{script if ' ' in pinned else pinned} {args}"
 
 
+def repo_shared_hook_command(script: str, args: str) -> str:
+    """*script* plus *args* for a repo-shared hook file, such as ``.codex/hooks.json``.
+
+    The script follows :func:`repo_shared_repowise_command`: bare when PATH
+    finds it, else pinned. Unquoted, as :func:`hook_direct_command` is, so a
+    pinned path with a space falls back to the bare name.
+    """
+    command = repo_shared_repowise_command(script)
+    return f"{script if ' ' in command else command} {args}"
+
+
 def refreshed_direct_command(command: str, script: str, args: str, *, repin: bool) -> str | None:
     """The command to write in place of a :func:`hook_direct_command` one, or None.
 
@@ -134,6 +181,11 @@ def hook_script_resolves(command: str, script: str) -> bool:
 
     if any(Path(p).is_file() for p in hook_pinned_paths(command)):
         return True
+    # An unquoted pinned path, as hook_direct_command and repo_shared_hook_command
+    # write, runs that path or nothing: there is no PATH fallback behind it.
+    first = command.split(maxsplit=1)[0] if command.strip() else ""
+    if re.search(r"[\\/]", first):
+        return Path(first).is_file()
     return shutil.which(script) is not None
 
 
@@ -149,11 +201,11 @@ def generate_mcp_config(repo_path: Path | None, *, command: str | None = None) -
     """Generate MCP config JSON for a repository.
 
     Returns a dict in the standard mcpServers format. *command* defaults to
-    the bare ``repowise`` (PATH-resolved) — callers writing **per-user**
-    config files should pass ``resolve_repowise_command()`` to pin the
-    registration to the install that ran ``init``; repo-shared files keep
-    the default (see :func:`resolve_repowise_command`). A *repo_path* of None
-    leaves the path out, so the server serves the repo it is launched in.
+    :func:`repo_shared_repowise_command`, the bare ``repowise`` whenever it
+    launches. Callers writing **per-user** config files should pass
+    ``resolve_repowise_command()`` to pin the registration to the install
+    that ran ``init``. A *repo_path* of None leaves the path out, so the
+    server serves the repo it is launched in.
     """
     args = ["mcp", "--transport", "stdio"]
     if repo_path is not None:
@@ -161,9 +213,12 @@ def generate_mcp_config(repo_path: Path | None, *, command: str | None = None) -
     return {
         "mcpServers": {
             "repowise": {
-                "command": command or "repowise",
+                "command": command or repo_shared_repowise_command(),
                 "args": args,
-                "description": "repowise: codebase intelligence — docs, graph, git signals, dead code, decisions",
+                "description": (
+                    "repowise: this repo's dependency graph, git history and recorded "
+                    "decisions, so your agent reads less and answers from evidence"
+                ),
             }
         }
     }

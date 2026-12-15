@@ -7,6 +7,7 @@ import {
   type PerformanceOpportunity,
   type PerformanceOpportunityConfidence,
   type PerformanceOpportunitySibling,
+  type PerformanceStaticCost,
   type PerformanceWhyRanked,
 } from "@repowise-dev/types/health";
 import type { C4IoKind } from "@repowise-dev/types/external-systems";
@@ -76,16 +77,26 @@ export const FACET_LABEL: Record<PerformanceFacetKey, string> = {
   actionability: "Actionability",
   plan_state: "Plan",
   proof: "Cost",
+  static_cost: "Loop size",
   role: "Runs in",
 };
 
 const PROOF_LABEL: Record<PerformanceCostProof, string> = {
-  // Static: the code shows how the cost scales (a loop that grows with data or
-  // is bounded, a per-call cost, or a shape that grows by itself). Nothing
-  // timed it, so this never says "measured".
-  proven: "Loop size known",
+  // The code shows how the cost scales, or a run measured it; the static part
+  // alone is the "Loop size" facet (STATIC_COST_LABEL).
+  proven: "Loop size known or measured",
   unproven: "Unproven: loop size unknown",
   background_unproven: "Unproven: scheduled job, growth not shown",
+};
+
+// What the code alone shows. Nothing timed it, so none of these says "measured".
+const STATIC_COST_LABEL: Record<PerformanceStaticCost, string> = {
+  grows_with_data: "Grows with the data",
+  grows_by_shape: "Grows by its shape",
+  per_call_reached: "Per call, entry point reaches it",
+  per_call_unreached: "Per call, no entry point reaches it",
+  bounded: "Bounded",
+  size_unknown: "Unknown in the code",
 };
 
 // "Stored plan", not "Plan ready": that name belongs to the actionability
@@ -207,6 +218,8 @@ export function facetValueLabel(facet: PerformanceFacetKey, value: string): stri
   if (facet === "actionability")
     return ACTIONABILITY_LABEL[value as PerformanceActionabilityState] ?? humanizeToken(value);
   if (facet === "proof") return PROOF_LABEL[value as PerformanceCostProof] ?? humanizeToken(value);
+  if (facet === "static_cost")
+    return STATIC_COST_LABEL[value as PerformanceStaticCost] ?? humanizeToken(value);
   if (facet === "role") return humanizeToken(value);
   return PLAN_STATE_LABEL[value] ?? humanizeToken(value);
 }
@@ -224,6 +237,8 @@ const CAUSE_BY_MARKER: Record<string, (boundary: C4IoKind | null) => string> = {
   blocking_io_under_lock: (b) => `${b ? boundaryNoun(b) : "I/O"} call made while a lock is held`,
   resource_construction_in_loop: (b) =>
     `${b ? boundaryNoun(b) : "Resource"} client constructed on every iteration`,
+  // No static finding: a leading run measured the function above the lead bar.
+  measured_hotspot: () => "Measured hotspot with no static cause",
 };
 
 /** The cause in words: "Database call inside a loop". */
@@ -242,10 +257,27 @@ export function opportunityCause(opportunity: PerformanceOpportunity): string {
  */
 export function opportunitySubject(opportunity: PerformanceOpportunity): string {
   const symbol = opportunity.intervention_symbol?.trim();
-  if (symbol) return moduleScopeLabel(symbol, true) ?? symbol.split("::").pop() ?? symbol;
+  if (symbol) return symbolSubject(symbol);
   const first = opportunity.evidence[0]?.function_name;
   if (first) return first;
   return opportunity.file_path.split("/").pop() ?? opportunity.file_path;
+}
+
+/** Names every class gives its constructor: Python's and JavaScript's. */
+const CONSTRUCTOR_NAMES = new Set(["__init__", "constructor"]);
+
+/**
+ * A symbol id's short name, without its path: `render_block`. A constructor
+ * keeps its owner, `Grammar.__init__`, since every class's constructor shares
+ * one name and two rows titled `__init__` cannot be told apart.
+ */
+export function symbolSubject(symbolId: string): string {
+  const scope = moduleScopeLabel(symbolId, true);
+  if (scope) return scope;
+  const parts = symbolId.split("::");
+  const name = parts[parts.length - 1]!;
+  // parts[0] is the file, so an owner exists only from three parts on.
+  return CONSTRUCTOR_NAMES.has(name) && parts.length >= 3 ? `${parts[parts.length - 2]}.${name}` : name;
 }
 
 /**
@@ -269,6 +301,32 @@ export function opportunityEvidenceLine(opportunity: PerformanceOpportunity): st
   const first = opportunity.evidence[0];
   if (first?.function_name) return `${opportunity.file_path}::${first.function_name}`;
   return opportunity.file_path;
+}
+
+/**
+ * The actionability a row shows: a measured hotspot with no next step reads
+ * as needing investigation (Fix first's `investigate`), whatever its stored
+ * generic plan made of it.
+ */
+export function shownActionability(
+  opportunity: Pick<PerformanceOpportunity, "actionability_state" | "investigate">,
+): PerformanceActionabilityState {
+  return opportunity.investigate ? "investigate" : opportunity.actionability_state;
+}
+
+/**
+ * A cause a leading run measured above the lead bar with no static finding
+ * behind it. Its stored observations are empty: the run is its evidence.
+ */
+export function isMeasuredHotspot(opportunity: PerformanceOpportunity): boolean {
+  return opportunity.biomarker_type === "measured_hotspot";
+}
+
+/** `3 observations`, or `measured run` for a cause no static finding backs. */
+export function observationsText(opportunity: PerformanceOpportunity): string {
+  if (isMeasuredHotspot(opportunity)) return "measured run";
+  const n = opportunity.observations_total;
+  return `${formatNumber(n)} observation${n === 1 ? "" : "s"}`;
 }
 
 /** `12 call sites across 3 files`, with the singulars right. */
@@ -321,6 +379,8 @@ export function whyRankedPhrase(factor: PerformanceWhyRanked): string {
       return value === "grows_with_data" ? "grows with the data" : humanizeToken(String(value));
     case "provenance":
       return value === "call-site" ? "seen at the call site" : humanizeToken(String(value));
+    case "measured_rank":
+      return typeof value === "number" ? `place ${value} in its measured run` : "a measured run";
     default:
       return whyRankedLabel(factor);
   }
@@ -349,6 +409,14 @@ export interface PlanPresentation {
  * chooses the heading it sits under.
  */
 export function planPresentation(opportunity: PerformanceOpportunity): PlanPresentation {
+  // Its stored plan is the generic one no rule backs, so it is not offered.
+  if (opportunity.investigate) {
+    return {
+      label: "No rule names a fix yet",
+      detail: "Read where its run spent the time before changing anything.",
+      actionable: false,
+    };
+  }
   if (opportunity.plan_status === "available" && opportunity.plan_id) {
     return {
       label: PLAN_STATE_LABEL.available!,
@@ -380,7 +448,9 @@ function asSentence(text: string): string {
 export function causeStandingText(opportunity: PerformanceOpportunity): string {
   const plan = planPresentation(opportunity);
   return [
-    `${ACTIONABILITY_LABEL[opportunity.actionability_state]}: ${humanizeToken(opportunity.actionability_reason)}`,
+    opportunity.actionability_reason && !opportunity.investigate
+      ? `${ACTIONABILITY_LABEL[opportunity.actionability_state]}: ${humanizeToken(opportunity.actionability_reason)}`
+      : ACTIONABILITY_LABEL[shownActionability(opportunity)],
     plan.detail.trim() ? `${plan.label}: ${plan.detail}` : plan.label,
     `The call path resolved with ${CONFIDENCE_LABEL[opportunity.confidence].toLowerCase()} confidence`,
   ]
@@ -397,6 +467,7 @@ const FIX_STRATEGY_LABEL: Record<string, string> = {
   shrink_lock_scope: "Move the work out of the lock",
   push_reduction_into_query: "Do the reduction in the query",
   eager_load_relationship: "Load the relationship eagerly",
+  reduce_measured_self_time: "Find and cut the work the run measured",
 };
 
 export function fixStrategyLabel(strategy: string): string {

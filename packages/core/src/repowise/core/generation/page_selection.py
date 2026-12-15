@@ -53,6 +53,8 @@ class PageRecord:
     # regenerated every run regardless of the selection heuristic (issue
     # #812), so the doc keeps following the code.
     pinned: bool = False
+    # Built from code on every run, whatever its type (``is_model_free``).
+    model_free: bool = False
 
     @property
     def is_stale(self) -> bool:
@@ -116,9 +118,9 @@ def _compile_globs(globs: tuple[str, ...]) -> list[Any]:
     pass a directory without a trailing ``/**``. Backslashes are taken as path
     separators, so a Windows-style ``src\\cli`` works.
     """
-    from repowise.core.analysis.health.config import _compile_glob
+    from repowise.core.analysis.health.config import compile_glob
 
-    return [_compile_glob(raw.replace("\\", "/")) for raw in globs]
+    return [compile_glob(raw.replace("\\", "/")) for raw in globs]
 
 
 # Page types whose ``target_path`` is a directory (written without a trailing

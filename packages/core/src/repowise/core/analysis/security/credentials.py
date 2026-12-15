@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from itertools import pairwise
 
 from .patterns import _KEYWORD_KINDS, _PATTERNS, SECRET_KINDS
 
@@ -37,7 +38,9 @@ def _is_valid_credential_value(val: str) -> bool:
     v = val.lower().strip()
     if v.startswith("<") or _ANGLE_SLOT.search(v) or v in _CREDENTIAL_EXACT_PLACEHOLDERS:
         return False
-    if len(set(v)) == 1 and not v.isalnum():
+    # No letter or digit (``"{},{},{}"``, ``"**********"``): a format string or
+    # a mask, never a credential.
+    if not any(c.isalnum() for c in v):
         return False
     return not any(p in v for p in _CREDENTIAL_SUBSTRING_PLACEHOLDERS)
 
@@ -60,31 +63,138 @@ _TEMPLATE_VALUE = re.compile(r"\{\{.*?\}\}|\$\{.*?\}|\$\(.*?\)|\{[!#].*?\}")
 _SCHEME_TEMPLATE_VALUE = re.compile(
     r"(?i:(?:bearer|basic|token))\s+(?:\{\{.*?\}\}|\$\{.*?\}|\$\(.*?\))"
 )
-# A character range with a quantifier is a regular expression (``(_D[0-9]+D_)``).
-_REGEX_VALUE = re.compile(r"\[\^?[^\]]*\w-\w[^\]]*\][+*?{]")
-_OWN_NAME_VALUE = re.compile(r"[A-Za-z_-]+")
+# A regular expression, not a key: a character range with a quantifier
+# (``(_D[0-9]+D_)``), or a pattern anchored at both ends around a group with an
+# alternation (``^(-?\\d{1,2}|null)$``). The anchors and the alternation together
+# keep a password that merely holds ``\s+``, ``^``, ``$`` or ``(...)`` reportable.
+_REGEX_VALUE = re.compile(
+    r"\[\^?[^\]]*\w-\w[^\]]*\][+*?{]"
+    r"|\A\^.*\([^()]*\|[^()]*\).*\$\Z"
+)
+# ``$`` joins a namespace to a key in JavaScript names (``SECRETS$ADD_SECRET``).
+# Digits may follow the first character (``S3_ACCESS_KEY = "s3_access_key"``).
+_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$-]*")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
+# A dotted lowercase key path of three or more parts, each opening with a letter
+# (``glm4.rope.mrope_section``, a model file's metadata key): a name, not a key.
+_DOTTED_KEY_NAME_VALUE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,}")
 # Uppercase env-var names and sentinels can have short version numbers. Four
 # consecutive digits are credential-shaped, so keep those values reportable.
 _UPPER_KEY_NAME_VALUE = re.compile(r"[A-Z_][A-Z0-9_]*")
 _LONG_DIGIT_RUN = re.compile(r"[0-9]{4,}")
+# A password value is a name only as an env-var name for a password setting
+# (``FINERACT_RO_SCHEMA_PASSWORD``): ``SECRET_PHRASE`` may be the password itself.
+_PASSWORD_NAME_SUFFIX = re.compile(r"_(?:PASSWORD|PASSWD|PWD)\Z")
+
+
+def _is_key_name_value(kind: str, value: str) -> bool:
+    """Whether a keyword-matched *value* is a setting's or variable's name."""
+    upper_name = (
+        "_" in value and _UPPER_KEY_NAME_VALUE.fullmatch(value) and not _LONG_DIGIT_RUN.search(value)
+    )
+    if kind == "hardcoded_password":
+        return bool(upper_name and _PASSWORD_NAME_SUFFIX.search(value))
+    return bool(
+        _KEY_NAME_VALUE.fullmatch(value) or _DOTTED_KEY_NAME_VALUE.fullmatch(value) or upper_name
+    )
+
+
 # Lookup/reference paths (``@group:reference:api``, ``secrets/db/password``):
 # either a leading ``@`` lookup, a leading ``/`` path, or 3+ slash/colon
 # segments with no mid-string ``@`` so embedded ``user:pass@host`` credentials
-# and lowercase dotted/colon-joined passwords stay flagged.
+# and lowercase dotted/colon-joined passwords stay flagged. The ``@`` lookup may
+# end in an uppercase environment name (``@env:AC_PASSWORD``, ``@env:AWS_S3_KEY``).
+# A digit only closes a word of a name joined by ``_``, as for an uppercase key
+# name above, so ``@ops:PASS9WORD`` and ``@ops:ADMIN123`` stay passwords.
 _REFERENCE_PATH_VALUE = re.compile(
-    r"@[a-z]+(?:[:/.][a-z]+)+"
+    r"@[a-z]+(?:[:/.][a-z]+)*[:/.]"
+    r"(?:[a-z_]+|_?[A-Z]+|_?[A-Z]+[0-9]{0,3}(?:_[A-Z]+[0-9]{0,3})+)"
     r"|/[a-z]+(?:/[a-z]+)+"
     r"|[a-z]+(?:/[a-z]+){2,}"
     r"|[a-z]+(?::[a-z]+){2,}"
 )
 
 
+# Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
+# uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
+# markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
+_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
+
+# A shell or CI variable anywhere in a value (``"Bearer $ACTIONS_ID_TOKEN"``,
+# ``"$TOKEN_URL&audience=sts"``, ``"$api_token"``). The ``$`` opens a word: a
+# ``$`` after a letter or digit sits inside a password (``pa$sw0rd``). The name
+# is one case, so ``$ecretPass1`` and ``$ecret123`` stay keys: a lowercase name
+# joins its words with ``_`` and only those words may carry digits.
+_SHELL_VARIABLE = re.compile(
+    r"(?<![A-Za-z0-9$])\$(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z0-9]+)*)(?![A-Za-z0-9_])"
+)
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
+
+
+def _is_variable_reference(value: str) -> bool:
+    """Whether every secret-shaped part of *value* is a variable filled in when it runs.
+
+    What is left around the variables may be words and short runs (a scheme, a
+    URL's host and ``v1``, a port), never a run long enough to read as a key.
+    """
+    rest, found = _SHELL_VARIABLE.subn(" ", value)
+    return bool(found) and all(
+        len(run) <= 5 or _is_plain_word(run) for run in _ALNUM_RUN.findall(rest)
+    )
+
+
+# The fixed head of a provider key format; the rest is the random part a real
+# key has and a placeholder fakes. ``sk_test_`` is Stripe's, so the word
+# ``test`` is looked for only after it.
+_PROVIDER_PREFIX = re.compile(
+    r"\A(?:(?:sk|rk)_(?:live|test|prod)_|github_pat_|gh[oprsu]_|xox[a-z]-|AKIA|ASIA|AIza"
+    r"|gl[a-z]{2,4}-(?:[0-9A-Za-z]{1,5}_)?|GR1348941)"
+)
+_PLACEHOLDER_KEY_WORDS = re.compile(r"(?i:test|mock|invalid|notreal|placeholder)")
+_REPEATED_RUN = re.compile(r"(.)\1{5}")
+_SEQUENCE_RUN = 6
+_LOWER_WORDS = re.compile(r"[a-z_-]{16,}")
+
+
+def _has_sequence(text: str) -> bool:
+    """A run of :data:`_SEQUENCE_RUN` consecutive characters (``123456``, ``abcdef``)."""
+    run = 1
+    for prev, cur in pairwise(text.lower()):
+        run = run + 1 if cur.isalnum() and ord(cur) - ord(prev) == 1 else 1
+        if run >= _SEQUENCE_RUN:
+            return True
+    return False
+
+
+def _is_placeholder_key(val: str) -> bool:
+    """Whether a provider-format *val* is a written-out fake, not an issued key.
+
+    Read on the random part: a placeholder word (``sk_live_test1234...``), one
+    character repeated, a counting run (``1234567890``, ``abcdef``), lowercase
+    letters only, or too few distinct characters. An issued key is random over
+    its alphabet and none of these happens to one by chance at any useful rate.
+    """
+    body = _PROVIDER_PREFIX.sub("", val)
+    if len(body) < 8:
+        return False
+    return bool(
+        _PLACEHOLDER_KEY_WORDS.search(body)
+        or _REPEATED_RUN.search(body)
+        or _has_sequence(body)
+        or _LOWER_WORDS.fullmatch(body)
+        or len(set(body)) <= max(3, len(body) // 5)
+    )
+
+
 def _is_own_name_value(value: str, name: str) -> bool:
-    """Whether a letter-only constant holds its own name or a suffix of it."""
+    """Whether a constant holds its own name or a suffix of it.
+
+    Digits are allowed here: ``S3_ACCESS_KEY = "s3_access_key"`` names itself.
+    """
     if not _OWN_NAME_VALUE.fullmatch(value):
         return False
+    # ``$`` is kept: ``pass$word`` is not the name ``password``.
     normalized_name = re.sub(r"[_-]", "", name).lower()
     normalized_value = re.sub(r"[_-]", "", value).lower()
     return bool(normalized_name) and normalized_name.endswith(normalized_value)
@@ -92,7 +202,7 @@ def _is_own_name_value(value: str, name: str) -> bool:
 
 def _assignment_name(prefix: str) -> str:
     """Name assigned to the literal immediately following *prefix*."""
-    assignment = re.search(r"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*['\"]?$", prefix)
+    assignment = re.search(r"([A-Za-z_$][A-Za-z0-9_$-]*)\s*=\s*['\"]?$", prefix)
     return assignment.group(1) if assignment else ""
 
 
@@ -115,20 +225,16 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         mixed = sum(any(map(f, val)) for f in classes)
         return mixed >= 3 or (mixed >= 2 and len(val) >= 12)
     if kind not in _KEYWORD_KINDS:
-        return True
-    if name.lower() in _KEYWORD_EXCLUDED_NAMES:
+        return not _is_placeholder_key(val)
+    if name.lower().rsplit("$", 1)[-1] in _KEYWORD_EXCLUDED_NAMES:
         return False
     value = val.strip()
-    if kind == "hardcoded_secret" and (
-        _KEY_NAME_VALUE.fullmatch(value)
-        or (
-            "_" in value
-            and _UPPER_KEY_NAME_VALUE.fullmatch(value)
-            and not _LONG_DIGIT_RUN.search(value)
-        )
-    ):
-        return False
-    if _is_own_name_value(value, name):
+    # Digits count toward a constant's own name only for secrets: a password
+    # such as ``ADMIN_PASSWORD2 = "password2"`` is still reported.
+    own_name = _is_own_name_value(value, name) and not (
+        kind == "hardcoded_password" and any(c.isdigit() for c in value)
+    )
+    if _is_key_name_value(kind, value) or own_name:
         return False
     # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (
@@ -137,7 +243,25 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _REGEX_VALUE.search(value)
         or _is_plain_word(value)
         or bool(_REFERENCE_PATH_VALUE.fullmatch(value))
+        or bool(_FILLED_IN_VALUE.fullmatch(value))
+        or _is_variable_reference(value)
+        or bool(_PROVIDER_PREFIX.match(value) and _is_placeholder_key(value))
+        or _is_sentence(value)
         or value.startswith("--")
+    )
+
+
+def _is_sentence(value: str) -> bool:
+    """Three or more plain words, punctuated as prose: a message, not a key.
+
+    ``"Signing configuration password not set."`` The punctuation is what keeps
+    a passphrase (``correct horse battery staple``) a key, as does a digit or a
+    mixed-case word.
+    """
+    words = [word.rstrip(".,;:!?") for word in value.split()]
+    punctuated = value.endswith((".", "!", "?")) or "," in value
+    return punctuated and len(words) >= 3 and all(
+        word.isalpha() and (word.islower() or word.istitle() or word.isupper()) for word in words
     )
 
 
@@ -157,8 +281,12 @@ def _is_plain_word(value: str) -> bool:
     )
 
 
+#: Characters of a value its redaction keeps, before the marker.
+_KEPT = 4
+
+
 def _redaction(val: str) -> str:
-    return (val[:4] + "****") if len(val) >= 4 else "****"
+    return (val[:_KEPT] + "****") if len(val) >= _KEPT else "****"
 
 
 # ``public_env_secret`` has no capture group, so its value is found here. In
@@ -295,6 +423,39 @@ def masked_snippet(line: str, spans: Iterable[tuple[int, int]] = ()) -> str:
     return _snippet(line, spans)
 
 
+def holds_secret(text: str) -> bool:
+    """Whether any line of *text* holds a value :func:`masked_snippet` would mask.
+
+    For text written outside the scan (a model's prose) that must never carry one.
+    """
+    return any(
+        _PEM_BODY_LINE.search(line) or (_SECRET_PREFILTER.search(line) and _secret_spans(line))
+        for line in text.splitlines()
+    )
+
+
+#: Kinds whose snippet is a credential's own line. ``public_env_secret`` sits
+#: outside ``SECRET_KINDS`` only because its value is found differently.
+_CREDENTIAL_KINDS = SECRET_KINDS | {"public_env_secret"}
+
+#: Public names for out-of-tree callers; in-tree code uses the private ones.
+CREDENTIAL_KINDS = _CREDENTIAL_KINDS
+is_secret_value = _is_secret_value
+
+
+def shown_snippet(kind: str, snippet: str | None) -> str:
+    """What any surface may show of a stored *snippet*: nothing of a secret's.
+
+    A masked value keeps its first characters and the rest of its line, so a
+    credential finding, or any snippet with a masked value on it, is shown by
+    kind and location only. The stored snippet stays for line checks and
+    fingerprints. A line with a literal ``****`` is hidden too: failing closed.
+    """
+    if not snippet or kind in _CREDENTIAL_KINDS or _MARKER in snippet:
+        return ""
+    return snippet
+
+
 def _snippet(line: str, extra: Iterable[tuple[int, int]] = ()) -> str:
     """*line* as stored: every secret on it masked, then stripped and trimmed.
 
@@ -303,8 +464,10 @@ def _snippet(line: str, extra: Iterable[tuple[int, int]] = ()) -> str:
     text = _mask_line(line, extra).strip()
     cut = _SNIPPET_MAX
     if len(text) > cut:
-        # Never end inside a marker: a bare ``*`` run defeats line verification.
-        marker = text.rfind(_MARKER, 0, cut + len(_MARKER) - 1)
-        if marker != -1 and marker < cut < marker + len(_MARKER):
-            cut = marker
+        # Never end inside a redaction: kept characters cut off from their
+        # marker read as plain text, and a bare ``*`` run defeats line
+        # verification. So a redaction the cut crosses is dropped whole.
+        marker = text.find(_MARKER, cut - _KEPT + 1, cut + _KEPT - 1 + len(_MARKER))
+        if marker != -1:
+            cut = max(0, marker - _KEPT)
     return text[:cut]

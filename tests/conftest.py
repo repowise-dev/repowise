@@ -12,6 +12,16 @@ from pathlib import Path
 
 import pytest
 
+# Git's auto-maintenance runs detached after commands like ``git commit`` and
+# creates and removes ``.git/objects/maintenance.lock`` while a test may be
+# copying that ``.git`` with ``shutil.copytree``. Turn it off for every git
+# process the suite starts, appending to any GIT_CONFIG_* pairs already set.
+_count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+for _i, (_key, _value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0")), _count):
+    os.environ[f"GIT_CONFIG_KEY_{_i}"] = _key
+    os.environ[f"GIT_CONFIG_VALUE_{_i}"] = _value
+os.environ["GIT_CONFIG_COUNT"] = str(_count + 2)
+
 #: Seconds per test file from a CI run, written by scripts/shard_weights.py.
 SHARD_WEIGHTS = Path(__file__).with_name("shard_weights.json")
 
@@ -153,6 +163,38 @@ def _no_real_editor_setup():
     mp.undo()
 
 
+@pytest.fixture(autouse=True)
+def _no_declared_claude_plugin(monkeypatch):
+    """The developer's plugin declaration never reaches a test.
+
+    With it set, registration writes nothing and every test expecting a write fails.
+    """
+    monkeypatch.delenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_local_ollama_probe(monkeypatch):
+    """No test reaches an Ollama on this machine: the probe answers "not running".
+
+    Provider checks connect to localhost:11434, so a test would pass or fail by
+    whether the developer has Ollama up. Tests about a running server patch it to True.
+    """
+    from repowise.cli.ui import provider_selection
+
+    monkeypatch.setattr(provider_selection, "endpoint_answers", lambda _url: False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_claude_config_dir():
+    """A developer's CLAUDE_CONFIG_DIR must not send a faked HOME's Claude writes elsewhere."""
+    from _pytest.monkeypatch import MonkeyPatch
+
+    mp = MonkeyPatch()
+    mp.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    yield
+    mp.undo()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_background_commit_health():
     """Keep updates and inits under test from leaving detached scanner processes behind."""
@@ -211,6 +253,12 @@ def _isolate_tokens_file(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     """Keep a developer's ``~/.repowise/tokens.yaml`` from turning server auth on."""
     missing = tmp_path_factory.getbasetemp() / "no-tokens.yaml"
     monkeypatch.setenv("REPOWISE_TOKENS_FILE", str(missing))
+
+
+@pytest.fixture(autouse=True)
+def _strict_graph_build(monkeypatch: pytest.MonkeyPatch):
+    """A resolver bug fails the test instead of being skipped per file."""
+    monkeypatch.setenv("REPOWISE_STRICT_GRAPH", "1")
 
 
 _REAL_HOME = Path.home()

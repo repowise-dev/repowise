@@ -14,7 +14,9 @@ import sys
 from typing import Any
 
 import click
+from rich.markup import escape
 
+from repowise.cli.commands._page_freshness import WHOLE_WIKI_REMEDY
 from repowise.cli.helpers import console
 from repowise.cli.ui import (
     build_completion_panel,
@@ -41,9 +43,12 @@ _CHANGED_FILE_PREVIEW = 10
 # ---------------------------------------------------------------------------
 
 
-def render_header(repo_path: Any, base_ref: str, head: str | None) -> None:
+def render_header(repo_path: Any, base_ref: str | None, head: str | None) -> None:
     """Compact single-repo update header: repo name + the diff range."""
     console.print(f"[bold]repowise update[/bold] [dim]·[/dim] {repo_path.name}")
+    if base_ref is None:
+        console.print("[dim]file contents since the last sync[/dim]")
+        return
     console.print(f"[dim]{base_ref[:8]}..{(head or 'HEAD')[:8]}[/dim]")
 
 
@@ -79,27 +84,51 @@ def render_changed_files(file_diffs: list, *, verbose: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
+# The structural and the model page counts, by `stale_remedy`. `model` says
+# nothing per count: there `--full` writes the whole wiki, in one priced run.
+_STRUCTURAL_PAGES = "{n} structural pages"
+_CASCADE_PAGES = {
+    "llm": (
+        f"{_STRUCTURAL_PAGES}, no model needed",
+        "{n} pages written by a model, priced before they are rewritten",
+    ),
+    "model": (_STRUCTURAL_PAGES, "{n} pages of the types a model writes"),
+    "code": (
+        f"{_STRUCTURAL_PAGES}, no model needed",
+        "{n} pages of the types a model writes, rebuilt from code with no model calls",
+    ),
+}
+_WHOLE_WIKI_NOTE = f" It {WHOLE_WIKI_REMEDY}."
+
+
 def render_cascade_budget_warning(
-    budget: int, skipped_files: int, split: tuple[int, int] | None, command: str
+    budget: int,
+    skipped_files: int,
+    split: tuple[int, int] | None,
+    command: str,
+    remedy: str,
 ) -> None:
     """Warn that the cascade budget left pages stale, and the one command that catches up.
 
     ``split`` is ``(model_pages, structural_pages)``; ``None`` prints the
     unsplit warning. ``command`` is ``repowise update --full``, aimed at the
-    repo in a workspace.
+    repo in a workspace. ``remedy`` is ``stale_remedy``'s answer for the repo.
     """
     console.print(
         f"\n[yellow]⚠ Cascade budget of {budget} pages was reached. {skipped_files} "
         "dependent files were skipped and their pages marked stale.[/yellow]"
     )
     model, structural = split or (0, 0)
+    structural_pages, model_pages = _CASCADE_PAGES[remedy]
     kinds = [
-        f"{structural} structural pages (file / cycle), no model needed" if structural else "",
-        f"{model} pages written by a model, priced before they are rewritten" if model else "",
+        structural_pages.format(n=structural) if structural else "",
+        model_pages.format(n=model) if model else "",
     ]
     detail = "; ".join(k for k in kinds if k)
     console.print(
-        f"  Run [cyan]{command}[/cyan] to refresh them" + (f": {detail}." if detail else ".")
+        f"  Run [cyan]{command}[/cyan] to refresh them"
+        + (f": {detail}." if detail else ".")
+        + (_WHOLE_WIKI_NOTE if remedy == "model" else "")
     )
     console.print()
 
@@ -258,7 +287,11 @@ def _dead_code_counts(
     if changed_paths is not None:
         scope = set(changed_paths)
         findings = [f for f in findings if f.file_path in scope]
-    unreachable = sum(1 for f in findings if f.kind.value == "unreachable_file")
+    from repowise.core.analysis.dead_code.serving import headline_unreachable
+
+    # No stored origins in hand here: the path decides, as it does in init
+    # for a file without a health row.
+    unreachable = headline_unreachable(findings, {})
     unused = sum(1 for f in findings if f.kind.value == "unused_export")
     return unreachable, unused
 
@@ -288,8 +321,12 @@ def show_full_completion(
     tokens: int,
     elapsed: float,
     degraded: list[str] | None = None,
+    ladder_step: tuple[str, str] | None = None,
 ) -> None:
-    """Render the completion panel for a full (LLM-regenerating) update."""
+    """Render the completion panel for a full (LLM-regenerating) update.
+
+    *ladder_step* leads the steps when the setup ladder's next one could be read.
+    """
     render_degraded(degraded)
     metrics: list[tuple[str, str]] = [("Pages updated", str(len(generated_pages)))]
     if degraded:
@@ -310,6 +347,8 @@ def show_full_completion(
         serve_step("updated documentation"),
         ("repowise search <query>", "search the documentation"),
     ]
+    if ladder_step is not None:
+        next_steps = [ladder_step, next_steps[0]]
     console.print()
     console.print(
         build_completion_panel("repowise update complete", metrics, next_steps=next_steps)
@@ -330,12 +369,15 @@ def show_index_only_completion(
     template_wiki: bool = False,
     changed_paths: list[str] | None = None,
     upgrade_command: str | None = None,
+    ladder_step: tuple[str, str] | None = None,
 ) -> None:
     """Render the completion panel for an index-only update (no LLM regen).
 
     *pages_rendered* is non-zero on a repo whose wiki was rendered from
     templates: those pages are re-rendered here for free, so the panel says so
-    rather than leaving the user to assume the wiki went stale.
+    rather than leaving the user to assume the wiki went stale. *ladder_step*
+    is the setup ladder's next step (``next_cmd.next_pointer``), which leads
+    the steps when it could be read, as it ends ``init`` and every setup command.
     """
     render_degraded(degraded)
     graph = graph_builder.graph()
@@ -355,7 +397,9 @@ def show_index_only_completion(
     next_steps = [
         serve_step(),
     ]
-    if template_wiki:
+    if ladder_step is not None:
+        next_steps.insert(0, ladder_step)
+    elif template_wiki:
         # The scoped, cost-gated upgrade path — a coverage, a directory or one
         # page at a time — not the all-or-nothing `update --full`.
         next_steps.append(
@@ -419,6 +463,35 @@ def show_workspace_completion(
 
 #: An update slower than this is one a hosted index would have saved.
 _SLOW_UPDATE_SECONDS = 60
+
+
+def render_slower(repo_path: Any) -> None:
+    """One line when a workload's newest stored run is slower than its band of
+    earlier runs (``evidence.compare``), naming the commits that changed what it
+    ran; nothing otherwise. Best effort: an update never fails on it."""
+    from repowise.cli.helpers import repo_index_session, run_async
+    from repowise.core.evidence.compare import comparison_line
+    from repowise.core.evidence.compare_history import load_comparisons
+
+    async def read() -> list[Any]:
+        async with repo_index_session(repo_path) as opened:
+            if opened is None:
+                return []
+            session, repo_id = opened
+            return await load_comparisons(session, repo_id, repo_path)
+
+    try:
+        slower = [c for c in run_async(read()) if c.verdict == "slower"]
+    except Exception:  # the update itself succeeded
+        return
+    if not slower:
+        return
+    more = (
+        f" ({len(slower) - 1} more workload(s): repowise evidence status --compare)"
+        if len(slower) > 1
+        else ""
+    )
+    console.print(f"[yellow]Slower: {escape(comparison_line(slower[0]))}{more}[/yellow]")
 
 
 def _slow_update_hint(elapsed: float) -> None:

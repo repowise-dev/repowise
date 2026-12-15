@@ -8,6 +8,7 @@ import { analyzeBlastRadius } from "@/lib/api/blast-radius";
 import { getHealthCoverage } from "@/lib/api/code-health";
 import { getStatsHighlights } from "@/lib/api/stats";
 import { getMetaVersion } from "@/lib/api/meta";
+import { getWorkspace } from "@/lib/api/workspace";
 import { isNewBrowser, markVersionSeen, sessionMomentTaken, takeSessionMoment } from "@/lib/release-moment";
 import {
   decideWelcome,
@@ -17,6 +18,7 @@ import {
   type WelcomeFigures,
   type WelcomeLens,
 } from "@/lib/welcome-moment";
+import { tourStart } from "@/lib/tour";
 import { WelcomeDialog } from "./welcome-dialog";
 
 export interface WelcomeMomentProps {
@@ -35,6 +37,7 @@ interface Loaded {
   setup: SetupResponse | null;
   lenses: WelcomeLens[];
   years: number | null;
+  startAt: "repo" | "agent";
 }
 
 const settled = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === "fulfilled" ? r.value : null);
@@ -65,7 +68,7 @@ async function loadExtras(repoId: string, hotspotPath: string | null, needTests:
 
 /**
  * Opens the welcome on the overview: once per repo per machine for a new
- * browser, or on demand with `?tour=1`. An automatic open marks the repo seen
+ * browser, or on demand with `?tour=1` (`?tour=agent` opens on the agent step). An automatic open marks the repo seen
  * on the server, stores the current version as seen so What's new stays
  * quiet, and takes the session's one interruption.
  */
@@ -110,6 +113,7 @@ export function WelcomeMoment({
       lenses={loaded.lenses}
       setup={loaded.setup}
       promptFacts={{ hotspot: hotspotPath, worst: worstPath, decision: decisionTitle }}
+      startAt={loaded.startAt}
     />
   );
 }
@@ -147,12 +151,26 @@ async function prepareWelcome({
     sessionTaken: sessionMomentTaken(),
   });
   if (mode === "none") return null;
+  // A workspace member: the workspace has its own welcome, so a member's
+  // overview opens this one only on request.
+  if (mode === "auto" && (await inWorkspace())) return null;
   if (mode === "auto") await stampAutoOpen(repoId);
   // A first look through `?tour=1` (the first-index hand-off) still counts as
   // seen; a replay from Setup changes nothing.
   else if (seen === false) await stampRepoSeen(repoId);
   const { extras, years } = await loadExtras(repoId, hotspotPath, figures.coveragePct == null);
-  return { setup, lenses: welcomeLenses(figures, extras), years };
+  // `?tour=agent` (the first index's "connect your agent") opens on the agent step.
+  const startAt = tourStart(search ? `?${search}` : "") ?? "repo";
+  return { setup, lenses: welcomeLenses(figures, extras), years, startAt };
+}
+
+/** True when this server runs a workspace; false when it does not or cannot say. */
+async function inWorkspace(): Promise<boolean> {
+  try {
+    return (await getWorkspace()).is_workspace;
+  } catch {
+    return false;
+  }
 }
 
 /** Marks the repo's welcome seen on this machine. Best-effort: a failed

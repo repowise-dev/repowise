@@ -52,7 +52,7 @@ from .complexity import FileComplexity, FunctionComplexity, walk_file
 from .coverage_actions import paired_test_index
 from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
-from .duplication import ClonePair, DuplicationReport
+from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, run_extract_method_job
@@ -111,25 +111,21 @@ log = structlog.get_logger(__name__)
 # Not a licence to move a calibrated scoring weight — those are frozen
 # independently of this stamp.
 #
-# v45 (released in 0.61.0): Astro joins the TypeScript family in constant-flag
-# gating, Extract Method plans (render and helper naming) and the
-# move-destination language family. The Astro projection the walker parses
-# changed too: a string or comment in a markup ``{expr}`` (``{"<style>"}``) no
-# longer blanks a later ``<script>`` function. The walk cache keys on file bytes,
-# so unchanged ``.astro`` files re-score only on this stamp.
-#
-# The same stamp carries the cycle's other scoring changes: markers advisory per
-# language from the blind precision review, ``low_cohesion`` advisory everywhere,
-# cold-path loop markers unscored (#5426, #5434, #5436, #5463); guard runs,
-# literal data and view trees counted once or as data, and per-language
-# parameter and god-class rules (#5427 to #5471); Fix first gains priced with the
-# hidden findings (#5453); and the contributor rules for Ruby, Swift, Dart and
-# Scala catches, C++ out-of-line methods, F#, Objective-C, Razor and Dart loops
-# (#4832, #5258, #5486, #5487, #5489, #5490, #5494, #5544, #5547).
+# v48 (0.64): a file's health_impact is summed with ``math.fsum`` (#7116), a
+# COBOL handler's body nests one level like a WHEN arm (#4607), an F# function's
+# span and NLOC leave out trailing comments and xml docs (#6721), and a JSX
+# attribute on its own line is no assignment (#6554). A Python comprehension
+# that reads per item is an ``io_in_loop`` (#7024); a measured hotspot with no
+# next step is stored ``investigate`` (#6954, #6968); a production statement
+# row's N+1 step confirms its database loop (#6912). Same-symbol
+# ``canonical_order`` ties break by line (#7064). Code origin reads Go
+# build-ignore tools as tooling (#7178), BMS copybooks as generated (#4493) and
+# copied libraries as vendored (#7180). Perf ids name the same causes, so
+# ``PERFORMANCE_MODEL_VERSION`` stays.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 45
+HEALTH_ANALYZER_VERSION = 48
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -407,8 +403,11 @@ class HealthAnalyzer:
         # this pass never reads still count. ``clone_source`` says where the
         # last pass's clones came from: "index", "analyzed_files" (only among
         # the files it read), or None when duplication did not run.
+        # ``clone_coverage`` is the index's coverage when the source is
+        # "index" (``budget_cut.index_coverage``), else None.
         self.clone_index_dir = clone_index_dir
         self.clone_source: str | None = None
+        self.clone_coverage: dict[str, Any] | None = None
         # Dependents counts to gate centrality on instead of this graph's. A
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
@@ -458,7 +457,7 @@ class HealthAnalyzer:
 
         Read off disk when a ``repo_root`` is known, because the analyzed file
         list only carries manifests the traverser could language-detect, and it
-        drops ``go.mod``, ``pom.xml``, ``build.gradle``, ``Gemfile``,
+        drops ``go.mod``, ``pom.xml``, ``build.gradle``,
         ``build.sbt`` and a dozen more. Falls back to the file list otherwise
         (in-memory callers and tests), which is the previous behaviour.
         """
@@ -571,7 +570,7 @@ class HealthAnalyzer:
         # would otherwise sit at zero.
         dup_task = (
             None
-            if "dry_violation" in run.disabled
+            if self._duplication_off(run)
             else asyncio.ensure_future(asyncio.to_thread(self._duplication, run, changed_set, None))
         )
         target_files = self._target_files(changed_set)
@@ -611,13 +610,15 @@ class HealthAnalyzer:
         from repowise.core.pipeline.phase_timing import timed
 
         self.clone_source = None
+        self.clone_coverage = None
         # An empty splice set: no file whose clone list a biomarker reads changed.
-        if "dry_violation" in run.disabled or changed == set():
+        if self._duplication_off(run) or changed == set():
             return DuplicationReport()
         if self.clone_index_dir is not None:
             report = self._clones_against_index()
             if report is not None:
                 self.clone_source = "index"
+                self.clone_coverage = report.coverage
                 return report
         self.clone_source = "analyzed_files"
         try:
@@ -634,6 +635,22 @@ class HealthAnalyzer:
         except Exception as exc:
             log.debug("health_duplication_failed", error=str(exc))
             return DuplicationReport()
+
+    def _duplication_off(self, run: _RunConfig) -> bool:
+        """Whether the pass skips clone detection, and with the switch off, drop its caches.
+
+        Clone detection runs only for ``dry_violation`` (the duplicated
+        assertion block marker and Extract Helper reuse its pairs). With
+        ``health.duplication.enabled: false`` the token, delta and pair caches
+        under ``.repowise`` are deleted so the disk is freed on the next pass;
+        turning it back on rebuilds them on the pass after. A biomarker
+        disabled in ``health-rules.json`` alone keeps them, as before.
+        """
+        if "dry_violation" not in run.disabled:
+            return False
+        if not run.duplication_enabled and self.duplication_cache_dir is not None:
+            drop_clone_caches(Path(self.duplication_cache_dir))
+        return True
 
     def _clones_against_index(self) -> DuplicationReport | None:
         # A missing, stale or truncated clone state is ``None`` without raising,
@@ -1097,23 +1114,7 @@ class HealthAnalyzer:
                 symbol = index.resolve_function(path, fc.start_line, func_end=fc.end_line)
                 if symbol is None:
                     continue
-                facts = fc.facts
-                rows.append(
-                    {
-                        "symbol_id": symbol,
-                        "awaits": facts.awaits if facts else None,
-                        "is_generator": facts.is_generator if facts else None,
-                        "uses_receiver": facts.uses_receiver if facts else None,
-                        "receiver_assigns": facts.receiver_assigns if facts else None,
-                        "receiver_assigns_known": (
-                            facts.receiver_assigns is not None if facts else None
-                        ),
-                        "early_exits": facts.early_exits if facts else None,
-                        **fc.stored_metrics(),
-                        "body_digest": fc.body_digest,
-                        "body_tokens": fc.body_tokens,
-                    }
-                )
+                rows.append(fc.fact_row(symbol))
         return rows
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:

@@ -193,6 +193,59 @@ async def test_fetch_empty_db_returns_defaults(session, repo, tmp_path):
     assert data.hotspots == []
     assert data.decisions == []
     assert data.avg_confidence == 0.0
+    assert data.measured_evidence is False
+
+
+async def test_a_ranked_run_earns_the_speed_line(session, repo, tmp_path, monkeypatch):
+    async def ranked(_session, _repo_id, *, limit):
+        assert limit == 1
+        return {"measured": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", ranked)
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+
+async def test_unit_test_runs_alone_earn_no_speed_line(session, repo, tmp_path, monkeypatch):
+    async def in_tests(_session, _repo_id, *, limit):
+        return {"measured_in_tests": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", in_tests)
+    assert not (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+
+async def test_a_program_run_that_ranks_nothing_and_says_why_earns_the_speed_line(
+    session, repo, tmp_path, monkeypatch
+):
+    # get_answer leads a speed question with the note of a run whose time is
+    # outside repo code, so the line points there too; without a note, or while
+    # another reason (stale, say) keeps rows out, it does not.
+    stored = {"reason": "not_ranked", "note": "w: most time is outside repo code"}
+    asked: list[dict] = []
+
+    async def nothing(_session, _repo_id, *, limit):
+        return None
+
+    async def reason(_session, _repo_id):
+        return stored["reason"]
+
+    async def note(_session, _repo_id, **kw):
+        asked.append(kw)
+        return stored["note"]
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", nothing)
+    monkeypatch.setattr(fetcher_mod.crud, "unranked_reason", reason)
+    monkeypatch.setattr(fetcher_mod.crud, "newest_unranked_note", note)
+
+    async def line() -> bool:
+        return (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+    assert await line()
+    # Only a run of a class that leads a speed answer speaks for the program.
+    assert asked == [{"lead_only": True}]
+    stored["note"] = None
+    assert not await line()
+    stored["reason"], stored["note"] = "stale", "w: most time is outside repo code"
+    assert not await line()
 
 
 async def test_fetch_reads_the_mcp_tool_setting(session, repo, tmp_path):
@@ -357,7 +410,9 @@ async def test_fetch_hotspots_admits_bug_magnets_that_are_not_churn_hotspots(
     assert paths == ["src/broken.py", "src/busy.py"]  # fix evidence leads
     assert data.hotspots[0].fix_count == 4
     assert data.hotspots[0].bug_magnet is True
-    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime("%Y-%m-%d")
+    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime(
+        "%Y-%m-%d"
+    )
 
 
 async def test_fetch_hotspots_falls_back_to_churn_order_without_fix_data(session, repo, tmp_path):
@@ -402,9 +457,7 @@ def pin_everything(monkeypatch):
     monkeypatch.setattr(fetcher_mod, "_pinned", lambda records, _ids: records)
 
 
-async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(
-    session, repo, tmp_path
-):
+async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(session, repo, tmp_path):
     """The block is a pointer plus pinned decisions, and nothing is pinned today."""
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await session.commit()
@@ -691,7 +744,12 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
                 "function_name": "f",
                 "line_start": 1,
                 "line_end": 130,
-                "details": {"ccn": 30, "nloc": 120, "max_nesting": 4, "deepest_block": {"start": 40, "end": 52}},
+                "details": {
+                    "ccn": 30,
+                    "nloc": 120,
+                    "max_nesting": 4,
+                    "deepest_block": {"start": 40, "end": 52},
+                },
                 "health_impact": 2.0,
                 "reason": "complex method",
             }
@@ -777,8 +835,13 @@ async def test_structure_only_module_purpose_has_no_metadata_and_no_newline(
         "billing covers 6 python files, exposing 5 public symbols.\n"
     )
     await _add_page(
-        session, repo.id, "module_page:billing", "module_page", "billing",
-        content, provider_name="template",
+        session,
+        repo.id,
+        "module_page:billing",
+        "module_page",
+        "billing",
+        content,
+        provider_name="template",
     )
     await session.commit()
 

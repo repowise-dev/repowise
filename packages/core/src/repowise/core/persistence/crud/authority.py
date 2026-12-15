@@ -70,6 +70,7 @@ from ..models import (
     _now_utc,
 )
 from ..sql import LIKE_ESCAPE, escape_like
+from .host_authority import acceptances, regranted_fields
 
 __all__ = [
     "ACCEPTED_SQL_PREDICATE",
@@ -141,9 +142,8 @@ def accepted_predicate() -> Any:
     ``status == "active"`` — is how the same question came to have four
     different answers across the CLI, the MCP tools and two web surfaces.
     """
-    return select(DecisionAcceptance.id).where(
-        DecisionAcceptance.decision_id == DecisionRecord.id
-    ).exists()
+    a = acceptances()
+    return select(a.id).where(a.decision_id == DecisionRecord.id).exists()
 
 
 def candidate_predicate() -> Any:
@@ -179,18 +179,19 @@ async def latest_acceptance(
     ``None`` means the record is a candidate. This is the one predicate that
     separates the two entities; every governance read is a join onto it.
     """
+    a = acceptances()
     result = await session.execute(
-        select(DecisionAcceptance)
-        .where(DecisionAcceptance.decision_id == decision_id, _authority_row())
-        .order_by(DecisionAcceptance.seq.desc())
+        select(a)
+        .where(a.decision_id == decision_id, _authority_row(a))
+        .order_by(a.seq.desc())
         .limit(1)
     )
     return result.scalar_one_or_none()
 
 
-def _authority_row() -> Any:
-    """A row that can be a decision's current authority: anything but a mark."""
-    return DecisionAcceptance.action.notin_(sorted(MARK_ACTIONS))
+def _authority_row(a: Any) -> Any:
+    """A row of *a* that can be a decision's current authority: anything but a mark."""
+    return a.action.notin_(sorted(MARK_ACTIONS))
 
 
 async def accepted_evidence(session: AsyncSession, decision_id: str) -> list[str]:
@@ -199,10 +200,9 @@ async def accepted_evidence(session: AsyncSession, decision_id: str) -> list[str
     Evidence given at ``confirm`` is stored on its acceptance row, not on the
     record, so this is where a later action finds what the decision stands on.
     """
+    a = acceptances()
     rows = await session.scalars(
-        select(DecisionAcceptance.evidence_json)
-        .where(DecisionAcceptance.decision_id == decision_id)
-        .order_by(DecisionAcceptance.seq.desc())
+        select(a.evidence_json).where(a.decision_id == decision_id).order_by(a.seq.desc())
     )
     for raw in rows:
         evidence = [item for item in json.loads(raw or "[]") if isinstance(item, str) and item]
@@ -229,18 +229,19 @@ async def accepted_decision_ids(
     The subquery picks the highest ``seq`` per decision, which is the append-only
     log's way of saying "current".
     """
+    a = acceptances()
     if not governing_only:
-        q = select(DecisionAcceptance.decision_id).join(*_latest_acceptance_join(repository_id))
+        q = select(a.decision_id).join(*_latest_acceptance_join(a, repository_id))
         return set((await session.execute(q)).scalars().all())
     q = (
-        select(DecisionAcceptance.decision_id, DecisionAcceptance.currency, *_CURRENCY_COLUMNS)
-        .join(*_latest_acceptance_join(repository_id))
-        .join(DecisionRecord, DecisionRecord.id == DecisionAcceptance.decision_id)
+        select(a.decision_id, a.currency, *_CURRENCY_COLUMNS)
+        .join(*_latest_acceptance_join(a, repository_id))
+        .join(DecisionRecord, DecisionRecord.id == a.decision_id)
     )
     return {
         did
         for did, stored, *cols in (await session.execute(q)).all()
-        if _row_currency(stored, *cols) not in HISTORY_CURRENCIES
+        if _row_currency(stored, *_regranted(did, cols)) not in HISTORY_CURRENCIES
     }
 
 
@@ -251,11 +252,18 @@ _CURRENCY_COLUMNS = (
     DecisionRecord.staleness_score,
     DecisionRecord.kind,
     DecisionRecord.artifacts_gone,
+    DecisionRecord.rule_check,
 )
 
 
 def _row_currency(
-    stored: str, files_json: Any, modules_json: Any, staleness: Any, kind: Any, gone: Any
+    stored: str,
+    files_json: Any,
+    modules_json: Any,
+    staleness: Any,
+    kind: Any,
+    gone: Any,
+    rule_check: Any,
 ) -> str:
     """:func:`effective_currency` over the :data:`_CURRENCY_COLUMNS` of one record."""
     fields = {"affected_files": files_json, "affected_modules": modules_json, "kind": kind}
@@ -265,6 +273,7 @@ def _row_currency(
         staleness=staleness or 0.0,
         repo_wide=is_repo_wide(fields),
         artifacts_gone=bool(gone),
+        rule_check=rule_check,
     )
 
 
@@ -286,9 +295,8 @@ async def decision_currencies(
     different answer: the column is a projection every writer keeps in step, so
     it agrees right up until something writes it without an acceptance.
     """
-    q = select(DecisionAcceptance.decision_id, DecisionAcceptance.currency).join(
-        *_latest_acceptance_join(repository_id)
-    )
+    a = acceptances()
+    q = select(a.decision_id, a.currency).join(*_latest_acceptance_join(a, repository_id))
     stored = {did: currency for did, currency in (await session.execute(q)).all()}
 
     out: dict[str, str] = {}
@@ -340,26 +348,30 @@ def _named_files(raw: Any) -> list[str]:
     return [item for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
 
 
+def _regranted(decision_id: str, cols: Iterable[Any]) -> list[Any]:
+    """*cols* (:data:`_CURRENCY_COLUMNS` of one record) with what a host grant rewrote.
+
+    An ORM record gets the same values when it loads; a column read does not load one.
+    """
+    named = dict(zip((c.key for c in _CURRENCY_COLUMNS), cols, strict=True))
+    named.update((k, v) for k, v in regranted_fields(decision_id).items() if k in named)
+    return list(named.values())
+
+
 def _record_currency(stored: str, record: DecisionRecord) -> str:
     """:func:`effective_currency` for an ORM *record* stored at *stored*."""
     return _row_currency(stored, *(getattr(record, c.key) for c in _CURRENCY_COLUMNS))
 
 
-def _latest_acceptance_join(repository_id: str) -> tuple[Any, Any]:
-    """Target and ON clause restricting a query to each decision's current row."""
+def _latest_acceptance_join(a: Any, repository_id: str) -> tuple[Any, Any]:
+    """Target and ON clause restricting a query on *a* to each decision's current row."""
     latest_seq = (
-        select(
-            DecisionAcceptance.decision_id.label("did"),
-            func.max(DecisionAcceptance.seq).label("seq"),
-        )
-        .where(DecisionAcceptance.repository_id == repository_id, _authority_row())
-        .group_by(DecisionAcceptance.decision_id)
+        select(a.decision_id.label("did"), func.max(a.seq).label("seq"))
+        .where(a.repository_id == repository_id, _authority_row(a))
+        .group_by(a.decision_id)
         .subquery()
     )
-    return latest_seq, (
-        (DecisionAcceptance.decision_id == latest_seq.c.did)
-        & (DecisionAcceptance.seq == latest_seq.c.seq)
-    )
+    return latest_seq, ((a.decision_id == latest_seq.c.did) & (a.seq == latest_seq.c.seq))
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,13 +401,10 @@ async def decision_signatures(
     is current. The row may record a withdrawal, so a caller wording this must
     read ``action`` rather than assume an acceptance.
     """
+    a = acceptances()
     q = select(
-        DecisionAcceptance.decision_id,
-        DecisionAcceptance.accepter_kind,
-        DecisionAcceptance.accepter,
-        DecisionAcceptance.artifact,
-        DecisionAcceptance.accepter_session,
-    ).join(*_latest_acceptance_join(repository_id))
+        a.decision_id, a.accepter_kind, a.accepter, a.artifact, a.accepter_session
+    ).join(*_latest_acceptance_join(a, repository_id))
     rows = {
         did: AcceptanceSignature(kind=kind, accepter=who, artifact=art, session=sess)
         for did, kind, who, art, sess in (await session.execute(q)).all()
@@ -434,12 +443,11 @@ async def count_decisions_by_lane(
         )
     ).all()
 
+    a = acceptances()
     stored = dict(
         (
             await session.execute(
-                select(DecisionAcceptance.decision_id, DecisionAcceptance.currency).join(
-                    *_latest_acceptance_join(repository_id)
-                )
+                select(a.decision_id, a.currency).join(*_latest_acceptance_join(a, repository_id))
             )
         ).all()
     )
@@ -458,7 +466,7 @@ async def count_decisions_by_lane(
         if acceptance is None:
             counts["candidates"] += 1
             continue
-        currency = _row_currency(acceptance, *cols)
+        currency = _row_currency(acceptance, *_regranted(did, cols))
         counts["history" if currency in HISTORY_CURRENCIES else currency] += 1
         if is_governing(currency):
             counts["governing"] += 1
@@ -1101,13 +1109,11 @@ async def is_pinned(session: AsyncSession, decision_id: str) -> bool:
     still refuses an agent's withdrawal: the person's pin stands until a person
     lifts it. :func:`pinned_decision_ids` is the in-force view a surface lists.
     """
+    a = acceptances()
     actions = await session.scalars(
-        select(DecisionAcceptance.action)
-        .where(
-            DecisionAcceptance.decision_id == decision_id,
-            DecisionAcceptance.action.in_(_PIN_ACTIONS),
-        )
-        .order_by(DecisionAcceptance.seq)
+        select(a.action)
+        .where(a.decision_id == decision_id, a.action.in_(_PIN_ACTIONS))
+        .order_by(a.seq)
     )
     return _pin_state(actions)
 
@@ -1119,13 +1125,11 @@ async def pinned_decision_ids(session: AsyncSession, repository_id: str) -> set[
     unpin or withdrawal ended is not one, and nor is a pinned decision whose
     files are all gone, which has left force on its own.
     """
+    a = acceptances()
     rows = await session.execute(
-        select(DecisionAcceptance.decision_id, DecisionAcceptance.action)
-        .where(
-            DecisionAcceptance.repository_id == repository_id,
-            DecisionAcceptance.action.in_(_PIN_ACTIONS),
-        )
-        .order_by(DecisionAcceptance.decision_id, DecisionAcceptance.seq)
+        select(a.decision_id, a.action)
+        .where(a.repository_id == repository_id, a.action.in_(_PIN_ACTIONS))
+        .order_by(a.decision_id, a.seq)
     )
     by_decision: dict[str, list[str]] = {}
     for did, action in rows.all():
@@ -1357,8 +1361,9 @@ async def list_candidates(
     The left join keeps candidates that predate the review table visible; the
     ``NOT IN`` is what makes this a candidate read rather than a status read.
     """
-    accepted = select(DecisionAcceptance.decision_id).where(
-        DecisionAcceptance.repository_id == repository_id
+    a = acceptances()
+    accepted = select(a.decision_id).where(
+        a.repository_id == repository_id
     )
     q = (
         select(DecisionRecord, DecisionCandidateMeta)

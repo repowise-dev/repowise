@@ -54,6 +54,14 @@ export interface NextActionsProps {
    * would push everything else below the fold. Defaults to open.
    */
   defaultOpen?: boolean;
+  /** Rows shown before "Show all". Defaults to 5. */
+  preview?: number;
+  /**
+   * When set, a view with no work in either time frame renders only the title
+   * and this one quiet line, instead of the time frames and an empty list.
+   * Setup steps do not count as work: the host's setup card offers them.
+   */
+  emptyLine?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -61,8 +69,8 @@ export interface NextActionsProps {
 
 export interface NextActionsCopy {
   title: string;
-  /** The folded heading, which carries the count. */
-  titleCount: (count: number) => string;
+  /** The folded heading, which carries the work count and any setup steps. */
+  titleCount: (count: number, setup: number) => string;
   timeFrame: string;
   week: string;
   weekHint: string;
@@ -98,7 +106,8 @@ export interface NextActionsCopy {
 
 export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   title: "Do next",
-  titleCount: (count) => `Do next · ${count.toLocaleString("en-US")}`,
+  titleCount: (count, setup) =>
+    `Do next · ${formatNumber(count)}${setup ? ` · ${plural(setup, "setup step")}` : ""}`,
   timeFrame: "Time frame",
   week: "This week",
   weekHint: "What the last 7 days of commits changed",
@@ -169,7 +178,7 @@ export function renderActionTitle(title: string): ReactNode {
 
 // en-US grouping, as the server writes `{n:,}`, so a local sentence reads the same.
 function plural(n: number, noun: string): string {
-  return `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
+  return `${formatNumber(n)} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -183,6 +192,9 @@ function anchorDay(iso: string | null): string | null {
 
 const workIn = (h: ActionsResponse["horizons"][ActionHorizonKey]) =>
   (h.by_tier.act_now ?? 0) + (h.by_tier.plan ?? 0);
+
+/** The `improve_signal` rows: setup steps, counted beside the work, never in it. */
+const setupIn = (h: ActionsResponse["horizons"][ActionHorizonKey]) => h.by_tier.improve_signal ?? 0;
 
 /**
  * The sentence for a view that carries no `summary` (a server that predates
@@ -198,17 +210,20 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
         : "this week"
       : "this quarter";
   const work = workIn(data.horizons[horizon]);
+  const steps = setupIn(data.horizons[horizon]);
   if (work === 0) {
+    const setup = steps ? ` ${plural(steps, "setup step")} to finish.` : "";
     const other = workIn(data.horizons[horizon === "week" ? "quarter" : "week"]);
-    if (other === 0) return `Nothing stands out ${window}.`;
+    if (other === 0) return `Nothing stands out ${window}.${setup}`;
     const tail =
       horizon === "week"
         ? `${other === 1 ? "is" : "are"} worth planning this quarter`
         : "came up this week";
-    return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.`;
+    return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }
   const now = data.horizons[horizon].by_tier.act_now ?? 0;
-  return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}.`;
+  const setup = steps ? ` · ${plural(steps, "setup step")}` : "";
+  return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}${setup}.`;
 }
 
 export function NextActions({
@@ -220,6 +235,8 @@ export function NextActions({
   unavailableHint,
   showCliCommands,
   defaultOpen = true,
+  preview = PREVIEW,
+  emptyLine,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -229,6 +246,10 @@ export function NextActions({
   // Counts come from `data` alone, like the sentence, so the two agree; both
   // move when the host passes the re-read view after an answer.
   const work = (key: ActionHorizonKey) => (data ? workIn(data.horizons[key]) : 0);
+  const setup = (key: ActionHorizonKey) => (data ? setupIn(data.horizons[key]) : 0);
+  // A tab's figure is the work, then "+ N" setup steps, so it matches the list under it.
+  const tabCount = (key: ActionHorizonKey) =>
+    setup(key) ? `${work(key)} + ${setup(key)}` : String(work(key));
   const initial: ActionHorizonKey = work("week") === 0 && work("quarter") > 0 ? "quarter" : "week";
   const [horizon, setHorizon] = useState<ActionHorizonKey>(initial);
   const [expanded, setExpanded] = useState(false);
@@ -244,9 +265,16 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
+  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
+    return (
+      <OverviewSection title={c.title}>
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
+      </OverviewSection>
+    );
+  }
 
   const h = data.horizons[horizon];
-  const shown = expanded ? rows : rows.slice(0, PREVIEW);
+  const shown = expanded ? rows : rows.slice(0, preview);
   const total = h.total - (h.actions.length - rows.length);
   const unavailable = Object.keys(data.unavailable);
 
@@ -282,8 +310,8 @@ export function NextActions({
       label={c.timeFrame}
       value={horizon}
       options={[
-        { value: "week", label: c.week, count: String(work("week")), hint: c.weekHint },
-        { value: "quarter", label: c.quarter, count: String(work("quarter")), hint: c.quarterHint },
+        { value: "week", label: c.week, count: tabCount("week"), hint: c.weekHint },
+        { value: "quarter", label: c.quarter, count: tabCount("quarter"), hint: c.quarterHint },
       ]}
       onChange={(v) => {
         setHorizon(v);
@@ -294,16 +322,16 @@ export function NextActions({
 
   return (
     <OverviewSection
-      title={defaultOpen ? c.title : c.titleCount(work(horizon))}
+      title={defaultOpen ? c.title : c.titleCount(work(horizon), setup(horizon))}
       description={data.summary?.[horizon] ?? fallbackSummary(data, horizon)}
-      // A folded section has no header action slot, so the time frame sits
-      // under the summary, above the list it filters, and the toggle carries
-      // the count.
-      action={defaultOpen ? timeFrame : undefined}
-      collapsible={!defaultOpen}
+      // Always foldable, open unless the host says otherwise. A folding
+      // heading has no action slot (a control inside <summary> would toggle
+      // it), so the time frame sits under the summary, above the list it
+      // filters; folded, the title carries the count.
+      collapsible
       defaultOpen={defaultOpen}
     >
-      {!defaultOpen && timeFrame}
+      {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (
         <p className="py-2 text-sm text-[var(--color-text-secondary)]">
           {c.allAnswered}
@@ -336,7 +364,7 @@ export function NextActions({
       )}
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-        {rows.length > PREVIEW && (
+        {rows.length > preview && (
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -465,7 +493,7 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-start gap-3 px-1 py-3.5 sm:gap-4 ${
+      className={`${CLICKABLE_ROW_CLS} group group/row flex items-center gap-3 px-1 py-2.5 sm:gap-4 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
@@ -488,28 +516,11 @@ export function ActionRow({
             {location}
           </p>
         ) : null}
-        <p className="mt-1 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+        {/* One line of impact; the figures behind it (gain, finding, size,
+            severity) live in the drawer the row opens, so the list stays a scan. */}
+        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
           {renderActionTitle(action.impact)}
         </p>
-        <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-          {action.why.map((w) => (
-            <div key={w.label} className="flex min-w-0 items-baseline gap-1.5">
-              <dt>{w.label}</dt>
-              <dd
-                className={`min-w-0 font-mono tabular-nums [overflow-wrap:anywhere] ${
-                  w.basis === "unknown"
-                    ? "text-[var(--color-text-tertiary)]"
-                    : "text-[var(--color-text-secondary)]"
-                }`}
-              >
-                {w.value}
-                {w.basis === "inferred" && (
-                  <span className="ml-1 font-sans text-[var(--color-text-tertiary)]">{c.inferred}</span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="text-xs text-[var(--color-text-tertiary)]">

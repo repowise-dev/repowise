@@ -134,6 +134,27 @@ def test_disabled_plugin_keeps_project_entry(home: Path, repo: Path) -> None:
     assert claude_code.sync_project_mcp_config(repo).action is FileAction.CREATED
 
 
+def test_declared_plugin_registers_no_server_anywhere(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", "1")
+
+    assert claude_config.register_with_claude_code(repo) is None
+    assert not claude_config.claude_code_entry_pending(repo)
+    assert claude_code.sync_project_mcp_config(repo).action is FileAction.NOT_FOUND
+    assert not (home / ".claude.json").exists()
+    assert not (repo / ".mcp.json").exists()
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no"])
+def test_plugin_declaration_off_values_keep_registration(
+    home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", value)
+
+    assert claude_config.register_with_claude_code(repo) == home / ".claude.json"
+
+
 # ---------------------------------------------------------------------------
 # An entry an older release wrote
 # ---------------------------------------------------------------------------

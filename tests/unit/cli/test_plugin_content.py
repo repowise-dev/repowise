@@ -98,6 +98,15 @@ def test_every_skill_reaches_both_hosts() -> None:
             assert path in rendered, f"{item.source.name} renders nothing for {host.id}"
 
 
+def test_the_settings_skill_names_every_settings_area() -> None:
+    from repowise.core.settings.registry import AREAS
+
+    body = (ROOT / "plugins" / "shared" / "skills" / "settings.md").read_text(encoding="utf-8")
+    listed = re.search(r"Areas: ([a-z,\s]+)\.", body)
+    assert listed is not None
+    assert sorted(" ".join(listed.group(1).split()).split(", ")) == sorted(AREAS)
+
+
 def test_every_skill_name_matches_its_directory() -> None:
     """The directory a skill is written to and the name in its frontmatter must agree."""
     assert GEN.skill_name_mismatches() == []

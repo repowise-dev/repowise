@@ -15,6 +15,13 @@ from ..strings import match_paren
 # `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
 _OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
 
+# `{id:int}`, `{year:\d{4}}`, ASP.NET `{id:regex(^\d{{3}}$)}`: a constraint
+# may hold braces of its own, two levels deep, so the closing brace is matched.
+_PARAM_CONSTRAINT_RE = re.compile(r"(\{[A-Za-z_]\w*):(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})+(\})")
+
+# Express 4 `:id(\d+)`, `:slug([a-z-]+)`: a parameter's inline regex.
+_EXPRESS_PARAM_REGEX_RE = re.compile(r"(:\w+)\((?:[^()]|\([^()]*\))*\)")
+
 
 def normalize_http_path(path: str) -> str:
     """Normalize an HTTP path for matching.
@@ -30,16 +37,22 @@ def normalize_http_path(path: str) -> str:
     ``{id:int?}``) loses its ``?`` first, so the query-string cut does not
     end the path inside the brace.
     """
-    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip()).split("?")[0].lower()
+    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip())
+    # A parameter's pattern may hold `?` (`:id(\d?)`), so it is removed before
+    # the query-string cut. ASP.NET route constraints: `{id:int}` /
+    # `{slug:regex(\d+)}` — strip the ``:type`` portion so the next
+    # normalisation step doesn't double-wrap it.
+    s = _PARAM_CONSTRAINT_RE.sub(r"\1\2", s)
+    # Express inline regex: `:id(\d+)` is the parameter `:id`.
+    s = _EXPRESS_PARAM_REGEX_RE.sub(r"\1", s)
+    s = s.split("?")[0].lower()
     if s != "/":
         s = s.rstrip("/")
     # ASP.NET routes commonly omit the leading slash; add one so all
-    # frameworks compare on equal footing.
-    if s and not s.startswith("/") and not s.startswith("http"):
+    # frameworks compare on equal footing. An absolute URL keeps its form; a
+    # route segment that merely starts with "http" (``httpchecks``) does not.
+    if s and not s.startswith(("/", "http://", "https://")):
         s = "/" + s
-    # ASP.NET route constraints: `{id:int}` / `{slug:regex(\d+)}` — strip the
-    # ``:type`` portion so the next normalisation step doesn't double-wrap it.
-    s = re.sub(r"(\{[a-z_][\w]*):[^}]+(\})", r"\1\2", s)
     # Unify Express :param (must run before {…} so it doesn't eat braces).
     s = re.sub(r":(\w+)", "{param}", s)
     # Unify Spring/FastAPI {name} → {param}
@@ -139,8 +152,13 @@ def absolute_host(url: str) -> str | None:
 # or ``${apiUrl}/v1/users``. The captured group is the inner expression, used to
 # resolve the call's target service (see :func:`base_token_identifier`). Anchored
 # at the start so interior expressions (real path params like ``/users/${id}``)
-# are untouched.
-_LEADING_BASE_EXPR_RE = re.compile(r"^\s*\$\{([^}]+)\}")
+# are untouched. A scheme placeholder may lead an authority that is one too,
+# ``${location.protocol}//${location.host}/users``: the whole base goes, and the
+# host's expression is the token, since it names the service. Only a whole
+# host: ``${tenant}.example.com`` is not one.
+_LEADING_BASE_EXPR_RE = re.compile(
+    r"^\s*\$\{([^}]+)\}(?://\$\{([^}]+)\}(?::(?:\$\{[^}]+\}|\d+))?(?=/|$))?"
+)
 
 
 def strip_leading_base_expr(path: str) -> tuple[str, str]:
@@ -159,13 +177,17 @@ def strip_leading_base_expr(path: str) -> tuple[str, str]:
     new_path = path[m.end() :]
     if not new_path.startswith("/"):
         new_path = "/" + new_path
-    return new_path, m.group(1).strip()
+    if m.group(2) is None:
+        return new_path, m.group(1).strip()
+    # ``${env.API_HOST || location.host}``: the configured name comes first.
+    return new_path, re.split(r"\|\||\?\?", m.group(2))[0].strip()
 
 
 # A trailing interpolated suffix, e.g. ``/repos${qs}``. Anchored, and required
-# to follow an alphanumeric so a real parameter segment (``/users/${id}``) and a
-# separator-composed value (``/users/user-${id}``) are both left alone.
-_TRAILING_QUERY_EXPR_RE = re.compile(r"(?<=[A-Za-z0-9])(?:\$\{[^}]*\})+$")
+# to follow an alphanumeric, or the ``}`` of another hole (``/files/${p}${qs}``),
+# so a real parameter segment (``/users/${id}``) and a separator-composed value
+# (``/users/user-${id}``) are both left alone.
+_TRAILING_QUERY_EXPR_RE = re.compile(r"(?<=[A-Za-z0-9}])(?:\$\{[^}]*\})+$")
 
 
 def strip_trailing_query_expr(path: str) -> str:
@@ -174,7 +196,9 @@ def strip_trailing_query_expr(path: str) -> str:
     ``/snapshots/${id}/graph${q}`` becomes ``/snapshots/${id}/graph``. The
     expression holds ``?limit=...`` at run time, but the ``?`` is inside it, so
     :func:`normalize_http_path` cannot see it and the call normalizes to
-    ``/snapshots/{param}/graph{param}`` — a path no provider declares.
+    ``/snapshots/{param}/graph{param}`` — a path no provider declares. The same
+    goes for a hole that follows a path parameter: ``/files/${p}${qs}`` becomes
+    ``/files/${p}``, so the parameter is kept and only the trailing hole goes.
 
     Ceiling: the only signal available is that the expression is glued onto a
     complete segment, so an optional *path* suffix built the same way
@@ -184,6 +208,25 @@ def strip_trailing_query_expr(path: str) -> str:
     populated variant. Widen only with evidence of the value's shape.
     """
     return _TRAILING_QUERY_EXPR_RE.sub("", path)
+
+
+_HOLE_NAME_RE = re.compile(r"\$\{\s*([A-Za-z_$][\w$]*)\s*\}")
+
+
+def trailing_glued_name(path: str) -> str | None:
+    """The name of the one bare-name hole glued onto *path*'s last segment.
+
+    ``/api/v1${endpoint}`` gives ``endpoint``, and so does ``/repos/${id}${endpoint}``,
+    where the hole follows a parameter; a parameter segment (``/users/${id}``), an
+    expression hole, or two holes glued onto a segment give None.
+
+    Ceiling: a hole after a parameter is read the same way as one after a literal
+    segment, so a query string held in a function's first parameter (``list(qs)``
+    requesting `` `/users/${id}${qs}` ``) reads as a wrapper and the call is left out.
+    """
+    m = _TRAILING_QUERY_EXPR_RE.search(path)
+    hole = _HOLE_NAME_RE.fullmatch(m.group()) if m else None
+    return hole.group(1) if hole else None
 
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

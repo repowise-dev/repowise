@@ -160,6 +160,22 @@ def _scope_words(label: str) -> str:
     return f" in {label}" if label else ""
 
 
+def new_duplication_block(delta: ChangeHealthDelta) -> dict[str, Any]:
+    """The clones the change introduces, apart from the scored delta.
+
+    A comparison that never ran checks nothing: the block says so rather
+    than reading as a clean bill.
+    """
+    if delta.new_duplication is None:
+        return {
+            "status": "unavailable",
+            "reason": "No health comparison ran, so new duplication was not checked.",
+            "pairs_total": 0,
+            "pairs": [],
+        }
+    return delta.new_duplication.as_dict()
+
+
 def health_delta_block(
     delta: ChangeHealthDelta, *, revspec: str | None, full: bool = False
 ) -> dict[str, Any]:

@@ -6,15 +6,26 @@ re-derive is unchanged. Source files are compared through their parses
 configs, lockfiles, assets and data files.
 
 - A file no build step opens or looks for cannot change the graph. Lockfiles,
-  images, ``requirements.txt`` and CI workflow files are of this kind.
+  images and CI workflow files are of this kind. A file the build only looks
+  for (``requirements.txt``) changes it when added or removed, not when edited.
+  An unindexed image, font or repo metadata file (``CODEOWNERS``) added or
+  removed is inert too, unless that creates or deletes its directory.
   :func:`presence_read` names the files some step opens or looks for, by name,
   glob or directory, from the readers under ``ingestion/`` (resolvers,
   warmups, framework edges, dynamic hints) plus the traverser, the tech stack
   detector and the manifest names the language registry declares. The list
   is deliberately wide: a file it names wrongly only costs a full build.
+  A file the walk does not index, edited in place, is narrower still: the
+  readers that see only indexed files (the API-contract flag) never open it,
+  and neither does any step for prose and data opened by no name.
+- ``.gitignore`` decides which files the walk indexes and which build
+  outputs ``package.json`` names count as checked in (``git check-ignore``).
+  An edit that leaves both as the last build had them cannot change the graph.
+  ``.repowiseIgnore`` decides only the first.
 - A manifest the build does read can still be edited in a way no reader sees,
-  such as a version bump. For ``package.json``, ``pyproject.toml`` and
-  ``go.mod`` the last build records a digest of what its readers can consume
+  such as a version bump. For ``package.json``, ``pyproject.toml``,
+  ``go.mod`` and ``CMakeLists.txt`` the last build records a digest of what
+  its readers can consume
   (:func:`record_inputs`), and an edit that leaves the digest and the detected
   tech stack unchanged leaves the graph unchanged.
 
@@ -28,6 +39,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import tomllib
 from collections.abc import Callable, Collection, Iterable
 from functools import cache
@@ -40,8 +52,9 @@ from typing import Any
 _READ_NAMES = frozenset(
     name.lower()
     for name in (
-        # traversal: ignore rules, submodules, console scripts, test roots
-        ".gitignore", ".gitattributes", ".gitmodules", ".repowiseignore",
+        # traversal: ignore rules, submodules, console scripts, test roots.
+        # ``.gitattributes`` is not here: no graph step opens it.
+        ".gitignore", ".gitmodules", ".repowiseignore",
         "pytest.ini", "tox.ini",
         "phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist", "ProjectVersion.txt",
         # JS / TS workspaces, entries, aliases, tool configs
@@ -50,6 +63,8 @@ _READ_NAMES = frozenset(
         # other ecosystems' workspace and build files no spec declares
         "go.work", "build.sc", "settings.gradle", "settings.gradle.kts",
         "PublicAPI.Shipped.txt", "compile_commands.json",
+        # build scripts naming the C/C++ sources they compile
+        "SConscript", "SConstruct", "setup.py",
         "AndroidManifest.xml", "web.xml", "spring.factories",
         "cumulusci.yml", "dbt_project.yml",
         ".luaurc", "plugin.cfg",
@@ -67,19 +82,42 @@ _READ_GLOBS = (
     "playwright.config.*", "*.mdx",
     "*.vbproj", "*.fsproj", "*.sln", "*.props", "*.targets",
     "*.gemspec", "phpstan*.neon", "phpstan*.neon.dist", "*.tf",
-    "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl",
-    "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr",
+    "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl", "*.build.cs",
+    "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr", "*.lpk",
+    # response files a compile_commands.json entry names with ``@``
+    "*.rsp",
     "*.xml", "*.xaml", "*.axaml", "*.asax", "*.aspx", "*.ascx", "*.ashx", "*.asmx", "*.master",
     "*.imports", "*.properties", "*.flexipage", "*.quickaction", "*.tab",
-    # API specs are read whole to flag the file itself
-    "*openapi*", "*swagger*", "api.json", "api.yaml", "api.yml",
 )
+
+# API specs, read whole to flag the file itself as an API contract. Only the
+# traverser reads them, and only a file it indexes, so they are no input of a
+# build that does not index them.
+_INDEXED_READ_GLOBS = ("*openapi*", "*swagger*", "api.json", "api.yaml", "api.yml")
 
 # Directory segments under which steps read files by directory, not by name.
 _READ_DIR_SEGMENTS = frozenset(
     {"meta-inf", "web-inf", ".cmake", ".repowise", "res", "resources",
      "flexipages", "quickactions", "tabs", "experiences"}
 )
+# Of those, the ones whose readers open only files of a known language
+# (Android ``res/**/*.xml``, ``src/main/resources/*.yml`` and the like, Laravel
+# views), so an unknown-language file under them (``Localizable.xcstrings``)
+# is not opened.
+_LANGUAGE_READ_DIR_SEGMENTS = frozenset({"res", "resources"})
+
+# Files under ``.repowise/`` the engine writes and no graph step opens. The
+# rest of the directory stays read: ``config.yaml`` sets the SQL dialect and
+# the exclude patterns.
+_UNREAD_REPOWISE_NAMES = frozenset({"decisions.yaml"})
+
+# Languages no graph step opens by extension or by walking a directory: prose
+# and data, which steps open only by name (manifests, configs) or under the
+# directories above. A file of one of these the walk does not index, edited
+# in place, is therefore not opened at all. Source languages stay out: live
+# walks open unindexed ``.py``, ``.cs``, ``.rb``, ``.go``, ``.ts`` files.
+# ``.mdx`` is matched by glob first (the TypeScript warmup reads it).
+_UNWALKED_LANGUAGES = frozenset({"markdown", "asciidoc", "json", "yaml", "toml"})
 
 # Languages whose files may be data no step reads: an edit to one is then
 # inert like prose, provided its parse is empty and it is not read by name.
@@ -88,11 +126,14 @@ DATA_LANGUAGES = frozenset({"json", "yaml", "toml"})
 
 @cache
 def _registry_names() -> frozenset[str]:
-    """Every manifest or descriptor name a language spec declares, lowercased."""
+    """Every manifest or descriptor name a language spec declares, and every
+    framework config ``framework_facts`` reads beside a ``package.json``, lowercased."""
+    from repowise.core.ingestion.framework_facts import JS_FRAMEWORKS
     from repowise.core.ingestion.languages.registry import REGISTRY
 
     names = REGISTRY.manifest_filenames() | REGISTRY.descriptor_filenames()
-    return frozenset(name.lower() for name in names)
+    configs = {name for facts in JS_FRAMEWORKS for name in facts.config_files}
+    return frozenset(name.lower() for name in names | configs)
 
 
 @cache
@@ -103,15 +144,45 @@ def _read_globs() -> tuple[str, ...]:
     return (*_READ_GLOBS, *sorted(g.lower() for g in REGISTRY.package_manifest_globs()))
 
 
+def _read_by_name(name: str) -> bool:
+    """Whether a step opens files of this (lowercased) name wherever they sit."""
+    if name in _READ_NAMES or name in _registry_names():
+        return True
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in _read_globs())
+
+
+def _read_dirs(pure: PurePosixPath) -> set[str]:
+    """The directory segments of lowercased *pure* under which a step reads it."""
+    dirs = set(_READ_DIR_SEGMENTS.intersection(pure.parts[:-1]))
+    if pure.parent.name == ".repowise" and pure.name in _UNREAD_REPOWISE_NAMES:
+        dirs.discard(".repowise")
+    return dirs
+
+
 def presence_read(path: str) -> bool:
     """Whether some graph step opens *path* or checks that it exists."""
     pure = PurePosixPath(path.lower())
-    name = pure.name
-    if name in _READ_NAMES or name in _registry_names():
+    if _read_by_name(pure.name) or _read_dirs(pure):
         return True
-    if any(fnmatch.fnmatchcase(name, pattern) for pattern in _read_globs()):
+    if any(fnmatch.fnmatchcase(pure.name, pattern) for pattern in _INDEXED_READ_GLOBS):
         return True
-    if _READ_DIR_SEGMENTS.intersection(pure.parts[:-1]):
+    from repowise.core.ingestion.framework_edges.test_runner_setup import is_runner_config
+
+    return is_runner_config(path)
+
+
+def _opened_unindexed(path: str, language: str | None) -> bool:
+    """Whether some graph step opens *path* though the walk does not index it.
+
+    :func:`presence_read` without the readers that see only indexed files.
+    """
+    pure = PurePosixPath(path.lower())
+    if _read_by_name(pure.name):
+        return True
+    dirs = _read_dirs(pure)
+    if language in (None, "unknown"):
+        dirs -= _LANGUAGE_READ_DIR_SEGMENTS
+    if dirs:
         return True
     from repowise.core.ingestion.framework_edges.test_runner_setup import is_runner_config
 
@@ -120,8 +191,10 @@ def presence_read(path: str) -> bool:
 
 # --- what the build reads from the manifests it does open --------------------
 
-# Top-level package.json fields no graph step reads. ``dependencies`` and
-# ``devDependencies`` feed only the tech stack, which is compared on its own.
+# Top-level package.json fields no graph step reads. The dependency fields'
+# versions feed only the tech stack, which is compared on its own; their names
+# also say which JS framework loads files by convention, so those are kept, as
+# is Nuxt's version, which says whether its default source directory is app/.
 _NPM_UNREAD = frozenset(
     {
         "version", "description", "keywords", "author", "contributors", "maintainers",
@@ -145,7 +218,7 @@ _PYPROJECT_UNREAD_PROJECT = frozenset(
 _PYPROJECT_UNREAD_TOOLS = frozenset(
     {
         "ruff", "mypy", "coverage", "black", "isort", "pyright", "codespell", "pylint",
-        "bumpversion", "towncrier", "hatch", "setuptools", "setuptools_scm", "flit",
+        "bumpversion", "towncrier", "hatch", "setuptools_scm", "flit",
         "commitizen", "check-manifest", "interrogate", "pydocstyle", "bandit", "cibuildwheel",
     }
 )
@@ -156,13 +229,18 @@ def _package_json(text: str, _path: Path, _root: Path) -> object:
         leaves_its_directory,
         setup_specs,
     )
+    from repowise.core.ingestion.framework_facts import NUXT, parse_npm_manifest
 
     data = json.loads(text)
+    manifest = parse_npm_manifest(data)
+    dependency_names = sorted(manifest.dependencies) if manifest else []
+    versions = manifest.versions if manifest else {}
+    read_versions = {p: versions[p] for p in NUXT.npm_packages if p in versions}
     if isinstance(data, dict):
         data = {k: v for k, v in data.items() if k not in _NPM_UNREAD}
     # The test-runner handler scans the raw text, at any depth.
     raw = text.encode()
-    return [data, setup_specs(raw), leaves_its_directory(raw)]
+    return [data, setup_specs(raw), leaves_its_directory(raw), dependency_names, read_versions]
 
 
 def _without(table: object, unread: frozenset[str]) -> object:
@@ -178,6 +256,9 @@ def _pyproject(text: str, _path: Path, _root: Path) -> object:
         out["project"] = _without(out["project"], _PYPROJECT_UNREAD_PROJECT)
     if "tool" in out:
         out["tool"] = _without(out["tool"], _PYPROJECT_UNREAD_TOOLS)
+        # Of setuptools' table, the C/C++ warmup reads only the extensions.
+        if isinstance(out["tool"], dict) and isinstance(out["tool"].get("setuptools"), dict):
+            out["tool"]["setuptools"] = out["tool"]["setuptools"].get("ext-modules")
     return out
 
 
@@ -191,10 +272,23 @@ def _go_mod(_text: str, path: Path, root: Path) -> object:
     return [_read_module_directive(path), _read_local_replacements(path, root)]
 
 
+def _cmake_lists(_text: str, path: Path, root: Path) -> object:
+    # The C/C++ workspace index reads a CMakeLists.txt only through this
+    # parse (targets, sources, include dirs, defines, subdirectories), and
+    # combines the parses of every file the reactor reaches: equal parses,
+    # equal index. Comments, messages and commands it skips drop out.
+    from dataclasses import asdict
+
+    from repowise.core.ingestion.external_systems.cmake import parse_cmake_lists
+
+    return json.dumps(asdict(parse_cmake_lists(path, repo_root=root)), sort_keys=True)
+
+
 _PROJECTORS: dict[str, Callable[[str, Path, Path], object]] = {
     "package.json": _package_json,
     "pyproject.toml": _pyproject,
     "go.mod": _go_mod,
+    "CMakeLists.txt": _cmake_lists,
 }
 
 
@@ -227,35 +321,57 @@ def _digest(root: Path, path: str) -> str | None:
 
 def stack_names(root: Path) -> list[str]:
     """The tech stack names that pick the framework-edge handlers."""
-    from repowise.core.generation.editor_files.tech_stack import detect_tech_stack
+    from repowise.core.ingestion.tech_stack import detect_tech_stack
 
     return sorted(item.name for item in detect_tech_stack(root))
 
 
-def record_inputs(root: Path, paths: Iterable[str]) -> dict[str, Any] | None:
+def record_inputs(
+    root: Path, paths: Iterable[str], *, prune_nested_git: bool = True
+) -> dict[str, Any] | None:
     """What the build reads from its manifests, for the next patch to compare.
+
+    ``builds`` are the build outputs ``package.json`` files name that count as
+    checked in: on disk and not gitignored (``git check-ignore``). The
+    TypeScript resolver reads a gitignored one as the source it was built
+    from, so a ``.gitignore`` edit, or a local build, can move an import edge
+    without changing any indexed file.
 
     Best effort: ``None`` (no record, so manifest edits fall back) on any error.
     """
+    from repowise.core.ingestion.resolvers.ts_workspace.builds import recorded_checked_in_builds
+
     root = Path(root)
     try:
         files = {path: _digest(root, path) for path in sorted(set(paths)) if has_projection(path)}
-        return {"files": files, "stack": stack_names(root)}
+        builds = recorded_checked_in_builds(root, prune_nested_git=prune_nested_git)
+        return {"files": files, "stack": stack_names(root), "builds": builds}
     except Exception:
         return None
 
 
 def inputs_refusal(
-    current: dict[str, Any] | None, record: dict[str, Any] | None, views: Collection[str]
+    current: dict[str, Any] | None,
+    record: dict[str, Any] | None,
+    views: Collection[str],
+    ignores: Collection[str] = (),
 ) -> str | None:
     """Why the manifests now differ from what the last build read, or ``None``.
 
     Every recorded manifest is compared, not just the changed ones: an edit
     the update's diff missed (uncommitted, or before its base) must not be
-    taken as already seen.
+    taken as already seen. *ignores* are edited ``.gitignore`` files, which
+    patch only against a record of the checked-in build outputs.
     """
     if current is None or record is None:
-        return f"{min(views)}: no record of what the last build read from it" if views else None
+        needs = [*views, *ignores]
+        if needs:
+            return f"{min(needs)}: no record of what the last build read from it"
+        # Checked-in builds can move with no diff (a local build), so they
+        # are compared whenever either side holds some.
+        if (record or {}).get("builds") or (current or {}).get("builds"):
+            return "no record of which build outputs are checked in"
+        return None
     before, now = record.get("files") or {}, current.get("files") or {}
     for path in sorted(set(before) | set(now)):
         if before.get(path, "absent") != now.get(path, "absent"):
@@ -265,6 +381,13 @@ def inputs_refusal(
         return f"{missing[0]}: no record of what the last build read from it"
     if record.get("stack") != current.get("stack"):
         return "the detected tech stack changed"
+    if "builds" not in record:
+        # A record from before builds were recorded: unknown, so an edit that
+        # can move them, or builds that count now, must refuse.
+        if ignores or current.get("builds"):
+            return "no record of which build outputs were checked in"
+    elif record["builds"] != current.get("builds"):
+        return "a build output a package.json names changed whether it is checked in"
     return None
 
 
@@ -273,6 +396,11 @@ def inputs_refusal(
 _LOCKFILE_NAMES = frozenset(
     {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.sum", "cargo.lock", "poetry.lock", "uv.lock"}
 )
+# Package manifests the graph build only looks for: the package-root scan and
+# the build-unit fallback check that they exist, and no graph step opens them
+# (their dependencies feed the external-systems refresh, which runs on its own).
+# Adding or removing one is refused as a presence change; an edit in place is not.
+_PRESENCE_ONLY_GLOBS = ("requirements*.txt",)
 
 
 def _unread_unindexed(path: str) -> bool:
@@ -280,29 +408,133 @@ def _unread_unindexed(path: str) -> bool:
 
     Live walks read unindexed files of known source extensions (an oversized
     ``.cs``, a gitignored ``.rb``), so only files the language registry cannot
-    name, and lockfiles, qualify.
+    name, prose and data no step opens by extension
+    (:data:`_UNWALKED_LANGUAGES`), lockfiles, and manifests the build only
+    looks for, qualify. The update has checked that the walk indexes the file
+    neither now nor before, so readers of indexed files never see it.
     """
     from repowise.core.ingestion.languages.registry import REGISTRY
 
-    if presence_read(path):
-        return False
     pure = PurePosixPath(path)
     name = pure.name.lower()
-    if name in _LOCKFILE_NAMES or name.endswith(".lock"):
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in _PRESENCE_ONLY_GLOBS):
         return True
     language = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
-    return language in (None, "unknown")
+    if _opened_unindexed(path, language):
+        return False
+    if name in _LOCKFILE_NAMES or name.endswith(".lock"):
+        return True
+    return language in (None, "unknown") or language in _UNWALKED_LANGUAGES
+
+
+# Languages of an unindexed file whose presence no graph step checks, on top
+# of files the registry cannot name (images, fonts, ``CODEOWNERS``,
+# ``.editorconfig``). JSON stays out: ``tsconfig`` ``extends`` and
+# ``package.json`` entries probe JSON files by path.
+_PRESENCE_INERT_LANGUAGES = frozenset({"markdown", "asciidoc", "yaml", "toml"})
+
+
+def _presence_inert(path: str) -> bool:
+    """Whether adding or removing this unindexed file is invisible to every graph step.
+
+    Narrower than :func:`_unread_unindexed`: no step may look for it by name,
+    glob or directory (:func:`presence_read`, which also covers the language
+    directories an edit in place ignores), and lockfiles and package
+    manifests the build only looks for stay out. Steps that probe a path
+    written in a manifest (``package.json`` entries, tsconfig paths) are the
+    dynamic-hint and framework passes, which a refreshing patch re-runs on
+    the live tree.
+    """
+    from repowise.core.ingestion.languages.registry import REGISTRY
+
+    pure = PurePosixPath(path)
+    name = pure.name.lower()
+    if presence_read(path) or name in _LOCKFILE_NAMES or name.endswith(".lock"):
+        return False
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in _PRESENCE_ONLY_GLOBS):
+        return False
+    language = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
+    return language in (None, "unknown") or language in _PRESENCE_INERT_LANGUAGES
+
+
+def _keeps_its_directory(root: Path, path: str, presence_changed: Collection[str]) -> bool:
+    """Whether *path*'s directory existed before the change and still exists.
+
+    Several resolvers decide from which directories exist (Rails autoload
+    roots, JVM source sets, workspace member globs), so a file whose add or
+    removal creates or deletes its directory is not presence-inert. A removed
+    file's directory must still be on disk; an added file's must hold
+    something the change did not add, or have lost a file it removed.
+    Ceiling: an untracked entry in the directory counts as having been there
+    before; a clean checkout (hosted) has none. So does a file the same
+    change added under an exclude pattern, since the update drops excluded
+    paths from the diff (#5944); an excluded file a step reads is already
+    unseen by every patch. Upgrade path: pass the unfiltered diff here.
+    """
+    parent = PurePosixPath(path).parent.as_posix()
+    if parent == ".":
+        return True
+    directory = root / parent
+    if not (root / path).exists():
+        return directory.is_dir()
+    prefix = parent + "/"
+    inside = [p for p in presence_changed if p.startswith(prefix)]
+    if any(not (root / p).exists() for p in inside):
+        return True
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return False
+    for entry in names:
+        rel = prefix + entry
+        if rel not in presence_changed and not any(p.startswith(rel + "/") for p in inside):
+            return True
+    return False
 
 
 def _unindexed_refusal(
-    unparsed: Collection[str], presence_changed: Collection[str] | None, views: list[str]
+    unparsed: Collection[str],
+    presence_changed: Collection[str] | None,
+    views: list[str],
+    index_moved: bool,
+    ignores: list[str],
+    root: Path | None = None,
+    config_reads: Collection[str] = (),
 ) -> str | None:
-    """Why an unindexed change could reach the graph; manifests go to *views*."""
+    """Why an unindexed change could reach the graph; manifests go to *views*.
+
+    A ``.gitignore`` decides two things the graph reads: which files the walk
+    indexes, and which build outputs ``package.json`` names count as checked
+    in. An edit to one goes to *ignores* when the indexed set is what the last
+    build indexed (*index_moved* false); :func:`inputs_refusal` then compares
+    the checked-in builds with the record. A ``.repowiseIgnore`` decides only
+    the first, so it clears on the indexed set alone.
+
+    An added or removed file clears when it is :func:`_presence_inert`, no
+    tsconfig read or looked for it (*config_reads*), and it keeps its
+    directory; that needs the checkout at *root*.
+    """
     for path in sorted(unparsed):
         if has_projection(path):
             views.append(path)
-        elif presence_changed is None or path in presence_changed:
+        elif presence_changed is None:
             return f"{path}: an unindexed file was added or removed"
+        elif path in presence_changed:
+            if (
+                root is None
+                or path in config_reads
+                or not _presence_inert(path)
+                or not _keeps_its_directory(root, path, presence_changed)
+            ):
+                return f"{path}: an unindexed file was added or removed"
+        elif (name := PurePosixPath(path).name.lower()) in (".gitignore", ".repowiseignore"):
+            # Cleared by the indexed set here (index_moved) and, for a
+            # .gitignore, which ``git check-ignore`` also reads, the recorded
+            # checked-in builds (record_inputs, inputs_refusal).
+            if index_moved:
+                return f"{path}: it changed which files the walk indexes"
+            if name == ".gitignore":
+                ignores.append(path)
         elif not _unread_unindexed(path):
             return f"{path}: the graph build reads this file"
     return None
@@ -332,6 +564,32 @@ def _cleared_edits(
     return cleared
 
 
+def html_config_refusal(
+    changed: dict[str, Any], config_reads: Collection[str], root: Path
+) -> str | None:
+    """Why an edited HTML page may be another step's input, or ``None``.
+
+    A page edit patches as the page's own parse (its ``src`` and ``href``
+    references), so a step that reads the file as config would keep a stale
+    view: a ``tsconfig`` ``extends`` naming it (*config_reads*), a file some
+    step opens by name or directory (``META-INF/services``), or a response
+    file a compile database passes with ``@``. Response files are not
+    recorded, so any compile database refuses every page edit. Ceiling: that
+    keeps C/C++ repos with HTML on the full build; upgrade by recording the
+    response files the database expands.
+    """
+    pages = sorted(path for path, parsed in changed.items() if parsed.file_info.language == "html")
+    for path in pages:
+        if presence_read(path) or path in config_reads:
+            return f"{path}: a graph step reads this html file as config"
+    if pages:
+        from repowise.core.ingestion.cpp_active_arms import database_signature
+
+        if database_signature(root):
+            return f"{pages[0]}: a compile database may pass it as a response file"
+    return None
+
+
 def plan_non_source_changes(
     *,
     unparsed: Collection[str],
@@ -341,13 +599,20 @@ def plan_non_source_changes(
     config_reads: Collection[str],
     current: dict[str, Any] | None,
     record: dict[str, Any] | None,
+    index_moved: bool = True,
+    root: Path | None = None,
 ) -> tuple[str | None, frozenset[str]]:
     """``(refusal, cleared)`` for the non-source part of an update.
 
     *unparsed* are changed paths the walk does not index now and did not
     before. Each must be a file no graph step opens, edited in place (not in
     *presence_changed*, the added, deleted and renamed paths; ``None`` when
-    unknown), or a manifest whose recorded view is unchanged.
+    unknown), a file no step looks for, added or removed in a directory that
+    stays (checked in the checkout at *root*), or a manifest whose recorded
+    view is unchanged. A ``.gitignore``
+    qualifies when the walk indexes the files the last build did, give or
+    take the paths in *presence_changed* (*index_moved* false), and the build
+    outputs that count as checked in match the record.
 
     *cleared* are the indexed data and manifest files in *changed* whose edit
     no graph step can see: an empty parse before and after, and either no
@@ -358,9 +623,12 @@ def plan_non_source_changes(
     the last build; when both exist they must match whatever changed.
     """
     views: list[str] = []
-    refusal = _unindexed_refusal(unparsed, presence_changed, views)
+    ignores: list[str] = []
+    refusal = _unindexed_refusal(
+        unparsed, presence_changed, views, index_moved, ignores, root, config_reads
+    )
     if refusal is not None:
         return refusal, frozenset()
     cleared = _cleared_edits(changed, previous_parse, config_reads, views)
-    reason = inputs_refusal(current, record, views)
+    reason = inputs_refusal(current, record, views, ignores)
     return reason, (frozenset() if reason else frozenset(cleared))

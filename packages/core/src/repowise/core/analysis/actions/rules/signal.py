@@ -12,7 +12,7 @@ from repowise.core.analysis.next_call import ActionCommand
 from repowise.core.evidence.setup import COVERAGE_SETUP, EVIDENCE_SETUP, SETUP_COMMAND
 
 from ..context import RepoContext
-from ..facts import RepoFacts
+from ..facts import RepoFacts, RuntimeState
 from ..model import Action, RuleOutcome, WhyFact, fingerprint
 
 #: Below this many production files, a coverage report or a profile is not
@@ -120,45 +120,71 @@ def coverage_stale(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     return RuleOutcome(rule, "evaluated", "", (action,))
 
 
+def _waits_for_real_run(rt: RuntimeState) -> bool:
+    """Runs are stored, none of them can lead a speed answer (tests or benchmarks
+    only), and setup offers an entry point that could."""
+    return rt.status != "unknown" and not rt.leads and "entry_point" in rt.targets
+
+
 def runtime_missing(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     rule = "runtime_missing"
     if "runtime" in facts.unavailable:
         return RuleOutcome(rule, "unavailable", facts.unavailable["runtime"])
     rt = facts.runtime
-    if rt.status != "unknown":
+    tests_only = _waits_for_real_run(rt)
+    if rt.status != "unknown" and not tests_only:
         return RuleOutcome(rule, "evaluated", "Runtime evidence is ingested.")
     if not rt.targets:
-        return RuleOutcome(
-            rule, "not_applicable", "No entry point, benchmark or test suite in the index to run."
-        )
+        return RuleOutcome(rule, "not_applicable", "Evidence setup offers nothing to run.")
     if ctx.production_files < COVERAGE_MIN_FILES:
         return RuleOutcome(rule, "not_applicable", "Too few files for a profile to change the list.")
     found = [_TARGET_WORDS[t] for t in rt.targets if t in _TARGET_WORDS]
+    impact, stored, done_when = _runtime_missing_words(tests_only, "entry_point" in rt.targets)
     action = Action(
         rule=rule,
         tier="improve_signal",
         horizons=("week", "quarter"),
         severity="low",
         title="Connect runtime evidence: profile a real run",
-        impact=(
-            "Without a profile or benchmark run, performance findings rest on code shape "
-            "alone, and none can be ranked by measured cost."
-        ),
-        why=(
-            WhyFact("runtime evidence", "None stored", "unknown"),
-            WhyFact("found to run", ", ".join(found), "inferred"),
-        ),
+        impact=impact,
+        why=(stored, WhyFact("found to run", ", ".join(found), "inferred")),
         target_kind="repo",
         target_path="",
         surface="performance",
         effort="S",
         confidence="high",
-        done_when="A profile or benchmark run is ingested.",
+        done_when=done_when,
         command=EVIDENCE_SETUP,
         commands=_RUNTIME_COMMANDS,
-        fingerprint=fingerprint("none"),
+        fingerprint=fingerprint("tests_only" if tests_only else "none"),
     )
     return RuleOutcome(rule, "evaluated", "", (action,))
+
+
+def _runtime_missing_words(tests_only: bool, real_run: bool) -> tuple[str, WhyFact, str]:
+    """``runtime_missing``'s impact, stored-evidence fact and done-when.
+
+    With an entry point to profile (*real_run*), the step is done only once a
+    run of the program is stored: test and benchmark runs never lead a speed answer.
+    """
+    if tests_only:
+        impact = (
+            "Only test or benchmark runs are stored, and a speed answer leads only with a "
+            "run of the program, so none leads one yet."
+        )
+        stored = WhyFact("runtime evidence", "Tests or benchmarks only", "measured")
+    else:
+        impact = (
+            "Without a profile or benchmark run, performance findings rest on code shape "
+            "alone, and none can be ranked by measured cost."
+        )
+        stored = WhyFact("runtime evidence", "None stored", "unknown")
+    done_when = (
+        "A profile of a real run of the program is ingested."
+        if real_run
+        else "A profile or benchmark run is ingested."
+    )
+    return impact, stored, done_when
 
 
 def runtime_stale(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
@@ -166,6 +192,8 @@ def runtime_stale(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     rt = facts.runtime
     if rt.status != "stale" or rt.ingested_at is None or ctx.anchor is None:
         return RuleOutcome(rule, "evaluated", "Runtime evidence is current or absent.")
+    if _waits_for_real_run(rt):
+        return RuleOutcome(rule, "evaluated", "A real run is asked for first (runtime_missing).")
     age = _age(ctx.anchor, rt.ingested_at)
     if age < COVERAGE_STALE_AFTER:
         return RuleOutcome(

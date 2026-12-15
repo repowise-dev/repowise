@@ -23,6 +23,7 @@ page can quote the sections that mention it.
 
 from __future__ import annotations
 
+import configparser
 import json
 import re
 import tomllib
@@ -32,6 +33,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.fs_walk import walk_repo
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.support_paths import DOC_EXTENSIONS, is_support_path
@@ -280,7 +282,7 @@ def declared_entries(
     command is named after the script that reaches it; *program* is the fallback.
     """
     by_file = _symbols_by_file(graph)
-    inits = sorted(p for p in _file_paths(graph) if _production(p))
+    inits = sorted(p for p in file_paths(graph) if _production(p))
     out: dict[str, Entry] = {}
     for entry in (
         *_decorated_entries(graph, program, scripts or {}),
@@ -291,8 +293,13 @@ def declared_entries(
     return sorted(out.values(), key=lambda e: e.node)
 
 
-def _file_paths(graph: Any) -> list[str]:
-    return [n for n, a in graph.nodes(data=True) if a.get("node_type") == "file"]
+def file_paths(graph: Any) -> list[str]:
+    """Files the index parsed. A graph read back from SQL types import targets as files too."""
+    return [
+        n
+        for n, a in graph.nodes(data=True)
+        if a.get("node_type") == "file" and a.get("language") not in IMPORT_TARGET_LANGUAGES
+    ]
 
 
 def _read_text(path: Path) -> str:
@@ -314,13 +321,36 @@ def _pyproject(root: Path) -> dict[str, Any]:
 _SCRIPT_TARGET = re.compile(r"[A-Za-z_][\w.]*(?::[A-Za-z_][\w.]*)?")
 
 
-def console_scripts(project_dir: Path | str) -> dict[str, tuple[str, str | None]]:
-    """``console script -> (module, function)`` from *project_dir*'s ``pyproject.toml``.
+def _declared_scripts(root: Path) -> dict[str, Any]:
+    """``name -> target`` from ``[project.scripts]``, else setup.cfg's ``console_scripts``.
 
-    ``function`` is ``None`` for a bare module target. Entries whose name or
-    target is not a plain identifier path are left out.
+    Ceiling: scripts declared only in ``setup.py`` code are not read.
     """
-    scripts = _pyproject(Path(project_dir)).get("scripts") or {}
+    scripts = _pyproject(root).get("scripts")
+    if scripts:
+        return scripts if isinstance(scripts, dict) else {}
+    text = _read_text(root / "setup.cfg")
+    if not text:
+        return {}
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return {}
+    block = parser.get("options.entry_points", "console_scripts", fallback="")
+    pairs = (line.partition("=") for line in block.splitlines())
+    return {name.strip(): target.strip() for name, sep, target in pairs if sep}
+
+
+def console_scripts(project_dir: Path | str) -> dict[str, tuple[str, str | None]]:
+    """``console script -> (module, function)`` *project_dir* declares.
+
+    Read from ``[project.scripts]`` in ``pyproject.toml``, else from
+    ``[options.entry_points] console_scripts`` in ``setup.cfg``. ``function``
+    is ``None`` for a bare module target. Entries whose name or target is not
+    a plain identifier path are left out.
+    """
+    scripts = _declared_scripts(Path(project_dir))
     out: dict[str, tuple[str, str | None]] = {}
     for name, target in scripts.items():
         target = str(target).strip()
@@ -344,7 +374,7 @@ def python_scripts(repo_root: Path | str | None) -> dict[str, str]:
 
 def _python_script(root: Path) -> str:
     """The script named after the project, else the first by name."""
-    scripts = sorted(_pyproject(root).get("scripts") or {})
+    scripts = sorted(_pyproject(root).get("scripts") or console_scripts(root))
     project = str(_pyproject(root).get("name") or "")
     return project if project in scripts else (scripts[0] if scripts else "")
 

@@ -45,7 +45,8 @@ app.models  # registers them``) is imported for its side effects, which every
 test sees, so it keeps every test.
 
 Fails closed, keeping every test under the conftest with the reason, when the
-conftest does not parse, loads plugins, star-imports a module on the route, has
+conftest does not parse, loads a plugin that may be a module of the repository
+(:mod:`.plugin_loaders`), star-imports a module on the route, has
 a route the analysis cannot tie to one of its imports, when some file imports
 a conftest by a name the index could not resolve, or when the index predates
 fixture-request edges.
@@ -89,6 +90,7 @@ from ..ingestion.framework_edges.pytest_edges import (
 )
 from ..ingestion.languages.python_modules import module_parts
 from ..ingestion.languages.python_strings import PY_DYNAMIC_LOAD_MARKERS
+from .plugin_loaders import plugin_names
 from .test_reach.db import _in_clause
 from .test_selection import BROADCAST_VIA, is_runnable_test, scope_kind
 
@@ -585,23 +587,27 @@ class EntryNames:
         return self.own.union(*(n for origin, n in self.borrowed.items() if origin != target))
 
 
-def _reexports(source: str, here: tuple[str, ...]) -> dict[str, tuple[tuple[str, ...], str]]:
-    """``{bound name: (module, the name imported)}`` for each name *source* binds once,
+# Keyed on the text like local_names, so an unchanged entry is walked once per
+# process rather than once per selection.
+@lru_cache(maxsize=1024)
+def _reexports(source: str, here: tuple[str, ...]) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """``(bound name, module, the name imported)`` for each name *source* binds once,
     by a top-level ``from`` import."""
     try:
         tree = parse_python(source)
     except (SyntaxError, ValueError):
-        return {}
+        return ()
     counts = Counter(n for node in ast.walk(tree) for n in _bound_names(node))
     if "*" in counts:
-        return {}
-    return {
+        return ()
+    found = {
         alias.asname or alias.name: (_from_module(stmt, here), alias.name)
         for stmt in tree.body
         if isinstance(stmt, ast.ImportFrom)
         for alias in stmt.names
         if counts[alias.asname or alias.name] == 1
     }
+    return tuple((bound, module, name) for bound, (module, name) in found.items())
 
 
 def _module_file(
@@ -637,7 +643,7 @@ def entry_names(path: str, read: Callable[[str], str | None]) -> EntryNames:
     parts = module_parts(path)
     here = parts if PurePosixPath(path).name == "__init__.py" else parts[:-1]
     borrowed: dict[str, set[str]] = {}
-    for bound, (module, name) in _reexports(source, here).items():
+    for bound, module, name in _reexports(source, here):
         origin = _module_file(module, path, read)
         if origin is None or origin == path:
             continue
@@ -763,7 +769,12 @@ class ConftestFacts:
     exported: set[str] = field(default_factory=set)
 
     @classmethod
-    def parse(cls, source: str, path: str) -> ConftestFacts:
+    def parse(
+        cls, source: str, path: str, local_plugin: Callable[[str], bool] | None = None
+    ) -> ConftestFacts:
+        """*local_plugin* (:func:`~.plugin_loaders.local_module_check`) tells a plugin
+        module of the repository from an installed one; without it, any plugin
+        the conftest loads keeps every test under it."""
         try:
             tree = parse_python(source)
         except (SyntaxError, ValueError):
@@ -781,7 +792,21 @@ class ConftestFacts:
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Name):
                     facts._read_module_name(sub)
+        if local_plugin is not None:
+            facts._allow_installed_plugins(tree, local_plugin)
         return facts
+
+    @property
+    def _plugins_error(self) -> str:
+        return f"{self.path} loads pytest plugins"
+
+    def _allow_installed_plugins(self, tree: ast.Module, local: Callable[[str], bool]) -> None:
+        """Drop the plugin error when every plugin named is installed: no local fixture to follow."""
+        if self.error != self._plugins_error:
+            return
+        names = plugin_names(tree)
+        if names is not None and not any(local(n) for n in names):
+            self.error = None
 
     def _read_unit_body(self, name: str, unit: _Unit) -> None:
         """Record the imports in *unit*'s body, the names it reads, and the units it names."""
@@ -798,7 +823,7 @@ class ConftestFacts:
         if isinstance(sub.ctx, ast.Load):
             self.code_loads.append(sub)
         if sub.id == "pytest_plugins":
-            self.error = f"{self.path} loads pytest plugins"
+            self.error = self._plugins_error
         if sub.id == "__all__":
             # Re-exported for the tests that import the conftest, which
             # the selection adds as its importers.
@@ -1064,6 +1089,7 @@ async def scoped_candidates(
     read: Callable[[str], str | None],
     *,
     plugin_loader: str | None = None,
+    local_plugin: Callable[[str], bool] | None = None,
     read_source: Callable[[str], str | None] | None = None,
 ) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
     """Each target's ``[(test file, via)]`` with conftest routes narrowed, and the notes.
@@ -1072,12 +1098,14 @@ async def scoped_candidates(
     reached through; *parents* the test files importing each test file and
     *parent_entries* the files each importer reached it through; *read* returns
     a conftest's text and *read_source* any file's, for the local names a
-    conftest reads (without it, every read counts as reaching). Every conftest
+    conftest reads (without it, every read counts as reaching); *local_plugin*
+    (:meth:`ConftestFacts.parse`) lets a conftest loading only installed plugins
+    be narrowed. Every conftest
     on a route that this module cannot narrow keeps today's answer: every test
     under it.
     """
     routes = _conftest_routes(found, entries, parents, parent_entries)
-    _judge_routes(routes, read, plugin_loader, read_source)
+    _judge_routes(routes, read, plugin_loader, read_source, local_plugin)
     scope = await _load_scope(session, repo_id, routes, parents, test_files)
     out: dict[str, list[tuple[str, str]]] = {}
     notes: dict[tuple[str, str], list[str]] = {}
@@ -1122,6 +1150,7 @@ def _judge_routes(
     read: Callable[[str], str | None],
     plugin_loader: str | None,
     read_source: Callable[[str], str | None] | None = None,
+    local_plugin: Callable[[str], bool] | None = None,
 ) -> None:
     """Set each route's use and reason. One parse per conftest and per entry; each distinct
     route through it is matched against it once."""
@@ -1133,7 +1162,9 @@ def _judge_routes(
     for target, conf, route in ((t, c, r) for t, by in routes.items() for c, r in by.items()):
         if conf not in facts:
             source = read(conf)
-            facts[conf] = None if source is None else ConftestFacts.parse(source, conf)
+            facts[conf] = (
+                None if source is None else ConftestFacts.parse(source, conf, local_plugin)
+            )
         # The changed file's own local names may be what changed.
         others = route.entries - {target}
         for e in others - set(consts) if source_of else ():
@@ -1218,7 +1249,7 @@ class _Scope:
         """The first runnable test file by path under *prefix*, asked once per conftest."""
         if prefix not in self._first:
             self._first[prefix] = min(
-                (t for t in self.test_files if t.startswith(prefix) and is_runnable_test(t)),
+                (t for t in self.test_files if t.startswith(prefix) and is_runnable_test(t, is_test=True)),
                 default=None,
             )
         return self._first[prefix]
@@ -1302,7 +1333,10 @@ def _test_importers(conf: str, scope: _Scope) -> set[str]:
 def _add_import_check(conf: str, result: dict[str, str], scope: _Scope) -> str | None:
     """Add a test under *conf* to import it when the selection holds none; the test added."""
     prefix = _dir_prefix(conf)
-    if any(t.startswith(prefix) and is_runnable_test(t) for t in result):
+    if any(
+        t.startswith(prefix) and is_runnable_test(t, is_test=True if t in scope.test_files else None)
+        for t in result
+    ):
         return None
     check = scope.first_test_under(prefix)
     if check:

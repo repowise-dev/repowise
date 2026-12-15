@@ -23,7 +23,9 @@ export type CommitAuthorship = "all" | "human" | "agent" | "unknown";
 export type CommitKind = "all" | "high" | "fixes";
 
 /** Review priority and fixes, server-driven. `counts` are repo-wide: pass
- *  them only when nothing else narrows the list. */
+ *  them only when nothing else narrows the list. `counts.high` is optional:
+ *  the top size tercile is a third of commits by construction, so a host may
+ *  leave it out and the chip then shows no count. */
 export function CommitKindControl({
   value,
   onChange,
@@ -31,7 +33,7 @@ export function CommitKindControl({
 }: {
   value: CommitKind;
   onChange: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
 }) {
   return (
     <Segmented<CommitKind>
@@ -39,7 +41,7 @@ export function CommitKindControl({
       value={value}
       options={[
         { value: "all", label: "All", count: counts && formatNumber(counts.all) },
-        { value: "high", label: HIGH_SIZE_AND_SPREAD_LABEL, count: counts && formatNumber(counts.high) },
+        { value: "high", label: HIGH_SIZE_AND_SPREAD_LABEL, count: counts?.high != null ? formatNumber(counts.high) : undefined },
         { value: "fixes", label: "Fixes", count: counts && formatNumber(counts.fixes) },
       ]}
       onChange={onChange}
@@ -195,7 +197,7 @@ export interface CommitTableProps extends Omit<CommitListProps, "search" | "narr
   /** Server-driven review-priority / fixes filter. */
   kind?: CommitKind;
   onKindChange?: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
   narrowed?: boolean | undefined;
 }
 

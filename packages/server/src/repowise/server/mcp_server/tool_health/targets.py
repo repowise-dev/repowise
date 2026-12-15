@@ -75,6 +75,7 @@ def _unresolved_targets(
     unscored_paths: set[str],
     repo_root: Any,
     unanalysed_paths: set[str] = frozenset(),
+    out_of_scope_paths: set[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Name every requested target that produced no rows, with a reason.
 
@@ -83,7 +84,9 @@ def _unresolved_targets(
     ``no_such_path`` (a typo), ``excluded`` (repo config), ``not_measured``
     (indexed, but no stored split for the ``counts`` reading; passed in so it
     is not misreported as ``not_indexed``), ``language_not_supported`` (health
-    has no dialect for the file's language, so it carries no score).
+    has no dialect for the file's language, so it carries no score),
+    ``out_of_scope`` (indexed, but ``scope="production"`` leaves it out, as it
+    does every test, tooling or generated file; ``scope="all"`` reads it).
     """
     out = [
         {
@@ -91,6 +94,8 @@ def _unresolved_targets(
             **(
                 {"reason": NO_DIALECT_STATUS}
                 if t in unanalysed_paths
+                else {"reason": "out_of_scope"}
+                if t in out_of_scope_paths
                 else _miss_reason(t, excluded_paths, unscored_paths, repo_root)
             ),
         }

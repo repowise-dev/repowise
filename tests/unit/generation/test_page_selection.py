@@ -120,12 +120,12 @@ def test_path_glob_uses_gitignore_semantics() -> None:
 
 
 def test_path_glob_agrees_with_the_shared_glob_engine() -> None:
-    from repowise.core.analysis.health.config import _compile_glob
+    from repowise.core.analysis.health.config import compile_glob
 
     cases = [("src/*.py", "src/a/b.py"), ("**/b.py", "b.py"), ("src/*/x.py", "src/a/b/x.py")]
     for pattern, path in cases:
         selected = resolve_page_selection(_paths(path), PageSelectionIntent(path_globs=(pattern,)))
-        assert bool(selected.page_ids) == _compile_glob(pattern).match_file(path), (pattern, path)
+        assert bool(selected.page_ids) == compile_glob(pattern).match_file(path), (pattern, path)
 
 
 def test_path_glob_keeps_bare_prefixes_trailing_slashes_and_backslashes() -> None:

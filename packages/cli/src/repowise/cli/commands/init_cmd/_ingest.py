@@ -153,6 +153,11 @@ def index_repository(run: InitRun) -> None:
         OrchestratorMode.FAST if opts.run_mode == "fast" else OrchestratorMode.STANDARD
     )
     index_vector_store = _index_vector_store(run)
+    if not opts.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(run.repo_path)
 
     # Cost column only when a model can be called.
     with progress_steps(

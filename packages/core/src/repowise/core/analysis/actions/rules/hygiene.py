@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
+from repowise.core.analysis.security.paths import is_provider_key
 from repowise.core.support_paths import DOC_EXTENSIONS
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
@@ -19,8 +20,16 @@ from ._text import code, plural
 
 #: Only credential kinds. Pattern kinds (``os_system``, ``pickle_loads``, ...)
 #: are code smells with a high false-positive rate on this scanner today and
-#: stay on the Security tab until its precision work lands.
+#: stay on the Security tab until its precision work lands. Provider key
+#: formats come first, so a file holding both kinds is named by its provider key.
 SECRET_KINDS = {
+    "aws_access_key": "AWS access key",
+    "github_token": "GitHub token",
+    "gitlab_token": "GitLab token",
+    "slack_token": "Slack token",
+    "google_api_key": "Google API key",
+    "stripe_key": "Stripe secret key",
+    "azure_devops_pat": "Azure DevOps token",
     "hardcoded_secret": "hard-coded secret",
     "hardcoded_password": "hard-coded password",
 }
@@ -88,14 +97,29 @@ def live_secret(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
             )
             done = "The secret is read only from a server-side variable."
             tier, severity = "plan", "high"
-        else:
-            kind = SECRET_KINDS[next(s.kind for s in found if s.kind in SECRET_KINDS)]
+        elif any(is_provider_key(s.kind) for s in found):
+            kind = SECRET_KINDS[next(k for k in SECRET_KINDS if any(s.kind == k for s in found))]
             title = f"Rotate the {kind} in {code(path)}"
             impact = "A credential sits in the working tree; anyone who can read the repository can use it."
             done = "Rotate the credential with its provider, then remove it from the file."
-            # The only critical action: a usable credential is exposed until it
-            # is rotated, whatever else the week holds.
+            # The only critical action: a provider's key format is a usable
+            # credential in any code origin, exposed until it is rotated.
             tier, severity = "act_now", "critical"
+        else:
+            kind = SECRET_KINDS[next(k for k in SECRET_KINDS if any(s.kind == k for s in found))]
+            title = f"Check whether the {kind} in {code(path)} is a private credential"
+            impact = (
+                "A value named like a credential sits in the working tree. Some projects "
+                "ship public app keys on purpose; a private one is usable by anyone who "
+                "can read the repository."
+            )
+            done = (
+                "Check whether this is a private credential; if it is, rotate it and move "
+                "it out of the file."
+            )
+            # A keyword match, not a provider's format: a public app key reads
+            # the same, and rotating one breaks every user of it.
+            tier, severity = "plan", "high"
         actions.append(
             Action(
                 rule=rule,
@@ -115,9 +139,10 @@ def live_secret(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
                 done_when=done,
                 evidence_total=len(found),
                 fingerprint=fingerprint(len(found)),
+                # Location and kind only: the stored snippet keeps a masked
+                # value's first characters and the rest of its line.
                 details=tuple(
-                    ActionDetail(path=s.file_path, line=s.line, marker=s.kind, reason=s.snippet)
-                    for s in found
+                    ActionDetail(path=s.file_path, line=s.line, marker=s.kind) for s in found
                 ),
                 commands=(
                     ActionCommand.call(
