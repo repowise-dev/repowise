@@ -352,7 +352,9 @@ class Client {
     public void Stock() {
         var factory = new ChannelFactory<IStock>();
         var client = factory.CreateChannel();
-        client.Quote();
+        if (ready) {
+            client.Quote();
+        }
     }
     public void Orders() {
         var factory = new ChannelFactory<IOrders>();

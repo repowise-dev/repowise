@@ -96,14 +96,31 @@ def _resolve_default_ns(ctx: ScanContext, contracts_by_iface: dict[str, str]) ->
     return "http://tempuri.org/"
 
 
-_METHOD_BLOCK = re.compile(r"\b\w+\s*\([^;{}]*\)\s*\{")
+_METHOD_BLOCK = re.compile(r"\b(?P<name>\w+)\s*\([^;{}]*\)\s*\{")
+_CONTROL_BLOCKS = frozenset(
+    {
+        "if",
+        "else",
+        "foreach",
+        "for",
+        "while",
+        "using",
+        "switch",
+        "catch",
+        "lock",
+        "fixed",
+        "checked",
+        "unchecked",
+    }
+)
 
 
 def _method_scopes(ctx: ScanContext) -> tuple[tuple[int, int], ...]:
     return tuple(
         bounds
         for match in code_matches(ctx, _METHOD_BLOCK)
-        if not ctx.in_string(match.start())
+        if match["name"] not in _CONTROL_BLOCKS
+        and not ctx.in_string(match.start())
         and (bounds := declaration_body(ctx, match.end() - 1)) is not None
     )
 
