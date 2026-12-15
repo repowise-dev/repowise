@@ -18,10 +18,10 @@ from statistics import median
 from typing import Any
 
 from repowise.core.analysis.health.aggregation import module_label
-from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 from repowise.core.analysis.health.rows import field as row_field
 from repowise.core.analysis.health.rows import json_field
 from repowise.core.analysis.held_origins import counts_as_hotspot
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 
 
 def module_health_score(

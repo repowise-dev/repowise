@@ -26,6 +26,7 @@ from typing import Any
 from repowise.core.analysis.health.aggregation import module_label
 from repowise.core.analysis.health.rows import field as row_field
 from repowise.core.analysis.health.rows import json_field
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 from repowise.core.author_identity import (
     IdentityKind,
     IdentityResolver,
@@ -353,7 +354,7 @@ def silo_modules(acc: OwnerAccumulator, module_totals: dict[str, int]) -> int:
     siloed = 0
     for mod, owned in acc.module_files.items():
         total = module_totals.get(mod, 0)
-        if total > 0 and owned / total > 0.8:
+        if total > 0 and owned / total > SILO_OWNER_PCT:
             siloed += 1
     return siloed
 
