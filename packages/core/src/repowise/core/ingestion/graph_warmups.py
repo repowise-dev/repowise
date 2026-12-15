@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..entry_candidacy import is_header
+from .extractors.synthetic_symbols.cpp_macros import _in_comment_or_preproc
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -326,7 +328,14 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::retain]]",
     "[[gnu::used]]",
     "JNI_OnLoad",
+    # Unreal Engine modules register themselves via static init; the primary
+    # game module macro marks where the game itself starts.
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+
+_UE_PRIMARY_MODULE_RE = re.compile(r"\bIMPLEMENT_PRIMARY_GAME_MODULE\s*\(")
 
 
 def _mark_cpp_exported_symbols(
@@ -413,6 +422,15 @@ def _mark_cpp_entry_point_files(
         node = graph.nodes.get(path)
         if node is not None:
             node["is_reachability_root"] = True
+        if (
+            "IMPLEMENT_PRIMARY_GAME_MODULE" in src
+            and not is_header(path)
+            and any(
+                not _in_comment_or_preproc(src, m.start())
+                for m in _UE_PRIMARY_MODULE_RE.finditer(src)
+            )
+        ):
+            _stamp_entry(graph, parsed_files, path)
 
 
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
