@@ -14,11 +14,12 @@ changes export`` uses too, which builds and keeps any missing checklist.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from repowise.core.report.change_answers import ANSWERS, EntryContext, entry
 from repowise.core.report.model import ReportContext, Section, capped, check, report_sections
+from repowise.core.utc import as_utc
 
 _CACHE_KEY = "change-period"
 
@@ -122,10 +123,6 @@ async def _agents(ctx: ReportContext, wanted: set[str]) -> dict[str, tuple[str, 
     }
 
 
-def _utc(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
 async def _oldest_gap(ctx: ReportContext, request: Any, oldest: Any) -> str | None:
     """Why the period starts before the oldest change the index holds, if it does."""
     import asyncio
@@ -133,7 +130,7 @@ async def _oldest_gap(ctx: ReportContext, request: Any, oldest: Any) -> str | No
     from repowise.core.git_refs import resolve
 
     since = request.since
-    oldest_at = _utc(oldest[0])
+    oldest_at = as_utc(oldest[0])
     if since is not None and since >= oldest_at:
         return None
     if not await asyncio.to_thread(resolve, str(ctx.repo_root), f"{oldest[1]}^"):
@@ -151,7 +148,7 @@ async def _head_gap(ctx: ReportContext, request: Any, newest: datetime | None) -
     from repowise.core.git_refs import resolve
 
     until = request.until
-    if until is not None and newest is not None and until <= _utc(newest):
+    if until is not None and newest is not None and until <= as_utc(newest):
         return None
     head = await asyncio.to_thread(resolve, str(ctx.repo_root), "HEAD")
     if not head or not ctx.head_commit or head == ctx.head_commit:
@@ -191,8 +188,8 @@ async def _window(ctx: ReportContext, request: Any) -> dict[str, Any]:
         if gap
     ]
     return {
-        "oldest": _utc(oldest[0]).isoformat() if oldest is not None else None,
-        "newest": _utc(newest).isoformat() if newest else None,
+        "oldest": as_utc(oldest[0]).isoformat() if oldest is not None else None,
+        "newest": as_utc(newest).isoformat() if newest else None,
         "gaps": gaps,
     }
 

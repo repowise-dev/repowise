@@ -1,7 +1,6 @@
 # Change review: Branch `feat/parser`
 
 **Needs tests.** 1 changed file with no test found.
-Next: Add or point to a test for it before merging, then read the files under Look at first.
 
 - Changed: 3 files
 - Source files that depend on it: 2, 1 directly

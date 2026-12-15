@@ -28,6 +28,7 @@ from ....ingestion.python_overload import is_python_overload
 from ....test_paths import is_test_related_path
 from .ast_utils import (
     _find_name,
+    is_extra_function_unit,
     is_function_node,
     is_misread_scope,
     member_name,
@@ -128,6 +129,28 @@ def _is_own_method(node: Node, lmap: LanguageNodeMap, language: str, source: str
     return language != "python" or not is_python_overload(node, source)
 
 
+def _is_ruby_self_singleton(node: Node) -> bool:
+    """True when *node* is Ruby ``class << self``."""
+    if node.type != "singleton_class":
+        return False
+    value = node.child_by_field_name("value")
+    return value is not None and value.type == "self"
+
+
+def _is_ruby_enclosing_singleton(node: Node, language: str, lmap: LanguageNodeMap) -> bool:
+    """True for Ruby ``class << self`` inside an enclosing class or module."""
+    if language != "ruby" or not _is_ruby_self_singleton(node):
+        return False
+    parent = node.parent
+    while parent is not None:
+        if is_function_node(parent, lmap):
+            return False
+        if parent.type in lmap.class_kinds and not _is_ruby_self_singleton(parent):
+            return parent.type != "singleton_class"
+        parent = parent.parent
+    return False
+
+
 def _collect_class_body(
     class_node: Node, lmap: LanguageNodeMap, language: str, source: str
 ) -> _ClassBody:
@@ -136,17 +159,21 @@ def _collect_class_body(
     Stops at nested types (their members are not ours) and does not descend
     into a method body (nested local defs roll up into the method, mirroring
     ``_collect_function_nodes``). Python ``@overload`` stubs are dropped here
-    so they never reach the method counts or LCOM4.
+    so they never reach the method counts or LCOM4. Ruby ``class << self``
+    opens the enclosing class's singleton class, so its methods belong to the
+    enclosing class.
     """
     body = _ClassBody([], [], [])
     stack: list[Node] = list(class_node.children)
     while stack:
         node = stack.pop()
-        if node.type in lmap.class_kinds:
+        if node.type in lmap.class_kinds and not _is_ruby_enclosing_singleton(node, language, lmap):
             body.nested.append(node)
         elif node.type in lmap.function_kinds:
             if _is_own_method(node, lmap, language, source):
                 body.methods.append(node)
+        elif is_extra_function_unit(node, lmap):
+            body.methods.append(node)
         elif node.type in lmap.field_decl_kinds:
             body.field_decls.append(node)
             # A Swift property holds its own function units: a computed
@@ -974,6 +1001,7 @@ def _collect_classes(
         for n in class_nodes
         if (n.parent is None or not is_misread_scope(n.parent, lmap))
         and not (language == "pascal" and fn_nodes is not None and _is_forward_declaration(n))
+        and not _is_ruby_enclosing_singleton(n, language, lmap)
     ]
     classes: list[ClassComplexity] = []
     for class_node in trusted:

@@ -166,6 +166,31 @@ def test_assemble_file_page_dependents_from_graph(
         sample_source_bytes,
     )
     assert "another.py" in ctx.dependents
+    assert ctx.dependents == sorted(ctx.dependents)
+
+
+def test_assemble_file_page_dependents_ignore_in_edge_order(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    """A graph patch re-adds re-resolved files' edges last; the page must not see it."""
+    path = sample_parsed_file.file_info.path
+    pages = []
+    for importers in (("a.py", "b.py", "c.py"), ("c.py", "a.py", "b.py")):
+        graph = sample_graph.copy()
+        for importer in importers:
+            graph.add_node(importer, node_type="file")
+            graph.add_edge(importer, path, edge_type="imports")
+        pages.append(
+            ContextAssembler(sample_config).assemble_file_page(
+                sample_parsed_file,
+                graph,
+                graph_metrics["pagerank"],
+                graph_metrics["betweenness"],
+                graph_metrics["community"],
+                sample_source_bytes,
+            ).dependents
+        )
+    assert pages[0] == pages[1]
 
 
 def test_assemble_file_page_dependencies_from_graph(
@@ -231,7 +256,7 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
     )
 
     assert ctx.dependencies == ["imported.py", "type_provider.py"]
-    assert ctx.dependents == ["importer.py", "framework_entrypoint.py"]
+    assert ctx.dependents == ["framework_entrypoint.py", "importer.py"]
 
 
 def test_assemble_file_page_token_budget_respected(

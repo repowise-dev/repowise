@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from repowise.core.evidence.format_v1 import is_import_row
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ..perf.actionability import BOUNDARY_NOUN, PerformanceFix
@@ -303,12 +304,31 @@ def _measured_step(
     """A measured hotspot's one step, said as its action row's next step when a
     rule fired on what the run measured inside the function
     (``evidence.next_step``); else the generic step stands."""
-    step = (opportunity.measured_row or {}).get("next_step")
-    if not step or not steps:
+    row = opportunity.measured_row or {}
+    step = row.get("next_step")
+    # A statement row's step is said by the edit on its line (:func:`_statement_step`).
+    if not step or not steps or row.get("statements") is not None:
         return steps
-    name = str(steps[0].get("symbol") or "").rsplit("::", 1)[-1]
+    symbol = str(steps[0].get("symbol") or "")
+    name = symbol.rsplit("::", 1)[-1]
+    if is_import_row(symbol):  # an import row's step names its own place
+        name = ""
     action = f"In {name}, {step['next']}" if name else str(step["next"])
     return [{**steps[0], "action": action}, *steps[1:]]
+
+
+def _statement_step(
+    edits: list[dict[str, object]], opportunity: PerformanceOpportunity
+) -> list[dict[str, object]]:
+    """A cause a production statement row confirmed: the edit on the
+    statement's line says the row's N+1 step; every other edit stands."""
+    row = opportunity.measured_row or {}
+    step = row.get("next_step") or {}
+    if row.get("statements") is None or step.get("line") is None:
+        return edits
+    return [
+        {**e, "action": str(step["next"])} if e.get("line") == step["line"] else e for e in edits
+    ]
 
 
 def _suggestion(
@@ -330,8 +350,9 @@ def _suggestion(
         fix.api,
     )
     intro = _measured_step(intro, opportunity)
-    edits = _site_steps(
-        fix.strategy, fix.safety, locations, fix.api, opportunity.boundary_kind
+    edits = _statement_step(
+        _site_steps(fix.strategy, fix.safety, locations, fix.api, opportunity.boundary_kind),
+        opportunity,
     )
     steps = [{"order": index, **step} for index, step in enumerate(intro + edits, 1)]
     # One edit per site, as before, less the sites a loop's one step covers.

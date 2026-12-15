@@ -6,7 +6,7 @@ import fnmatch
 import posixpath
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -36,6 +36,10 @@ class FrameworkFacts:
     #: Files the runtime loads that a glob cannot name, as a predicate over the
     #: path relative to the app root (the App Router's segment conventions).
     entry_match: Callable[[str], bool] | None = None
+    #: The few entry files a reader starts from (Next.js ``app/layout``,
+    #: ``middleware``), relative to the app root: ranked as entry points, where
+    #: the other entry files only stay reachable.
+    front_globs: tuple[str, ...] = ()
 
     def matches(self, manifest: ComposerManifest) -> bool:
         if manifest.type in self.composer_types:
@@ -50,6 +54,12 @@ class FrameworkFacts:
     def config(self, manifest: NpmManifest) -> str | None:
         """The text of the first of :attr:`config_files` beside *manifest*, or None."""
         return next((manifest.configs[n] for n in self.config_files if n in manifest.configs), None)
+
+    def front_files(self, root: str, paths: Iterable[str]) -> list[str]:
+        """The members of *paths* that match a front glob under *root*, sorted."""
+        if not self.front_globs:
+            return []
+        return replace(self, entry_globs=self.front_globs, entry_match=None).entry_files(root, paths)
 
     def entry_files(self, root: str, paths: Iterable[str]) -> list[str]:
         """The members of *paths* that match an entry glob or :attr:`entry_match` under *root*, sorted.

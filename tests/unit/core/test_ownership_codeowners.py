@@ -68,3 +68,28 @@ def test_read_codeowners_takes_the_first_location(tmp_path) -> None:
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @a\n", encoding="utf-8")
     assert read_codeowners(tmp_path) == (".github/CODEOWNERS", "* @a\n")
+
+
+def test_slash_star_owns_direct_children_only_not_nested_files() -> None:
+    # GitHub documents ``docs/*`` as covering ``docs/getting-started.md`` and not
+    # ``docs/build-app/troubleshooting.md``; gitignore semantics would own both.
+    text = "* @org/all\ndocs/* docs@example.com\n"
+    match = CodeownersMatcher(parse_codeowners(text))
+    assert match.owners("docs/getting-started.md") == ("docs@example.com",)
+    assert match.owners("docs/build-app/troubleshooting.md") == ("@org/all",)
+
+
+def test_root_slash_star_owns_repository_root_files_only() -> None:
+    text = "* @org/all\n/* @org/root\n"
+    match = CodeownersMatcher(parse_codeowners(text))
+    assert match.owners("README.md") == ("@org/root",)
+    assert match.owners("pkg/a.py") == ("@org/all",)
+
+
+def test_slash_star_under_a_wildcard_directory_owns_files_at_its_depth() -> None:
+    text = "* @org/all\nsrc/*/* @org/pkg\n**/docs/* @org/docs\n"
+    match = CodeownersMatcher(parse_codeowners(text))
+    assert match.owners("src/a/b.py") == ("@org/pkg",)
+    assert match.owners("src/a/b/c.py") == ("@org/all",)
+    # ``**`` spans any depth, so the pattern keeps gitignore semantics.
+    assert match.owners("pkg/sub/docs/x.md") == ("@org/docs",)

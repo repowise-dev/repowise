@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import logging
 import sys
@@ -65,7 +66,10 @@ def client_closure_types() -> tuple[type[BaseException], ...]:
     every process that merely imports the server package.
 
     Deliberately narrow. ``OSError`` itself is not here — "address in use" is a
-    server fault and shares that base class with a broken pipe.
+    server fault and shares that base class with a broken pipe. Windows' own
+    form of a broken pipe is a plain ``OSError``, and rich turns a broken pipe
+    into ``SystemExit``; only :func:`is_client_closure` can tell those apart,
+    by errno and by what was being handled.
     """
     types: list[type[BaseException]] = [
         BrokenPipeError,
@@ -95,9 +99,48 @@ def client_closure_types() -> tuple[type[BaseException], ...]:
     return tuple(types)
 
 
+def _windows_pipe_closed(exc: BaseException) -> bool:
+    """Windows' form of a write to a pipe whose reader has gone.
+
+    Windows raises a plain ``OSError`` with ``EINVAL`` from the write or flush
+    instead of ``BrokenPipeError``, so a client that closed its end of stdout
+    read as a server fault and the process exited 1. Only an ``EINVAL`` that
+    names no file counts: one from opening a bad path carries its filename.
+    The CLI's ``_stdout_closed`` reads the same form for piped commands.
+    """
+    return (
+        sys.platform == "win32"
+        and type(exc) is OSError
+        and exc.errno == errno.EINVAL
+        and exc.filename is None
+    )
+
+
+def _exit_on_closed_pipe(exc: BaseException) -> bool:
+    """rich's answer to a closed pipe: ``SystemExit(1)`` raised while handling it.
+
+    The server logs through a rich handler on stderr. When the client has
+    closed that pipe, rich catches the ``BrokenPipeError`` itself
+    (``Console.on_broken_pipe``) and raises ``SystemExit(1)``, which logging
+    does not swallow. Inside the task group that exit is one more way the
+    client hanging up arrives, and it was filed as a fault.
+    """
+    context = exc.__context__
+    # Only a broken pipe: a SystemExit raised while handling a cancellation or
+    # an EOF is some code choosing to exit, not rich losing its stream.
+    return isinstance(exc, SystemExit) and (
+        isinstance(context, (BrokenPipeError, ConnectionResetError))
+        or (context is not None and _windows_pipe_closed(context))
+    )
+
+
 def is_client_closure(exc: BaseException) -> bool:
     """Whether *exc* is the far end hanging up rather than a fault here."""
-    return isinstance(exc, client_closure_types())
+    return (
+        isinstance(exc, client_closure_types())
+        or _windows_pipe_closed(exc)
+        or _exit_on_closed_pipe(exc)
+    )
 
 
 class _LeafReader(Protocol):

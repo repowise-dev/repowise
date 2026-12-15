@@ -1,8 +1,8 @@
 """`repowise dead-code` reads the findings the index stored instead of re-parsing.
 
-The stored path answers the default request when the index is at HEAD; a flag
-the stored run did not compute (a floor below the one it stored at) and an
-index behind HEAD fall back to the live analysis. Both paths print one shape.
+The stored path answers the default request, with a note when the index is
+behind HEAD; a flag the stored run did not compute (a floor below the one it
+stored at) falls back to the live analysis. Both paths print one shape.
 """
 
 from __future__ import annotations
@@ -108,14 +108,19 @@ def test_a_floor_below_the_stored_one_runs_live(indexed_repo):
     assert _STORED_ONLY["file_path"] not in {f["file_path"] for f in findings}
 
 
-def test_an_index_behind_head_runs_live(indexed_repo):
+def test_an_index_behind_head_reads_the_store_and_says_so(indexed_repo, monkeypatch):
+    monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
     (indexed_repo / "b.py").write_text("x = 1\n")
     _git(indexed_repo, "add", "b.py")
     _git(indexed_repo, "commit", "-q", "-m", "second")
 
-    findings = _json(indexed_repo)
+    result = CliRunner().invoke(
+        dead_code_command, [str(indexed_repo), "--format", "md", "--no-workspace"]
+    )
 
-    assert _STORED_ONLY["file_path"] not in {f["file_path"] for f in findings}
+    assert result.exit_code == 0, result.output
+    assert "Index is behind HEAD" in result.output
+    assert "stored_symbol" in result.output
 
 
 def test_kind_switches_filter_the_stored_rows(indexed_repo, monkeypatch):
@@ -250,3 +255,34 @@ def test_cross_repo_inputs_resolve_the_alias_of_a_member(tmp_path, monkeypatch):
     assert cross_repo_cut_inputs(member, tmp_path) == {"lookup": tmp_path, "alias": "api"}
     assert cross_repo_cut_inputs(member, None) == {"lookup": None, "alias": None}
     assert cross_repo_cut_inputs(tmp_path / "other", tmp_path) == {"lookup": None, "alias": None}
+
+
+async def _fail_pass(repo_path: Path) -> None:
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
+
+    engine = create_engine(
+        f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}"
+    )
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            await stamp_analysis_failed(session, repo.id, "dead_code")
+    finally:
+        await engine.dispose()
+
+
+def test_a_pass_the_last_index_did_not_finish_runs_live_and_says_so(indexed_repo):
+    run_async(_fail_pass(indexed_repo))
+
+    result = CliRunner().invoke(
+        dead_code_command, [str(indexed_repo), "--format", "md", "--no-workspace"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "did not finish on the last index run" in result.output
+    assert "'repowise init'" in result.output
+    # Live: the row only the store holds is gone, the tree's own finding is there.
+    assert "stored_symbol" not in result.output
+    assert "`unused`" in result.output

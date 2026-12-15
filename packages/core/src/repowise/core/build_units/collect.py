@@ -10,6 +10,7 @@ import structlog
 from repowise.core.build_units.adapters import (
     Found,
     cargo,
+    cmake,
     dart,
     dotnet,
     elixir,
@@ -21,6 +22,8 @@ from repowise.core.build_units.adapters import (
     pascal,
     php,
     python,
+    ruby,
+    scala,
     swift,
 )
 from repowise.core.build_units.model import BuildUnit, BuildUnitIndex, build_file_languages
@@ -42,10 +45,13 @@ _ADAPTERS: tuple[tuple[str, Callable[[ResolverContext], Found]], ...] = (
     ("maven", maven.units),
     ("php", php.units),
     ("python", python.units),
+    ("scala", scala.units),
     ("dart", dart.units),
     ("swift", swift.units),
     ("pascal", pascal.units),
     ("elixir", elixir.units),
+    ("cmake", cmake.units),
+    ("ruby", ruby.units),
 )
 
 

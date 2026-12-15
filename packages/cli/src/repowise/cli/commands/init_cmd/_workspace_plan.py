@@ -123,7 +123,7 @@ def _primary_path(screen: _Screen) -> Any:
 
 def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
     """Re-plan for the current pick: prices, agents and the outside line follow it."""
-    from repowise.cli.editor_setup import planned_agents
+    from repowise.cli.editor_setup import planned_agents, unplanned_agents
     from repowise.cli.providers import template_run_embedder
     from repowise.cli.providers.embedders import embedder_was_requested
 
@@ -152,6 +152,9 @@ def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
         free_embedder=template_run_embedder(resolved, requested),
         model_embedder=resolved,
         agents=planned_agents(primary, screen.editor_options) if plan.editor_setup else (),
+        also_installed=(
+            unplanned_agents(primary, screen.editor_options) if plan.editor_setup else ()
+        ),
         sync=screen.sync,
         outside=outside_lines(primary) if plan.editor_setup else (),
     )

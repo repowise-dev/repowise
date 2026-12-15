@@ -177,10 +177,12 @@ export interface Commit {
   /** Absolute calibration band — kept for transparency, but skews high on
    * repos with large typical commits; prefer {@link review_priority}. */
   change_risk_level: ReviewPriority | null;
-  /** Where this commit's score sits within its repo's distribution, 0–100. */
-  risk_percentile: number;
-  /** Repo-relative tercile of the diff-size percentile; size, not danger. */
-  review_priority: ReviewPriority;
+  /** Where this commit's score sits among the commits before it, 0–100. Null
+   * when it is unscored or too few scored commits precede it. */
+  risk_percentile: number | null;
+  /** Repo-relative tercile of the diff-size percentile; size, not danger.
+   * Null exactly when `risk_percentile` is. */
+  review_priority: ReviewPriority | null;
   /** Label of the dominant risk driver, so rows explain themselves without
    * opening the detail sheet. Null when the commit was never risk-scored. */
   top_driver?: string | null;

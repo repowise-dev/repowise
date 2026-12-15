@@ -37,8 +37,9 @@ from repowise.core.persistence.database import (
     LANCEDB_DIRNAME,
     MCP_CACHE_DIRNAME,
     STATE_FILENAME,
+    VECTORS_DIRNAME,
 )
-from repowise.core.persistence.vector_store.lancedb_store import KEYLESS_MARKER
+from repowise.core.persistence.vector_store.numpy_store import KEYLESS_MARKER
 from repowise.core.pipeline.cleanup_debt import CLEANUP_DEBT_FILENAME
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME as _GRAPH_SEED
 from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RESOLVED_IMPORTS
@@ -91,6 +92,9 @@ CARRIED_GLOBS: tuple[str, ...] = (_DEEP_CACHE_GLOB,)
 CARRIED_DIRS: tuple[str, ...] = (
     EPISODES_DIRNAME,
     DOCUMENT_CACHE_DIRNAME,
+    VECTORS_DIRNAME,
+    # A store from before 0.63: carried so an index restored with only that
+    # store still says to run ``repowise reindex`` rather than going keyless.
     LANCEDB_DIRNAME,
     MCP_CACHE_DIRNAME,
 )

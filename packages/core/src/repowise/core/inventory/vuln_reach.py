@@ -245,6 +245,13 @@ def _below_imported(imports: tuple[ImportSite, ...], dependency: Dependency) -> 
     return TierResult("not_imported", "no_import_site")
 
 
+#: Version of what the tiers mean. Bump it when the fold, the production
+#: roots, the package linker or the shown policy
+#: (:func:`~.advisory_tiers.shown`) changes an outcome, so a consumer that
+#: stores tiers knows to recompute them.
+ADVISORY_TIERS_VERSION = 1
+
+
 def tier_advisory(
     *,
     ecosystem: str,
@@ -339,6 +346,7 @@ def _by_calls(
 
 
 __all__ = [
+    "ADVISORY_TIERS_VERSION",
     "MAX_SITES",
     "NON_SHIPPING_ORIGINS",
     "TIERS",

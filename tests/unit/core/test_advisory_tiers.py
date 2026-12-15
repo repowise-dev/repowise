@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,16 +10,20 @@ import pytest
 from repowise.core.ingestion.external_calls import ExternalCallSite
 from repowise.core.inventory.advisories import join_usage, load_advisories
 from repowise.core.inventory.advisory_tiers import (
+    ReachFacts,
     called_advisories_in_files,
     check_package,
+    load_reach_facts,
+    shown,
     split_version,
     tier_advisories,
 )
+from repowise.core.inventory.vuln_reach import Site, TierResult
 from repowise.core.persistence.crud.external_call_sites import (
     replace_external_call_sites,
     stamp_external_call_sites,
 )
-from repowise.core.persistence.models import GraphEdge
+from repowise.core.persistence.models import GraphEdge, HealthFileMetric
 from tests.unit.core.inventory_fixture import REPO, session  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "advisories"
@@ -213,3 +218,46 @@ async def test_check_package(session, tmp_path):  # noqa: F811
 )
 def test_split_version(query, expected):
     assert split_version(query) == expected
+
+
+_SITE = Site("src/app/util.py", 5, "requests.get")
+
+
+@pytest.mark.parametrize(
+    ("tier", "expected"),
+    [
+        (TierResult("reachable", "call", (_SITE,)), ("package_called", "call", (_SITE,))),
+        (TierResult("package_called", "call", (_SITE,)), ("package_called", "call", (_SITE,))),
+        (TierResult("imported", "shipping_import", (_SITE,)), ("imported", "shipping_import", (_SITE,))),
+        (TierResult("indirect_unknown", "indirect_dependency", (_SITE,)), ("unknown", "no_shipping_import", ())),
+        (TierResult("test_or_dev_only", "non_shipping_imports_only", (_SITE,)), ("unknown", "no_shipping_import", ())),
+        (TierResult("not_imported", "no_import_site"), ("unknown", "no_shipping_import", ())),
+    ],
+)  # fmt: skip
+def test_shown_maps_every_fold_tier(tier, expected):
+    assert shown(tier) == expected
+
+
+async def test_load_reach_facts_reads_every_root_and_round_trips(session, tmp_path):  # noqa: F811
+    await _seed_calls(session)
+    session.add(
+        HealthFileMetric(repository_id=REPO, file_path="src/app/util.py", code_origin="production")
+    )
+    await session.commit()
+
+    facts = await load_reach_facts(session, REPO)
+    assert [c.file_path for c in facts.calls] == ["src/app/util.py", "src/old/legacy.py"]
+    assert facts.calls_complete
+    assert "src/app/util.py::fetch" in facts.reachable
+    assert "src/old/legacy.py::old" not in facts.reachable
+    assert facts.origins == {"src/app/util.py": "production"}
+    assert ReachFacts.from_dict(json.loads(json.dumps(facts.as_dict()))) == facts
+
+    narrowed = await load_reach_facts(
+        session, REPO, file_paths=["src/old/legacy.py"], paths=[], reach=False
+    )
+    assert [c.file_path for c in narrowed.calls] == ["src/old/legacy.py"]
+    assert narrowed.reachable == frozenset()
+    assert narrowed.origins == {}
+    assert (await load_reach_facts(session, REPO, external_nodes=())).calls == ()
+    assert ReachFacts.from_dict({}) == ReachFacts()

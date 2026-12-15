@@ -8,6 +8,8 @@ integration test once wiring lands.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -394,7 +396,128 @@ async def test_index_checkpoint_is_timed(sf, monkeypatch):
     )
 
     assert "persist.checkpoint" in recorder.timings
-    assert recorder._inner.phases == [("start", "checkpoint.index"), ("done", "checkpoint.index")]
+    # Each part of the write is a row of its own: minutes each on a large repo.
+    assert recorder._inner.phases == [
+        ("start", "checkpoint.index"),
+        ("start", "checkpoint.graph"),
+        ("done", "checkpoint.graph"),
+        ("start", "checkpoint.git"),
+        ("done", "checkpoint.git"),
+        ("done", "checkpoint.index"),
+    ]
+    assert "checkpoint.graph" in recorder.timings
+
+
+async def test_the_index_checkpoint_leaves_planner_statistics(sf, monkeypatch):
+    """The analysis after the checkpoint reads the graph it wrote.
+
+    On a first index the store had no statistics until the final write, so
+    SQLite planned every batched ``graph_edges`` read of the reach walks with
+    the wide covering index, a near full scan per query.
+    """
+    from sqlalchemy import text
+
+    from repowise.core.pipeline.phase_timing import PhaseTimingRecorder
+
+    repo_id = await _make_repo(sf)
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_git", _ok)
+
+    recorder = PhaseTimingRecorder(_RecordingProgress())
+    await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+        parsed_files=[],
+        graph_builder=None,
+        git_metadata_list=[],
+        progress=recorder,
+    )
+
+    async with sf() as session:
+        stats = await session.execute(text("SELECT COUNT(*) FROM sqlite_stat1"))
+        assert stats.scalar() > 0
+    assert "checkpoint.planner_stats" in recorder.timings
+
+
+async def test_a_failed_index_checkpoint_leaves_the_statistics_alone(sf, monkeypatch):
+    repo_id = await _make_repo(sf)
+    refreshed: list[object] = []
+
+    def _boom(*_a: object, **_k: object):
+        raise RuntimeError("database is locked")
+
+    async def _refresh(engine: object, *_a: object) -> None:
+        refreshed.append(engine)
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _boom)
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _refresh)
+
+    await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+        parsed_files=[], graph_builder=None, git_metadata_list=[], progress=_RecordingProgress()
+    )
+
+    assert refreshed == []
+
+
+async def test_a_failed_statistics_refresh_keeps_the_checkpoint(sf, monkeypatch):
+    repo_id = await _make_repo(sf)
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _refresh(*_a: object) -> None:
+        raise TimeoutError("pool exhausted")
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_git", _ok)
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _refresh)
+
+    progress = _RecordingProgress()
+    ctrl = ResumeController(sf, repo_id, resume=False)
+    await ctrl.checkpoint_index(
+        parsed_files=[], graph_builder=None, git_metadata_list=[], progress=progress
+    )
+
+    assert ("done", "checkpoint.index") in progress.phases
+    assert ctrl.index_persisted
+
+
+async def test_an_interrupted_statistics_refresh_keeps_the_index_resumable(sf, monkeypatch):
+    repo_id = await _make_repo(sf)
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _interrupted(*_a: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_git", _ok)
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _interrupted)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+            parsed_files=[], graph_builder=None, git_metadata_list=[], progress=None
+        )
+
+    assert await ResumeController(sf, repo_id, resume=True).can_skip(ResumePhase.INDEX)
+
+
+async def test_a_factory_without_an_engine_skips_the_refresh(monkeypatch):
+    from repowise.core.pipeline.resume.controller import _refresh_planner_stats
+
+    called: list[object] = []
+
+    async def _refresh(engine: object, *_a: object) -> None:
+        called.append(engine)
+
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _refresh)
+
+    await _refresh_planner_stats(object(), None)
+
+    assert called == []
 
 
 async def test_index_checkpoint_times_the_scan_and_the_change_rebuild(sf, monkeypatch):
@@ -503,6 +626,119 @@ async def test_failed_symbol_analysis_reconciliation_keeps_analysis_retryable(sf
             "a resumed run will have to recompute dead code, health and decisions.",
         )
     ]
+
+
+async def test_analysis_checkpoint_writes_what_the_final_persist_would(sf, monkeypatch):
+    """The checkpoint reads the working tree the final persist reads, and says it landed.
+
+    The final persist skips the analysis rows on that word, so the rows the
+    checkpoint wrote must be the ones it would have written: same reports and
+    the same ``repo_path``, which decides plan liveness and decision staleness.
+    """
+    seen: dict[str, object] = {}
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _analysis(view: object, *_a: object, **_k: object) -> None:
+        seen["repo_path"] = view.repo_path
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_analysis", _analysis)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+    assert ctrl.analysis_persisted is False
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+        repo_path="/work/r",
+    )
+
+    assert seen["repo_path"] == "/work/r"
+    assert ctrl.analysis_persisted is True
+
+
+async def test_a_failed_analysis_checkpoint_leaves_the_final_persist_to_write(sf, monkeypatch):
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("analysis write failed")
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _boom)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+    progress = _RecordingProgress()
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+        progress=progress,
+    )
+
+    assert ctrl.analysis_persisted is False
+    # The part that failed shows no done row, and nothing after it started.
+    assert progress.phases == [("start", "checkpoint.analysis"), ("start", "checkpoint.symbols")]
+
+
+async def test_a_skipped_best_effort_step_leaves_the_final_persist_to_retry(sf, monkeypatch):
+    """A drift or snapshot write the checkpoint logged and skipped is not on disk.
+
+    The final persist used to write every analysis row again, which retried it;
+    it still does whenever the checkpoint's write was not whole.
+    """
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _partial(*_a: object, **_k: object) -> bool:
+        return False
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_analysis", _partial)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+    )
+
+    assert ctrl.analysis_persisted is False
+    # The checkpoint itself landed: a resume may still skip the analysis.
+    assert ResumePhase.ANALYSIS in await ResumeLedger(sf, repo_id).completed_phases()
+
+
+async def test_persist_analysis_reports_a_skipped_drift_write(sf, monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.persist import persist_analysis
+
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("repowise.core.persistence.crud.replace_doc_drift_guarded", _boom)
+    repo_id = await _make_repo(sf)
+    view = SimpleNamespace(
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        doc_drift_report=SimpleNamespace(findings=[]),
+        git_metadata_list=[],
+        vector_store=None,
+        repo_path=None,
+    )
+    async with get_session(sf) as session:
+        assert await persist_analysis(view, session, repo_id) is False
+        view.doc_drift_report = None
+        assert await persist_analysis(view, session, repo_id) is True
 
 
 async def test_decision_extraction_completion_tracking(sf, monkeypatch):

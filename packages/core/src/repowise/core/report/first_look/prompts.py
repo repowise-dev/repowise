@@ -21,7 +21,7 @@ from repowise.core.agent_prompts import (
     render_perf_opportunity,
 )
 
-from .model import SECTION_CAP, FirstLookReport, Item
+from .model import FirstLookReport, Item, section_cap
 
 
 def perf_detail(row: Any) -> dict[str, Any]:
@@ -141,17 +141,20 @@ def render_report_prompt(
     *,
     flavor: str = "generic",
     repo_name: str | None = None,
-    per_section: int = SECTION_CAP,
+    per_section: int | None = None,
     statuses: Mapping[str, str] | None = None,
 ) -> str:
     """The "Work through this report" prompt: the open items a page shows, in
-    report order. *statuses* is each item's status (:mod:`.marks`); an item
-    with none reads as open."""
+    report order (*per_section* each, else :func:`.model.section_cap`).
+    *statuses* is each item's status (:mod:`.marks`); an item with none reads
+    as open."""
     statuses = statuses or {}
     items: list[Mapping[str, Any]] = [
         i.to_json()
         for s in report.sections
-        for i in [i for i in s.items if statuses.get(i.id, "open") == "open"][:per_section]
+        for i in [i for i in s.items if statuses.get(i.id, "open") == "open"][
+            : per_section or section_cap(s.key)
+        ]
     ]
     return render_first_look_report(items, flavor, repo_name or report.repo.get("name"))
 

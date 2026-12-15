@@ -37,10 +37,10 @@ def render_checks(ctx: CheckContext, checks: list[DoctorCheck], all_ok: bool) ->
 
     warnings = sum(c.level == "warn" for c in checks)
     if all_ok and warnings:
-        console.print(
-            f"[bold green]All checks passed[/bold green], "
-            f"[{WARN}]{warnings} warning(s) worth a look.[/{WARN}]"
-        )
+        # A warning is not a pass: it names what to look at, so the summary
+        # leads with the count and only says nothing failed.
+        noun = "warning" if warnings == 1 else "warnings"
+        console.print(f"[{WARN}]{warnings} {noun} worth a look[/{WARN}], nothing failed.")
     elif all_ok:
         console.print("[bold green]All checks passed![/bold green]")
     else:

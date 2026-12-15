@@ -161,6 +161,11 @@ _ORPHAN_PREDICATE = (
 _ORPHAN_COUNT_SQL = f"SELECT count(*) FROM page_fts WHERE {_ORPHAN_PREDICATE}"
 _ORPHAN_DELETE_SQL = f"DELETE FROM page_fts WHERE {_ORPHAN_PREDICATE}"
 
+# The pages the index holds. A tombstone stays in ``wiki_pages`` for stale-path
+# tracking but leaves the index, so a schema rebuild refilling it put every
+# tombstone back as an orphan for doctor to report.
+_LIVE_PAGES = "WHERE freshness_status != 'tombstone'"
+
 # The text PostgreSQL indexes and searches. The GIN index built by the Alembic
 # migration uses this exact expression: any drift between the two silently
 # drops the index from the query plan, leaving a sequential scan that still
@@ -441,6 +446,8 @@ class FullTextSearch:
             indexed_count = int(indexed_rows.scalar() or 0)
             page_rows = await conn.execute(text("SELECT count(*) FROM wiki_pages"))
             page_count = int(page_rows.scalar() or 0)
+            live_rows = await conn.execute(text(f"SELECT count(*) FROM wiki_pages {_LIVE_PAGES}"))
+            live_count = int(live_rows.scalar() or 0)
             orphan_count = await self._count_orphans(conn)
 
         # The rebuild is a delete followed by a refill from a different table,
@@ -477,7 +484,7 @@ class FullTextSearch:
         _log.info(
             "Rebuilding page_fts to add %s (%d pages to reindex)",
             ", ".join(missing),
-            page_count,
+            live_count,
         )
         async with self._engine.begin() as conn:
             await conn.execute(text("DROP TABLE page_fts"))
@@ -489,16 +496,16 @@ class FullTextSearch:
                     "SELECT id, COALESCE(title,''), COALESCE(content,''), "
                     "       COALESCE(summary,''), COALESCE(target_path,''), "
                     f"      {_VOCABULARY_SQL}, COALESCE(digest,'') "
-                    "FROM wiki_pages"
+                    f"FROM wiki_pages {_LIVE_PAGES}"
                 )
             )
             written = await conn.execute(text("SELECT count(*) FROM page_fts"))
             refilled = int(written.scalar() or 0)
 
-        if refilled != page_count:
+        if refilled != live_count:
             # Nothing in the statement above should be able to drop a row, so
             # a mismatch means the page table moved underneath the rebuild.
-            _log.warning("page_fts rebuild wrote %d rows for %d pages", refilled, page_count)
+            _log.warning("page_fts rebuild wrote %d rows for %d pages", refilled, live_count)
 
     @staticmethod
     async def _page_table_exists(conn) -> bool:

@@ -474,6 +474,21 @@ def test_build_local_web_installs_then_builds(tmp_path, fake_run) -> None:
     assert all(c[1]["cwd"] == str(tmp_path) and c[1]["check"] for c in calls)
 
 
+def test_build_local_web_names_each_step_and_never_says_first_time(
+    tmp_path, fake_run, monkeypatch
+) -> None:
+    from rich.console import Console
+
+    out = io.StringIO()
+    monkeypatch.setattr(_web_assets, "console", Console(file=out, width=200))
+    assert serve_cmd._build_local_web(tmp_path, "npm") is True
+    text = out.getvalue()
+    assert "first time only" not in text
+    assert (
+        text.index("npm install") < text.index("npm run build") < text.index("Built the web UI in")
+    )
+
+
 def test_build_local_web_skips_install_with_node_modules(tmp_path, fake_run) -> None:
     calls = fake_run["calls"]
     (tmp_path / "node_modules").mkdir()
@@ -563,6 +578,9 @@ def test_start_frontend_none_without_any_bundle(web_cache, fake_popen) -> None:
 class _Proc:
     def __init__(self, events: list) -> None:
         self.events = events
+
+    def poll(self) -> None:
+        return None
 
     def terminate(self) -> None:
         self.events.append("terminate")

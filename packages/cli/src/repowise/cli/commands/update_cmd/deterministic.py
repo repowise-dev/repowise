@@ -173,6 +173,7 @@ def regenerate_deterministic_page_ids(
     prior_page_ids: dict | None = None,
     vector_store: Any = None,
     stats_out: dict[str, int] | None = None,
+    embed_during_generation: bool = True,
 ) -> list:
     """Render exact deterministic page ids from the complete repository view.
 
@@ -206,6 +207,7 @@ def regenerate_deterministic_page_ids(
         only_page_ids=page_ids,
         vector_store=vector_store,
         stats_out=stats_out,
+        embed_during_generation=embed_during_generation,
     )
     onboarding = {pid for pid in page_ids if pid.startswith("onboarding:")}
     if onboarding and len(degraded) == degraded_before:
@@ -301,10 +303,10 @@ def _render_pages(
 
         # Only build a store when there is a real embedder to build it with.
         # The mock is the index-only default, and writing its 8-wide vectors
-        # into a store some earlier run filled at 1536 makes LanceDB drop the
-        # table, taking every page and decision embedding with it. Skipping
-        # leaves that store untouched; full-text search is unaffected either
-        # way. It also keeps the lancedb import off the post-commit hook's
+        # into a store some earlier run filled at 1536 would rebuild the store
+        # at the new width, taking every page and decision embedding with it.
+        # Skipping leaves that store untouched; full-text search is unaffected
+        # either way. It also keeps the store's load off the post-commit hook's
         # path, which is the one place in this command that avoids it.
         resolved_vector_store = vector_store
         try:

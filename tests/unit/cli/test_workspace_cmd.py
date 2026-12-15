@@ -122,8 +122,9 @@ class TestWorkspaceList:
 
     def test_list_no_workspace_errors(self, runner, tmp_path):
         result = runner.invoke(cli, ["workspace", "list", str(tmp_path)])
-        # Should exit non-zero or print a helpful error — no workspace found
-        assert result.exit_code != 0 or "No .repowise-workspace.yaml" in result.output
+        assert result.exit_code == 1
+        assert "is not in a Repowise workspace" in result.output
+        assert "Next: repowise init <folder that holds your repos>" in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +536,8 @@ class TestWorkspaceDiagnostics:
         _write_workspace_config(tmp_path, repos=[{"path": "backend", "alias": "backend"}])
         result = runner.invoke(cli, ["workspace", "diagnostics", str(tmp_path)])
         assert result.exit_code != 0
-        assert "No system graph found" in result.output
+        assert "has no cross-repo graph yet" in result.output
+        assert "Next: repowise update --workspace" in result.output
 
     def test_diagnostics_help(self, runner):
         result = runner.invoke(cli, ["workspace", "diagnostics", "--help"])
@@ -901,7 +903,8 @@ class TestWorkspaceCheck:
         self._write_config_with_rule(tmp_path, [])
         result = runner.invoke(cli, ["workspace", "check", str(tmp_path)])
         assert result.exit_code != 0
-        assert "No system graph found" in result.output
+        assert "has no cross-repo graph yet" in result.output
+        assert "Next: repowise update --workspace" in result.output
 
     def test_check_help(self, runner):
         result = runner.invoke(cli, ["workspace", "check", "--help"])
@@ -1375,7 +1378,8 @@ class TestWorkspaceMetrics:
         _write_workspace_config(tmp_path, [{"path": "a", "alias": "a"}])
         result = runner.invoke(cli, ["workspace", "metrics", str(tmp_path)])
         assert result.exit_code != 0
-        assert "No system graph found" in result.output
+        assert "has no cross-repo graph yet" in result.output
+        assert "Next: repowise update --workspace" in result.output
 
 
 # ---------------------------------------------------------------------------

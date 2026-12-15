@@ -47,6 +47,7 @@ from repowise.cli.commands.upgrade_state import (
     _unpack_upgrade_result,
     _upgrade_checkpoint,
 )
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     get_head_commit,
@@ -180,13 +181,17 @@ async def _backfill_git(
         upsert_git_commits_bulk,
         upsert_git_metadata_bulk,
     )
+    from repowise.core.persistence.crud.issue_links import load_tracker_fixes
     from repowise.core.persistence.stores.sql_job_store import SqlJobStore
 
+    async with get_session(sf) as session:
+        tracker_fixes = await load_tracker_fixes(session, repo_id)
     indexer = GitIndexer(
         repo_path,
         commit_limit=commit_limit,
         follow_renames=follow_renames,
         tier=GitIndexTier.FULL,
+        tracker_fixes=tracker_fixes,
     )
 
     async with get_session(sf) as session:
@@ -205,6 +210,10 @@ async def _backfill_git(
         # (Foundation 1 only wrote them on the full orchestrator index).
         if summary.commit_rows:
             await upsert_git_commits_bulk(session, repo_id, summary.commit_rows)
+            if tracker_fixes:
+                from repowise.core.pipeline.incremental import reconcile_issue_fix_flags
+
+                await reconcile_issue_fix_flags(session, repo_id, tracker_fixes)
         await clear_attribution_if_disabled(session, repo_id)
 
     console.print(
@@ -516,7 +525,7 @@ def _upgrade_embedding(
 ) -> tuple[Any, Any, str | None]:
     """The embedder and vector store pages are embedded into as they are generated.
 
-    The store is the same LanceDB directory `init` and `update` write to; without
+    The store is the same `.repowise/vectors` directory `init` and `update` write to; without
     it the written wiki would be invisible to semantic search. *summaries* is
     False for a template upgrade, which reads no summaries back from the store.
     """
@@ -770,8 +779,10 @@ def upgrade_to_full(
     pages. With no model configured the documentation is built from code: no
     model calls and no spend.
     """
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.cli.ui import load_dotenv
     from repowise.core.generation import GenerationConfig
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
 
     load_dotenv(repo_path)
     state = load_state(repo_path)
@@ -828,6 +839,10 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        try:
+            run_async(recover_pending_decision_vectors(repo_path))
+        except DecisionVectorRecoveryError as exc:
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
         provider_block = _provider_block(
             provider,
             embedder_name,

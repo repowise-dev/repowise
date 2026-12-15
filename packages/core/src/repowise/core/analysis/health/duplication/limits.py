@@ -59,7 +59,7 @@ class DuplicationLimits:
     max_tokens_per_file: int = 100_000
     # Stop collecting once the repo-wide window count crosses this. Bounds
     # peak memory and bucketing time on very large repos. Files are collected
-    # production first (``budget_cut.collection_order``).
+    # production first, then tests (``budget_cut.collection_order``).
     max_total_windows: int = 5_000_000
 
     # --- bucket all-pairs guard (the O(k^2) cap) ---

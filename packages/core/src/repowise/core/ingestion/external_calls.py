@@ -15,7 +15,9 @@ from typing import Any, Literal
 
 #: Bump when what is recorded changes; a store stamped with another version is
 #: incomplete, and the next update rebuilds the graph in full to refill it.
-EXTERNAL_CALL_SITES_VERSION = 1
+#: 2: calls on a module that jest.mock or vi.mock replaced are no longer
+#: recorded as calls into the package (#6429).
+EXTERNAL_CALL_SITES_VERSION = 2
 
 #: Languages whose import bindings prove a call's package, to the ecosystem
 #: their imports come from.

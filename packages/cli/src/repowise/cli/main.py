@@ -1,4 +1,4 @@
-"""repowise CLI — codebase intelligence for developers and AI."""
+"""repowise CLI: this repo's dependency graph, git history and decisions for your agent."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from repowise.core.registry import cli_registry, register_lazy_command
 @click.version_option(version=__version__, prog_name="repowise")
 @click.pass_context
 def cli(ctx: click.Context) -> None:
-    """repowise -- codebase intelligence for developers and AI."""
+    """repowise gives your agent this repo's dependency graph, git history and recorded decisions."""
     # Self-heal: repair agent hook entries whose shape a past repowise version
     # wrote and a later one changed. Silent, idempotent, and now stamped, so it
     # costs one small read per invocation rather than two JSON config parses.

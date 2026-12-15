@@ -139,7 +139,7 @@ def _stated_embedder(run: InitRun) -> str:
     return f"{embedder_label(name, run.repo_path)} ({reason})"
 
 
-def _verify_provider(provider: Any, reasoning: str) -> None:
+def _verify_provider(provider: Any, reasoning: str, repo_path: Any = None) -> None:
     """One tiny generate call, so a bad key fails before the index is built."""
     from repowise.core.providers.llm.base import ProviderError
 
@@ -158,10 +158,30 @@ def _verify_provider(provider: Any, reasoning: str) -> None:
 
             maybe_hint("provider_fail")
             raise reasoned_error(
-                f"Provider validation failed: {exc}",
+                f"Provider validation failed: {exc}\n"
+                f"{_validation_fix(getattr(provider, 'provider_name', ''), repo_path)}",
                 reason="provider_validation_failed",
             ) from exc
     console.print(f"  [{OK}]{glyph('ok')}[/] Provider connection verified")
+
+
+def _validation_fix(provider_name: str, repo_path: Any) -> str:
+    """The ways past a provider that failed its check, starting where its key came from."""
+    from repowise.core.providers.llm.resolve import resolve_api_key
+
+    try:
+        _key, source = resolve_api_key(provider_name, repo_path)
+    except Exception:  # the fix line must never replace the real error
+        source = None
+    way_round = (
+        "another provider with --provider, or run `repowise init --no-prose` "
+        "to build the documentation from code with no model."
+    )
+    if source:
+        return (
+            f"The {provider_name} key was read from {source}: check it there, or choose {way_round}"
+        )
+    return f"Choose {way_round}"
 
 
 def resolve_docs_provider(run: InitRun) -> None:
@@ -179,4 +199,4 @@ def resolve_docs_provider(run: InitRun) -> None:
     # Nothing to verify when there is no provider: this run renders from
     # templates and never calls a model.
     if run.provider is not None:
-        _verify_provider(run.provider, run.resolved_reasoning)
+        _verify_provider(run.provider, run.resolved_reasoning, run.repo_path)

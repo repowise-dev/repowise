@@ -51,7 +51,12 @@ logger = logging.getLogger(__name__)
 #:
 #: ``response_chars`` / ``response_tokens`` size the delivered payload; plain
 #: counts, never content, so a field before/after of payload size exists.
-_META_FLAGS = ("index_behind", "embedder_degraded")
+#:
+#: ``checkout_borrowed`` replaces ``index_behind`` on a call from a worktree
+#: that reads the main checkout's index: its branch differs from that index by
+#: design, and counting it as lag would inflate a rate meant to say how often
+#: ``repowise update`` is due.
+_META_FLAGS = ("index_behind", "embedder_degraded", "checkout_borrowed")
 _RESULT_ENUMS = ("confidence", "retrieval_quality", "grounding", "degraded")
 
 #: Every property an ``mcp_tool_call`` event may carry. Anything else is
@@ -73,6 +78,7 @@ MCP_TOOL_CALL_FIELDS = frozenset(
         "cold_start",
         "index_mode",
         "provider_kind",
+        "grade_reason",
         "empty_result",
         "include",
         *(f"{stage}_ms" for stage in interaction.STAGES),
@@ -204,6 +210,8 @@ def _call_facts(tool: str, result: Any) -> dict[str, Any]:
             facts["error_source"] = live.error_source
         if live.provider_kind:
             facts["provider_kind"] = live.provider_kind
+        if live.grade_reason:
+            facts["grade_reason"] = live.grade_reason
         for stage, ms in live.stage_ms.items():
             facts[f"{stage}_ms"] = ms
     if not isinstance(result, dict):
@@ -272,6 +280,8 @@ def _result_flags(result: dict[str, Any]) -> dict[str, Any]:
         for key in _META_FLAGS:
             if isinstance(meta.get(key), bool):
                 flags[key] = meta[key]
+        if flags.get("checkout_borrowed") is True:
+            flags.pop("index_behind", None)
     return flags
 
 

@@ -234,6 +234,13 @@ export interface FirstLookLivingReport extends Omit<FirstLookReport, "sections">
 /** Items one section shows before "N more in the app" (core's `SECTION_CAP`). */
 export const FIRST_LOOK_SECTION_CAP = 12;
 
+/** Sections that list fewer (core's `SECTION_CAPS`). */
+export const FIRST_LOOK_SECTION_CAPS: Readonly<Record<string, number>> = { decisions: 5 };
+
+/** Items section *key* shows before "N more in the app" (core's `section_cap`). */
+export const firstLookSectionCap = (key: string): number =>
+  FIRST_LOOK_SECTION_CAPS[key] ?? FIRST_LOOK_SECTION_CAP;
+
 /** `GET /api/repos/{id}/reports/first-look` with the living report typed. */
 export type FirstLookPage = Omit<FirstLookResponse, "report"> & {
   report: FirstLookLivingReport;

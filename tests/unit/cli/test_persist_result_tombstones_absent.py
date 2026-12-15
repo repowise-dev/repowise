@@ -22,7 +22,7 @@ from repowise.core.generation.models import GeneratedPage
 from repowise.core.persistence import FullTextSearch, get_session
 from repowise.core.persistence.crud import upsert_page
 from repowise.core.persistence.models import Page, PageVersion, WikiSymbol
-from repowise.core.persistence.vector_store import LanceDBVectorStore
+from repowise.core.persistence.vector_store import NumpyVectorStore
 from repowise.core.pipeline.cleanup_debt import load_cleanup_debt, record_cleanup_debt
 from repowise.core.providers.embedding.base import MockEmbedder
 
@@ -201,7 +201,7 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
     finally:
         await engine.dispose()
 
-    vector_store = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    vector_store = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     await vector_store.embed_batch([(f"file_page:{path}", path, {}) for path in paths])
     await vector_store.close()
 
@@ -233,7 +233,7 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
     finally:
         await engine.dispose()
 
-    reopened = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    reopened = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     try:
         assert await reopened.list_page_ids() == {
             "file_page:kept.py",
@@ -321,24 +321,24 @@ async def test_fast_reinit_closes_delete_only_store_when_cleanup_fails(
                 page.freshness_status = "tombstone"
         finally:
             await engine.dispose()
-    store = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    store = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     await store.embed_batch([("file_page:gone.py", "gone", {})])
     await store.close()
     opened = []
 
     async def unavailable(self, page_ids):
-        await self._ensure_connected()
+        await self.open()
         opened.append(self)
         raise RuntimeError("vector cleanup unavailable")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr(LanceDBVectorStore, "delete_many", unavailable)
+        patcher.setattr(NumpyVectorStore, "delete_many", unavailable)
         with pytest.raises(RuntimeError, match="vector cleanup unavailable"):
             await persist_result(_result("r", []), repo_path)
 
     assert len(opened) == 1
-    assert opened[0]._db is None
-    assert opened[0]._table is None
+    # Closed: the row the open loaded is released.
+    assert len(opened[0]) == 0
     assert await _status(repo_path, "file_page:gone.py") == (
         "tombstone" if already_tombstoned else "fresh"
     )
@@ -348,7 +348,7 @@ async def test_fast_reinit_closes_delete_only_store_when_cleanup_fails(
 
     assert await _status(repo_path, "file_page:gone.py") == "tombstone"
     assert load_cleanup_debt(repo_path)["vectors"] == set()
-    reopened = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    reopened = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     try:
         assert await reopened.list_page_ids() == set()
     finally:

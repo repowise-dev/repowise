@@ -93,6 +93,16 @@ def network_disabled() -> bool:
     )
 
 
+def update_check_disabled() -> bool:
+    """True when ``REPOWISE_OFFLINE`` or ``DO_NOT_TRACK`` is set.
+
+    Gates the PyPI release check and the release-notes fetches. Narrower than
+    :func:`network_disabled` on purpose: turning telemetry off with
+    ``REPOWISE_TELEMETRY_DISABLED`` should not also hide upgrade notices.
+    """
+    return any(_env_truthy(n) for n in ("REPOWISE_OFFLINE", "DO_NOT_TRACK"))
+
+
 def debug_mode() -> bool:
     """``REPOWISE_TELEMETRY_DEBUG`` prints the payload to stderr instead of sending."""
     return _env_truthy("REPOWISE_TELEMETRY_DEBUG")

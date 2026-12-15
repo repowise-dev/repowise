@@ -29,6 +29,7 @@ from typing import Any
 import click
 from rich.markup import escape
 
+from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import console, run_async
 from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 from repowise.cli.platform import decision_sync as ds
@@ -437,7 +438,7 @@ def push_command(path: str | None, dry_run: bool, fmt: str) -> None:
         _save_sent(repo_path, sent)
     _report_push(items, snapshot=snapshot.short_id, dry_run=False, stopped=run.stopped, fmt=fmt)
     if any(i.result in ("refused", "not_sent") for i in items):
-        raise click.exceptions.Exit(1)
+        raise failed_exit("push_incomplete")
 
 
 def _summary(results: list[ds.PushResult]) -> dict[str, int]:

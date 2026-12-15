@@ -147,6 +147,11 @@ class FunctionComplexity:
     # True when the body returns at once behind, or sits wholly inside, a
     # module constant that is ``False`` in this file. ``complexity/gating.py``.
     gated_off: bool = False
+    # True when the function is Rust test-only code in any file: it carries
+    # ``#[test]`` (or a kin) or sits in a ``#[cfg(test)]`` item
+    # (``FileComplexity.rust_test_line_ranges``). A production file's inline
+    # tests are test code, though the file's origin is production.
+    test_code: bool = False
     # 1-indexed (start, end) lines of the first block that reaches
     # ``max_nesting``, when the function nests at all: the concrete place to
     # start flattening it. ``cyclomatic._walk_function_body``.
@@ -184,6 +189,24 @@ class FunctionComplexity:
             "nloc": self.nloc,
             "params": self.param_count or None,
             "max_nesting": self.max_nesting,
+        }
+
+    def fact_row(self, symbol_id: str) -> dict[str, Any]:
+        """This function's ``function_facts`` row, keyed on its graph *symbol_id*:
+        what ``write_function_facts`` stores and ``stored_fact_row`` reads back."""
+        facts = self.facts
+        return {
+            "symbol_id": symbol_id,
+            "awaits": facts.awaits if facts else None,
+            "is_generator": facts.is_generator if facts else None,
+            "uses_receiver": facts.uses_receiver if facts else None,
+            "receiver_assigns": facts.receiver_assigns if facts else None,
+            "receiver_assigns_known": (facts.receiver_assigns is not None if facts else None),
+            "early_exits": facts.early_exits if facts else None,
+            **self.stored_metrics(),
+            "body_digest": self.body_digest,
+            "body_tokens": self.body_tokens,
+            "eager_defaults": self.eager_defaults,
         }
 
 
@@ -290,9 +313,10 @@ class ErrorHandlingHit:
 
     kind: str
     line: int  # 1-indexed
-    # Rust only: the idiomatic invariant assertion this hit is (``lock_poison``,
-    # ``thread_join``, ``invariant_expect``, ``unreachable``), see
-    # ``complexity.rust_unwrap``. ``None`` for a plain occurrence.
+    # The idiom this hit is: a Rust invariant assertion (``lock_poison``,
+    # ``thread_join``, ``invariant_expect``, ``unreachable``, see
+    # ``complexity.rust_unwrap``) or a deliberate Python ``except Exception``
+    # (``fallback``, ``explained``). ``None`` for a plain occurrence.
     idiom: str | None = None
 
 

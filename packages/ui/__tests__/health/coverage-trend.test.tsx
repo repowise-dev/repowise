@@ -92,4 +92,17 @@ describe("CoverageLede trend", () => {
     expect(container.querySelector("svg path")).toBeNull();
     expect(screen.queryByText(/across the last/)).not.toBeInTheDocument();
   });
+
+  it("rounds the headline the same way as the trend sentence", () => {
+    render(
+      <CoverageLede
+        summary={{ ...SUMMARY, line_coverage_pct: 92.35 }}
+        files={[]}
+        moduleCount={0}
+        history={points(88.9, 92.27, 92.35)}
+      />,
+    );
+    expect(screen.getByText("92.4%")).toBeInTheDocument();
+    expect(screen.getByText(/to 92\.4%\./)).toBeInTheDocument();
+  });
 });

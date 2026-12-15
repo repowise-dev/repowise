@@ -54,8 +54,11 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .hotness import _age_key
+from .hotness import run_age_key
 
+#: The kinds :func:`compare_runs` compares. A series of any other kind has no
+#: comparison, and :func:`runs_to_read` asks for none of its rows.
+COMPARED_KINDS = frozenset({"benchmark", "profile", "test_timing", "query_count"})
 #: Earlier runs a band holds at most, newest first.
 BAND_RUNS = 5
 #: Band runs below which time is never flagged, only "looks slower".
@@ -174,7 +177,7 @@ def _usable(run: Any) -> bool:
 def _sides(runs: Sequence[Any]) -> _Sides | None:
     """*runs* of one workload split into the current side and the band, or ``None``
     without an earlier run at another commit."""
-    ordered = sorted(runs, key=_age_key, reverse=True)
+    ordered = sorted(runs, key=run_age_key, reverse=True)
     # A partially mapped newest run is no basis: it is never compared, and an older
     # run never speaks in its place.
     if not ordered or not _usable(ordered[0]):
@@ -219,7 +222,9 @@ def runs_to_read(runs: Iterable[Any]) -> list[str]:
     """The ids of the runs whose rows :func:`compare_runs` reads."""
     runs = list(runs)
     ids: list[str] = []
-    for series in _series(runs).values():
+    for (kind, _, _), series in _series(runs).items():
+        if kind not in COMPARED_KINDS:
+            continue
         sides = _sides(series)
         if sides is not None:
             ids.extend(r.id for r in (*sides.current, *sides.band))
@@ -234,7 +239,7 @@ def _bench_profiles(runs: Iterable[Any]) -> list[Any]:
         if run.kind != "profile" or run.workload_class != "benchmark" or not _usable(run):
             continue
         key = (run.workload_name, run.environment)
-        if key not in newest or _age_key(run) > _age_key(newest[key]):
+        if key not in newest or run_age_key(run) > run_age_key(newest[key]):
             newest[key] = run
     return list(newest.values())
 
@@ -259,11 +264,12 @@ def compare_runs(
     runs = list(runs)
     reach_profiles = [rows.get(r.id, ()) for r in _bench_profiles(runs)]
     out: list[Comparison] = []
-    for series in _series(runs).values():
+    for (kind, _, _), series in _series(runs).items():
+        if kind not in COMPARED_KINDS:
+            continue
         sides = _sides(series)
         if sides is None:
             continue
-        kind = sides.current[0].kind
         if kind == "benchmark":
             found = _compare_benchmarks(sides, rows)
         elif kind == "profile":

@@ -94,6 +94,15 @@ MEMBER_STORES: tuple[str, ...] = (
 #: Items one section shows on a page before "N more in the app". The JSON keeps
 #: every item, so staleness compares whole sets.
 SECTION_CAP = 12
+#: Sections that list fewer: their items read alike, so a few say it and the
+#: rest are a count.
+SECTION_CAPS: dict[str, int] = {"decisions": 5}
+
+
+def section_cap(key: str) -> int:
+    """Items section *key* shows on a page before "N more in the app"."""
+    return SECTION_CAPS.get(key, SECTION_CAP)
+
 #: Locations one item carries; the same cap an action's evidence has.
 LOCATIONS_CAP = DETAILS_CAP
 
@@ -490,6 +499,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "SECTIONS",
     "SECTION_CAP",
+    "SECTION_CAPS",
     "SEVERITIES",
     "SOURCE_LAYERS",
     "Collected",
@@ -509,5 +519,6 @@ __all__ = [
     "item_id",
     "locations",
     "parse_dead_code_ref",
+    "section_cap",
     "source_layer",
 ]

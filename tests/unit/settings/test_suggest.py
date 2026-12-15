@@ -351,6 +351,10 @@ def test_config_list_suggested_json_and_text(repo):
     assert entry["suggested_value"] is True and entry["benefit"] == "tokens"
     code, out = _invoke("config", "list", "--suggested", "--path", path)
     assert "hooks.read_skeleton" in out and "--path" in out
+    from repowise.core.setup_state import steps_ran
+
+    # The listing is the settings setup step: what it showed is recorded.
+    assert steps_ran(repo)["settings_suggested"] == ["hooks.read_skeleton"]
     code, out = _invoke(
         "config", "list", "--suggested", "--area", "decisions", "--path", path, "--format", "json"
     )
@@ -359,7 +363,9 @@ def test_config_list_suggested_json_and_text(repo):
     assert "Every setting in the decisions area fits this repository" in " ".join(out.split())
 
 
-def test_doctor_and_status_name_the_count_once(repo):
+def test_doctor_and_status_name_the_count_once(repo, monkeypatch):
+    # The line waits for the synced commits that unlock the settings step.
+    monkeypatch.setattr("repowise.core.setup_state.suggestions_unlocked", lambda *_a: True)
     path = str(repo)
     _, out = _invoke("doctor", path, "--no-workspace", "--quick")
     assert "fits this repo" not in out
@@ -395,6 +401,7 @@ def test_status_text_names_the_count(repo, monkeypatch):
 
     (repo / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
     _empty_index(repo)
+    monkeypatch.setattr("repowise.core.setup_state.suggestions_unlocked", lambda *_a: True)
     monkeypatch.setattr(status_cmd, "suggested_for", lambda root: [object(), object()])
     _, out = _invoke("status", str(repo), "--no-workspace")
     assert out.count("2 options fit this repo") == 1
@@ -619,3 +626,10 @@ def test_large_repo_facts_grow_linearly_with_the_files(repo):
     found = {s.key for s in suggestions(large)}
     assert found == {"commit_limit", "exclude_patterns", "max_file_pages"}
     assert_linear_growth(suggestions, _large_repo(repo.parent / "small", 15_000), large)
+
+
+def test_the_suggestion_line_waits_for_the_unlock(repo, monkeypatch):
+    _forgone(repo, "read_skeleton", 50, 10_000)
+    monkeypatch.setattr("repowise.core.setup_state.suggestions_unlocked", lambda *_a: False)
+    _, out = _invoke("doctor", str(repo), "--no-workspace", "--quick")
+    assert "fits this repo" not in out

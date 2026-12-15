@@ -208,9 +208,11 @@ def _stored_path(repository: Any, repo_id: str, name: str) -> Path | None:
     root = served_root(repository) if repository is not None else None
     if not root:
         return None
-    index_dir = Path(root) / ".repowise"
-    if not index_dir.is_dir():
+    from repowise.core.repo_config import has_repo_index
+
+    if not has_repo_index(root):
         return None
+    index_dir = Path(root) / ".repowise"
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", repo_id)
     return index_dir / MCP_CACHE_DIRNAME / f"{safe_id}.{name}"
 

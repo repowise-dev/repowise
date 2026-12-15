@@ -1138,16 +1138,6 @@ input form, and SWR hotspot suggestions stay in the consumer page;
 these components only render `BlastRadiusResponse` (from
 `@repowise-dev/types/blast-radius`).
 
-### `blast-radius/risk-score-card` — `RiskScoreCard`
-
-Structural-impact gauge. The server-owned band is `broad`, `moderate`, or
-`localized`; the value is an uncalibrated 0–10 heuristic, not a probability.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `score` | `number` (0–10) | yes |
-| `band` | `"localized" \| "moderate" \| "broad"` | no |
-
 ### `blast-radius/table-section` — `TableSection`
 
 Card wrapper with title and "empty" placeholder.
@@ -1205,8 +1195,8 @@ basis, and coverage availability.
 
 ### `blast-radius/blast-radius-summary` — `BlastRadiusSummary`
 
-Four-stat card sitting beside `RiskScoreCard` (Direct Risks /
-Transitive Files / Co-change Warnings / Test Gaps).
+Four-stat card (Direct Risks / Transitive Files / Co-change Warnings /
+Test Gaps).
 
 | Prop | Type | Required |
 |------|------|----------|

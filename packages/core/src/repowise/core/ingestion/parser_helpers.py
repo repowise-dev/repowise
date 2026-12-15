@@ -57,7 +57,13 @@ from .lang_helpers.type_heads import (
     _rust_head_type_identifier,
     _rust_shadowed_by_type_param,
 )
-from .models import CSHARP_INTEGER_CONSTANT, TS_JS_LANGUAGES
+from .models import (
+    CPP_EXPRESSION,
+    CPP_NOT_VA_LIST,
+    CPP_TEMPORARY,
+    CSHARP_INTEGER_CONSTANT,
+    TS_JS_LANGUAGES,
+)
 from .type_names import kotlin_extension_receiver
 
 log = structlog.get_logger(__name__)
@@ -95,6 +101,7 @@ __all__ = [
     "_rust_head_type_identifier",
     "_rust_shadowed_by_type_param",
     "_ts_nested_object_method_owner",
+    "collect_type_checking_aliases",
     "cpp_template_type_name",
     "follow_renamed_hosts",
     "import_load_kind",
@@ -157,8 +164,80 @@ def _collect_error_nodes(root: Node) -> list[str]:
     return errors
 
 
-def _is_async_node(node: Node, src: str) -> bool:
-    return node.type == "async_function_definition" or any(c.type == "async" for c in node.children)
+# Keyword tokens that make a callable a coroutine: ``async`` (Python, TS/JS,
+# Rust, C#, Dart), Dart's ``async*`` generators and Kotlin's ``suspend``.
+_ASYNC_KEYWORDS: frozenset[str] = frozenset({"async", "async*", "suspend"})
+# Nodes a grammar nests the keyword under: Rust ``function_modifiers``, C#
+# ``modifier``, Kotlin ``modifiers > function_modifier``.
+_ASYNC_MODIFIER_WRAPPERS: frozenset[str] = frozenset(
+    {"function_modifiers", "modifier", "modifiers", "function_modifier"}
+)
+# TS/JS function values a binding (const, var, class field, property) holds.
+_TS_JS_FUNCTION_VALUES: frozenset[str] = frozenset(
+    {"arrow_function", "function_expression", "function"}
+)
+# Wrappers around a bound function whose first named child is the function.
+_TS_JS_VALUE_WRAPPERS: frozenset[str] = frozenset(
+    {"parenthesized_expression", "as_expression", "satisfies_expression"}
+)
+
+
+def _has_async_keyword(node: Node) -> bool:
+    for child in node.children:
+        if child.type in _ASYNC_KEYWORDS:
+            return True
+        if child.type in _ASYNC_MODIFIER_WRAPPERS and _has_async_keyword(child):
+            return True
+    return False
+
+
+def _bound_function_value(node: Node, name: str | None, src: str) -> Node | None:
+    """The function a TS/JS binding definition holds, or None.
+
+    ``const f = async () => {}`` is captured as the ``lexical_declaration``
+    (or its ``variable_declarator``), a class field as ``public_field_definition``
+    / ``field_definition``, ``obj.f = async function () {}`` as the
+    ``assignment_expression``. The ``async`` keyword sits on the value, not on
+    the captured node. A ``const a = ..., b = ...`` declaration holds one
+    declarator per name, so the one named ``name`` is used.
+    """
+    value: Node | None = None
+    if node.type == "lexical_declaration":
+        for declarator in node.named_children:
+            if declarator.type != "variable_declarator":
+                continue
+            if name is None or node_text(declarator.child_by_field_name("name"), src) == name:
+                value = declarator.child_by_field_name("value")
+                break
+    elif node.type in ("variable_declarator", "public_field_definition", "field_definition"):
+        value = node.child_by_field_name("value")
+    elif node.type == "assignment_expression":
+        value = node.child_by_field_name("right")
+    # ``(async () => {})``, ``(async function () {}) as Handler``.
+    while value is not None and value.type in _TS_JS_VALUE_WRAPPERS and value.named_children:
+        value = value.named_children[0]
+    if value is not None and value.type in _TS_JS_FUNCTION_VALUES:
+        return value
+    return None
+
+
+def _dart_function_body(node: Node) -> Node | None:
+    """Dart: the ``function_body`` after a signature (or its ``method_signature``)."""
+    if node.type != "function_signature":
+        return None
+    parent = node.parent
+    anchor = parent if parent is not None and parent.type == "method_signature" else node
+    body = anchor.next_named_sibling
+    return body if body is not None and body.type == "function_body" else None
+
+
+def _is_async_node(node: Node, src: str, name: str | None = None) -> bool:
+    if node.type == "async_function_definition" or _has_async_keyword(node):
+        return True
+    # TS/JS bindings carry ``async`` on the bound function; Dart's
+    # ``Future<T> f() async {}`` carries it on the body after the signature.
+    carrier = _bound_function_value(node, name, src) or _dart_function_body(node)
+    return carrier is not None and _has_async_keyword(carrier)
 
 
 _CALLABLE_KINDS: frozenset[str] = frozenset({"function", "method"})
@@ -215,33 +294,96 @@ _TS_TYPE_STATEMENTS = frozenset({"import_statement", "export_statement"})
 _TS_TYPE_POSITIONS = frozenset(
     {"type_query", "type_annotation", "type_alias_declaration", "interface_declaration"}
 )
+_TYPE_CHECKING_MODULES = frozenset({"typing", "typing_extensions"})
 
 
-def _is_type_checking_flag(condition: Node | None, src: str) -> bool:
-    """``TYPE_CHECKING`` or ``<module>.TYPE_CHECKING``, matched on the node.
+def _module_root(node: Node) -> Node:
+    """Walk up to the root node of ``node``'s syntax tree."""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    return root
 
-    Ceiling: anything else is runtime, so ``not``/``and``/``or``, parentheses
-    and an alias (``from typing import TYPE_CHECKING as TC``) are missed on
-    the safe side: the import stays a runtime edge.
+
+def _aliases_in_import_from(node: Node, src: str) -> list[str]:
+    """Return local names aliased from ``TYPE_CHECKING`` in an ``import_from_statement``."""
+    mod_node = node.child_by_field_name("module_name")
+    if mod_node is None or node_text(mod_node, src) not in _TYPE_CHECKING_MODULES:
+        return []
+    aliases: list[str] = []
+    for child in node.children:
+        if child.type != "aliased_import":
+            continue
+        orig = child.child_by_field_name("name")
+        alias = child.child_by_field_name("alias")
+        if orig is not None and alias is not None and node_text(orig, src) == "TYPE_CHECKING":
+            aliases.append(node_text(alias, src))
+    return aliases
+
+
+def collect_type_checking_aliases(node: Node, src: str) -> frozenset[str]:
+    """Collect top-level aliases of ``TYPE_CHECKING`` from ``typing`` or ``typing_extensions``."""
+    aliases: set[str] = set()
+    stack = [_module_root(node)]
+    while stack:
+        current = stack.pop()
+        if current.type in ("function_definition", "class_definition"):
+            continue
+        if current.type == "import_from_statement":
+            aliases.update(_aliases_in_import_from(current, src))
+            continue
+        stack.extend(current.children)
+    return frozenset(aliases)
+
+
+def _is_type_checking_flag(
+    condition: Node | None,
+    src: str,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> bool:
+    """``TYPE_CHECKING``, ``<module>.TYPE_CHECKING``, ``False``, ``0``, or an alias.
+
+    Ceiling: anything else is runtime, so ``not``/``and``/``or`` and parentheses
+    are missed on the safe side: the import stays a runtime edge.
     """
     if condition is None:
         return False
+    if condition.type == "false":
+        return True
+    if condition.type == "integer" and node_text(condition, src).strip() == "0":
+        return True
     if condition.type == "attribute":
-        condition = condition.child_by_field_name("attribute")
-    return (
-        condition is not None
-        and condition.type == "identifier"
-        and node_text(condition, src) == "TYPE_CHECKING"
+        attr = condition.child_by_field_name("attribute")
+        return (
+            attr is not None
+            and attr.type == "identifier"
+            and node_text(attr, src) == "TYPE_CHECKING"
+        )
+    if condition.type != "identifier":
+        return False
+    name = node_text(condition, src)
+    if name == "TYPE_CHECKING":
+        return True
+    aliases = (
+        type_checking_aliases
+        if type_checking_aliases is not None
+        else collect_type_checking_aliases(condition, src)
     )
+    return name in aliases
 
 
-def _is_type_checking_branch(node: Node, child: Node, src: str) -> bool:
+def _is_type_checking_branch(
+    node: Node,
+    child: Node,
+    src: str,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> bool:
     """``child`` is the body of ``if``/``elif TYPE_CHECKING:``, not an ``else``."""
     if node.type not in ("if_statement", "elif_clause"):
         return False
     if child != node.child_by_field_name("consequence"):
         return False
-    return _is_type_checking_flag(node.child_by_field_name("condition"), src)
+    return _is_type_checking_flag(node.child_by_field_name("condition"), src, type_checking_aliases)
 
 
 def python_import_scope(stmt_node: Node) -> tuple[tuple[int, int], ...] | None:
@@ -364,7 +506,13 @@ def _is_import_guard_body(node: Node, child: Node, src: str) -> bool:
     return bool(handlers) and all(_handler_lets_the_module_go_on(h, src) for h in handlers)
 
 
-def import_load_kind(stmt_node: Node, language: str, src: str) -> tuple[bool, bool, bool]:
+def import_load_kind(
+    stmt_node: Node,
+    language: str,
+    src: str,
+    *,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> tuple[bool, bool, bool]:
     """``(type_only, deferred, guarded)`` for an import, from the statement and where it sits.
 
     Type-only: ``import type`` / ``export type`` (TS), under ``if
@@ -387,7 +535,7 @@ def import_load_kind(stmt_node: Node, language: str, src: str) -> tuple[bool, bo
         if node.type in scopes:
             deferred = True
         elif (
-            _is_type_checking_branch(node, child, src)
+            _is_type_checking_branch(node, child, src, type_checking_aliases)
             if language == "python"
             else node.type in _TS_TYPE_POSITIONS
         ):
@@ -519,13 +667,87 @@ _CSHARP_TYPE_NODES = frozenset(
 
 
 def _csharp_type_parameter_count(def_node: Node) -> int | None:
-    """How many type parameters a C# type declares (0 if none); None for a non-type."""
-    if def_node.type not in _CSHARP_TYPE_NODES:
+    """How many type parameters a C# type or method declares (0 if none); None otherwise."""
+    if def_node.type not in _CSHARP_TYPE_NODES and def_node.type != "method_declaration":
         return None
     for child in def_node.children:
         if child.type == "type_parameter_list":
             return sum(1 for param in child.children if param.type == "type_parameter")
     return 0
+
+
+def _explicit_interface(def_node: Node, language: str) -> str | None:
+    """The interface or trait a member implements by name, as written.
+
+    C#: ``IEnumerable`` for ``IEnumerator IEnumerable.GetEnumerator()``. Rust:
+    ``Store`` for a ``fn`` written directly in ``impl Store for Mem { .. }``,
+    which is what tells it from a same-named inherent method of ``Mem``.
+    """
+    if language == "csharp":
+        for child in def_node.children:
+            if child.type == "explicit_interface_specifier" and child.named_children:
+                return child.named_children[0].text.decode("utf-8", "replace")
+        return None
+    if language == "rust" and def_node.type == "function_item":
+        body = def_node.parent
+        impl = body.parent if body is not None and body.type == "declaration_list" else None
+        if impl is not None and impl.type == "impl_item":
+            trait = impl.child_by_field_name("trait")
+            if trait is not None:
+                return trait.text.decode("utf-8", "replace")
+    return None
+
+
+# Nodes between a C++ declaration's ``@symbol.def`` node and the template head over it.
+_CPP_TEMPLATE_HEAD_WRAPPERS = frozenset(
+    {"function_declarator", "pointer_declarator", "reference_declarator", "declaration", "field_declaration"}
+)
+
+
+def _cpp_template_parameters(def_node: Node, src: str, language: str) -> str | None:
+    """``<typename U>``: the parameter list of the template head nearest a C++ *def_node*.
+
+    The nearest only: an out-of-line member template of a class template
+    writes the class's list too, which its in-class declaration does not.
+    """
+    if language != "cpp":
+        return None
+    node = def_node
+    while node.parent is not None and node.parent.type in _CPP_TEMPLATE_HEAD_WRAPPERS:
+        node = node.parent
+    head = node.parent
+    if head is None or head.type != "template_declaration":
+        return None
+    parameters = head.child_by_field_name("parameters")
+    return node_text(parameters, src) if parameters is not None else None
+
+
+def _cpp_function_declarator(def_node: Node) -> Node | None:
+    """The ``function_declarator`` a C++ *def_node* holds, sits under or is."""
+    if def_node.parent is not None and def_node.parent.type == "function_declarator":
+        return def_node.parent
+    node: Node | None = def_node
+    while node is not None and node.type != "function_declarator":
+        node = node.child_by_field_name("declarator") or next(
+            (c for c in node.named_children if c.type.endswith("declarator")), None
+        )
+    return node
+
+
+def _cpp_member_qualifiers(def_node: Node, language: str) -> tuple[str, ...]:
+    """``("const",)`` for a C++ member function written ``f(..) const``; ``()`` otherwise.
+
+    Only the qualifier after the parameter list counts, never a ``const`` return type.
+    """
+    if language != "cpp":
+        return ()
+    declarator = _cpp_function_declarator(def_node)
+    if declarator is None:
+        return ()
+    for child in declarator.children:
+        if child.type == "type_qualifier" and child.text == b"const":
+            return ("const",)
+    return ()
 
 
 def _kotlin_receiver_fields(def_node: Node, params: list[Node], language: str, name: str) -> dict:
@@ -554,7 +776,8 @@ def _count_arguments(arg_node: Node) -> int:
     if arg_node.type == "annotated_lambda":
         # Kotlin ``foo { .. }``: the lambda is the only argument.
         return 1
-    skip_types = frozenset({"(", ")", ",", "[", "]"})
+    # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
+    skip_types = frozenset({"(", ")", ",", "[", "]", "{", "}"})
     listed = sum(
         1
         for child in arg_node.children
@@ -599,23 +822,21 @@ _APEX_LITERAL_TYPES = {
 
 
 def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
-    """A call's argument expressions, for a language whose overloads read them (Java, Apex, Kotlin).
+    """A call's argument expressions, for a language whose overloads read them (Java, Apex, Kotlin, C++).
 
     Read from the argument list already in hand, the way ``_count_arguments``
     counts it.
     """
     if language == "kotlin":
         return _kotlin_positional_arguments(arg_nodes)
-    if language not in ("java", "apex", "csharp") or not arg_nodes:
+    if language not in ("java", "apex", "csharp", "cpp") or not arg_nodes:
         return []
-    skip_types = frozenset({"(", ")", ","})
+    skip_types = frozenset({"(", ")", ",", "{", "}"})
     arguments = [
         c for c in arg_nodes[0].children if c.type not in skip_types and "comment" not in c.type
     ]
     if language == "csharp":
-        # A named argument (``onRetry: f``) binds by name, so no position is known.
-        if any(a.child_by_field_name("name") is not None for a in arguments):
-            return []
+        # A named argument (``onRetry: f``) keeps its name: ``_csharp_argument_shape``.
         return [a.named_children[-1] if a.named_children else a for a in arguments]
     return arguments
 
@@ -683,25 +904,179 @@ def _kotlin_fraction_type(lowered: str) -> str | None:
     return "Double" if "." in lowered or "e" in lowered else None
 
 
+# C++ literal nodes, none of them a ``va_list``.
+_CPP_LITERAL_NODES = frozenset(
+    {
+        "string_literal",
+        "raw_string_literal",
+        "concatenated_string",
+        "char_literal",
+        "number_literal",
+        "true",
+        "false",
+        "null",
+    }
+)
+
+# The argument expressions the resolver types from declarations: ``this``,
+# ``*this``, ``&x``, ``x.f``, ``x->f``, ``&x->f``.
+_CPP_TYPED_EXPRESSION = re.compile(
+    r"(?:&|\*(?=this$))?(?:this|[A-Za-z_]\w*)(?:(?:\.|->)[A-Za-z_]\w*)?"
+)
+
+# C++ character and string literal prefixes, by the character type they give.
+_CPP_CHARACTER_PREFIXES = {"": "char", "L": "wchar_t", "u": "char16_t", "U": "char32_t"}
+
+# Integer literal suffixes, lowercased, by the type they give an ``int``-range value.
+_CPP_INTEGER_SUFFIXES = {
+    "": "int",
+    "u": "unsigned_int",
+    "l": "long",
+    "ul": "unsigned_long",
+    "lu": "unsigned_long",
+    "ll": "long_long",
+    "ull": "unsigned_long_long",
+    "llu": "unsigned_long_long",
+}
+
+
+# C++ argument nodes that are temporaries: ``{a, b}``, ``new T``, ``T{..}``,
+# ``-x``. A binary expression is not: an overloaded operator may return a reference.
+_CPP_TEMPORARY_NODES = frozenset(
+    {
+        "initializer_list",
+        "unary_expression",
+        "new_expression",
+        "lambda_expression",
+        "sizeof_expression",
+        "compound_literal_expression",
+    }
+)
+
+
+def _cpp_explicit_template_call(site_node: Node) -> bool:
+    """Does C++ call *site_node* name its callee with template arguments (``f<int>(x)``)?"""
+    stack = [site_node.child_by_field_name("function")]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node.type == "template_argument_list":
+            return True
+        stack.extend(node.children)
+    return False
+
+
+def _cpp_argument_type(node: Node, src: str) -> str | None:
+    """A C++ argument's type as an overload id spells it, or a mark the resolver reads.
+
+    A literal gives its type (``2.0f`` is ``float``, ``"s"`` is ``char*``), an
+    expression the resolver types from declarations ``CPP_EXPRESSION`` plus
+    its text, and a temporary of unread type ``CPP_TEMPORARY``. A call is
+    no ``va_list`` (``CPP_NOT_VA_LIST``) but may return a reference, so only
+    ``std::move`` reads as a temporary. Anything else is None.
+    """
+    if node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        moved = function is not None and node_text(function, src) in ("std::move", "move")
+        return CPP_TEMPORARY if moved else CPP_NOT_VA_LIST
+    if node.type in ("this", "pointer_expression", "field_expression"):
+        text = "".join(node_text(node, src).split())
+        if _CPP_TYPED_EXPRESSION.fullmatch(text):
+            return CPP_EXPRESSION + text
+        # An address is a temporary; a dereference or a deeper member is unread.
+        return CPP_TEMPORARY if text.startswith("&") else None
+    if node.type in _CPP_LITERAL_NODES:
+        return _cpp_literal_type(node, node_text(node, src)) or CPP_NOT_VA_LIST
+    if node.type in _CPP_TEMPORARY_NODES:
+        return CPP_TEMPORARY
+    if node.type == "binary_expression":
+        return CPP_NOT_VA_LIST
+    if node.type == "cast_expression":
+        written = node.child_by_field_name("type")
+        return CPP_TEMPORARY if written is not None and "&" not in node_text(written, src) else None
+    return None
+
+
+def _cpp_literal_type(node: Node, text: str) -> str | None:
+    """The type of the C++ literal *node*, spelled *text*; None where it is not read."""
+    if node.type in ("true", "false"):
+        return "bool"
+    if node.type == "null":
+        # ``NULL`` is ``0`` or ``nullptr``, as the platform defines it.
+        return "nullptr_t" if text == "nullptr" else None
+    if node.type == "number_literal":
+        return _cpp_number_type(text.lower().replace("'", ""))
+    prefix = text[: len(text) - len(text.lstrip("LuUR8"))].replace("R", "")
+    character = _CPP_CHARACTER_PREFIXES.get(prefix)
+    if character is None:
+        return None
+    return character if node.type == "char_literal" else f"const {character}*"
+
+
+def _cpp_number_type(lowered: str) -> str | None:
+    """``int``, ``unsigned_long``, ``double``, ``float``... for a lowercased C++ number."""
+    hexadecimal = lowered.lstrip("-+").startswith("0x")
+    if "." in lowered or "p" in lowered or ("e" in lowered and not hexadecimal):
+        return {"f": "float", "l": "long_double"}.get(lowered[-1:], "double")
+    digits = lowered.rstrip("ulz")
+    suffix = _CPP_INTEGER_SUFFIXES.get(lowered[len(digits) :])
+    try:
+        value = abs(int(digits, 0))
+    except ValueError:
+        # ``int("010", 0)`` refuses an octal; its type is still the suffix's.
+        value = 0 if digits.lstrip("-+").isdigit() else None
+    # A value past ``int`` takes the next type its base allows, which is not read.
+    return suffix if value is not None and value < 2**31 else None
+
+
 def _argument_literal_types(
     arguments: list[Node], src: str, language: str = "java"
 ) -> tuple[str | None, ...] | None:
     """The type of each literal argument, None where an argument is no literal.
 
     None overall when no argument is a literal. C# reports a lambda's and a
-    construction's shape instead (``_csharp_argument_shape``).
+    construction's shape instead (``_csharp_argument_shape``), C++ marks for
+    the resolver too (``_cpp_argument_type``).
     """
+    if language == "cpp":
+        marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
+        return marks if any(marks) else None
     literal_type = {
         "apex": _apex_literal_type,
-        "csharp": _csharp_argument_shape,
+        "csharp": _csharp_labelled_shape,
         "kotlin": _kotlin_literal_type,
     }.get(language, _java_literal_type)
     types = tuple(literal_type(argument, src) for argument in arguments)
     return types if any(types) else None
 
 
+def _csharp_labelled_shape(node: Node, src: str) -> str | None:
+    """``_csharp_argument_shape``, after the parameter a named argument names (``onRetry:=>2``).
+
+    A named argument with no shape still carries its name (``onRetry:``).
+    """
+    shape = _csharp_argument_shape(node, src)
+    argument = node.parent
+    name = argument.child_by_field_name("name") if argument and argument.type == "argument" else None
+    return shape if name is None else f"{node_text(name, src)}:{shape or ''}"
+
+
 def _csharp_argument_shape(node: Node, src: str) -> str | None:
-    """``=>2`` for a two-parameter lambda (``=>`` when unwritten), ``new Foo`` for a construction."""
+    """``=>2`` for a two-parameter lambda (``=>`` when unwritten), ``new Foo`` for a construction.
+
+    An ``async`` lambda is marked so (``async =>2``): it converts only to a
+    delegate returning a task.
+    """
+    shape = _csharp_unmarked_shape(node, src)
+    if shape and shape.startswith("=>") and any(
+        c.type == "modifier" and node_text(c, src) == "async" for c in node.children
+    ):
+        return f"async {shape}"
+    return shape
+
+
+def _csharp_unmarked_shape(node: Node, src: str) -> str | None:
     if node.type == "lambda_expression":
         parameters = node.child_by_field_name("parameters")
         if parameters is not None and parameters.type == "implicit_parameter":
@@ -748,10 +1123,26 @@ def _argument_names(arguments: list[Node], src: str) -> tuple[str | None, ...] |
     None overall when no argument is one. The resolver reads their declared types.
     """
     names = tuple(
-        node_text(a, src) if a.type == "identifier" and a.text not in _NOT_NAMES else None
+        node_text(a, src)
+        if (a.type == "identifier" and a.text not in _NOT_NAMES) or _is_member_of_name(a)
+        else None
         for a in arguments
     )
     return names if any(names) else None
+
+
+def _is_member_of_name(node: Node) -> bool:
+    """Is *node* a C# member access on a bare name (``strategy.GetKey``), a possible method group?"""
+    if node.type != "member_access_expression":
+        return False
+    owner, member = node.child_by_field_name("expression"), node.child_by_field_name("name")
+    return (
+        owner is not None
+        and owner.type == "identifier"
+        and owner.text not in _NOT_NAMES
+        and member is not None
+        and member.type == "identifier"
+    )
 
 
 # A unary operator on a literal, by operand type: ``-'a'`` promotes to int.

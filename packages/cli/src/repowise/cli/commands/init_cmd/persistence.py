@@ -142,14 +142,16 @@ async def _delete_page_vectors(
         if store is not None:
             await store.delete_many(sorted(page_ids))
             return
-        lance_dir = repo_path / ".repowise" / "lancedb"
-        if not lance_dir.is_dir():
-            return
-
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+        from repowise.cli.providers.vector_store import store_holds_vectors
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
         from repowise.core.providers.embedding.base import MockEmbedder
 
-        temporary = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+        store_dir = vectors_dir(repo_path)
+        if not store_holds_vectors(store_dir):
+            return
+        # Delete-only: the mock never writes a vector here.
+        temporary = NumpyVectorStore(store_dir, embedder=MockEmbedder())
         try:
             await temporary.delete_many(sorted(page_ids))
         finally:
@@ -213,7 +215,11 @@ async def persist_result(
         refresh_planner_stats,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import upsert_generation_job
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+        upsert_generation_job,
+    )
     from repowise.core.pipeline import (
         persist_analysis,
         persist_generation,
@@ -229,6 +235,7 @@ async def persist_result(
         persist_symbol_analysis,
         sweep_store_hygiene,
     )
+    from repowise.core.pipeline.progress import substep
 
     engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
@@ -274,6 +281,9 @@ async def persist_result(
                 existing = {}
             existing["tech_stack"] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
+        traversal_stats = getattr(result, "traversal_stats", None)
+        if traversal_stats is not None:
+            record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
         # Commit boundary 1 of 5: the repository row and its settings.
         with timed(timings, "persist.commit.repository"):
             await session.commit()
@@ -284,17 +294,25 @@ async def persist_result(
             # symbol complexities. Reconcile them again in this final required
             # transaction: it heals a best-effort checkpoint failure, and if
             # this write also fails the ledger below cannot claim ANALYSIS is
-            # complete with parser-default complexity still on disk.
-            with timed(timings, "persist.analysis"):
-                if getattr(result, "health_report", None) is not None:
-                    await persist_symbol_analysis(
-                        session, repo.id, getattr(result, "parsed_files", None)
-                    )
-                await persist_analysis(result, session, repo.id)
-            with timed(timings, "persist.routes"):
-                await persist_routes(result, session, repo.id)
-            with timed(timings, "persist.statement_sites"):
-                await persist_statement_sites(result, session, repo.id)
+            # complete with parser-default complexity still on disk. When the
+            # ANALYSIS checkpoint landed, it already wrote these rows from the
+            # same reports, and nothing since has changed them: writing them
+            # again cost as long as the checkpoint itself on a large repo. The
+            # ceiling: a best-effort step the checkpoint logged and skipped (a
+            # drift or snapshot write) waits for the next index, not this one.
+            if not getattr(result, "analysis_persisted_incrementally", False):
+                with timed(timings, "persist.analysis"):
+                    if getattr(result, "health_report", None) is not None:
+                        await persist_symbol_analysis(
+                            session, repo.id, getattr(result, "parsed_files", None)
+                        )
+                    await persist_analysis(result, session, repo.id)
+            # Both re-read the working tree: minutes on a large repo.
+            with substep(progress, "persist.sites"):
+                with timed(timings, "persist.routes"):
+                    await persist_routes(result, session, repo.id)
+                with timed(timings, "persist.statement_sites"):
+                    await persist_statement_sites(result, session, repo.id)
             # Commit boundary 2 of 5: analysis.
             with timed(timings, "persist.commit.analysis"):
                 await session.commit()
@@ -337,7 +355,13 @@ async def persist_result(
         # present, which the next run re-creates — never the reverse, where a
         # committed deletion keeps an embedding nothing will ever remove.
         regenerated_ids = {page.page_id for page in result.generated_pages or []}
-        vector_ids = set(swept_page_ids) | (debt["vectors"] - regenerated_ids)
+        vector_ids = (
+            set(swept_page_ids)
+            | (debt["vectors"] - regenerated_ids)
+            # Records persist_analysis deleted on the branch above; the
+            # pipeline-result branch returns its own with the swept ids.
+            | await take_deleted_decision_vector_ids(session)
+        )
         record_cleanup_debt(repo_path, "vectors", vector_ids)
         await _delete_page_vectors(engine, repo_path, store, vector_ids)
         clear_cleanup_debt(repo_path, "vectors", vector_ids)

@@ -134,7 +134,7 @@ def read_index_synced_at(repo_path: Path) -> str | None:
 
 def synced_at_iso(raw: str | None) -> str | None:
     """A raw ``repositories.updated_at`` cell as the ISO sync time, or None."""
-    from ...persistence.crud import as_utc
+    from ...utc import as_utc
 
     try:
         synced_at = as_utc(datetime.fromisoformat(raw)) if raw else None

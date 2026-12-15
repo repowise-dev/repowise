@@ -8,8 +8,12 @@ baseline and, through it, GitPython.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
+import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import TypeVar
@@ -81,8 +85,12 @@ def run_git(
     unless *input* is given: on MCP stdio transport a child that inherits the
     JSON-RPC pipe can wedge the session. Spawn errors and timeouts propagate.
     """
+    reads = _SHARED_READS.get() if input is None and env is None else None
+    key = _read_key(args, cwd, text) if reads is not None else None
+    if reads is not None and key in reads:
+        return reads[key]
     decode = {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
-    return subprocess.run(
+    proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         input=input,
@@ -93,6 +101,85 @@ def run_git(
         check=False,
         **decode,
     )
+    # A failed read may be a transient lock; the next asker runs it again.
+    if reads is not None and key is not None and proc.returncode == 0:
+        reads[key] = proc
+    return proc
+
+
+#: Answers of the read-only git commands run inside :func:`shared_git_reads`.
+_SHARED_READS: contextvars.ContextVar[dict[tuple, subprocess.CompletedProcess] | None] = (
+    contextvars.ContextVar("repowise_shared_git_reads", default=None)
+)
+
+#: Subcommands that only read. ``config`` reads too, but only as ``config <key>``
+#: or with ``--get``; see :func:`_read_key`.
+_READ_COMMANDS = frozenset(
+    {
+        "cat-file",
+        "diff",
+        "for-each-ref",
+        "log",
+        "ls-files",
+        "merge-base",
+        "rev-list",
+        "rev-parse",
+        "show",
+        "status",
+        "symbolic-ref",
+    }
+)
+
+
+def _read_key(args: Sequence[str], cwd: str | Path | None, text: bool) -> tuple | None:
+    """The memo key of a read-only git call, ``None`` for anything else.
+
+    ``-C <dir>`` is folded into the directory, so the same read spelled either
+    way is one entry.
+    """
+    rest = list(args)
+    where = str(cwd or "")
+    if rest[:1] == ["-C"] and len(rest) > 1:
+        where = str(Path(where, rest[1]))
+        rest = rest[2:]
+    if not _reads_only(rest):
+        return None
+    # git's own toplevel (C:/a/b) and a caller's path (C:\a\b) name one directory.
+    return (_same_dir(where), tuple(rest), text)
+
+
+def _reads_only(rest: list[str]) -> bool:
+    """Whether git *rest* (the subcommand and its arguments) only reads."""
+    if rest[:1] == ["config"]:
+        return "--get" in rest or len(rest) == 2
+    return bool(rest) and rest[0] in _READ_COMMANDS
+
+
+@functools.lru_cache(maxsize=64)
+def _same_dir(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path)) if path else ""
+
+
+@contextlib.contextmanager
+def shared_git_reads() -> Iterator[None]:
+    """Run each identical read-only git command once inside the block.
+
+    One review of a change asks git the same questions from several readers
+    (the score, the changed lines, the health delta, the test selection): is
+    the tree dirty, which files are untracked, what is the diff against
+    ``HEAD``. Inside this block the first answer is reused, so the readers also
+    agree with each other. Threads and tasks started inside it share the same
+    answers (``asyncio.to_thread`` and task creation copy the context).
+
+    Ceiling: answers are kept for the whole block, so an edit made while it
+    runs is not seen by a later read in it. Use it around one review, never
+    around work that writes and then reads back.
+    """
+    token = _SHARED_READS.set({})
+    try:
+        yield
+    finally:
+        _SHARED_READS.reset(token)
 
 
 #: Calendar days between writing and landing past which a date names both

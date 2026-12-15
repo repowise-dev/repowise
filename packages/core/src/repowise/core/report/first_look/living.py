@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
 from .rank import order_items, section_key, top_items
@@ -135,9 +136,25 @@ def _kept_sections(
     out = {}
     for block in report.sections:
         ids = {i.id for i in block.items}
-        if was.get(block.key) and ids <= same and ids == old.get(block.key):
-            out[block.key] = was[block.key]
+        # An intro that only describes its section is not kept, so the template's
+        # conclusion replaces it.
+        intro = was.get(block.key)
+        if intro and not describes_section(intro) and ids <= same and ids == old.get(block.key):
+            out[block.key] = intro
     return out
+
+
+def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
+    """The repo-level facts a summary or headline may state.
+
+    Item fingerprints do not cover these, so a model's summary written at index
+    time is kept only while the health score, its band and the headline facts
+    are what it was written from; otherwise the template states the live ones.
+    The raw score, not the printed one: a summary written before the model was
+    kept off the score may have rounded it.
+    """
+    health = report.repo.get("health") or {}
+    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
 
 
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:
@@ -153,7 +170,8 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
         k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
-    if set(before) == {i.id for i in report.items()} == same:
+    unchanged = set(before) == {i.id for i in report.items()} == same
+    if unchanged and _repo_facts(baseline) == _repo_facts(report):
         prose.update({k: was[k] for k in ("summary", "headline") if was.get(k)})
     prose["writer"] = was["writer"]
     return prose

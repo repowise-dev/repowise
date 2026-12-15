@@ -59,6 +59,10 @@ class _Unit:
     #: A measured hotspot: its self share of the leading run that measured it.
     #: The highest that may lead leads the queue (``build.measured_lead``).
     measured_share: float | None = None
+    #: A database loop cause a production statement row confirms: the
+    #: function's share of that window's statement time. Leads only when no
+    #: measured hotspot may (``build.measured_lead``).
+    window_share: float | None = None
 
 
 def _tail(symbol: str | None) -> str | None:

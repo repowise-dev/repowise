@@ -96,6 +96,18 @@ describe("commit detail card", () => {
     expect(screen.queryByText(/89th percentile/)).toBeNull();
   });
 
+  it("says a commit with too little history before it is not ranked", () => {
+    render(
+      <CommitDetailCard
+        commit={{ ...commit, risk_percentile: null, review_priority: null }}
+        fixPercentile={89.4}
+      />,
+    );
+
+    expect(screen.getByText(/too few commits before it/)).toBeInTheDocument();
+    expect(screen.queryByText(/heavy fix record/)).toBeNull();
+  });
+
   it("stays silent about the disagreement when the two rankings agree", () => {
     render(<CommitDetailCard commit={commit} fixPercentile={40} />);
 

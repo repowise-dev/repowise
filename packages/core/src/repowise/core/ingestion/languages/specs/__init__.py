@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from ..spec import LanguageSpec
 from .apex import SPEC as _APEX
+from .arkts import SPEC as _ARKTS
 from .asciidoc import SPEC as _ASCIIDOC
 from .astro import SPEC as _ASTRO
 from .aura import SPEC as _AURA
@@ -69,6 +70,7 @@ from .soql import SPEC as _SOQL
 from .sql import SPEC as _SQL
 from .svelte import SPEC as _SVELTE
 from .swift import SPEC as _SWIFT
+from .tcl import SPEC as _TCL
 from .terraform import SPEC as _TERRAFORM
 from .toml import SPEC as _TOML
 from .typescript import SPEC as _TYPESCRIPT
@@ -93,6 +95,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _SVELTE,
     _VUE,
     _ASTRO,
+    _ARKTS,
     _GO,
     _RUST,
     _JAVA,
@@ -126,6 +129,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _VBNET,
     _APEX,
     _PERL,
+    _TCL,
     # -----------------------------------------------------------------
     # Config / data / markup languages (passthrough — no AST)
     # -----------------------------------------------------------------

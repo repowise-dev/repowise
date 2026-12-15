@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.author_identity import clean_git_text
 from repowise.core.git_sha import is_full_sha
 
 from ._constants import _MAX_BLAME_SIZE_BYTES
@@ -240,10 +241,12 @@ def _parse_porcelain(
                 sha_author_time[current_sha] = current_author_time
             continue
         if line.startswith("author "):
-            current_author_name = line[len("author ") :].strip() or "unknown"
+            current_author_name = (
+                clean_git_text(line[len("author ") :].strip()) or "unknown"
+            )
             continue
         if line.startswith("author-mail "):
-            current_author_email = line[len("author-mail ") :].strip()
+            current_author_email = clean_git_text(line[len("author-mail ") :].strip())
             continue
         if line == "boundary":
             if current_sha is not None:

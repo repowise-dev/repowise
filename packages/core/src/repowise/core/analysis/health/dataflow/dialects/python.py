@@ -185,13 +185,17 @@ class PythonDefUseDialect(BaseDefUseDialect):
             return
         t = node.type
         if t in _ASSIGN_KINDS:
+            start = len(defs)
             self._targets(node.child_by_field_name("left"), defs, uses)
+            self._written_through(defs, start, node)
             self.collect_reads(node.child_by_field_name("type"), uses)  # annotation
             self._process(node.child_by_field_name("right"), defs, uses)
             return
         if t in _AUG_KINDS:
             left = node.child_by_field_name("left")
+            start = len(defs)
             self._targets(left, defs, uses)  # write
+            self._written_through(defs, start, node)
             self.collect_reads(left, uses)  # ...and read (read-modify-write)
             self._process(node.child_by_field_name("right"), defs, uses)
             return

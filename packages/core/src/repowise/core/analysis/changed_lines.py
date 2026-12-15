@@ -398,7 +398,14 @@ def _working_tree_lines(
 ) -> tuple[dict[str, set[int]], str]:
     """The working-tree half of :func:`changed_lines`: from *base*'s merge-base, else ``HEAD``."""
     start = _merge_base_or_empty(repo_path, base) if base and base != "HEAD" else ""
-    diff = _git(["diff", "--unified=0", *DIFF_ARGS, start or "HEAD"], repo_path)
+    # A branch with no commits of its own forks at HEAD, so its diff is the
+    # plain working-tree diff. Asked as that diff, a review that already read
+    # it gets the same answer from its shared reads (git_cli.shared_git_reads).
+    since = start or "HEAD"
+    if start:
+        head = _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], repo_path, check=False)
+        since = "HEAD" if start == head.strip() else start
+    diff = _git(["diff", "--unified=0", *DIFF_ARGS, since], repo_path)
     changed = _parse_unified_diff(diff)
     # New files are part of the work whether or not they are staged yet.
     untracked = untracked_diffs(repo_path, skip_untracked)

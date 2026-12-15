@@ -17,6 +17,7 @@ import {
   changeReviewMarkdownPath,
   checkChangeHealth,
   listBlastRadiusChanges,
+  reviewChange,
 } from "@/lib/api/blast-radius";
 import { getHotspots } from "@/lib/api/git";
 import { searchNodes } from "@/lib/api/graph";
@@ -38,15 +39,17 @@ export function ImpactTab({ repoId }: { repoId: string }) {
     },
     analyze: ({ changedFiles, maxDepth }) =>
       analyzeBlastRadius(repoId, { changed_files: changedFiles, max_depth: maxDepth, with_graph: true }),
-    listChanges: () => listBlastRadiusChanges(repoId),
-    analyzeChange: ({ changeId, maxDepth, offset, limit, withGraph }) =>
+    listChanges: (options) => listBlastRadiusChanges(repoId, options),
+    analyzeChange: ({ changeId, maxDepth, offset, limit, withGraph, review }) =>
       analyzeChangeBlastRadius(repoId, {
         change_id: changeId,
         max_depth: maxDepth,
         ...(offset != null ? { offset } : {}),
         ...(limit != null ? { limit } : {}),
         ...(withGraph ? { with_graph: true } : {}),
+        ...(review === false ? { review: false } : {}),
       }),
+    reviewChange: (changeId) => reviewChange(repoId, changeId),
     checkHealth: (changeId) => checkChangeHealth(repoId, changeId),
     changeMarkdownHref: (input) => changeReviewMarkdownPath(repoId, input),
     fileHref: (path) => fileEntityPath(`/repos/${repoId}`, path),

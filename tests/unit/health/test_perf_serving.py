@@ -463,6 +463,25 @@ async def test_scope_counts_equal_what_each_scope_lists(store) -> None:
     assert counts["now"] <= counts["production"] <= counts["all"]
 
 
+async def test_scope_groups_over_rows_are_the_stored_aggregate(store) -> None:
+    """Rows held in memory group as the store's scoped aggregate does, and a
+    row missing a grouped field is refused rather than counted as ``None``."""
+    from collections import Counter
+
+    from repowise.core.analysis.health.perf.serving import SCOPED_GROUP_FIELDS, scope_groups
+    from repowise.core.persistence.crud.analysis.performance import performance_facet_counts
+
+    session, repository_id = store
+    grouped = await performance_facet_counts(session, repository_id, scoped=True)
+    for rows in _both_shapes(repository_id):
+        open_rows = [r for r in rows if field(r, "status") == "open"]
+        assert Counter(scope_groups(open_rows)) == Counter(grouped)
+    row = _as_mapping(_seed_rows(repository_id)[0])
+    del row[SCOPED_GROUP_FIELDS[-1]]
+    with pytest.raises(KeyError):
+        scope_groups([row])
+
+
 def test_area_facet_ranks_areas_and_splits_their_states() -> None:
     from repowise.core.analysis.health.perf.serving import area_facet
 

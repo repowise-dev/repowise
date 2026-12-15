@@ -114,7 +114,7 @@ def test_every_fixture_frame_joins_by_line_to_the_method_that_ran_it() -> None:
         False,
     )
     # javac's bridge compare(Object, Object) sits on the anonymous class's line.
-    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "generated"
+    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "compiler_made"
     # A lambda folds into the method it is written in.
     assert got[("calc.Calc.lambda$mapAll$0(int)", 63)] == ("Calc::mapAll", True)
     # A field initializer runs in the constructor, on the field's line.
@@ -154,6 +154,11 @@ def test_the_fixture_converts_with_jdk_time_charged_to_the_repo_caller() -> None
             "com/acme/Cache.get(Ljava/lang/Object;[ILjava/util/Map$Entry;)V",
             (("com", "acme"), "Cache", "get", ("Object", "int[]", "Entry"), 0),
         ),
+        # async-profiler's collapsed output writes the descriptor's ``;`` as ``|``.
+        (
+            "com/acme/Cache.get(Ljava/lang/String|[ILjava/util/Map$Entry|)Ljava/lang/Object|",
+            (("com", "acme"), "Cache", "get", ("String", "int[]", "Entry"), 0),
+        ),
         ("com/acme/Cache.get:42_[j]", (("com", "acme"), "Cache", "get", None, 42)),
         ("com.acme.Cache.get_[j]:42", (("com", "acme"), "Cache", "get", None, 42)),
         ("com.acme.Cache.<init>()", (("com", "acme"), "Cache", "<init>", (), 0)),
@@ -180,7 +185,8 @@ def test_jvm_frame_spellings_parse(text: str, expected: tuple) -> None:
 )
 def test_names_of_other_runtimes_are_not_jvm_frames(text: str) -> None:
     assert parse_jvm_frame(text) is None
-    assert frame_language("", text) == "unknown"
+    # A ``::`` scope reads as C++ (placed by name at conversion), never as the JVM.
+    assert frame_language("", text) == ("cpp" if "::" in text else "unknown")
 
 
 def _collapsed(*lines: str):
@@ -192,6 +198,9 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
         "calc/Calc.main:123_[j];calc/Calc.sum:45_[j] 3",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(J)J 5",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(II)J 7",
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sum(J)J 1",
+        # async-profiler writes a descriptor's ``;`` as ``|``: each frame stays its own.
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sorted(I)Ljava/util/List|;java/util/ArrayList.sort(Ljava/util/Comparator|)V 2",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sorted(I)Ljava/util/List;;java/util/ArrayList.sort(Ljava/util/Comparator;)V 2",
     )
     frames, res = _joined(run)
@@ -202,6 +211,8 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
     assert hits["calc/Calc.sum(II)J"] == "Calc::sum#2"
     assert hits["calc/Calc.sorted(I)Ljava/util/List;"] == "Calc::sorted"
     assert by[("java/util/ArrayList.sort(Ljava/util/Comparator;)V", 0)] == "outside_root"
+    assert hits["calc/Calc.sorted(I)Ljava/util/List|"] == "Calc::sorted"
+    assert by[("java/util/ArrayList.sort(Ljava/util/Comparator|)V", 0)] == "outside_root"
 
 
 def test_a_name_alone_never_picks_one_of_several_overloads() -> None:
@@ -264,7 +275,7 @@ def test_a_jvm_frame_without_a_line_or_a_unique_name_is_not_joined_by_line_rules
     assert set(res.reasons) == {"no_second_signal"}
 
 
-def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
+def test_synthetic_frames_are_compiler_made_and_static_init_is_the_file() -> None:
     rel = REL
     root = ROOT
     frames = [
@@ -277,10 +288,10 @@ def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
     ]
     res = resolve_frames(frames, root=root, symbols_by_file=_symbols())
     assert res.reasons == (
-        "generated",
+        "compiler_made",
         None,
-        "generated",
-        "generated",
+        "compiler_made",
+        "compiler_made",
         None,
         "second_signal_mismatch",
     )
@@ -436,7 +447,34 @@ def test_javacs_access_constructor_and_local_classes() -> None:
     ]
     res = resolve_frames(frames, root=ROOT, symbols_by_file=_symbols())
     # No overload takes three parameters: nothing to join, not a choice between two.
-    assert res.reasons == ("generated", "no_span")
+    assert res.reasons == ("compiler_made", "no_span")
+
+
+def test_bridge_frame_skips_as_compiler_made_and_charges_caller() -> None:
+    rel = REL
+    root = ROOT
+    symbols = _symbols()
+    frames = [
+        ProfileFrame(f"{root}/{rel}", 123, "java", "calc.Calc.main(String[])"),
+        ProfileFrame(f"{root}/{rel}", 96, "java", "calc.Calc$Box.compareTo(Object)"),
+        ProfileFrame(f"{root}/{rel}", 104, "java", "calc.Calc$Box.compareTo(Calc$Box)"),
+    ]
+    res = resolve_frames(frames, root=root, symbols_by_file=symbols)
+    assert res.reasons == (None, "compiler_made", None)
+
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+
+    run = ProfileRun(
+        frames=tuple(frames),
+        stacks=(Stack(frames=(0, 1, 2), weight=100.0, samples=100),),
+        unit="samples",
+        value_kind="cpu",
+        tool_name="jfr",
+    )
+    conv = convert_profile(run, root=root, symbols_by_file=symbols)
+    assert "compiler_made" in conv.document["skipped"]
+    assert "generated" not in conv.document["skipped"]
+    assert conv.document["repo_self"] == 100
 
 
 def test_a_frame_with_a_path_keeps_its_own_language() -> None:
@@ -511,3 +549,197 @@ def test_a_kotlin_frame_on_a_neighbouring_overload_is_a_mismatch() -> None:
     res = resolve_frames(frames, root=ROOT, symbols_by_file=symbols)
     assert res.reasons[0] == "second_signal_mismatch"
     assert _local(res.resolved[0].symbol.symbol_id) == "twice#1(Int)"
+
+
+# ktlint's own shape: a multi-line catch with a trailing comma, a companion
+# object, an ``internal`` member and lambdas that run through inline functions.
+KOTLIN_ENGINE = b"""package com.acme
+
+class Engine(val rules: List<String>) {
+    fun run(nodes: List<String>) {
+        nodes.forEach { node ->
+            rules.forEach { rule -> visit(node, rule) }
+        }
+    }
+
+    private fun visit(node: String, rule: String) {
+        try {
+            check(node, rule)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") t: Throwable,
+        ) {
+            throw IllegalStateException(t)
+        }
+    }
+
+    internal fun check(node: String, rule: String) = node.length + rule.length
+
+    companion object {
+        fun create(rules: List<String>): Engine = Engine(rules)
+    }
+}
+"""
+KOTLIN_ENGINE_REL = "src/main/kotlin/com/acme/Engine.kt"
+
+
+def _kotlin_symbols(rel: str, source: bytes) -> dict[str, list[IndexedSymbol]]:
+    parsed = ASTParser().parse_file(_make_file_info(rel, "kotlin"), source)
+    return {
+        rel: [
+            IndexedSymbol(
+                symbol_id=s.id,
+                name=s.name,
+                qualified_name=s.qualified_name,
+                kind=s.kind,
+                signature="",
+                file_path=rel,
+                start_line=s.start_line,
+                end_line=s.end_line,
+                visibility="public",
+            )
+            for s in parsed.symbols
+        ]
+    }
+
+
+def test_a_catch_with_a_trailing_comma_keeps_the_later_methods_in_their_class() -> None:
+    symbols = _kotlin_symbols(KOTLIN_ENGINE_REL, KOTLIN_ENGINE)[KOTLIN_ENGINE_REL]
+    ids = {_local(s.symbol_id) for s in symbols if s.kind in ("method", "function")}
+    assert {"Engine::run", "Engine::visit", "Engine::check", "Engine::create"} <= ids
+    assert next(s for s in symbols if s.name == "Engine" and s.kind == "class").end_line == 25
+
+
+def test_kotlin_inlined_lines_nested_lambdas_internal_names_and_companions_join() -> None:
+    rel = KOTLIN_ENGINE_REL
+    symbols = _kotlin_symbols(rel, KOTLIN_ENGINE)
+    lines = KOTLIN_ENGINE.decode().splitlines()
+    assert len(lines) == 25
+    frames = [
+        # forEach inlined into run: kotlinc maps its body to lines past the file's end.
+        ProfileFrame("", 31, "java", "com.acme.Engine.run(List)"),
+        # A lambda there: only a real line tells which one, so it is not joined.
+        ProfileFrame("", 33, "java", "com.acme.Engine.run$lambda$0(String)"),
+        # A lambda nested in a lambda folds into the function it is written in.
+        ProfileFrame("", 6, "java", "com.acme.Engine.run$lambda$1$0(Engine, String, String)"),
+        # An internal member carries its module's name.
+        ProfileFrame("", 20, "java", "com.acme.Engine.check$acme_core(String, String)"),
+        ProfileFrame("", 23, "java", "com.acme.Engine$Companion.create(List)"),
+        ProfileFrame("", 12, "java", "com.acme.Engine.visit(String, String)"),
+        # Past the end with a name no method has: counted, never guessed.
+        ProfileFrame("", 40, "java", "com.acme.Engine.gone(String)"),
+    ]
+    placed = place_jvm_frames(frames, root=ROOT, files=[rel])
+    res = resolve_frames(
+        placed, root=ROOT, symbols_by_file=symbols, read_lines=lambda r: lines if r == rel else None
+    )
+    joined = {r.index: (_local(r.symbol.symbol_id), r.folded) for r in res.resolved}
+    assert joined == {
+        0: ("Engine::run", False),
+        2: ("Engine::run", True),
+        3: ("Engine::check", False),
+        4: ("Engine::create", False),
+        5: ("Engine::visit", False),
+    }
+    assert res.reasons[1] == "inlined_line"
+    assert res.reasons[6] == "inlined_line"
+
+
+def test_a_line_past_the_end_is_read_as_inlined_only_for_kotlin() -> None:
+    # javac writes no such lines: a Java frame past its file's end stays unjoined as before.
+    frames = [ProfileFrame("", 999, "java", "calc.Calc.main(String[])")]
+    placed = place_jvm_frames(frames, root=ROOT, files=list(_symbols()))
+    src = (FIXTURE / REL).read_text().splitlines()
+    res = resolve_frames(placed, root=ROOT, symbols_by_file=_symbols(), read_lines=lambda r: src)
+    assert res.reasons == ("no_span",)
+
+
+def _join(rel: str, source: bytes, language: str, frames: list[ProfileFrame]) -> dict[int, str]:
+    parsed = ASTParser().parse_file(_make_file_info(rel, language), source)
+    symbols = {
+        rel: [
+            IndexedSymbol(
+                symbol_id=s.id,
+                name=s.name,
+                qualified_name=s.qualified_name,
+                kind=s.kind,
+                signature="",
+                file_path=rel,
+                start_line=s.start_line,
+                end_line=s.end_line,
+                visibility="public",
+            )
+            for s in parsed.symbols
+        ]
+    }
+    lines = source.decode().splitlines()
+    placed = place_jvm_frames(frames, root=ROOT, files=[rel])
+    res = resolve_frames(placed, root=ROOT, symbols_by_file=symbols, read_lines=lambda r: lines if r == rel else None)
+    return {r.index: _local(r.symbol.symbol_id) for r in res.resolved}
+
+
+def test_a_companion_class_elsewhere_in_the_file_leaves_the_companion_join() -> None:
+    source = KOTLIN_ENGINE + b"\nclass Other {\n    class Companion\n}\n"
+    frames = [ProfileFrame("", 23, "java", "com.acme.Engine$Companion.create(List)")]
+    assert _join(KOTLIN_ENGINE_REL, source, "kotlin", frames) == {0: "Engine::create"}
+
+
+def test_a_backticked_dollar_name_is_not_read_as_an_internal_member() -> None:
+    source = KOTLIN_ENGINE.replace(
+        b"    companion object {", b"    fun `check$core`(node: String) = node.length\n\n    companion object {"
+    )
+    frames = [ProfileFrame("", 0, "java", "com.acme.Engine.check$core(String)")]
+    joined = _join(KOTLIN_ENGINE_REL, source, "kotlin", frames)
+    assert joined.get(0) != "Engine::check"
+
+
+def test_a_java_method_named_like_a_nested_kotlin_lambda_is_not_folded() -> None:
+    rel = "src/main/java/com/acme/Runner.java"
+    source = b"package com.acme;\n\nclass Runner {\n    void run$lambda$2$0(String s) {\n        s.length();\n    }\n}\n"
+    frames = [ProfileFrame("", 5, "java", "com.acme.Runner.run$lambda$2$0(String)")]
+    assert _join(rel, source, "java", frames) == {0: "Runner::run$lambda$2$0"}
+
+
+def test_jvm_frames_join_by_class_name_under_any_runtime_root() -> None:
+    # A JVM frame names its class, not a file: where the code ran changes nothing.
+    _, at_checkout = _joined(_run())
+    _, at_app = _joined(_run(), root="/app")
+    assert at_checkout.resolved
+    assert [(r.index, r.symbol.symbol_id) for r in at_app.resolved] == [
+        (r.index, r.symbol.symbol_id) for r in at_checkout.resolved
+    ]
+    assert at_app.reasons == at_checkout.reasons
+
+
+def test_an_error_frame_is_placed_by_the_file_its_frame_names() -> None:
+    files = [
+        "src/main/kotlin/dev/acme/pricing/Rules.kt",
+        "src/main/kotlin/dev/acme/other/Rules.kt",
+        "a/src/main/kotlin/dev/acme/twin/Models.kt",
+        "b/src/main/kotlin/dev/acme/twin/Models.kt",
+        "a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
+        "b/src/main/kotlin/dev/acme/tax/Rules.kt",
+    ]
+    frames = [
+        ProfileFrame("Rules.kt", 16, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
+        ProfileFrame("Models.kt", 4, "kotlin", "dev.acme.twin.Order.total"),
+        ProfileFrame("", 3, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
+        ProfileFrame("Rules.kt", 9, "kotlin", "dev.acme.billing.TaxRules.rateFor"),
+        # A class file of the class's own name never wins against the file the frame names.
+        ProfileFrame("Rules.kt", 5, "kotlin", "dev.acme.tax.TaxRules.rateFor"),
+    ]
+    placed = place_jvm_frames(frames, root="/app", files=files, by_file_name=True)
+    assert [f.path for f in placed] == [
+        "/app/src/main/kotlin/dev/acme/pricing/Rules.kt",
+        "Models.kt",  # two modules hold that file: neither
+        "",  # no file named: not found by its class
+        "Rules.kt",  # no Rules.kt in its package
+        "/app/b/src/main/kotlin/dev/acme/tax/Rules.kt",
+    ]
+    # Profiles place by the class's name only, as before.
+    assert [f.path for f in place_jvm_frames(frames, root="/app", files=files)] == [
+        "Rules.kt",
+        "Models.kt",
+        "",
+        "Rules.kt",
+        "/app/a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
+    ]

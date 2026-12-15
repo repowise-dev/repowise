@@ -86,9 +86,10 @@ class RustPathCallsMixin:
             )
         return None
 
-    @staticmethod
-    def _rust_path_edge(caller_id: str, target: str | None, call: CallSite) -> ResolvedCall | None:
-        if target is None or target == caller_id:
+    def _rust_path_edge(
+        self, caller_id: str, target: str | None, call: CallSite
+    ) -> ResolvedCall | None:
+        if target is None or target == caller_id or target in self._non_callable_ids:
             return None
         return ResolvedCall(caller_id, target, 0.88, call.line, "module_alias")
 

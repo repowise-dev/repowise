@@ -183,6 +183,20 @@
   )
 )
 
+; Ambient typed export const/let declarations without an initialiser value
+; (e.g. ``export const render: (buf: ArrayBuffer) => ArrayBuffer;`` in N-API .d.ts).
+(program
+  (export_statement
+    (lexical_declaration
+      (variable_declarator
+        name: (identifier) @symbol.name
+        type: (type_annotation)
+        !value
+      ) @symbol.def
+    )
+  )
+)
+
 ; Overload signatures: ``function f(a: string): string;`` and a class body's
 ; ``m(a: string): void;``. Bodiless, so the parser marks them declarations; the
 ; implementation under the same id is the symbol that is served, and one with

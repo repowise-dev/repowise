@@ -90,14 +90,16 @@ def _keep_out(run: InitRun, editor_setup: bool) -> tuple[str, ...]:
 
 def _state(run: InitRun, base: PlanState, answers: _Answers) -> PlanState:
     """The screen for the run as it stands."""
-    from repowise.cli.editor_setup import planned_agents
+    from repowise.cli.editor_setup import planned_agents, unplanned_agents
 
     from ._prepare import _editor_options
 
     free_embedder, model_embedder = _embedders(
         run, getattr(answers.selection, "provider_name", None)
     )
-    agents = planned_agents(run.repo_path, _editor_options(run)) if base.editor_setup else ()
+    options = _editor_options(run)
+    agents = planned_agents(run.repo_path, options) if base.editor_setup else ()
+    also = unplanned_agents(run.repo_path, options) if base.editor_setup else ()
     keep_out = _keep_out(run, base.editor_setup)
     return replace(
         base,
@@ -106,6 +108,7 @@ def _state(run: InitRun, base: PlanState, answers: _Answers) -> PlanState:
         free_embedder=free_embedder,
         model_embedder=model_embedder,
         agents=agents,
+        also_installed=also,
         sync=answers.sync,
         this_repo_only=answers.this_repo_only,
         keep_out=keep_out,
