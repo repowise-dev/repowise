@@ -1080,26 +1080,31 @@ def _argument_name(node: Node, src: str, language: str | None = None) -> str | N
         return node_text(node, src)
     if _is_member_of_name(node):
         return node_text(node, src)
-    if language == "java" and node.type == "field_access":
-        obj = node.child_by_field_name("object")
-        field = node.child_by_field_name("field")
-        if obj is not None and node_text(obj, src) == "this" and field is not None:
-            return f"this.{node_text(field, src)}"
-    if language == "java" and node.type == "method_invocation":
-        name_node = node.child_by_field_name("name")
-        if name_node is not None:
-            obj_node = node.child_by_field_name("object")
-            args_node = node.child_by_field_name("arguments")
-            target = node_text(name_node, src)
-            receiver = node_text(obj_node, src) if obj_node is not None else ""
-            skip = {"(", ")", ","}
-            c_args = (
-                [c for c in args_node.children if c.type not in skip and "comment" not in c.type]
-                if args_node is not None
-                else []
-            )
-            return f"call:{receiver}:{target}:{len(c_args)}"
+    if language == "java":
+        return _java_argument_name(node, src)
     return None
+
+
+def _java_argument_name(node: Node, src: str) -> str | None:
+    if node.type == "field_access":
+        owner = node.child_by_field_name("object")
+        field = node.child_by_field_name("field")
+        if owner is not None and node_text(owner, src) == "this" and field is not None:
+            return f"this.{node_text(field, src)}"
+    elif node.type == "method_invocation":
+        return _java_call_argument(node, src)
+    return None
+
+
+def _java_call_argument(node: Node, src: str) -> str | None:
+    target = node.child_by_field_name("name")
+    if target is None:
+        return None
+    owner = node.child_by_field_name("object")
+    args = node.child_by_field_name("arguments")
+    receiver = node_text(owner, src) if owner is not None else ""
+    count = _count_arguments(args) if args is not None else 0
+    return f"call:{receiver}:{node_text(target, src)}:{count}"
 
 
 def _csharp_labelled_shape(node: Node, src: str) -> str | None:

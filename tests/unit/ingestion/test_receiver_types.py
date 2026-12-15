@@ -64,7 +64,9 @@ def test_holds_function_recognizes_callable_members(
         ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
     ],
 )
-def test_holds_function_refuses_ordinary_members(language: str, declaration: str, name: str) -> None:
+def test_holds_function_refuses_ordinary_members(
+    language: str, declaration: str, name: str
+) -> None:
     assert not holds_function(declaration, name, language)
 
 
@@ -984,6 +986,7 @@ class TestKotlinSwiftDartCallAssignments:
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(
@@ -1347,7 +1350,12 @@ class TestRustRefusals:
             "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
             " a: Arc<dyn Task>) {}"
         )
-        assert declared_types(body, "rust") == {"w": "Sink", "b": "Sink", "i": "Matcher", "a": "Task"}
+        assert declared_types(body, "rust") == {
+            "w": "Sink",
+            "b": "Sink",
+            "i": "Matcher",
+            "a": "Task",
+        }
 
     def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
         """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
