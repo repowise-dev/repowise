@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import glob
 import posixpath
 import re
 from collections.abc import Callable, Iterable
@@ -13,6 +14,28 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..composer import ComposerManifest
     from .npm import NpmManifest
+
+
+def _parent_globs(globs: tuple[str, ...], root: str) -> tuple[str, ...]:
+    out: list[str] = []
+    esc_root = glob.escape(root)
+    for g in globs:
+        if g.startswith("../"):
+            norm = posixpath.normpath(posixpath.join(esc_root, g))
+            if not norm.startswith(("../", "/")) and norm != "..":
+                out.append(norm)
+    return tuple(out)
+
+
+def _matches_entry(
+    p: str,
+    prefix: str,
+    local_pat: re.Pattern[str] | None,
+    parent_pat: re.Pattern[str] | None,
+) -> bool:
+    if local_pat is not None and p.startswith(prefix) and local_pat.match(p, len(prefix)):
+        return True
+    return parent_pat is not None and bool(parent_pat.match(p))
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +82,9 @@ class FrameworkFacts:
         """The members of *paths* that match a front glob under *root*, sorted."""
         if not self.front_globs:
             return []
-        return replace(self, entry_globs=self.front_globs, entry_match=None).entry_files(root, paths)
+        return replace(self, entry_globs=self.front_globs, entry_match=None).entry_files(
+            root, paths
+        )
 
     def entry_files(self, root: str, paths: Iterable[str]) -> list[str]:
         """The members of *paths* that match an entry glob or :attr:`entry_match` under *root*, sorted.
@@ -71,13 +96,17 @@ class FrameworkFacts:
             return []
         prefix = f"{root}/" if root else ""
         cut = len(prefix)
-        pattern = _compiled(self.entry_globs) if self.entry_globs else None
+        norm_globs = tuple(posixpath.normpath(g) for g in self.entry_globs)
+        local_globs = tuple(g for g in norm_globs if not g.startswith("../"))
+        parent_globs = _parent_globs(norm_globs, root)
+        local_pat = _compiled(local_globs) if local_globs else None
+        parent_pat = _compiled(parent_globs) if parent_globs else None
         match = self.entry_match
         return sorted(
             p
             for p in paths
-            if p.startswith(prefix)
-            and ((pattern is not None and pattern.match(p, cut)) or (match is not None and match(p[cut:])))
+            if _matches_entry(p, prefix, local_pat, parent_pat)
+            or (match is not None and p.startswith(prefix) and match(p[cut:]))
         )
 
 
@@ -96,7 +125,7 @@ def _js(*stems: str, exts: tuple[str, ...] = _JS_EXTS) -> tuple[str, ...]:
 
 
 def _under(prefixes: tuple[str, ...], *globs: str) -> tuple[str, ...]:
-    return tuple(f"{prefix}{glob}" for prefix in prefixes for glob in globs)
+    return tuple(posixpath.normpath(f"{prefix}{glob}") for prefix in prefixes for glob in globs)
 
 
 def _inside(path: str) -> str | None:
