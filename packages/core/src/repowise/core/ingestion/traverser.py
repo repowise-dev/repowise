@@ -1475,11 +1475,7 @@ def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     if abs_path.suffix.lower() != ".test":
         return None
     head = _head(abs_path, source, 8192)
-    return (
-        "tcl"
-        if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head))
-        else None
-    )
+    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
 
 
 def _content_language(
