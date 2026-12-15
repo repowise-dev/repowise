@@ -384,27 +384,43 @@ _FLOW_PARAM_ANNOTATION_RE = re.compile(
 )
 
 
-def _has_flow_pragma(head: bytes) -> bool:
-    """True when leading comments in *head* contain a ``@flow`` pragma."""
-    in_block = False
-    for raw in head.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if not (in_block or line.startswith((b"//", b"/*"))):
-            break
-        if b"@flow" in line:
+_LEADING_SPACE = re.compile(rb"\s*")
+_FLOW_PRAGMA = re.compile(rb"(?<![\w@])@flow\b")
+
+
+def _leading_js_comment_end(source: bytes, start: int) -> int:
+    if source.startswith(b"//", start):
+        end = source.find(b"\n", start + 2)
+    elif source.startswith(b"/*", start):
+        close = source.find(b"*/", start + 2)
+        end = -1 if close == -1 else close + 2
+    else:
+        return start
+    return len(source) if end == -1 else end
+
+
+def _has_flow_pragma(source: bytes) -> bool:
+    """Look for a Flow pragma in comments before the first JavaScript statement."""
+    pos = 0
+    if source.startswith(b"#!"):
+        newline = source.find(b"\n")
+        if newline == -1:
+            return False
+        pos = newline + 1
+    while space := _LEADING_SPACE.match(source, pos):
+        start = space.end()
+        end = _leading_js_comment_end(source, start)
+        if end == start:
+            return False
+        if _FLOW_PRAGMA.search(source, start + 2, end):
             return True
-        if line.startswith(b"/*") and b"*/" not in line:
-            in_block = True
-        elif in_block and b"*/" in line:
-            in_block = False
+        pos = end
     return False
 
 
 def _has_flow_signal(source: bytes) -> bool:
     """True when *source* carries a Flow marker: leading @flow pragma or parameter type annotation."""
-    return _has_flow_pragma(source[:4096]) or bool(_FLOW_PARAM_ANNOTATION_RE.search(source))
+    return _has_flow_pragma(source) or bool(_FLOW_PARAM_ANNOTATION_RE.search(source))
 
 
 def _parse_tree(

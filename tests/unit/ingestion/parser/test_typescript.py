@@ -6,6 +6,8 @@ Covers Python, TypeScript, Go, Rust, Java, C++ — one test class per language.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.ingestion.parser import ASTParser
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
@@ -994,6 +996,19 @@ function helperB(wip) {
         helper_b = symbols_by_name["helperB"]
         assert helper_b.start_line == 25
         assert helper_b.end_line == 30
+
+    @pytest.mark.parametrize("header", [b"#!/usr/bin/env node\n", b"/* " + b"x" * 5000 + b" */\n"])
+    def test_flow_pragma_after_script_header(self, parser: ASTParser, header: bytes) -> None:
+        source = header + b"// @flow\nfunction run() { const value: Option<State> = {}; }\n"
+        result = parser.parse_file(_make_file_info("src/script.js", "javascript"), source)
+
+        assert result.parse_errors == []
+        assert any(symbol.name == "run" for symbol in result.symbols)
+
+    def test_flow_pragma_after_code_is_ignored(self) -> None:
+        from repowise.core.ingestion.parser.grammars import _has_flow_signal
+
+        assert not _has_flow_signal(b"/* license */ const value = 1; // @flow\n")
 
     def test_plain_js_with_syntax_error_keeps_javascript_grammar(self) -> None:
         from repowise.core.ingestion.parser.grammars import _get_language, _parse_tree
