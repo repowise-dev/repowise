@@ -317,7 +317,6 @@ def test_size_skipped_files_do_not_reach_state_degraded() -> None:
             SkippedSourceFile("src/TestData.g.cs", 9745, "over_max_size"),
             SkippedSourceFile("src/hw.h", 520, "minified"),
         ]
-        skipped_source_files_truncated = True
 
     console, buf = _non_tty_console()
     with Progress(TextColumn("{task.description}"), console=console) as bar:
@@ -328,3 +327,187 @@ def test_size_skipped_files_do_not_reach_state_degraded() -> None:
 
     assert "Not indexed: src/TestData.g.cs" in buf.getvalue()
     assert callback.warnings == ["Git indexing skipped: boom"]
+
+
+def test_a_step_start_reaches_a_piped_stdout() -> None:
+    """A log must name the long step it is in, not only the ones that finished."""
+    from repowise.cli.ui.progress_display import make_progress
+
+    console, buf = _non_tty_console()
+    with make_progress(console) as bar:
+        callback = RichProgressCallback(bar, console)
+        callback.on_phase_start("git", None)
+        started = buf.getvalue()
+        # Re-announcing with the total does not print a second start line.
+        callback.on_phase_start("git", 3)
+        for _ in range(3):
+            callback.on_item_done("git")
+        callback.on_phase_done("git")
+
+    assert "Indexing file history" in started
+    assert buf.getvalue().count("Indexing file history") == 2  # start + done
+
+
+def test_a_failed_step_prints_no_done_row_when_its_done_report_follows() -> None:
+    """The git phase closes as failed, then reports done for timings and hooks."""
+    from repowise.cli.ui.progress_display import make_progress
+    from repowise.core.pipeline.progress import emit_phase_failed
+
+    console, buf = _non_tty_console()
+    with make_progress(console) as bar:
+        callback = RichProgressCallback(bar, console)
+        callback.on_phase_start("git", None)
+        emit_phase_failed(callback, "git")
+        callback.on_phase_done("git")
+        # A step run again after it closed gets a fresh start line.
+        callback.on_phase_start("git", None)
+
+    assert buf.getvalue().count("Indexing file history") == 2  # two start lines
+
+
+def _init_options(**overrides):
+    from repowise.cli.commands.init_cmd._options import InitOptions
+
+    defaults = {
+        "path": None,
+        "provider_name": None,
+        "model": None,
+        "embedder_name": None,
+        "skip_tests": False,
+        "skip_infra": False,
+        "dry_run": False,
+        "yes": False,
+        "resume": False,
+        "force": False,
+        "concurrency": 10,
+        "reasoning": None,
+        "test_run": False,
+        "prose": None,
+        "index_only": False,
+        "docs_opt": None,
+        "run_mode": "standard",
+        "exclude": (),
+        "commit_limit": None,
+        "follow_renames": None,
+        "no_claude_md": False,
+        "seed_from": None,
+        "no_seed": False,
+        "agents_md": None,
+        "codex_setup": None,
+        "distill_hook": None,
+        "hook": None,
+        "editor_setup": True,
+        "save_key": True,
+        "include_submodules": False,
+        "no_workspace": False,
+        "init_all": False,
+        "repos": None,
+        "onboarding": True,
+        "max_file_pages_opt": None,
+        "coverage_report": (),
+        "wiki_style": None,
+        "language_opt": None,
+        "no_cost_tracking": False,
+        "verbose": False,
+        "progress": "rich",
+    }
+    defaults.update(overrides)
+    return InitOptions(**defaults)
+
+
+def test_progress_json_implies_noninteractive_without_approving_spend() -> None:
+    """``--progress json`` disables prompts while preserving explicit ``--yes`` for spend."""
+    from repowise.cli.commands.init_cmd._options import resolve_structural_flags
+    from repowise.cli.commands.init_cmd._prepare import _interactive_gate
+
+    json_opts = resolve_structural_flags(_init_options(progress="json", yes=False))
+    assert json_opts.yes is True
+    assert json_opts.approve_spend is False
+    assert (
+        _interactive_gate(
+            isatty=True,
+            provider_name=json_opts.provider_name,
+            index_only=json_opts.index_only,
+            yes=json_opts.yes,
+            resume=json_opts.resume,
+        )
+        is False
+    )
+
+    json_yes_opts = resolve_structural_flags(_init_options(progress="json", yes=True))
+    assert json_yes_opts.yes is True
+    assert json_yes_opts.approve_spend is True
+
+    rich_opts = resolve_structural_flags(_init_options(progress="rich", yes=False))
+    assert rich_opts.yes is False
+    assert rich_opts.approve_spend is False
+    assert (
+        _interactive_gate(
+            isatty=True,
+            provider_name=rich_opts.provider_name,
+            index_only=rich_opts.index_only,
+            yes=rich_opts.yes,
+            resume=rich_opts.resume,
+        )
+        is True
+    )
+
+
+def test_cost_gate_declines_without_prompting_in_json_progress_on_tty(monkeypatch) -> None:
+    """Over-threshold spend in ``--progress json`` without ``--yes`` never prompts on stdout."""
+    import sys
+    from types import SimpleNamespace
+
+    import click
+
+    from repowise.cli import agent_events
+    from repowise.cli.cost_gate import COST_GATE_USD, cost_gate_declined
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("click.confirm must not be called in --progress json mode")
+
+    monkeypatch.setattr(click, "confirm", _boom)
+
+    est = SimpleNamespace(estimated_cost_usd=COST_GATE_USD + 1.0)
+    console, _ = _non_tty_console()
+    with agent_events.open_stream(console):
+        assert cost_gate_declined(est, yes=False, message="Continue?") is True
+        assert cost_gate_declined(est, yes=True, message="Continue?") is False
+
+
+def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeypatch) -> None:
+    """``repowise init --progress json`` on a TTY never opens the plan screen."""
+    import sys
+
+    from click.testing import CliRunner
+
+    from repowise.cli.commands.init_cmd import _questions
+    from repowise.cli.commands.init_cmd.command import init_command
+
+    (tmp_path / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        _questions,
+        "_ask_questions",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("plan screen must not open")),
+    )
+
+    runner = CliRunner(mix_stderr=False)
+    result = runner.invoke(
+        init_command,
+        [str(tmp_path), "--progress", "json", "--no-editor-setup", "--no-workspace"],
+    )
+    assert result.exit_code == 0, result.output
+    stdout_lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert stdout_lines, "expected JSON event lines on stdout"
+    for line in stdout_lines:
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise AssertionError(f"non-JSON stdout line: {line!r}") from exc
+        assert isinstance(parsed, dict)
+        assert "event" in parsed

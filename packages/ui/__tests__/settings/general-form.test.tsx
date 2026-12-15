@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { GeneralForm } from "../../src/settings/general-form.js";
 import type { RepoSettingsValue } from "@repowise-dev/types/settings";
 
@@ -16,6 +16,24 @@ describe("GeneralForm", () => {
     expect(screen.getByLabelText("Default branch")).toHaveValue("main");
     expect(screen.getByText("/srv/demo")).toBeInTheDocument();
     expect(screen.getByText("node_modules/")).toBeInTheDocument();
+  });
+
+  it("shows read-only values as plain text with a copy control", () => {
+    render(
+      <GeneralForm value={baseValue} onSubmit={vi.fn()} localPath="/srv/demo" remoteUrl="https://x/y.git" />,
+    );
+    expect(screen.getByText("/srv/demo").tagName).toBe("CODE");
+    expect(screen.queryByDisplayValue("/srv/demo")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy local path" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy remote URL" })).toBeInTheDocument();
+  });
+
+  it("says what a pattern is for when there are none, and drops added suggestions", () => {
+    render(<GeneralForm value={{ ...baseValue, exclude_patterns: [] }} onSubmit={vi.fn()} />);
+    expect(screen.getByText(/Nothing extra is skipped yet/)).toBeInTheDocument();
+    cleanup();
+    render(<GeneralForm value={baseValue} onSubmit={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Add node_modules/" })).toBeNull();
   });
 
   it("disables save until a field changes; calls onSubmit on save", async () => {
@@ -78,9 +96,70 @@ describe("GeneralForm", () => {
         onSubmit={vi.fn()}
       />,
     );
-    expect(screen.getByRole("radio", { name: /Reference/i })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    expect(screen.getByRole("radio", { name: /Reference/i })).toHaveAttribute("aria-checked", "true");
+  });
+
+  describe("autosave", () => {
+    it("has no Save button and saves a text field on blur, with a Saved tick", async () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);
+      expect(screen.queryByRole("button", { name: /Save changes/i })).not.toBeInTheDocument();
+
+      const name = screen.getByLabelText("Repository name");
+      fireEvent.change(name, { target: { value: "renamed" } });
+      expect(onSubmit).not.toHaveBeenCalled();
+      fireEvent.blur(name);
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0]![0]).toMatchObject({ name: "renamed", default_branch: "main" });
+      expect(await screen.findByText("Saved")).toBeInTheDocument();
+    });
+
+    it("does not save an unchanged or emptied text field", () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);
+      const branch = screen.getByLabelText("Default branch");
+      fireEvent.blur(branch);
+      fireEvent.change(branch, { target: { value: "  " } });
+      fireEvent.keyDown(branch, { key: "Enter" });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(branch).toHaveValue("main");
+    });
+
+    it("saves a style on click and rolls it back when the write fails", async () => {
+      const onSubmit = vi.fn().mockRejectedValue(new Error("nope"));
+      render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);
+      fireEvent.click(screen.getByRole("radio", { name: /Caveman/i }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0]![0]).toMatchObject({ wiki_style: "caveman" });
+      await waitFor(() =>
+        expect(screen.getByRole("radio", { name: /Comprehensive/i })).toHaveAttribute("aria-checked", "true"),
+      );
+      expect(screen.getByText("Could not save")).toBeInTheDocument();
+    });
+
+    it("keeps a superseded write that succeeded when a newer one fails", async () => {
+      let releaseFirst: () => void = () => {};
+      const onSubmit = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<void>((r) => (releaseFirst = r)))
+        .mockRejectedValueOnce(new Error("nope"));
+      render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);
+      fireEvent.click(screen.getByRole("radio", { name: /Caveman/i }));
+      fireEvent.click(screen.getByRole("button", { name: "Add vendor/" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+      releaseFirst();
+      await waitFor(() => expect(screen.getByText("Could not save")).toBeInTheDocument());
+      // The style write landed; only the path write rolls back.
+      expect(screen.getByRole("radio", { name: /Caveman/i })).toHaveAttribute("aria-checked", "true");
+      expect(screen.queryByRole("button", { name: "Remove vendor/" })).not.toBeInTheDocument();
+    });
+
+    it("saves an excluded path as soon as it is added", async () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(<GeneralForm value={baseValue} onSubmit={onSubmit} autosave />);
+      fireEvent.click(screen.getByRole("button", { name: "Add vendor/" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0]![0].exclude_patterns).toEqual(["node_modules/", "vendor/"]);
+    });
   });
 });

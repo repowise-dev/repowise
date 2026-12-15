@@ -32,6 +32,21 @@ _FIELDS = re.compile(r"(?<!\\)\s+")
 _SECTION = re.compile(r"^\^?\[([^\]]+)\](?:\[\d+\])?(?:\s+(.*))?$")
 
 
+def _shallow_depth(pattern: str) -> int | None:
+    """Path depth a ``/*`` pattern owns files at, or ``None`` for anything else.
+
+    Gitignore semantics make ``docs/*`` own the ``docs`` directory and so every
+    nested file, but CODEOWNERS patterns match files: GitHub documents ``docs/*``
+    as covering ``docs/getting-started.md`` and not ``docs/build-app/…``, and
+    ``/*`` as covering repository-root files only. Without ``**`` each segment
+    of the pattern matches one path segment, so the owned files are exactly
+    those at the pattern's depth; a ``**`` pattern keeps gitignore semantics.
+    """
+    if not pattern.endswith("/*") or pattern.endswith("\\/*") or "**" in pattern:
+        return None
+    return pattern.strip("/").count("/") + 1
+
+
 @dataclass(frozen=True)
 class CodeownersRule:
     pattern: str
@@ -76,19 +91,19 @@ class CodeownersMatcher:
     """Owners of a path under one parsed file; patterns compile once."""
 
     def __init__(self, rules: Iterable[CodeownersRule]):
-        self._rules: list[tuple[pathspec.PathSpec, CodeownersRule]] = []
+        self._rules: list[tuple[pathspec.PathSpec, CodeownersRule, int | None]] = []
         for rule in rules:
             try:
                 spec = pathspec.PathSpec.from_lines("gitwildmatch", [rule.pattern])
             except (GitWildMatchPatternError, ValueError):
                 continue  # a pattern git cannot read owns nothing
-            self._rules.append((spec, rule))
+            self._rules.append((spec, rule, _shallow_depth(rule.pattern)))
 
     def owners(self, path: str) -> tuple[str, ...]:
         """Union of each section's last matching rule's owners, in first-seen order."""
         last: dict[str | None, CodeownersRule] = {}
-        for spec, rule in self._rules:
-            if spec.match_file(path):
+        for spec, rule, depth in self._rules:
+            if spec.match_file(path) and (depth is None or path.count("/") + 1 == depth):
                 last[rule.section] = rule
         return tuple(dict.fromkeys(o for rule in last.values() for o in rule.owners))
 

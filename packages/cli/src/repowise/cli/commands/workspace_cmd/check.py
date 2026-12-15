@@ -6,17 +6,25 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import click
+from rich.markup import escape
 
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, resolve_repo_path
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
-from ._shared import _report_artifact_provenance, _require_workspace
+from ._shared import (
+    _print_evidence,
+    _report_artifact_provenance,
+    _require_system_graph,
+    _require_workspace,
+)
 from .group import workspace_group
 
 if TYPE_CHECKING:
     from repowise.core.workspace.breaking_change import BreakingChange, BreakingChangeReport
     from repowise.core.workspace.config import WorkspaceConfig
     from repowise.core.workspace.conformance import ConformanceReport
+    from repowise.core.workspace.cycles import DependencyCycle
     from repowise.core.workspace.system_graph import SystemGraph
 
 
@@ -44,24 +52,16 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     ``--no-breaking`` is there for a pipeline that wants only its own rules
     enforced. They are read from that update's report, not recomputed here.
     """
-    import sys
-
     from repowise.core.workspace.conformance import (
         build_conformance_report,
         tags_by_repo_from_config,
     )
-    from repowise.core.workspace.system_graph import load_system_graph
 
     fmt = resolve_format(fmt, as_json)
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
 
-    graph = load_system_graph(ws_root)
-    if graph is None:
-        raise click.ClickException(
-            "No system graph found. Run 'repowise update --workspace' to build "
-            "cross-repo relationships first."
-        )
+    graph = _require_system_graph(ws_root)
 
     report = build_conformance_report(
         graph,
@@ -78,7 +78,7 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     if fmt == "json":
         _emit_check_json(report, breaking, bc_report, bc_ran, breaking_changes)
         if report.has_findings or breaking_changes:
-            sys.exit(1)
+            raise IntendedExit(1, "check_failed")
         return
 
     _print_check_scope(ws_root, ws_config, graph, report)
@@ -87,16 +87,17 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     _print_breaking_changes(breaking_changes, bc_report)
 
     if not report.has_findings and not breaking_changes:
-        _print_check_pass(report.rules_evaluated, bc_ran)
+        _print_check_pass(report, bc_ran)
         return
 
     # Only claim a breaking-change count when a detection pass produced one.
     tail = f", {len(breaking_changes)} breaking contract change(s)" if bc_ran else ""
     console.print(
         f"\n[red]Architecture check failed:[/red] {len(report.violations)} violation(s), "
-        f"{len(report.cycles)} cycle(s){tail}."
+        f"{_cycle_count(report)} cycle(s){tail}."
     )
-    sys.exit(1)
+    # The check ran and found problems: a verdict, not a crash.
+    raise IntendedExit(1, "check_failed")
 
 
 def _load_breaking_report(ws_root: Path) -> BreakingChangeReport | None:
@@ -150,8 +151,13 @@ def _print_check_scope(
     them is a pass.
     """
     _report_artifact_provenance(
-        ws_root, ws_config, graph.generated_at, sorted({n.repo for n in graph.nodes})
+        ws_root,
+        ws_config,
+        graph.generated_at,
+        sorted({n.repo for n in graph.nodes}),
+        graph.repo_provenance,
     )
+    _print_evidence(report.evidence)
     console.print(
         f"Checked [bold]{len(graph.nodes)}[/bold] service(s) across "
         f"[bold]{len({n.repo for n in graph.nodes})}[/bold] repo(s) against "
@@ -181,10 +187,40 @@ def _print_violations(report: ConformanceReport) -> None:
 def _print_cycles(report: ConformanceReport) -> None:
     if not report.cycles:
         return
-    console.print(f"\n[red]✗ {len(report.cycles)} dependency cycle(s):[/red]")
+    shown = (
+        f" (the {len(report.cycles)} shortest listed)"
+        if report.total_cycles > len(report.cycles)
+        else ""
+    )
+    console.print(f"\n[red]✗ {_cycle_count(report)} dependency cycle(s){shown}:[/red]")
+    console.print(
+        "  [dim]a -\\[kind]-> b: a depends on b (a subscriber depends on its publisher).[/dim]"
+    )
     for c in report.cycles:
-        loop = " -> ".join([*c.nodes, c.nodes[0]]) if c.nodes else ""
-        console.print(f"  [red]{loop}[/red]")
+        console.print(f"  [red]{escape(_cycle_path(c))}[/red]")
+        if c.async_legs:
+            console.print(
+                f"      [dim]{c.async_legs} of {len(c.leg_kinds)} leg(s) only an event "
+                "joins; the loop still couples schemas and deploy order.[/dim]"
+            )
+
+
+def _cycle_count(report: ConformanceReport) -> str:
+    """How many cycles exist, past the listed cap; "at least N" when the budget stopped it."""
+    from repowise.core.workspace.cycles import cycle_total
+
+    return cycle_total(max(report.total_cycles, len(report.cycles)), report.total_capped)
+
+
+def _cycle_path(cycle: DependencyCycle) -> str:
+    """``a -[http]-> b -[event]-> a``, each leg labelled with its edge kinds."""
+    if not cycle.nodes:
+        return ""
+    parts = [cycle.nodes[0]]
+    for i, kinds in enumerate(cycle.leg_kinds):
+        nxt = cycle.nodes[(i + 1) % len(cycle.nodes)]
+        parts.append(f" -[{'/'.join(kinds) or '?'}]-> {nxt}")
+    return "".join(parts)
 
 
 def _print_breaking_changes(
@@ -213,12 +249,25 @@ def _print_breaking_changes(
         )
 
 
-def _print_check_pass(rule_count: int, bc_ran: bool) -> None:
-    if rule_count:
-        console.print(
-            f"\n[green]✓[/green] No violations of {rule_count} rule(s); no dependency cycles."
-        )
+def _print_check_pass(report: ConformanceReport, bc_ran: bool) -> None:
+    """The pass line, which never calls an unmeasured graph acyclic.
+
+    Not determined is not a violation, so the check still exits 0; the reasons
+    are printed above it by :func:`_print_evidence`.
+    """
+    rule_count = report.rules_evaluated
+    state = (report.evidence or {}).get("state")
+    mark = "[green]✓[/green]"
+    if state == "insufficient":
+        mark = "[yellow]?[/yellow]"
+        cycles = "dependency cycles not determined (see above)"
+    elif state == "partial":
+        cycles = "no dependency cycles among the edges detected (partial evidence)"
     else:
-        console.print("\n[green]✓[/green] No dependency cycles.")
+        cycles = "no dependency cycles"
+    if rule_count:
+        console.print(f"\n{mark} No violations of {rule_count} rule(s); {cycles}.")
+    else:
+        console.print(f"\n{mark} {cycles[0].upper()}{cycles[1:]}.")
     if bc_ran:
         console.print("[green]✓[/green] No breaking contract changes.")

@@ -13,15 +13,24 @@ import ipaddress
 import logging
 import os
 from collections.abc import AsyncGenerator
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
+from starlette.requests import HTTPConnection
 
 from repowise.core.persistence.database import get_session
 from repowise.server.auth import (
     PER_CALL_TOOL_SCOPE,
+    ROUTE_ACTION_ATTR,
+    Action,
     Principal,
+    authorize_repo,
+    authorize_tool,
+    checks_repo_access,
     get_authenticator,
     get_authorizer,
 )
@@ -104,7 +113,30 @@ async def get_cross_repo_enricher(request: Request):
     return getattr(request.app.state, "cross_repo_enricher", None)
 
 
-def client_is_local(request: Request) -> bool:
+def workspace_alias_for(app_state, repo_id: str) -> str | None:
+    """The workspace alias of the member stored as ``repo_id``; None outside a workspace."""
+    ws_config = getattr(app_state, "workspace_config", None)
+    ws_root = getattr(app_state, "workspace_root", None)
+    path_to_id = getattr(app_state, "workspace_path_to_repo_id", None) or {}
+    if ws_config is None or ws_root is None:
+        return None
+    for entry in ws_config.repos:
+        if path_to_id.get(str((Path(ws_root) / entry.path).resolve())) == repo_id:
+            return entry.alias
+    return None
+
+
+def cross_repo_cut_inputs(request: Request, repo_id: str) -> dict:
+    """``lookup`` and ``alias`` for the dead-code cross-repo cut (``serve_findings``)
+    on *repo_id*; both ``None`` outside a workspace, which cuts nothing."""
+    state = request.app.state
+    return {
+        "lookup": getattr(state, "cross_repo_enricher", None),
+        "alias": workspace_alias_for(state, repo_id),
+    }
+
+
+def client_is_local(request: HTTPConnection) -> bool:
     """True when the request's peer address is a loopback address.
 
     The keyless-access decision is taken from the peer, not from
@@ -128,9 +160,71 @@ def client_is_local(request: Request) -> bool:
         return False
 
 
-def auth_is_open(request: Request) -> bool:
+def auth_is_open(request: HTTPConnection) -> bool:
     """True when no credential is required (none configured, local caller)."""
     return not get_authenticator().configured() and client_is_local(request)
+
+
+_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _loopback_port(value: str) -> int | None:
+    """The port of an http(s) origin on a loopback name, else ``None``."""
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or parts.hostname not in _LOOPBACK_NAMES:
+        return None
+    try:
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def ui_ports(request: HTTPConnection) -> set[int]:
+    """The API's own port, and the UI's when ``repowise serve`` started one.
+
+    Nothing else on the usual UI port is trusted by default; a UI started some
+    other way sets ``REPOWISE_UI_PORT`` for the API.
+    """
+    ports = {request.url.port or (443 if request.url.scheme == "https" else 80)}
+    raw = os.environ.get("REPOWISE_UI_PORT", "")
+    if raw.isdigit():
+        ports.add(int(raw))
+    return ports
+
+
+def _hosts_are_loopback(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both name loopback."""
+    forwarded = headers.get("x-forwarded-host")
+    return _loopback_port(f"http://{headers.get('host') or ''}") is not None and (
+        forwarded is None or _loopback_port(f"http://{forwarded}") is not None
+    )
+
+
+def from_other_page(request: HTTPConnection) -> bool:
+    """True when a browser sent this request for a page that is not this
+    server's own UI on loopback.
+
+    A request with neither ``Origin`` nor ``Sec-Fetch-Site`` is not from a
+    browser (the CLI, the VS Code extension, scripts) and returns False. A page
+    cannot forge either header. ``Host`` and the ``X-Forwarded-Host`` the UI's
+    proxy sets must name loopback, which turns away a DNS-rebound name on the
+    API port and on the UI port. A same-origin GET carries no ``Origin``.
+
+    Ceiling: a browser without Fetch Metadata (pre-2020) sends no browser header
+    on a no-cors load or a same-origin GET, so DNS rebinding there reads as a
+    tool; every cross-origin fetch it makes still carries ``Origin``.
+    """
+    headers = request.headers
+    origin = headers.get("origin")
+    site = headers.get("sec-fetch-site")
+    if origin is None and site is None:
+        return False
+    if not _hosts_are_loopback(headers) or site not in (None, "same-origin", "none"):
+        return True
+    if origin is None:
+        return False
+    port = _loopback_port(origin)
+    return port is None or port not in ui_ports(request)
 
 
 #: Routes a repo-scoped principal may call without naming a repo in the path,
@@ -144,6 +238,19 @@ _SCOPE_FILTERED_ROUTES = frozenset(
         ("POST", "/api/chat/sessions/{session_id}/messages"),
     }
 )
+
+
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def request_action(request: Request) -> Action:
+    """What this request does: the action its route declares (``read_route``),
+    else ``READ`` for GET, HEAD and OPTIONS and ``WRITE`` for any other method."""
+    endpoint = getattr(request.scope.get("route"), "endpoint", None)
+    declared = getattr(endpoint, ROUTE_ACTION_ATTR, None)
+    if isinstance(declared, Action):
+        return declared
+    return Action.READ if request.method in _READ_METHODS else Action.WRITE
 
 
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
@@ -160,21 +267,27 @@ async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
 
 
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
-    """403 unless the route's repo is in scope. A restricted principal is
-    refused on routes that name no repo, except the filtered listings."""
-    if principal.repo_scope is None:
-        return
+    """403 unless the route's repo is in scope for the request's action. A
+    repo-scoped principal is refused on routes that name no repo, except the
+    filtered listings; an action-aware authorizer decides those from the
+    action alone."""
     authorizer = get_authorizer()
+    if not checks_repo_access(principal, authorizer):
+        return
+    action = request_action(request)
     repo_id = request.path_params.get("repo_id") or request.query_params.get("repo_id")
     if repo_id:
-        if authorizer.can_access_repo(principal, (repo_id,)):
+        if authorize_repo(principal, (repo_id,), action, authorizer):
             return
-        if authorizer.can_access_repo(principal, await _repo_identifiers(request, repo_id)):
+        identifiers = await _repo_identifiers(request, repo_id)
+        if authorize_repo(principal, identifiers, action, authorizer):
             return
-    else:
+    elif principal.repo_scope is not None:
         route = request.scope.get("route")
         if (request.method, getattr(route, "path", None)) in _SCOPE_FILTERED_ROUTES:
             return
+    elif authorize_repo(principal, (), action, authorizer):
+        return
     raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 
@@ -188,7 +301,7 @@ def scoped_repo_id(request: Request) -> str | None:
     None for unrestricted callers. Routes that load an object by its own id
     check it belongs to this repo."""
     principal = request_principal(request)
-    if principal is None or principal.repo_scope is None:
+    if principal is None or not checks_repo_access(principal):
         return None
     return request.path_params.get("repo_id") or request.query_params.get("repo_id")
 
@@ -221,9 +334,10 @@ async def verify_api_key(
     ):
         raise HTTPException(status_code=403, detail="This credential is limited to tools")
     authorizer = get_authorizer()
+    action = request_action(request)
     for scope in scopes:
         tool = scope.removeprefix("tool:")
-        if tool != scope and not authorizer.can_use_tool(principal, tool):
+        if tool != scope and not authorize_tool(principal, tool, action, authorizer):
             raise HTTPException(
                 status_code=403, detail=f"Tool '{tool}' is outside this credential's scope"
             )

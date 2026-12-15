@@ -107,6 +107,12 @@ class TestPairedTestBasenames:
         assert _path_basenames(set()) == set()
         assert not _has_paired_test_file("anything.py", set())
 
+    def test_a_javascript_test_name_pairs_only_with_a_javascript_family_file(self) -> None:
+        basenames = {"constants.test.ts", "Widget.test.ts"}
+        assert not _has_paired_test_file("pkg/core/constants.py", basenames)
+        assert _has_paired_test_file("ui/constants.ts", basenames)
+        assert _has_paired_test_file("ui/Widget.vue", basenames)
+
 class TestPascalPairing:
     """Delphi/FPC's ``u``-prefixed unit pairs with a standalone console test
     program named ``Test<Stem>.dpr`` (the ``u`` dropped) -- confirmed against
@@ -171,9 +177,9 @@ def test_name_match_tier_finds_tests_named_for_a_target_anywhere():
 
 
 def test_unnamed_tests_rank_by_the_directories_they_share_with_the_target():
-    from repowise.core.analysis.test_reachability import rank_tests
+    from repowise.core.analysis.test_reachability import rank_reaching
 
-    ranked = rank_tests("pkg/a/b/mod.py", ["pkg/x/test_other.py", "pkg/a/b/test_sibling.py"])
+    ranked = rank_reaching("pkg/a/b/mod.py", ["pkg/x/test_other.py", "pkg/a/b/test_sibling.py"])
     assert ranked == ["pkg/a/b/test_sibling.py", "pkg/x/test_other.py"]
 
 

@@ -3,8 +3,10 @@
 The entry is recognised by ``ingestion.framework_routes``, shared with the
 graph-edge builder that reads the same entry for its view expression.
 
-A URLconf names no method, so every route is recorded as ``*`` (as the Go
-dialect does for ``HandleFunc``). Prefixes come from ``include(...)`` in another
+A URLconf names no method, so a route is recorded as ``*`` (as the Go
+dialect does for ``HandleFunc``) unless its view names its verbs: a class-based
+view's verb methods, or a function view's ``@api_view([...])`` or
+``@require_http_methods([...])``. Prefixes come from ``include(...)`` in another
 URLconf, resolved through the orchestrator's repo-wide mount map.
 """
 
@@ -12,11 +14,24 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from repowise.core.ingestion.framework_routes import django_includes, django_routes
+from repowise.core.ingestion.framework_routes import (
+    DJANGO_UNSERVED,
+    RouteMatch,
+    django_include_sites,
+    django_inert,
+    django_nesting,
+    django_nestings,
+    django_routes,
+    django_url_lists,
+    is_literal_path,
+    match_paren,
+)
 
 from ..base import line_at
+from ..calls import outside_comments
 from ..langs import PYTHON
 from .dialect import build_provider_contract
+from .django_views import DjangoViews, RouteVerb
 from .mounts import compose_prefix
 
 if TYPE_CHECKING:
@@ -48,35 +63,140 @@ def _module_suffixes(rel_path: str) -> list[str]:
 class DjangoDialect:
     name = "django"
     extensions = PYTHON
+    requires = _DJANGO_URLS_IMPORT
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
-        """``include("api.urls")`` mounts declared in the file, keyed by module."""
-        if not any(mod in ctx.content for mod in _DJANGO_URLS_IMPORT):
-            return {}
-        return {_MOUNT_PREFIX + module: prefix for prefix, module in django_includes(ctx.content)}
+        """``include("api.urls")`` mounts declared in the file, keyed by module.
+
+        An include inside another include's URL list is served under that
+        list's prefix too; one under a prefix this cannot read mounts the
+        module at :data:`DJANGO_UNSERVED`, which refuses its routes.
+        """
+        lists = django_url_lists(ctx.content)
+        out: dict[str, str] = {}
+        for site in django_include_sites(ctx.content):
+            if django_inert(ctx.content, site.offset):
+                continue
+            nesting = django_nesting(lists, site.offset)
+            if nesting is None or site.prefix is None:
+                out[_MOUNT_PREFIX + site.module] = DJANGO_UNSERVED
+            else:
+                out[_MOUNT_PREFIX + site.module] = join_prefixes(*nesting, site.prefix)
+        return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        if not any(mod in ctx.content for mod in _DJANGO_URLS_IMPORT):
+        mount = file_mount(ctx)
+        if mount is None:
             return []
-        mount = next(
-            (
-                p
-                for m in _module_suffixes(ctx.rel_path)
-                if (p := ctx.mounts.get(_MOUNT_PREFIX + m)) is not None
-            ),
-            "",
-        )
+        lists = django_url_lists(ctx.content)
+        views = DjangoViews.of(ctx)
         out: list[Contract] = []
-        for route in django_routes(ctx.content):
-            c = build_provider_contract(
-                ctx,
-                method="*",
-                path_raw=compose_prefix(mount, route.path or ""),
-                framework="django",
-                line=line_at(ctx.content, route.offset),
-                # `login_required(view)` names the decorator, not the view.
-                handler=None if route.handler_call else route.handler,
-            )
-            if c is not None:
-                out.append(c)
+        for route in outside_comments(ctx, django_routes(ctx.content)):
+            # No chain under a regex prefix: no one path.
+            for nesting in django_nestings(lists, route.offset) or ():
+                path = join_prefixes(mount, *nesting, route.path or "") or "/"
+                out.extend(_route_contracts(ctx, views, route, path))
         return out
+
+
+def _route_contracts(
+    ctx: ScanContext, views: DjangoViews | None, route: RouteMatch, path: str
+) -> list[Contract]:
+    """The rows one URLconf entry serves at *path*: one per verb its view
+    names, else one ``*`` row."""
+    line = line_at(ctx.content, route.offset)
+    verbs = _class_view_verbs(ctx, views, route) or _function_view_verbs(views, route)
+    if verbs is not None:
+        return _verb_contracts(ctx, path, line, verbs)
+    # Calls such as `login_required(view)` name the wrapper, not the view.
+    handler = None if route.handler_call else route.handler
+    sym = views.function(handler) if views is not None and handler else None
+    if views is not None:
+        # An unresolved import must not fall back to a same-named repo function.
+        handler = sym.qualified_name if sym is not None else None
+    c = build_provider_contract(
+        ctx,
+        method="*",
+        path_raw=path,
+        framework="django",
+        line=line,
+        handler=handler,
+    )
+    if c is not None and sym is not None:
+        c.symbol_id = sym.symbol_id
+    return [c] if c is not None else []
+
+
+def file_mount(ctx: ScanContext) -> str | None:
+    """Where another URLconf's ``include()`` of this module serves it, ``""``
+    when none does, None when it is served under a prefix no path names."""
+    mount = next(
+        (
+            p
+            for m in _module_suffixes(ctx.rel_path)
+            if (p := ctx.mounts.get(_MOUNT_PREFIX + m)) is not None
+        ),
+        "",
+    )
+    return None if mount == DJANGO_UNSERVED else mount
+
+
+def join_prefixes(*parts: str) -> str:
+    """*parts* stitched outermost first, as :func:`compose_prefix` stitches two."""
+    path = ""
+    for part in parts:
+        path = compose_prefix(path, part)
+    return path
+
+
+def _class_view_verbs(
+    ctx: ScanContext, views: DjangoViews | None, route: RouteMatch
+) -> list[RouteVerb] | None:
+    """``View.as_view()``'s verbs and the methods answering them, or None when
+    the entry is no class-based view this reads (it keeps its ``*`` row).
+
+    ``as_view()`` with arguments may set ``http_method_names`` or (a viewset)
+    map verbs itself, so only a bare call is read.
+    """
+    handler = route.handler or ""
+    if views is None or not route.handler_call or not handler.endswith(".as_view"):
+        return None
+    if not is_literal_path(route.path or ""):
+        return None  # a pattern matching many paths keeps its one `*` row
+    opened = ctx.content.find("(", ctx.content.find(handler, route.paren_offset) + len(handler))
+    close = match_paren(ctx.content, opened, quotes="'\"", hash_comments=True)
+    if close == -1 or ctx.content[opened + 1 : close].strip():
+        return None
+    view = views.view(handler.removesuffix(".as_view"))
+    return view.verbs() if view is not None else None
+
+
+def _function_view_verbs(views: DjangoViews | None, route: RouteMatch) -> list[RouteVerb] | None:
+    """A function view's verbs from its ``@api_view([...])`` or
+    ``@require_http_methods([...])``, or None (it keeps its ``*`` row)."""
+    handler = route.handler
+    if views is None or route.handler_call or not handler or handler.endswith(".as_view"):
+        return None
+    if not is_literal_path(route.path or ""):
+        return None  # a pattern matching many paths keeps its one `*` row
+    return views.function_verbs(handler)
+
+
+def _verb_contracts(
+    ctx: ScanContext, path: str, line: int, verbs: list[RouteVerb]
+) -> list[Contract]:
+    out: list[Contract] = []
+    for rv in verbs:
+        c = build_provider_contract(
+            ctx,
+            method=rv.verb,
+            path_raw=compose_prefix(path, rv.tail) if rv.tail else path,
+            framework="django",
+            line=line,
+            handler=rv.handler.expression,
+        )
+        if c is not None:
+            # Resolved here, never by the line lookup.
+            c.symbol_id = rv.handler.symbol_id
+            out.append(c)
+    return out

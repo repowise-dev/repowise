@@ -129,8 +129,8 @@ class TestFieldsAreNotCallable:
 class TestThePredicateStaysNarrow:
     """Kinds that look non-callable but are not. Regression guards."""
 
-    def test_only_property_is_denied(self) -> None:
-        assert frozenset({"property"}) == _NON_CALLABLE_KINDS
+    def test_only_property_and_module_are_denied(self) -> None:
+        assert frozenset({"property", "module"}) == _NON_CALLABLE_KINDS
 
     def test_a_rust_tuple_enum_variant_stays_callable(self, tmp_path: Path) -> None:
         """``enum_variant`` maps to ``variable``; ``Shape::Circle(1.0)`` is a call."""
@@ -374,11 +374,11 @@ class TestTheImportMergedTierRefusesAStdName:
             e for e in edges if e[1] == "cursor.rs::next" and e[2] == "import_merged"
         ]
 
-    def test_a_language_with_no_list_is_untouched(self, tmp_path: Path) -> None:
+    def test_a_name_off_this_languages_list_is_untouched(self, tmp_path: Path) -> None:
         """The refusal is the language spec's, not a hardcoded set of names.
 
-        Python declares no ``builtin_methods``, so the very name Rust refuses
-        must still resolve there.
+        Python's ``builtin_methods`` does not hold ``unwrap``, so the very name
+        Rust refuses must still resolve there.
         """
         parsed = _parse_all(
             tmp_path,
@@ -388,7 +388,7 @@ class TestTheImportMergedTierRefusesAStdName:
                 "caller.py": ("python", "def run():\n    return unwrap()\n"),
             },
         )
-        assert get_builtin_methods("python") == frozenset()
+        assert "unwrap" not in get_builtin_methods("python")
         edges = _edges_with_imports(
             parsed,
             tmp_path,

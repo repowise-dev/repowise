@@ -41,14 +41,13 @@ class CommitFilter:
     :data:`repowise.core.analysis.history.DELTA_FILTERS`; it keeps only scanned
     commits. *touches_hotspot* keeps commits that touched a hotspot file.
     *authorship* and *kind* are the feed's attribution and review-priority
-    filters; *high_cut* is the repo's high-band boundary that *kind* ``high``
-    compares against. *stamp* is the current analyzer's; *delta* reads only
-    rows written under it.
+    filters; *high_shas* are the commits *kind* ``high`` keeps. *stamp* is the
+    current analyzer's; *delta* reads only rows written under it.
     """
 
     authorship: str | None = None
     kind: str | None = None
-    high_cut: float | None = None
+    high_shas: frozenset[str] | None = None
     author: str | None = None
     area: str | None = None
     since: datetime | None = None
@@ -74,19 +73,22 @@ def _commit_authorship_clause(authorship: str | None):
     return None
 
 
-def _commit_kind_clause(kind: str | None, high_cut: float | None):
+def _commit_kind_clause(kind: str | None, high_shas: frozenset[str] | None):
     """Optional predicate for the review-priority band or bug-fix commits.
 
-    ``high`` compares against the repo's own moderate/high boundary on the
-    score axis, which is where the tercile actually falls; deriving it per row
-    would mean ranking every commit before paging any of them.
+    ``high`` keeps *high_shas*, the commits whose rank among the commits before
+    them is in the top tercile. A rank is per commit, not a cut on the score
+    axis, so the caller ranks the history first. ``None`` leaves the filter
+    off; an empty set keeps nothing.
     """
     if kind == "fixes":
         return GitCommit.is_fix.is_(True)
     if kind == "high":
-        if high_cut is None:
+        if high_shas is None:
             return None
-        return GitCommit.change_risk_score >= high_cut
+        # One bound parameter per sha, about a third of the stored rows; the
+        # drivers' parameter limits (32k+) hold up to a commit_limit near 90k.
+        return GitCommit.sha.in_(sorted(high_shas))
     return None
 
 
@@ -173,7 +175,7 @@ def commit_filter_clauses(where: CommitFilter | None) -> list[Any]:
         return []
     optional = [
         _commit_authorship_clause(where.authorship),
-        _commit_kind_clause(where.kind, where.high_cut),
+        _commit_kind_clause(where.kind, where.high_shas),
         author_clause(GitCommit.author_name, GitCommit.author_email, where.author)
         if where.author
         else None,
@@ -199,6 +201,25 @@ async def list_commit_shas(
         )
     )
     return list(rows.scalars())
+
+
+async def count_commit_categories(
+    session: AsyncSession, repository_id: str, where: CommitFilter | None = None
+) -> dict[str, int]:
+    """Commits under *where* per work category, classified from the subject
+    the same way the commit evolution chart does, so the two never disagree."""
+    from repowise.core.ingestion.git_indexer._constants import classify_commit_category
+
+    rows = await session.execute(
+        select(GitCommit.subject).where(
+            GitCommit.repository_id == repository_id, *commit_filter_clauses(where)
+        )
+    )
+    counts: dict[str, int] = {}
+    for subject in rows.scalars():
+        category = classify_commit_category(subject or "")
+        counts[category] = counts.get(category, 0) + 1
+    return counts
 
 
 async def get_commit_health_bulk(

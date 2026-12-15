@@ -32,6 +32,7 @@ from repowise.core.author_identity import (
     build_identity_resolver,
     canonicalize_author_email,
 )
+from repowise.core.utc import as_utc
 
 
 def owner_key(name: str | None, email: str | None) -> str:
@@ -48,22 +49,6 @@ def owner_key(name: str | None, email: str | None) -> str:
     if name:
         return f"name:{name.strip()}"
     return ""
-
-
-def as_utc(dt: datetime | str | None) -> datetime | None:
-    """Coerce a stored timestamp to aware UTC; ``None`` when absent or unparseable.
-
-    SQLite hands ``DateTime(timezone=True)`` back naive and artifacts carry ISO
-    text, while per-author times are built aware, so ``min``/``max`` never mix.
-    """
-    if isinstance(dt, str):
-        try:
-            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if dt is None:
-        return None
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 @dataclass
@@ -371,7 +356,6 @@ def module_share(acc: OwnerAccumulator, module_totals: dict[str, int]) -> dict[s
 __all__ = [
     "OwnerAccumulator",
     "aggregate_owners",
-    "as_utc",
     "is_active",
     "is_quiet",
     "module_share",

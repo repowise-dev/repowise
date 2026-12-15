@@ -21,9 +21,9 @@ from repowise.server.mcp_server._budget import OmissionCollector
 # ---------------------------------------------------------------------------
 
 
-async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
+async def _score_raising(monkeypatch, exc: BaseException, revspec=None, path="/repo") -> dict:
     async def _context(_repo):
-        return SimpleNamespace(path="/repo")
+        return SimpleNamespace(path=str(path))
 
     def _raise(*_a, **_k):
         raise exc
@@ -33,17 +33,58 @@ async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
     return await tool.get_change_risk(revspec)
 
 
+@pytest.fixture
+def repo(tmp_path):
+    """A repository with one commit on ``main``."""
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("-c", "user.email=a@b.c", "-c", "user.name=a", "commit", "-qm", "a")
+    return tmp_path
+
+
 @pytest.mark.asyncio
-async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch):
+async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch, repo):
+    exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object HEAD\n")
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
+    assert result == {"error": "Could not read change 'HEAD': fatal: bad object HEAD"}
+
+
+@pytest.mark.asyncio
+async def test_a_ref_that_names_no_commit_says_what_to_pass(monkeypatch, repo):
+    subprocess.run(["git", "-C", str(repo), "checkout", "-qb", "feat"], check=True)
     exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object deadbeef\n")
-    result = await _score_raising(monkeypatch, exc, "deadbeef")
-    assert result == {"error": "Could not read change 'deadbeef': fatal: bad object deadbeef"}
+    result = await _score_raising(monkeypatch, exc, "deadbeef", repo)
+    assert result["error"] == "Could not read change 'deadbeef': 'deadbeef' names no commit here."
+    assert result["remedy"].startswith("Pass a commit sha, a ref, or a base..head range.")
+    assert "revspec='main...HEAD'" in result["remedy"]
 
 
 @pytest.mark.asyncio
-async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+async def test_git_failure_drops_git_command_line_advice(monkeypatch, repo, newline):
+    fatal = "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree."
+    stderr = newline.join([
+        fatal,
+        "Use '--' to separate paths from revisions, like this:",
+        "'git <command> [<revision>...] -- [<file>...]'",
+        "",
+    ])
+    exc = subprocess.CalledProcessError(128, ["git"], stderr=stderr)
+
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
+
+    assert result == {"error": f"Could not read change 'HEAD': {fatal}"}
+
+
+@pytest.mark.asyncio
+async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch, repo):
     exc = subprocess.CalledProcessError(1, ["git", "diff"], stderr="")
-    result = await _score_raising(monkeypatch, exc)
+    result = await _score_raising(monkeypatch, exc, path=repo)
     assert result["error"].startswith("Could not read change 'HEAD': ")
     assert "returned non-zero exit status 1" in result["error"]
 
@@ -97,9 +138,9 @@ def test_a_server_older_than_the_checkout_says_restart(monkeypatch):
     monkeypatch.setattr(tool, "_delta_service", _stale)
     delta = tool._compare_health("/repo", "HEAD", (), ())
     assert delta.status == "unavailable"
-    assert delta.explanation.startswith("The MCP server is running older repowise code")
+    assert delta.explanation.startswith("This MCP server runs older repowise code")
     assert "name_added_after_server_start" in delta.explanation
-    assert "Restart the MCP server" in delta.explanation
+    assert "restarting the server" in delta.explanation
 
 
 def test_a_missing_third_party_module_keeps_the_raw_failure(monkeypatch):
@@ -285,7 +326,9 @@ async def test_impacted_tests_degrade_on_an_unreadable_index(
 
     change = changed_lines.ChangeSet({}, set(), "HEAD", None, None)
     monkeypatch.setattr(changed_lines, "change_set", lambda *_a, **_k: change)
-    monkeypatch.setattr(tool, "select_change_tests", _raise)
+    from repowise.server.mcp_server import _test_selection
+
+    monkeypatch.setattr(_test_selection, "select_change_tests", _raise)
     block = await tool._impacted_tests_block(
         SimpleNamespace(session_factory=factory, path=str(tmp_path)),
         {"a.py": {1}},
@@ -341,7 +384,7 @@ async def test_branch_scan_falls_back_to_git_only_when_the_index_will_not_open(
 ):
     """Branch overlap needs only git, so an index failure costs the ranking, not the block."""
     scan = SimpleNamespace(overlap="git-only overlap")
-    monkeypatch.setattr(tool, "_scan_from_trunk", lambda _path, _files, _current: scan)
+    monkeypatch.setattr(tool, "_scan_from_trunk", lambda _path, _files, _current, _branches=None: scan)
     _get_repo_raising(monkeypatch, LookupError("no repo"))
     ctx = SimpleNamespace(path="/repo", session_factory=factory)
     assert await tool._scan_overlap(ctx, ["a.py"]) == "git-only overlap"
@@ -783,13 +826,14 @@ def test_the_directive_names_the_scope_and_the_tests_to_extend():
         "1 changed executable line in the working tree is uncovered; "
         "add tests for them (patch_coverage.files)"
     )
-    # Files changed since the coverage was measured lead: they have no figure yet.
+    # Stale files are a status (freshness, file_counts), never an action; the
+    # measured lines still get theirs.
     stale = {**_patch_block(0, 1, hints, freshness="stale"), "file_counts": {"stale_file": 2}}
     assert patch_coverage_action(stale) == (
-        "Stored coverage predates this change: re-run the tests with coverage, then "
-        "`repowise coverage add` (the hook does it automatically) and call again "
-        "(2 changed files not measured until then)"
+        "1 changed executable line since origin/main is uncovered; "
+        "extend tests/test_a.py, tests/test_c.py"
     )
+    assert patch_coverage_action({**stale, "covered_line_count": 1}) is None
     # A file untouched since the measurement keeps real figures, stale or not.
     assert patch_coverage_action(_patch_block(0, 1, freshness="stale")).endswith(
         "is uncovered; add tests for them (patch_coverage.files)"
@@ -880,6 +924,63 @@ def test_the_patch_coverage_action_joins_the_directive(monkeypatch):
     )
 
 
+def test_a_degraded_selection_asks_for_every_test_with_its_summary(monkeypatch):
+    def _broken(_path):
+        raise RuntimeError("no comparison")
+
+    monkeypatch.setattr(tool, "_delta_service", _broken)
+    delta = tool._compare_health("/repo", None, (), ())
+    summary = "the index predates files changed outside this change, so 15 of 20 test files"
+    payload = {
+        "impacted_tests": {
+            "status": "degraded",
+            "run_all": False,
+            "tests_to_run": ["tests/test_0.py"],
+            "basis": "inferred",
+            "summary": summary,
+        }
+    }
+
+    tool._attach_health(payload, delta, None, expand=False)
+    assert f"Run every test: {summary}" in payload["directive"]["next_actions"]
+
+
+def _full_patch(freshness: str, *, gate: str = "not_set", measured: int = 0) -> dict:
+    return {
+        "patch_coverage_pct": 50.0 if measured else None,
+        "covered_line_count": measured,
+        "coverable_line_count": 2 * measured,
+        "threshold": None,
+        "min_coverable_lines": None,
+        "gate": gate,
+        "file_counts": {"measured": measured, "stale_file": 2, "out_of_scope": 0},
+        "files": [{"file_path": "src/a.py", "status": "measured"}] if measured else [],
+        "scope": {"label": "HEAD", "freshness": freshness, "config_errors": []},
+        "path_gates": [],
+        "risky": None,
+        "project": None,
+        "branches": None,
+    }
+
+
+def test_ungated_or_stale_patch_coverage_reads_as_status_and_freshness():
+    compact = tool._compact_patch_coverage
+    assert compact(_full_patch("stale")) == {
+        "status": "not_measured",
+        "freshness": "stale",
+        "file_counts": {"stale_file": 2},
+    }
+    measured = compact(_full_patch("current", measured=1))
+    assert measured["status"] == "measured"
+    assert measured["files"] == [{"file_path": "src/a.py", "status": "measured"}]
+    assert "gate" not in measured
+    # A gate set on stale coverage keeps its verdict beside the compact fields.
+    assert compact(_full_patch("stale", gate="no_data"))["gate"] == "no_data"
+    # A current gate is a verdict, so the whole block stays.
+    gated = _full_patch("current", gate="fail", measured=1)
+    assert compact(gated) is gated
+
+
 @pytest.mark.asyncio
 async def test_index_dependents_come_from_the_stored_graph(setup_mcp, factory):
     """Distinct importing files per file, read once for both sides of the delta."""
@@ -891,3 +992,61 @@ async def test_index_dependents_come_from_the_stored_graph(setup_mcp, factory):
     assert counts["src/auth/service.py"] == 2
     assert counts["src/db/models.py"] == 1
     assert await _index_dependents(SimpleNamespace(session_factory=None)) is None
+
+
+@pytest.mark.asyncio
+async def test_index_dependents_are_read_once_per_index_state(setup_mcp, factory, monkeypatch):
+    """Counting reads every graph edge, so an unchanged index reuses the count."""
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health import index_context
+    from repowise.server.mcp_server import _index_state
+    from repowise.server.mcp_server.tool_change_risk import health
+
+    monkeypatch.setattr(health, "_DEPENDENTS", type(health._DEPENDENTS)())
+    reads: list[str] = []
+    real = index_context.index_dependents
+
+    async def counted(session, repository_id):
+        reads.append(repository_id)
+        return await real(session, repository_id)
+
+    monkeypatch.setattr(index_context, "index_dependents", counted)
+    ctx = SimpleNamespace(session_factory=factory, path="/checkout")
+    first = await health._index_dependents(ctx)
+    assert await health._index_dependents(ctx) == first
+    assert len(reads) == 1
+    # A new index state (an update ran) reads again.
+    monkeypatch.setattr(_index_state, "index_state_key", lambda repository: "after-update")
+    assert await health._index_dependents(ctx) == first
+    assert len(reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_two_dot_range_is_reviewed_as_the_branch_once_main_moved(branch_repo, monkeypatch):
+    """``main..feat`` reads the branch's own change, and says so, once main has moved on."""
+
+    async def _context(_repo):
+        return SimpleNamespace(path=str(branch_repo), session_factory=None, alias="")
+
+    monkeypatch.setattr(tool, "_resolve_repo_context", _context)
+
+    before = await tool.get_change_risk("main..feat", baseline=0)
+    assert before["ref"] == "main..feat"
+    assert "range_note" not in before["scored_repo"]
+
+    _git(branch_repo, "switch", "-q", "main")
+    (branch_repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+    _git(branch_repo, "add", "-A")
+    _git(branch_repo, "commit", "-qm", "main moves on")
+    _git(branch_repo, "switch", "-q", "feat")
+
+    after = await tool.get_change_risk("main..feat", baseline=0)
+    assert after["ref"] == "main...feat"
+    assert "main...feat" in after["scored_repo"]["range_note"]
+    assert [f["path"] for f in after["health_delta"]["files"]] == ["a.py"]
+
+    # Asked as three dots outright, the same change carries no note.
+    direct = await tool.get_change_risk("main...feat", baseline=0)
+    assert direct["ref"] == "main...feat"
+    assert "range_note" not in direct["scored_repo"]
