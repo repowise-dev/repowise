@@ -266,6 +266,8 @@ class ASTParser:
         )
 
         src = source.decode("utf-8", errors="replace")
+        if grammar_tag == "tsx" and lang == "javascript":
+            config = LANGUAGE_CONFIGS.get("typescript", config)
 
         # Execute the compiled query ONCE per file; every pass below reads
         # the same capture dicts.
@@ -317,9 +319,7 @@ class ASTParser:
             registrars=registrars,
             references=references,
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
-            schema_refs=(
-                apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []
-            ),
+            schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
             grammar_tag=grammar_tag,
         )
 

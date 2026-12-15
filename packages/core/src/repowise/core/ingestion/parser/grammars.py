@@ -35,8 +35,11 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
     # The spec names the query file, so a language can reuse another's
     # queries wholesale (svelte -> typescript.scm). Every other spec declares
     # ``<tag>.scm``, which is what the default preserves.
-    spec = _LANG_REGISTRY.get(lang)
-    scm_name = (spec.scm_file if spec and spec.scm_file else None) or f"{lang}.scm"
+    query_lang = (
+        "typescript" if grammar_tag in ("typescript", "tsx") and lang == "javascript" else lang
+    )
+    spec = _LANG_REGISTRY.get(query_lang)
+    scm_name = (spec.scm_file if spec and spec.scm_file else None) or f"{query_lang}.scm"
     scm_path = QUERIES_DIR / scm_name
     if not scm_path.exists():
         log.debug("No .scm query file found", language=lang, path=str(scm_path))
@@ -46,7 +49,7 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
     # Grammar-variant-specific additions (e.g. JSX node captures that are
     # only valid against the ``tsx`` grammar but not the plain ``typescript``
     # one). Appended to the base SCM only when the variant scm file exists.
-    if grammar_tag and grammar_tag != lang:
+    if grammar_tag and grammar_tag != query_lang:
         extra_scm = QUERIES_DIR / f"{grammar_tag}.scm"
         if extra_scm.exists():
             scm_text = scm_text + "\n" + extra_scm.read_text(encoding="utf-8")
@@ -376,6 +379,34 @@ def grammar_tag_for(language: str, path: str) -> str:
     return language
 
 
+_FLOW_PARAM_ANNOTATION_RE = re.compile(
+    rb"""(?:\bfunction\b[^(]*\([^)]*:[^)]*|\([a-zA-Z_$][\w$]*\s*:\s*[a-zA-Z_$][^)]*\)\s*=>)"""
+)
+
+
+def _has_flow_pragma(head: bytes) -> bool:
+    """True when leading comments in *head* contain a ``@flow`` pragma."""
+    in_block = False
+    for raw in head.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if not (in_block or line.startswith((b"//", b"/*"))):
+            break
+        if b"@flow" in line:
+            return True
+        if line.startswith(b"/*") and b"*/" not in line:
+            in_block = True
+        elif in_block and b"*/" in line:
+            in_block = False
+    return False
+
+
+def _has_flow_signal(source: bytes) -> bool:
+    """True when *source* carries a Flow marker: leading @flow pragma or parameter type annotation."""
+    return _has_flow_pragma(source[:4096]) or bool(_FLOW_PARAM_ANNOTATION_RE.search(source))
+
+
 def _parse_tree(
     lang: str, language: Language, grammar_tag: str, source: bytes
 ) -> tuple[Node, list[str], str, Language]:
@@ -388,12 +419,15 @@ def _parse_tree(
 
     # A .ts file (or a .vue render function) holding JSX errors under the
     # TypeScript grammar; retry as TSX and keep it only when it errors less.
+    # A Flow-typed .js file holding Flow annotations similarly retries as TSX.
     # ``source`` is the markup-blanked projection, so the token test sees real JSX.
     if (
         parse_errors
-        and lang in ("typescript", "vue")
         and grammar_tag != "tsx"
-        and (b"/>" in source or b"</" in source)
+        and (
+            (lang in ("typescript", "vue") and (b"/>" in source or b"</" in source))
+            or (lang == "javascript" and _has_flow_signal(source))
+        )
     ):
         tsx_language = _get_language("tsx")
         if tsx_language is not None:
