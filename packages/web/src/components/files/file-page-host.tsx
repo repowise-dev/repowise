@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
+import { fileBrowserPath } from "./file-browser-path";
 
 interface FilePageHostProps {
   header: ReactNode;
@@ -51,7 +52,7 @@ export function FilePageHost({
       router.replace(url, { scroll: false });
       return;
     }
-    window.history.replaceState(null, "", url);
+    window.history.replaceState(null, "", fileBrowserPath(url));
   };
 
   return (
