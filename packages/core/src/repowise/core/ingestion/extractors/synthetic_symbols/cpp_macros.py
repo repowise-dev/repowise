@@ -116,6 +116,20 @@ _FAST_REJECT_TOKENS = (
     "IMPLEMENT_GAME_MODULE",
     "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+_FAST_REJECT_RE = re.compile("|".join(map(re.escape, _FAST_REJECT_TOKENS)))
+
+# Comments, string/char literals and preprocessor directives, scanned from
+# file start so ``/*`` or ``//`` inside a string cannot mask later code.
+_NON_CODE_RE = re.compile(
+    r"^[ \t]*#(?:[^\\\r\n/\"]|\\\r?\n|\\|/\*(?s:.*?)\*/|/(?![/*])|\"(?:[^\"\\\r\n]|\\.)*\"?)*"
+    r"|//(?:[^\\\r\n]|\\\r?\n|\\)*"
+    r"|/\*(?s:.*?)(?:\*/|\Z)"
+    r"|(?<!\w)(?:u8|u|U|L)?R\"(?P<delim>[^()\\ \t\v\f\r\n]{0,16})\((?s:.*?)\)(?P=delim)\""
+    r"|\"(?:[^\"\\\r\n]|\\\r?\n|\\.)*\"?"
+    r"|(?<!\w)(?:u8|u|U|L)?'(?:[^'\\\r\n]|\\.)*'?",
+    re.MULTILINE,
+)
+_NON_NEWLINE_RE = re.compile(r"[^\r\n]")
 
 
 def _line_of(src: str, offset: int) -> int:
@@ -123,24 +137,13 @@ def _line_of(src: str, offset: int) -> int:
     return src.count("\n", 0, offset) + 1
 
 
-def _in_comment_or_preproc(src: str, offset: int) -> bool:
-    """True when *offset* sits inside a comment, string literal or preprocessor directive."""
-    line_start = src.rfind("\n", 0, offset) + 1
-    before_on_line = src[line_start:offset]
-    if "//" in before_on_line or (before_on_line.count('"') - before_on_line.count('\\"')) % 2:
-        return True
-    # Walk across backslash-continued lines so multi-line #define bodies stay skipped.
-    logical_start = line_start
-    while logical_start > 0:
-        prev_end = logical_start - 1
-        if prev_end > 0 and src[prev_end - 1] == "\r":
-            prev_end -= 1
-        if prev_end <= 0 or src[prev_end - 1] != "\\":
-            break
-        logical_start = src.rfind("\n", 0, prev_end - 1) + 1
-    if src[logical_start:offset].lstrip().startswith("#"):
-        return True
-    return src.rfind("/*", 0, offset) > src.rfind("*/", 0, offset)
+def _blank_keeping_newlines(match: re.Match[str]) -> str:
+    return _NON_NEWLINE_RE.sub(" ", match.group(0))
+
+
+def _code_only(src: str) -> str:
+    """Blank comments, strings and preprocessor directives while keeping line numbers."""
+    return _NON_CODE_RE.sub(_blank_keeping_newlines, src)
 
 
 def cpp_macro_synthetic_symbols(
@@ -148,22 +151,20 @@ def cpp_macro_synthetic_symbols(
 ) -> list[Symbol]:
     """Emit synthetic symbols for static-init registration macros."""
     # Cheap reject — vast majority of C/C++ TUs don't use any of these.
-    if not any(tok in src for tok in _FAST_REJECT_TOKENS):
+    if _FAST_REJECT_RE.search(src) is None:
         return []
 
+    code = _code_only(src)
     out: list[Symbol] = []
     for pattern, kind, raw_group, name_fmt, sig_fmt, visibility, is_declaration in _CATALOG:
-        for m in pattern.finditer(src):
-            if _in_comment_or_preproc(src, m.start()):
-                continue
+        for m in pattern.finditer(code):
             raw = m.group(raw_group)
-            macro = m.group(1) if raw_group == 2 else ""
-            line = _line_of(src, m.start())
+            line = _line_of(code, m.start())
             out.append(
                 build_synthetic_symbol(
                     name=name_fmt.format(raw=raw),
                     kind=kind,
-                    signature=sig_fmt.format(raw=raw, macro=macro),
+                    signature=sig_fmt.format(raw=raw, macro=m.group(1)),
                     start_line=line,
                     end_line=line,
                     file_info=file_info,

@@ -5,10 +5,44 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import networkx as nx
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.extractors.synthetic_symbols.cpp_macros import (
+    cpp_macro_synthetic_symbols,
+)
 from repowise.core.ingestion.graph_warmups import _CPP_ENTRY_MARKERS, _mark_cpp_entry_point_files
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
+
+_UNREAL_PROJECT_FILES: tuple[tuple[str, str], ...] = (
+    ("ShooterGame.uproject", '{"FileVersion": 3, "Modules": [{"Name": "ShooterGame"}]}\n'),
+    ("Source/ShooterCore/ShooterCore.Build.cs", "public class ShooterCore {}\n"),
+    ("Source/ShooterGame/ShooterGame.Build.cs", "public class ShooterGame {}\n"),
+    (
+        "Source/ShooterCore/Public/ShooterLog.h",
+        "#pragma once\nDECLARE_LOG_CATEGORY_EXTERN(LogShooter, Log, All);\n",
+    ),
+    (
+        "Source/ShooterCore/Private/ShooterLog.cpp",
+        '#include "ShooterLog.h"\n'
+        "DEFINE_LOG_CATEGORY(LogShooter);\n"
+        "DEFINE_LOG_CATEGORY_STATIC(LogShooterPrivate, Log, All);\n",
+    ),
+    (
+        "Source/ShooterCore/Private/ShooterCoreModule.cpp",
+        "IMPLEMENT_MODULE(FDefaultModuleImpl, ShooterCore);\n",
+    ),
+    (
+        "Source/ShooterGame/Private/ShooterGame.cpp",
+        'IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, ShooterGame, "ShooterGame");\n',
+    ),
+    (
+        "Source/ShooterCore/Private/PlainHelper.cpp",
+        "int helper(int x) { return x + 1; }\n",
+    ),
+)
+_UNREAL_FILES_BY_PATH = dict(_UNREAL_PROJECT_FILES)
 
 
 def _fi(rel: str, abs_: Path, lang: str = "cpp") -> FileInfo:
@@ -177,30 +211,7 @@ const char *s = "DEFINE_LOG_CATEGORY(InString)";
         assert [s for s in pf.symbols if s.kind in ("variable", "module")] == []
 
     def test_unreal_project_ingestion_marks_game_module_entry_point(self, tmp_path: Path) -> None:
-        files = {
-            "ShooterGame.uproject": '{"FileVersion": 3, "Modules": [{"Name": "ShooterGame"}]}\n',
-            "Source/ShooterCore/ShooterCore.Build.cs": "public class ShooterCore {}\n",
-            "Source/ShooterGame/ShooterGame.Build.cs": "public class ShooterGame {}\n",
-            "Source/ShooterCore/Public/ShooterLog.h": (
-                "#pragma once\n"
-                "DECLARE_LOG_CATEGORY_EXTERN(LogShooter, Log, All);\n"
-            ),
-            "Source/ShooterCore/Private/ShooterLog.cpp": (
-                '#include "ShooterLog.h"\n'
-                "DEFINE_LOG_CATEGORY(LogShooter);\n"
-                "DEFINE_LOG_CATEGORY_STATIC(LogShooterPrivate, Log, All);\n"
-            ),
-            "Source/ShooterCore/Private/ShooterCoreModule.cpp": (
-                "IMPLEMENT_MODULE(FDefaultModuleImpl, ShooterCore);\n"
-            ),
-            "Source/ShooterGame/Private/ShooterGame.cpp": (
-                'IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, ShooterGame, "ShooterGame");\n'
-            ),
-            "Source/ShooterCore/Private/PlainHelper.cpp": (
-                "int helper(int x) { return x + 1; }\n"
-            ),
-        }
-        for rel, body in files.items():
+        for rel, body in _UNREAL_PROJECT_FILES:
             p = tmp_path / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body, encoding="utf-8")
@@ -208,7 +219,7 @@ const char *s = "DEFINE_LOG_CATEGORY(InString)";
         builder, parser = GraphBuilder(repo_path=tmp_path), ASTParser()
         parsed_by_path = {}
         for fi in FileTraverser(tmp_path).traverse():
-            pf = parser.parse_file(fi, Path(fi.abs_path).read_bytes())
+            pf = parser.parse_file(fi, _UNREAL_FILES_BY_PATH[fi.path].encode("utf-8"))
             parsed_by_path[fi.path] = pf
             builder.add_file(pf)
         graph = builder.build()
@@ -238,9 +249,30 @@ const char *s = "DEFINE_LOG_CATEGORY(InString)";
             "    IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, Mod, #Mod)\n"
         )
         pf = _parse(tmp_path, "MacroWrapper.cpp", src)
-        import networkx as nx
-
         graph = nx.DiGraph()
         graph.add_node(pf.file_info.path, node_type="file", is_entry_point=False)
         _mark_cpp_entry_point_files({pf.file_info.path: pf}, graph, {pf.file_info.path: src.encode()})
         assert not graph.nodes[pf.file_info.path].get("is_entry_point")
+
+    def test_string_containing_comment_tokens_does_not_mask_macros(self, tmp_path: Path) -> None:
+        src = (
+            'const TCHAR* Glob = TEXT("Source/*");\n'
+            'const TCHAR* Url = TEXT("https://x"); DEFINE_LOG_CATEGORY(LogAfterUrl);\n'
+            'IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, GameAfterGlob, "GameAfterGlob");\n'
+        )
+        pf = _parse(tmp_path, "Source/GameAfterGlob/Private/GameAfterGlob.cpp", src)
+        direct = cpp_macro_synthetic_symbols(None, src, pf.file_info)  # type: ignore[arg-type]
+        assert {s.name: s.kind for s in direct} == {
+            "LogAfterUrl": "variable",
+            "GameAfterGlob": "module",
+        }
+        assert {s.name: s.kind for s in pf.symbols}.items() >= {
+            "LogAfterUrl": "variable",
+            "GameAfterGlob": "module",
+        }.items()
+
+        graph = nx.DiGraph()
+        graph.add_node(pf.file_info.path, node_type="file", is_entry_point=False)
+        _mark_cpp_entry_point_files({pf.file_info.path: pf}, graph, {pf.file_info.path: src.encode()})
+        assert graph.nodes[pf.file_info.path].get("is_reachability_root") is True
+        assert graph.nodes[pf.file_info.path].get("is_entry_point") is True
