@@ -30,7 +30,9 @@ _FUNC_RE = re.compile(
     r"\b(?:(?:public|protected|private|static|final|abstract)\s+)*function\s+([A-Za-z_]\w*)\s*\("
 )
 
-_VALID_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_VALID_VERBS = frozenset(
+    {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
+)
 
 
 def _parse_methods(args: str) -> list[str]:
@@ -39,7 +41,7 @@ def _parse_methods(args: str) -> list[str]:
         return ["GET"]
     raw_m = next((g for g in mm.groups() if g is not None), "")
     verbs = [w.upper() for w in re.findall(r"[A-Za-z]+", raw_m) if w.upper() in _VALID_VERBS]
-    return verbs or ["GET"]
+    return verbs
 
 
 def _parse_route(annot_text: str) -> tuple[str, list[str]] | None:
@@ -55,8 +57,8 @@ def _parse_route(annot_text: str) -> tuple[str, list[str]] | None:
 
 def _find_docblock_or_attribute(before: str, idx: int) -> str | None:
     if idx >= 1 and before[idx - 1 : idx + 1] == "*/":
-        start_comment = before.rfind("/**", 0, idx)
-        if start_comment != -1:
+        start_comment = before.rfind("/*", 0, idx)
+        if start_comment != -1 and before.startswith("/**", start_comment):
             return before[start_comment : idx + 1]
     if before[idx] == "]":
         start_attr = before.rfind("#[", 0, idx)
@@ -146,7 +148,7 @@ def _invoke_contracts(
     enclosing: _ClassScope | None,
 ) -> list[Contract]:
     if f_match.group(1) == "__invoke" and enclosing and enclosing.prefix:
-        methods = enclosing.methods or ["GET"]
+        methods = ["GET"] if enclosing.methods is None else enclosing.methods
         line_no = line_at(ctx.content, f_match.start())
         return _emit_contracts(ctx, methods, enclosing.prefix, line_no)
     return []

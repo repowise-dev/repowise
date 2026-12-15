@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.origins import ContractOrigin
@@ -69,24 +70,64 @@ def _names_a_client(content: str) -> bool:
     return "Client" in content and _GUZZLE_GATE_RE.search(content) is not None
 
 
-def guzzle_bases(content: str, constants: dict[str, str]) -> dict[str, str]:
-    """Client variables constructed with a same-file ``base_uri``."""
-    out: dict[str, str] = {}
-    if not _names_a_client(content) or "base_uri" not in content:
-        return out
-    for m in _GUZZLE_NEW_RE.finditer(content):
-        var = m.group("var")
-        open_paren = m.end() - 1
-        close_paren = match_paren(content, open_paren)
-        if close_paren < 0:
+_PHP_FUNCTION = re.compile(r"\bfunction\s*&?\s*(?:[A-Za-z_]\w*\s*)?\(")
+_PHP_FUNCTION_BODY = re.compile(r"\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[\w?&|\\]+\s*)?\{")
+_GUZZLE_ASSIGN = re.compile(rf"(?P<var>{_RECEIVER})\s*=(?!=|>)")
+
+
+def _php_function_scopes(content: str) -> tuple[tuple[int, int], ...]:
+    scopes = []
+    for function in _PHP_FUNCTION.finditer(content):
+        params_end = match_paren(content, function.end() - 1)
+        body = _PHP_FUNCTION_BODY.match(content, params_end + 1) if params_end >= 0 else None
+        if body is None:
             continue
-        args_text = content[open_paren + 1 : close_paren]
-        bm = _BASE_URI_RE.search(args_text)
-        if bm:
-            resolved = resolve_string(bm.group("val").strip(), PHP_SYNTAX, constants)
-            if resolved:
-                out[var] = resolved.rstrip("/")
-    return out
+        start = body.end() - 1
+        end = match_paren(content, start, limit=len(content) - start, closer="}")
+        if end >= 0:
+            scopes.append((start, end))
+    return tuple(scopes)
+
+
+@dataclass(frozen=True, slots=True)
+class _GuzzleBases:
+    scopes: tuple[tuple[int, int], ...]
+    assignments: dict[tuple[int, str], list[tuple[int, str | None]]]
+
+    def scope(self, offset: int) -> int:
+        return max((start for start, end in self.scopes if start < offset < end), default=-1)
+
+    def at(self, recv: str, offset: int) -> str | None:
+        events = self.assignments.get((self.scope(offset), recv), ())
+        return next((uri for at, uri in reversed(events) if at < offset), None)
+
+
+def _guzzle_base(content: str, start: int, constants: dict[str, str]) -> str | None:
+    match = _GUZZLE_NEW_RE.match(content, start)
+    if match is None:
+        return None
+    args = call_arguments(content, match.end() - 1)
+    if not args or (base := _BASE_URI_RE.search(args[0])) is None:
+        return None
+    resolved = resolve_string(base["val"].strip(), PHP_SYNTAX, constants)
+    return resolved.rstrip("/") if resolved else None
+
+
+def guzzle_bases(ctx: ScanContext, constants: dict[str, str]) -> _GuzzleBases | None:
+    """The preceding assignment to each client within its PHP function."""
+    content = ctx.content
+    if not _names_a_client(content) or "base_uri" not in content:
+        return None
+    bases = _GuzzleBases(_php_function_scopes(content), {})
+    for match in _GUZZLE_ASSIGN.finditer(content):
+        offset = match.start()
+        if ctx.in_comment(offset):
+            continue
+        key = bases.scope(offset), match["var"]
+        bases.assignments.setdefault(key, []).append(
+            (offset, _guzzle_base(content, offset, constants))
+        )
+    return bases
 
 
 def _is_relative_url(url: str) -> bool:
@@ -96,17 +137,17 @@ def _is_relative_url(url: str) -> bool:
 def _apply_base_uri(
     recv: str,
     url_arg: str,
-    bases: dict[str, str] | None,
+    bases: _GuzzleBases | None,
+    offset: int,
     constants: dict[str, str] | None,
     default_origin: ContractOrigin,
 ) -> tuple[str, ContractOrigin]:
     from urllib.parse import urljoin
 
-    if not bases or recv not in bases:
+    if bases is None or (base := bases.at(recv, offset)) is None:
         return url_arg, default_origin
     resolved_rel = resolve_string(url_arg, PHP_SYNTAX, constants)
     if resolved_rel and _is_relative_url(resolved_rel):
-        base = bases[recv]
         if resolved_rel.startswith("/"):
             return f"'{urljoin(base, resolved_rel)}'", ContractOrigin.INSTANCE_BASE
         return f"'{base.rstrip('/')}/{resolved_rel}'", ContractOrigin.INSTANCE_BASE
@@ -115,7 +156,7 @@ def _apply_base_uri(
 
 def guzzle_request_calls(
     content: str,
-    bases: dict[str, str] | None = None,
+    bases: _GuzzleBases | None = None,
     constants: dict[str, str] | None = None,
 ) -> Iterator[ClientCallMatch]:
     """``$client->request('GET', $url, ...)``: verb first, URL second."""
@@ -130,7 +171,7 @@ def guzzle_request_calls(
         if method is None:
             continue  # a runtime verb: this layer has no way to know it
         url_arg, origin = _apply_base_uri(
-            m.group("recv"), args[1], bases, constants, ContractOrigin.CLIENT_CALL
+            m.group("recv"), args[1], bases, m.start(), constants, ContractOrigin.CLIENT_CALL
         )
         yield ClientCallMatch(
             client="guzzle",
@@ -143,7 +184,7 @@ def guzzle_request_calls(
 
 def guzzle_verb_calls(
     content: str,
-    bases: dict[str, str] | None = None,
+    bases: _GuzzleBases | None = None,
     constants: dict[str, str] | None = None,
 ) -> Iterator[ClientCallMatch]:
     """``$client->get($url)``: the verb is the callee's name."""
@@ -155,7 +196,7 @@ def guzzle_verb_calls(
         if not args:
             continue
         url_arg, origin = _apply_base_uri(
-            m.group("recv"), args[0], bases, constants, ContractOrigin.NAME_HEURISTIC
+            m.group("recv"), args[0], bases, m.start(), constants, ContractOrigin.NAME_HEURISTIC
         )
         yield ClientCallMatch(
             client="guzzle",
@@ -258,7 +299,7 @@ class PhpClientsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         constants = string_constants(ctx.content, PHP_SYNTAX)
-        bases = guzzle_bases(ctx.content, constants)
+        bases = guzzle_bases(ctx, constants)
         request_rows = list(guzzle_request_calls(ctx.content, bases=bases, constants=constants))
         verb_rows = list(guzzle_verb_calls(ctx.content, bases=bases, constants=constants))
         facade_rows = list(laravel_http_calls(ctx.content))

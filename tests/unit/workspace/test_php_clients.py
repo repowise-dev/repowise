@@ -341,3 +341,24 @@ class TestPhpClientsCrossRepoLink:
         assert [(link.provider_repo, link.consumer_repo, link.contract_id) for link in links] == [
             ("accounts", "portal", "http::GET::/api/accounts")
         ]
+
+
+def test_guzzle_base_is_local_to_the_preceding_assignment() -> None:
+    source = r"""<?php
+use GuzzleHttp\Client;
+function first() {
+    $client = new Client(['base_uri' => 'https://first.test/api']);
+    $client->get('orders');
+    $client = new Client();
+    $client->get('forgotten');
+}
+function second() {
+    $client = new Client(['base_uri' => 'https://second.test/store']);
+    $client->get('orders');
+}
+"""
+    rows = PhpClientsDialect().extract(_ctx(source))
+    assert {row.contract_id for row in rows} == {
+        "http::GET::/api/orders",
+        "http::GET::/store/orders",
+    }

@@ -59,6 +59,7 @@ class ProductController
         providers = _providers(tmp_path)
         assert set(providers.keys()) == {
             "http::GET::/catalog/items",
+            "http::HEAD::/catalog/items",
             "http::POST::/catalog/items",
             "http::DELETE::/catalog/items/{param}",
         }
@@ -152,3 +153,38 @@ $client->get('scores');
         assert "http::GET::/items" in consumers
         assert "http::GET::/api/scores" in consumers
         assert "http::GET::/api/items" not in consumers
+
+
+def test_plain_block_comment_does_not_reuse_a_symfony_route(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Controller.php",
+        r"""<?php
+use Symfony\Component\Routing\Annotation\Route;
+class Controller {
+    /** @Route("/known", methods={"OPTIONS"}) */
+    function known() {}
+    /* No route here. */
+    function helper() {}
+    /** @Route("/unknown", methods={"SOMETHING"}) */
+    function unknown() {}
+}
+""",
+    )
+    rows = HttpExtractor().extract(tmp_path, "symfony")
+    assert [row.contract_id for row in rows if row.role == "provider"] == ["http::OPTIONS::/known"]
+
+
+def test_empty_slim_group_does_not_read_a_path_from_the_callback(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "index.php",
+        r"""<?php
+use Slim\Factory\AppFactory;
+$app = AppFactory::create();
+$app->group('', function ($group) {
+    $group->get('/orders', function ($request, $response) {});
+});
+""",
+    )
+    assert _providers(tmp_path).keys() == {"http::GET::/orders"}

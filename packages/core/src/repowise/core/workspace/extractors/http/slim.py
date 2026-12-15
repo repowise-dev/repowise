@@ -23,7 +23,7 @@ _SLIM_GROUP_RE = re.compile(r"\$[A-Za-z_]\w*\s*->\s*group\s*\(")
 _SLIM_ROUTE_RE = re.compile(
     r"\$[A-Za-z_]\w*\s*->\s*(?P<verb>get|post|put|patch|delete|options)\s*\("
 )
-_PATH_LITERAL_RE = re.compile(r"[\"']([^\"']+)[\"']")
+_PATH_LITERAL_RE = re.compile(r"""(?P<quote>["'])(?P<path>[^"']*)(?P=quote)""")
 
 
 def _collect_groups(content: str) -> list[tuple[int, int, str]]:
@@ -33,10 +33,9 @@ def _collect_groups(content: str) -> list[tuple[int, int, str]]:
         close_paren = match_paren(content, open_paren)
         if close_paren < 0:
             continue
-        args_text = content[open_paren + 1 : close_paren]
-        pm = _PATH_LITERAL_RE.search(args_text)
-        if pm:
-            groups.append((open_paren, close_paren, pm.group(1)))
+        args = call_arguments(content, open_paren, close_paren)
+        if args and (prefix := _PATH_LITERAL_RE.fullmatch(args[0])):
+            groups.append((open_paren, close_paren, prefix["path"]))
     return groups
 
 
@@ -49,13 +48,13 @@ def _resolve_route_path(
     close_paren = match_paren(content, open_paren)
     if close_paren < 0:
         return None
-    args = call_arguments(content, open_paren)
+    args = call_arguments(content, open_paren, close_paren)
     if not args or len(args) < 2:
         return None
-    pm = _PATH_LITERAL_RE.match(args[0].strip())
+    pm = _PATH_LITERAL_RE.fullmatch(args[0])
     if not pm:
         return None
-    route_path = pm.group(1)
+    route_path = pm["path"]
     if not route_path.startswith("/"):
         return None
 
