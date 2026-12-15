@@ -21,7 +21,6 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 import useSWR from "swr";
-import { GOOD_MIN } from "@repowise-dev/types/health";
 import type {
   CoverageFileRow,
   HealthCoverageResponse,
@@ -30,7 +29,7 @@ import type {
   ReachedFileRow,
 } from "@repowise-dev/types/health";
 
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { EmptyState } from "../shared/empty-state";
 import { CleanState } from "../shared/clean-state";
 import { formatNumber } from "../lib/format";
@@ -83,6 +82,8 @@ export interface CoverageViewCopy {
   /** Shown when the server could not compute which files tests reach. */
   unavailableTitle?: string;
   unavailableBody?: string;
+  /** Printed over the skeleton while the coverage read runs. */
+  loading?: string;
 }
 
 /** The prompt input for one file row. */
@@ -102,9 +103,15 @@ function promptInputFor(f: CoverageFileRow): CoverageFilePromptInput {
 export function CoverageView({
   adapter,
   copy,
+  coverageCommand,
+  setupStepShown = false,
 }: {
   adapter: CodeHealthAdapter;
   copy?: CoverageViewCopy | undefined;
+  coverageCommand?: string | undefined;
+  /** The host shows the coverage setup step above the view, so the view does
+   *  not ask for a report a second time. */
+  setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
   // One file from a row, or every file a list shows, through the shared modal.
@@ -127,13 +134,11 @@ export function CoverageView({
   );
 
   // The untested_hotspot findings carry dependents_count / commit_count_90d
-  // in their details — join them into the warning entries.
+  // in their details — join them into the warning entries. A failed read
+  // leaves them undefined, so the page claims neither hotspots nor none.
   const { data: untestedFindings } = useSWR<HealthFinding[]>(
     `code-health-untested-findings:${adapter.cacheKey}`,
-    () =>
-      adapter
-        .listFindings({ biomarker_type: "untested_hotspot", limit: 50 })
-        .catch(() => []),
+    () => adapter.listFindings({ biomarker_type: "untested_hotspot", limit: 50 }),
     { revalidateOnFocus: false },
   );
 
@@ -143,7 +148,7 @@ export function CoverageView({
   return (
     <div className="flex flex-col gap-6 sm:gap-8">
       {isLoading ? (
-        <CoverageSkeleton />
+        <CoverageSkeleton label={copy?.loading ?? "Reading which code your tests reach…"} />
       ) : error ? (
         <ApiError
           title="Couldn't load coverage data"
@@ -171,9 +176,11 @@ export function CoverageView({
           untestedFindings={untestedFindings ?? []}
           onOpenFile={openFilePage}
           unreachedTitle={copy?.unreachedTitle}
+          coverageCommand={coverageCommand}
+          addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly
@@ -182,7 +189,7 @@ export function CoverageView({
         // inferred map.
         <CoverageBody
           data={data}
-          untestedFindings={untestedFindings ?? []}
+          untestedFindings={untestedFindings}
           onOpenFile={openFilePage}
           onGeneratePrompt={promptFor}
           copy={copy}
@@ -202,7 +209,8 @@ function CoverageBody({
   copy,
 }: {
   data: HealthCoverageResponse;
-  untestedFindings: HealthFinding[];
+  /** The server's untested_hotspot findings; undefined until they load. */
+  untestedFindings: HealthFinding[] | undefined;
   onOpenFile: (path: string) => void;
   /** One file or several; the modal builds a single or a batch prompt. */
   onGeneratePrompt: (rows: CoverageFilePromptInput[]) => void;
@@ -233,46 +241,26 @@ function CoverageBody({
   const num = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) ? v : null;
 
-  // Untested hotspots: prefer the real biomarker findings (which carry
-  // dependents/commit context); fall back to the low-coverage × low-score
-  // heuristic when the biomarker never fired (e.g. coverage just ingested).
+  // Untested hotspots are the server's untested_hotspot findings, the one
+  // answer every surface shares; this page never derives its own from coverage.
   const filesByPath = useMemo(() => new Map(files.map((f) => [f.file_path, f])), [files]);
-  const untested = useMemo<UntestedHotspotEntry[]>(() => {
-    const covByPath = filesByPath;
-    if (untestedFindings.length > 0) {
-      return untestedFindings.slice(0, 10).map((f) => {
-        const cov = covByPath.get(f.file_path);
+  const untested = useMemo<UntestedHotspotEntry[]>(
+    () =>
+      (untestedFindings ?? []).slice(0, 10).map((f) => {
+        const cov = filesByPath.get(f.file_path);
         const d = f.details ?? {};
         const entry: UntestedHotspotEntry = {
           file_path: f.file_path,
-          line_coverage_pct:
-            num(d.line_coverage_pct) ?? cov?.line_coverage_pct ?? null,
+          line_coverage_pct: num(d.line_coverage_pct) ?? cov?.line_coverage_pct ?? null,
           commit_count_90d: num(d.commit_count_90d),
         };
         const dependents = num(d.dependents_count);
         if (dependents != null) entry.dependents_count = dependents;
         if (cov?.health_score != null) entry.health_score = cov.health_score;
         return entry;
-      });
-    }
-    return files
-      .filter(
-        (f) =>
-          f.total_coverable_lines > 0 &&
-          f.line_coverage_pct != null &&
-          f.line_coverage_pct < 30 &&
-          (f.health_score == null || f.health_score < GOOD_MIN),
-      )
-      .slice(0, 10)
-      .map((f) => {
-        const entry: UntestedHotspotEntry = {
-          file_path: f.file_path,
-          line_coverage_pct: f.line_coverage_pct,
-        };
-        if (f.health_score != null) entry.health_score = f.health_score;
-        return entry;
-      });
-  }, [files, filesByPath, untestedFindings]);
+      }),
+    [filesByPath, untestedFindings],
+  );
   // The untested entries that have a measured row, which is what a prompt needs.
   const untestedRows = useMemo(
     () => untested.flatMap((e) => filesByPath.get(e.file_path) ?? []),
@@ -477,7 +465,7 @@ function CoverageBody({
             }}
             promptLabel={promptLabel}
           />
-        ) : (
+        ) : untestedFindings === undefined ? null : (
           <CleanState
             align="start"
             title={
@@ -564,8 +552,8 @@ function CoverageBody({
         </div>
         {fetchTruncated ? (
           <p className="text-xs text-[var(--color-text-tertiary)]">
-            Showing {files.length.toLocaleString()} of{" "}
-            {summary.file_count.toLocaleString()} instrumented files, capped so one
+            Showing {formatNumber(files.length)} of{" "}
+            {formatNumber(summary.file_count)} instrumented files, capped so one
             tab does not pull the whole repository.
           </p>
         ) : null}
@@ -608,7 +596,7 @@ function CoverageGap({
       title="Files the report didn't cover"
       description={
         map.files_total > 0
-          ? `Your coverage report named ${measured.toLocaleString()} files. The dependency graph answers for the other ${map.files_total.toLocaleString()}: ${map.files_reached.toLocaleString()} are reached by a test, and it finds no test for ${map.files_not_reached.toLocaleString()}. Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
+          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}. Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
           : "The dependency graph could not answer for the files the coverage report left out."
       }
     >
@@ -617,12 +605,12 @@ function CoverageGap({
       {paths && paths.total > 0 ? (
         <p className="text-xs text-[var(--color-text-tertiary)]">
           <span className="tabular-nums">
-            {paths.matched.toLocaleString()} of {paths.total.toLocaleString()}
+            {formatNumber(paths.matched)} of {formatNumber(paths.total)}
           </span>{" "}
           report paths matched a file in this repository
           {missed > 0 ? (
             <>
-              ; {missed.toLocaleString()} did not
+              ; {formatNumber(missed)} did not
               {paths.unmatched_sample[0] ? (
                 <>
                   {" "}(for example{" "}
@@ -724,7 +712,13 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
  * What is left is the honest version: this is genuinely unknown, and here is
  * what would fill it.
  */
-function NoCoverageState() {
+function NoCoverageState({
+  coverageCommand,
+}: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
+  coverageCommand?: string | undefined;
+}) {
   return (
     <div className="flex max-w-[62ch] flex-col gap-3">
       <h2 className="text-base font-semibold text-[var(--color-text-primary)]">
@@ -737,22 +731,29 @@ function NoCoverageState() {
         which files with no setup at all. Run your suite with coverage on and hand
         us the report.
       </p>
-      <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-        pytest --cov --cov-report=lcov{"\n"}
-        repowise coverage add coverage.lcov
-      </pre>
-      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {COVERAGE_REPORT_FORMATS_LABEL}
-      </p>
+      {coverageCommand ? (
+        <>
+          <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+            {coverageCommand}
+          </pre>
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {COVERAGE_REPORT_FORMATS_LABEL}
+          </p>
+        </>
+      ) : null}
       <CiHint command="repowise coverage check" checks="the lines each change touched" />
     </div>
   );
 }
 
-/** Shapes and widths match the real layout, so nothing reflows when data lands. */
-function CoverageSkeleton() {
+/**
+ * Shapes and widths match the real layout, so nothing reflows when data lands.
+ * The label is printed too: on a large index this read is long enough that
+ * still shapes alone look like a page that stopped.
+ */
+function CoverageSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-6 sm:gap-8">
+    <SkeletonRegion className="flex flex-col gap-6 sm:gap-8" label={label} showLabel>
       <div className="flex flex-col gap-5 lg:flex-row lg:gap-12">
         <Skeleton className="h-[92px] w-full rounded-lg lg:w-[220px]" />
         <Skeleton className="h-[92px] w-full max-w-[62ch] rounded-lg" />
@@ -760,6 +761,6 @@ function CoverageSkeleton() {
       <Skeleton className="h-[74px] w-full" />
       <Skeleton className="h-[340px] w-full rounded-lg" />
       <Skeleton className="h-48 w-full rounded-lg" />
-    </div>
+    </SkeletonRegion>
   );
 }

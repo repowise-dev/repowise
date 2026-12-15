@@ -173,6 +173,16 @@ class TestNamespaceMap:
         assert tmp_path / "user.cs" in type_map["User"]
         assert tmp_path / "order.cs" in type_map["Order"]
 
+    def test_namespace_candidate_order_is_stable(self, tmp_path: Path) -> None:
+        service = tmp_path / "Service.cs"
+        util = tmp_path / "Util.cs"
+        service.write_text("namespace Poc; public class Service {}")
+        util.write_text("namespace Poc; public class Util {}")
+
+        ns_map, _types, _partials = build_namespace_map([util, service])
+
+        assert ns_map["Poc"] == [service, util]
+
 
 class TestGlobalUsings:
     def test_scan_plain_global_using(self) -> None:
@@ -219,6 +229,37 @@ class TestResolverEndToEnd:
         ctx = _ctx_for(tmp_path)
         importer = "src/Api/UsersController.cs"
         result = resolve_csharp_import("Acme.Domain", importer, ctx)
+        assert result == "src/Domain/User.cs"
+
+    def test_namespace_using_no_longer_imports_an_arbitrary_file(self, tmp_path: Path) -> None:
+        # #7174: ``using Demo.Services`` must not import whichever file sorts
+        # first in the namespace — the per-type edges come from the
+        # same-namespace scan's explicit-using tier instead.
+        (tmp_path / "src" / "Services").mkdir(parents=True)
+        (tmp_path / "src" / "App").mkdir(parents=True)
+        (tmp_path / "src" / "App" / "App.csproj").write_text(_csproj())
+        for name in ("Alpha", "Beta", "Gamma"):
+            (tmp_path / "src" / "Services" / f"{name}Service.cs").write_text(
+                f"namespace Demo.Services;\npublic class {name}Service {{}}\n"
+            )
+        (tmp_path / "src" / "App" / "Program.cs").write_text(
+            "using Demo.Services;\nnamespace Demo.App;\n"
+            "public class Program { BetaService svc; }\n"
+        )
+        ctx = _ctx_for(tmp_path)
+        result = resolve_csharp_import(
+            "Demo.Services", "src/App/Program.cs", ctx, is_type_target=False
+        )
+        assert result is None
+
+    def test_type_using_still_resolves_to_the_declarer(self, tmp_path: Path) -> None:
+        # ``using static`` names a type — it keeps resolving to a file.
+        self._make_solution(tmp_path)
+        ctx = _ctx_for(tmp_path)
+        importer = "src/Api/UsersController.cs"
+        result = resolve_csharp_import(
+            "Acme.Domain.User", importer, ctx, is_type_target=True
+        )
         assert result == "src/Domain/User.cs"
 
     def test_external_nuget_package(self, tmp_path: Path) -> None:

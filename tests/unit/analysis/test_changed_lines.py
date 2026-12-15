@@ -16,6 +16,7 @@ from repowise.core.analysis.changed_lines import (
     change_set,
     changed_lines,
     diff_since,
+    split_commit_patches,
 )
 
 
@@ -310,6 +311,7 @@ def test_change_set_keeps_what_changed_lines_drops(git_repo) -> None:
     assert "mod.py" not in changed_lines(str(git_repo), "HEAD~1..HEAD")[0]
     assert set(change.files) == {"mod.py", "new_name.py", "logo.png"}
     assert change.deleted == {"gone.py", "old_name.py"}
+    assert change.added == {"new_name.py", "logo.png"}  # a rename adds its new path
     assert change.files["mod.py"].new_lines == set()
     assert change.files["mod.py"].old_ranges == [(2, 2)]
     assert change.label == "HEAD~1..HEAD"
@@ -330,6 +332,7 @@ def test_change_set_drops_excluded_paths_in_every_listing(git_repo) -> None:
 
     change = change_set(str(git_repo), working_tree=True, exclude_patterns=("/gen.md", "out/"))
     assert set(change.files) == {"mod.py", "new.py"}
+    assert change.added == {"new.py"}  # untracked
     assert change.deleted == set()
 
 
@@ -449,3 +452,70 @@ def test_change_set_and_diff_since_name_files_from_a_nested_checkout(git_repo) -
 
     diffs = diff_since(str(svc), "HEAD", None, ["a.py"])
     assert set(diffs) == {"a.py"} and diffs["a.py"].new_lines == {2}
+
+
+def test_split_commit_patches_starts_a_commit_only_at_a_line_start_commit_id():
+    sha1, sha256 = "a" * 40, "b" * 64
+    raw = f"\0{sha1}\n\n+x = '\0{sha1}'\n+\0;\n\0{sha256}\n\n-y\n\0{sha1}"
+    assert split_commit_patches(raw) == [
+        (sha1, f"\n+x = '\0{sha1}'\n+\0;\n"),
+        (sha256, "\n-y\n"),
+        (sha1, ""),
+    ]
+
+
+def test_shared_git_reads_answer_a_repeat_once_and_only_inside_the_block(tmp_path, monkeypatch):
+    from repowise.core.analysis import git_cli
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    spawned: list[list[str]] = []
+    real_run = git_cli.subprocess.run
+
+    def _run(argv, *args, **kwargs):
+        spawned.append(argv)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_cli.subprocess, "run", _run)
+    status = ["status", "--porcelain"]
+    with git_cli.shared_git_reads():
+        git_cli.run_git(status, str(repo))
+        # The same read spelled with -C is the same question.
+        git_cli.run_git(["-C", str(repo), *status])
+        (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        inside = git_cli.run_git(status, str(repo)).stdout
+        # A write is never kept, nor a config set.
+        git_cli.run_git(["config", "user.name", "T"], str(repo))
+        git_cli.run_git(["config", "user.name", "T"], str(repo))
+    assert len(spawned) == 3
+    assert inside == ""
+    # Outside the block every read runs, and sees the edit.
+    assert "a.py" in git_cli.run_git(status, str(repo)).stdout
+
+
+def test_a_push_scope_with_no_commits_of_its_own_reads_the_plain_working_tree(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    _commit_all(repo, {"a.py": "a = 1\n"})
+    subprocess.run(["git", "checkout", "-q", "-b", "work"], cwd=repo, check=True)
+    (repo / "a.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    plain, plain_label = changed_lines(str(repo), working_tree=True)
+    pushed, pushed_label = changed_lines(str(repo), working_tree=True, base="main")
+
+    assert pushed == plain == {"a.py": {2}}
+    assert (plain_label, pushed_label) == ("working tree", "main...working tree")
+
+    # With a commit of its own, the push scope reaches back to the fork.
+    _commit_all(repo, {"c.py": "c = 1\n"})
+    pushed, _ = changed_lines(str(repo), working_tree=True, base="main")
+    assert pushed == {"a.py": {2}, "c.py": {1}}
+
+
+def _commit_all(repo, files: dict[str, str]) -> None:
+    for name, body in files.items():
+        (repo / name).write_text(body, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@t.co", "-c", "user.name=t", "commit", "-qm", "c")

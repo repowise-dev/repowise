@@ -28,6 +28,11 @@ export interface GraphEdgeResponse {
   source: string;
   target: string;
   imported_names: string[];
+  // The server populates this on every edge row and it was simply never
+  // mirrored here, so a consumer wanting to tell an `imports` edge from a
+  // `co_changes` one had to cast. Optional and nullable, matching the
+  // server's own `GraphEdgeResponse`, so an older backend keeps parsing.
+  edge_type?: string | null;
 }
 
 /**
@@ -44,7 +49,12 @@ export interface GraphExportResponse extends GraphLike<GraphNodeResponse> {
   /** Server set this true when the response was capped (PageRank fill +
    *  reserved dead/hot/flow slots). */
   truncated?: boolean;
+  /** Every node the cap ranks, third-party packages and import targets included. */
   total_node_count?: number;
+  /** Files the index read, repo-wide and in this response: the figures a
+   *  "files" label reads. Older servers omit them. */
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   /** Repo-wide signal totals vs how many nodes are in this response. */
   dead_total?: number | null;
   dead_in_view?: number | null;

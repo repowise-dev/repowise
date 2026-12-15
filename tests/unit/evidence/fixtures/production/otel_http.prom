@@ -1,0 +1,23 @@
+# HELP target_info Target metadata
+# TYPE target_info gauge
+target_info{service_name="api",telemetry_sdk_language="python",telemetry_sdk_name="opentelemetry"} 1.0
+# HELP http_server_request_duration_seconds Duration of HTTP server requests.
+# TYPE http_server_request_duration_seconds histogram
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.005"} 0.0
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.01"} 40.0
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.05"} 90.0
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="+Inf"} 90.0
+http_server_request_duration_seconds_count{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http"} 90.0
+http_server_request_duration_seconds_sum{http_request_method="GET",http_response_status_code="200",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http"} 1.8
+http_server_request_duration_seconds_bucket{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.005"} 0.0
+http_server_request_duration_seconds_bucket{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.01"} 0.0
+http_server_request_duration_seconds_bucket{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="0.05"} 10.0
+http_server_request_duration_seconds_bucket{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http",le="+Inf"} 10.0
+http_server_request_duration_seconds_count{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http"} 10.0
+http_server_request_duration_seconds_sum{error_type="500",http_request_method="GET",http_response_status_code="500",http_route="/users/<int:user_id>",network_protocol_version="1.1",url_scheme="http"} 0.3
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="404",network_protocol_version="1.1",url_scheme="http",le="+Inf"} 4.0
+http_server_request_duration_seconds_count{http_request_method="GET",http_response_status_code="404",network_protocol_version="1.1",url_scheme="http"} 4.0
+http_server_request_duration_seconds_sum{http_request_method="GET",http_response_status_code="404",network_protocol_version="1.1",url_scheme="http"} 0.01
+# HELP http_server_active_requests Number of active HTTP server requests.
+# TYPE http_server_active_requests gauge
+http_server_active_requests{http_request_method="GET",url_scheme="http"} 0.0

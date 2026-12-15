@@ -153,13 +153,15 @@ The file is sniffed unless `--format` or `coverage.format` names a parser:
 | Clover XML | `<coverage` plus `<project` |
 | JaCoCo XML | The JaCoCo doctype, or a `<report` root |
 | Go coverprofile | Leading `mode:` line |
+| Salesforce Apex JSON | `{` naming `orgWideCoverage`, `testRunCoverage` or `ApexClassOrTrigger`, or a `[` list with `totalLines` and `lines` |
 | coverage.py `.coverage` | SQLite file |
 | Normalized JSON (`repowise-coverage-v1`) | Leading `{` plus `repowise-coverage` or `line_coverage_pct` |
 
 With no path, `coverage add` looks for `coverage/lcov.info`, `lcov.info`,
 `coverage.lcov`, `coverage.xml`, `**/cobertura.xml`, `**/clover.xml`,
 `target/llvm-cov/**/*.lcov`, `coverage.out`, `cover.out`,
-`**/target/site/jacoco*/jacoco.xml`, `build/reports/jacoco/**/*.xml`, a repo-root
+`**/target/site/jacoco*/jacoco.xml`, `build/reports/jacoco/**/*.xml`,
+`**/test-result-codecoverage.json` (Salesforce CLI and VS Code), a repo-root
 `.coverage` and a few more (`coverage.artifacts` overrides them). Multiple reports merge
 by unioning covered and coverable lines.
 
@@ -186,7 +188,10 @@ selects the tests whose fixtures use it, plus one import check.
 Each index keeps the few test functions nearest every function in the call graph, which
 refactoring plans quote as runnable selectors; they are inferred like the rest. A
 function with no resolved caller, or in a language whose tests cannot be told apart by
-name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested.
+name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested. C++ `TEST(...)` /
+`TEST_CASE(...)` bodies have no function of their own, so the test file is the selector, as
+for a JavaScript `it` callback. A C++ function only gets a positive answer: one no test
+reaches stays unknown, since C++ calls resolve less often than the tests run them.
 
 ## The `impacted_tests` payload
 
@@ -219,6 +224,69 @@ Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says 
 `repowise impacted-tests` gives the same answer), `busy` (a selection is still running),
 `no_source_line_changes`.
 
+## Matching changed lines
+
+The per-test map is keyed in the line numbers of the commit it was measured at
+(`query_lines` in `analysis/test_collection.py`):
+
+- At the change's head: the new side of the diff is looked up.
+- At its base: the old side.
+- At an earlier commit on the base's history (`git merge-base --is-ancestor`): one
+  `git diff --no-renames <map commit> <base>` over the changed files moves each base-side
+  line back to the map's numbering. A file with a touched line inside code edited
+  between the two commits, or right beside code removed there, is matched by file; so is
+  a file added or renamed in between, which reads as added.
+- Anywhere else (another branch, a commit missing from the clone, a failed git call):
+  every file is matched by file.
+
+Matching by file never selects fewer tests than matching by line. A changed file whose
+covering tests were matched by file is listed in `matched_by_file`, and the selection
+and the CLI name it. Function-scoped matching (a change wholly inside function bodies)
+and module-level matching (below) still need a map at the base or head.
+
+## Module-level changes
+
+pytest-cov records a module's top-level lines (imports, constants, class bodies,
+decorators, default values) while it collects tests, under no test's context, so the
+per-test map never credits them to a test. A module-level change cannot be matched by
+line. `analysis/module_hunks.py` matches it by the names it binds instead:
+
+1. `module_change` reads each touched top-level statement on its side of the diff. A
+   docstring or a `TYPE_CHECKING` block of imports binds nothing that runs. An import,
+   an assignment to plain names, and a `def` or `class` whose decorators only wrap
+   (`property`, `dataclass`, `lru_cache` and the like) bind their names. Anything else
+   keeps the graph's answer: a call anywhere outside a function body (an assignment's
+   value, a class body, a default or a decorator argument) other than a pure builder
+   (`frozenset`, `re.compile`, `Path`, `field`, a logger), a store into an attribute or an
+   item, control flow, a decorator that may register, a metaclass, a star import, or a
+   load-time import the change gained that leads back to the file (a cycle that fails
+   for some importers only).
+2. `readers` adds the names the file itself derives from a changed one at import
+   (`DOUBLE = LIMIT * 2`), then follows them through the index's import edges and the
+   names each importer takes. A test file importing one is a reader. A production module
+   importing one is a reader, and the names it binds at module level from it (a re-export,
+   a derived constant, to a fixpoint) are followed in turn; `from pkg import mod` and
+   `import pkg.mod as alias` count as importing the module whole, and a name read by its
+   string (`getattr(mod, "NAME")`) counts as read. A test helper passes the change to
+   every test importing it. It stops, keeping the graph's answer, at a conftest taking a
+   changed name, a removed name still imported, a module-level statement reading a
+   changed name for its effect, and a memo or once-per-process function
+   (`run_once_symbols`) that reads a changed name or whose body the change edits: its
+   later callers run none of its lines.
+3. The answer is the test files the map shows running any line of the file or of a
+   reader module, plus the reader test files (`module_covered`). Selection keeps of the
+   graph's tests those in the answer and those the map never ran (`module-readers` in
+   `selected.why`).
+
+A measured test outside the answer ran with the old value without reading it, so the
+new value cannot change what it does. One exception reads the source as text instead of
+running it: a test importing a test helper that lists and reads files under a source
+directory (the walk `always_run` detects in a test itself). For function-scoped and
+module-level matching alike, such a test counts as unmeasured and keeps the graph's
+answer. An import-time error the change brings (a builder that now raises) breaks every
+reader's import too, so the run fails all the same. Ceiling: Python only; a name built at
+run time (`getattr(module, prefix + "name")`, `globals()`) is not seen.
+
 ## Coverage re-ingest hook
 
 `hooks.coverage_reingest: true` fires after a whole-suite run (`pytest`, `go test ./...`,
@@ -226,3 +294,130 @@ Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says 
 repository that never ingested coverage, on a run targeting some tests (a path, `::`,
 `-k`, `-run`, `--filter`, `-p` and the like), on a `.coverage` database alone, or on a
 report only a `**` glob finds.
+
+## `impacted-tests` selection fields and run order
+
+`repowise impacted-tests --format json` carries, beside the report:
+
+- `indexed_commit`, `map_current` (the map was measured at the change's base or head) and
+  `matched_by_file` (changed files whose covering tests were matched by file, not by
+  changed line; see [Matching changed lines](#matching-changed-lines)).
+- Per file, `selected.basis`: `full-run`, `no-tests-needed`, `test-tree`, `test-package`,
+  `conftest`, `helper-importers`, `deleted-test`, `coverage`, `changed-test`, `call-graph`,
+  `import-graph`, `filename-pattern`, `unknown`, `none` (no index).
+- Per test, `selected.why`: the first changed file and its evidence, or why it always runs.
+- `selected.broadcast`: test file to the conftest or test-package `__init__.py` on a route
+  that keeps every test under it, when that is its sole reason to run.
+  `selected.import_closure`: test file reached only through imports, more than one file
+  away with no call path, to its distance. Agent views count both apart.
+
+Selection falls through these paths in order: per-test coverage of a changed line
+(`via: coverage`), a changed test file (`via: changed-test`), import-graph reach when the
+map has no rows for the file (`via: import-graph`, listed as "NOT coverage-backed"), a
+name match (`via: filename-pattern`), else "unknown, run the full suite". The map needs
+per-test contexts (coverage.py `.coverage` with dynamic contexts, or per-test lcov).
+
+Run order (`args` and `json`; `list` keeps report order unless `--prioritize`), likeliest
+failure first:
+
+- Tiers: tests the change edits; the map hits a changed line, then the file; calls,
+  fixtures or a direct import reach it; reached through other files; runs with every
+  subset.
+- Within a tier: failed in the last local pytest run (`.pytest_cache`, repo-root ids),
+  fewer hops (when measured), more co-changes with the changed files, more changed files
+  reached, then path.
+- JSON `order`: `tier`, `hops`, `co_change`, `failed_last_run`. `--prioritize` runs a file
+  selected by some of its node ids whole.
+
+## Patch coverage check details
+
+These rules sit behind [`repowise coverage check`](../reference/CLI_REFERENCE.md#repowise-coverage-check-revspec).
+
+**Report resolution.** `--report`, else `coverage.paths` in `.repowise/config.yaml`, else
+(with `coverage.auto_discover`) `coverage/lcov.info`, `coverage.xml`, `coverage.out`,
+`**/target/site/jacoco*/jacoco.xml` and root-module `build/reports/jacoco/**/*.xml`.
+Nested Gradle modules need `--report`. Config is read at the git toplevel, even with
+`--path`. A `**` glob skips dependency, cache and build directories. `PATH=PREFIX` splits
+on the last `=` and applies only when the whole argument matches no file. Go
+coverprofile paths under a `go.mod` module path map to its directory unless a per-report
+prefix or `coverage.path_prefix` is set.
+
+**Base resolution.** With no REVSPEC the change is `<base>...HEAD`, with the base from
+`GITHUB_BASE_REF`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `CHANGE_TARGET` or
+`BITBUCKET_PR_DESTINATION_BRANCH` (as `origin/<name>`), else `origin/HEAD`, local `main` /
+`master`, `origin/main` / `origin/master`, else exit 2.
+
+**Risk.** A file is risky when the index marks it a hotspot or bug magnet, else when it
+sits in the top bug-fix quartile by git history. A missing index never fails the check.
+With an index, each uncovered range names a test to extend ("Extend" column, annotation
+suffix, JSON `hints`): "(inferred: calls reach `login`)", "(measured: runs other lines of
+`login`)", "(inferred: imports this file)", or "no test reaches this; add one". Hints
+never change the verdict.
+
+**Path-scoped gates.** Each `coverage.gates` entry judges its matching measured changed
+files like the whole change, and a file can count in several. The small-change tolerance
+applies to every gate. Matched unmeasured files are counted as `unmeasured_file_count`,
+outside the percentage. The table lists every gate, markdown up to 10, failing first.
+
+**`github` format**, in order: up to 10 `::warning` annotations (riskiest file, then
+largest range, risky ones titled "Uncovered change in a risky file") plus a `::notice`
+counting the rest; an `::error::` per failing gate; a `::notice::` per informational gate
+below threshold, tolerance-exempted gate, or set but unapplied branch gate; a "Partly
+taken branch" `::warning` per partly taken range (same cap); markdown to
+`$GITHUB_STEP_SUMMARY` when set. Markdown and `github` also list files that lost coverage
+outside the change.
+
+**JSON fields.**
+
+- Top: `patch_coverage_pct`, `covered_line_count`, `coverable_line_count`, `threshold`,
+  `min_coverable_lines`, `gate` (`pass`, `fail`, `no_data`, `not_set`, `too_small`).
+- `file_counts`: `measured`, `not_in_report`, `no_line_data`, `no_coverable_changes`,
+  `stale_file` (always 0 here), `out_of_scope`.
+- `files[]`: `file_path`, `status`, `changed_line_count`, `coverable_line_count`,
+  `covered_line_count`, `patch_coverage_pct`, `uncovered_ranges`, `branch_taken`,
+  `branch_total`, `partial_ranges`; `risk` (`fix_pressure`, `dependents`, `hotspot`,
+  `bug_magnet`, `basis`, `risky`, `reasons`); `hints` (null without an index; per range
+  `range`, `symbol`, `tests`, `basis` `per_test`/`call_graph`/`import_graph`/`none`, `total`).
+- `scope`: `label`, `source_formats`, `reports`, `report_path_count`,
+  `unmatched_report_path_count`, `ignored_file_count`, `config_errors`, `branch_data`
+  (`per_line`, `none`, `stored_before`).
+- `path_gates[]` (`name`, `paths`, `informational`, `measured_file_count`,
+  `unmeasured_file_count`) and `risky` (`file_count`), each with `covered_line_count`,
+  `coverable_line_count`, `patch_coverage_pct`, `threshold`, `gate`.
+- `project` (null without a base): `basis` (`base_report`, `history`), `base_commit`,
+  `head_commit`, `base` / `head` (`covered_line_count`, `coverable_line_count`,
+  `coverage_pct`), `delta_pct`, `max_drop`, `gate`, `incomparable`, `outside_change_note`,
+  `outside_change[]` (`file_path`, `status` `changed`/`no_longer_measured`,
+  `newly_uncovered_ranges`, `newly_uncovered_line_count`, `newly_covered_line_count`,
+  `base_pct`, `head_pct`, `causes` with `kind`
+  `test_deleted`/`test_modified`/`dependent_changed`, `path`, `basis`
+  `per_test`/`graph`/`name`).
+- `branches` (null with no branch data and no branch gate): `branch_taken`,
+  `branch_total`, `branch_coverage_pct`, `partial_line_count`, `threshold`, `gate`.
+
+**Exit 2 cases.**
+
+- No report, a `--report` matching nothing, none readable or matching a repo file, all in
+  `coverage.ignore`; unknown revision, no merge-base (shallow clone), single commit at a
+  shallow boundary, not a git repo.
+- A malformed `coverage.fail_under`, `coverage.min_coverable_lines`,
+  `coverage.fail_under_risky` or `coverage.fail_under_branches`, or an unusable
+  `coverage.gates` entry (named).
+- `--fail-under-risky` on a shallow clone or a measured file with unreadable risk, unless
+  another gate already failed (then `1`).
+- `--fail-under-branches` without per-line branch data (`no_branch_data`). Set from
+  config alone, it is a note and exit `0`.
+- `--max-drop` / `--base-report` with a base missing, incomparable, or with no coverable
+  line on a side (same exception). From `coverage.max_drop` alone, a note and exit `0`.
+
+**`suggest-gates` sources**, in order, each labelled in a comment:
+
+- CODEOWNERS: the first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`,
+  `.gitlab/CODEOWNERS`, one gate per owner. A later pattern owned by someone else (or by
+  no one) becomes a `!` exclusion, `*` drops earlier gates, and a fully overridden owner
+  gets none. Escaped spaces, tab-separated comments and GitLab `[Section] @owners`
+  defaults are handled.
+- Top-level packages from `git ls-files`: each directory under `packages/`, `apps/`,
+  `services/`, `libs/` with a non-test source file, else each top-level source directory.
+- Graph communities (indexed): 3+ source files, over their directories, named by their
+  common directory; the 10 largest, minus duplicates of package gates.

@@ -61,6 +61,8 @@ def _fake_run(store) -> SimpleNamespace:
         vector_store=store,
         completed_page_summaries={},
         timings=None,
+        gen=SimpleNamespace(_prior_pages={}, embed_failed_pages=0),
+        _stored_vector_ids=None,
     )
 
 
@@ -96,11 +98,62 @@ def test_ephemeral_store_still_embeds_reused_pages() -> None:
     assert "reused.py" in embedded
 
 
+class _StoreHolding(_RecordingStore):
+    def __init__(self, ids: set[str], *, current_width: bool = True) -> None:
+        super().__init__(persists=True)
+        self.ids = ids
+        self.current_width = current_width
+
+    async def holds_current_vectors(self) -> bool:
+        return self.current_width
+
+    async def list_page_ids(self) -> set[str]:
+        return self.ids
+
+
+def _rerender(store, prior_content: str) -> list[str]:
+    """Re-render ``same.py`` over a stored row holding *prior_content*."""
+    from repowise.core.generation.page_generator import PriorPage
+
+    async def _go():
+        async def same():
+            return _page("same.py")
+
+        run = _fake_run(store)
+        run.gen._prior_pages = {
+            "same.py": PriorPage(source_hash="x", model_name="m", content=prior_content)
+        }
+        await _GenerationRun.run_level(run, [("p1", same())], level=2)
+        return [pid for batch in store.batches for (pid, *_rest) in batch]
+
+    return asyncio.run(_go())
+
+
+def test_byte_identical_rerender_keeps_its_stored_vector() -> None:
+    """An update re-renders unchanged neighbours; their vectors are current."""
+    assert _rerender(_StoreHolding({"same.py"}), "# same.py") == []
+
+
+def test_changed_rerender_is_embedded() -> None:
+    assert _rerender(_StoreHolding({"same.py"}), "# older body") == ["same.py"]
+
+
+def test_identical_page_is_embedded_after_an_embedder_change() -> None:
+    """Vectors of another width are dropped on the next write; none are kept."""
+    store = _StoreHolding({"same.py"}, current_width=False)
+    assert _rerender(store, "# same.py") == ["same.py"]
+
+
+def test_identical_page_missing_from_the_store_is_embedded() -> None:
+    """A rebuilt or new store has no vector to keep, so it gets one."""
+    assert _rerender(_StoreHolding(set()), "# same.py") == ["same.py"]
+
+
 class _FailingStore:
     persists_across_runs = True
 
     async def embed_batch(self, items):
-        raise AttributeError("module 'lancedb' has no attribute 'connect_async'")
+        raise RuntimeError("the vector store at .repowise/vectors could not be read")
 
 
 def test_a_failed_embed_is_counted_on_the_generator() -> None:
@@ -110,7 +163,7 @@ def test_a_failed_embed_is_counted_on_the_generator() -> None:
     index that held none of the pages.
     """
     warnings: list[str] = []
-    gen = SimpleNamespace(embed_failed_pages=0)
+    gen = SimpleNamespace(_prior_pages={}, embed_failed_pages=0)
 
     async def _go():
         async def fresh():
@@ -154,7 +207,7 @@ def test_a_failed_embed_batch_is_never_reported_finished() -> None:
             return _page("fresh.py")
 
         run = _fake_run(_FailingStore())
-        run.gen = SimpleNamespace(embed_failed_pages=0)
+        run.gen = SimpleNamespace(_prior_pages={}, embed_failed_pages=0)
         run.on_warning = lambda _text: None
         run.on_embed = lambda count, finished: calls.append((count, finished))
         await _GenerationRun.run_level(run, [("p1", fresh())], level=2)
@@ -219,3 +272,18 @@ def test_the_keyless_embedder_gets_no_embedding_step() -> None:
     display.on_embed(2, True)
     display.close_embedding()
     assert progress.events == []
+
+
+def test_the_vector_store_compares_its_recorded_width(tmp_path) -> None:
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store_dir = tmp_path / "vectors"
+    asyncio.run(
+        NumpyVectorStore(store_dir, SimpleNamespace(dimensions=768)).upsert_vectors(
+            [("p", [1.0] * 768, {"title": "p"})]
+        )
+    )
+    wider = NumpyVectorStore(store_dir, SimpleNamespace(dimensions=1536))
+    assert asyncio.run(wider.holds_current_vectors()) is False
+    same = NumpyVectorStore(store_dir, SimpleNamespace(dimensions=768))
+    assert asyncio.run(same.holds_current_vectors()) is True

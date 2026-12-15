@@ -11,6 +11,7 @@ import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { startIndexJob } from "@/lib/api/repos";
 import { listJobs, getJob } from "@/lib/api/jobs";
 import { getOverviewSummary } from "@/lib/api/overview";
+import { tourHref } from "@/lib/tour";
 import { GenerationProgressWrapper } from "@/components/jobs/generation-progress-wrapper";
 import { useTranslations } from "next-intl";
 
@@ -23,6 +24,7 @@ interface Props {
  * The fresh-repo overview surface: one prominent "Index this repo" action,
  * live phase-labeled progress once a job is running, and a celebratory
  * handoff (with the first five files to read) when the first index lands.
+ * Its button opens the welcome tour on the indexed overview.
  * Hydrates from any in-flight job so a page refresh mid-index rejoins it.
  */
 export function FirstIndexExperience({ repoId, repoName }: Props) {
@@ -115,7 +117,10 @@ export function FirstIndexExperience({ repoId, repoName }: Props) {
       <IndexCelebration
         repoName={repoName}
         pagesGenerated={completed.pages}
-        onExplore={() => router.refresh()}
+        summary={t("firstIndex.ready")}
+        // Hands off to the welcome's agent step on the indexed overview, so the two never stack.
+        exploreLabel={t("firstIndex.connectAgent")}
+        onExplore={() => router.push(tourHref(repoId, "agent"))}
       >
         {startHere.length > 0 && (
           <FirstFiveFiles

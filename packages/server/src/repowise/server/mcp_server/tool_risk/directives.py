@@ -10,7 +10,7 @@ from sqlalchemy import select
 from repowise.core.analysis.risk_semantics import (
     structural_impact_contract,
 )
-from repowise.core.analysis.test_reachability import tests_matching_by_name
+from repowise.core.analysis.test_reachability import tests_to_update
 from repowise.core.analysis.test_selection import (
     Selection,
     is_runnable_test,
@@ -21,6 +21,8 @@ from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
+from repowise.core.test_paths import is_test_path
+from repowise.core.test_runners.packages import is_js_test
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -32,10 +34,13 @@ from repowise.server.mcp_server._helpers import (
 from repowise.server.mcp_server._test_selection import (
     UNAVAILABLE_REASON,
     basis_of,
+    of_the_change,
+    share_run_all_reason,
     split_apart,
 )
 from repowise.server.mcp_server.tool_risk.directives_pr import (
     _WORKSPACE_FAMILIES,  # noqa: F401  re-exported
+    ALWAYS_RUN_FIELD,
     APART_FIELDS,
     _as_path,
     _drop_family,
@@ -326,6 +331,15 @@ def _cross_repo_relationships(
                     "reason": "live_repository_heads_not_compared",
                 },
                 **({"reason": "per_edge_match_provenance_not_retained"} if structural else {}),
+                # How far to trust the edge set, and this repo's unlinked calls.
+                **(
+                    {"graph_evidence": evidence}
+                    if (evidence := enricher.graph_evidence_brief())
+                    else {}
+                ),
+                **(
+                    {"http_calls": split} if (split := enricher.http_call_split(repo_alias)) else {}
+                ),
             },
         }
     except Exception:
@@ -347,8 +361,11 @@ def _trim_blast_lists(
     collector: OmissionCollector | None = None,
     *,
     full_scale: bool = False,
+    dependents: int = 0,
 ) -> dict[str, Any]:
     """Cap the noisy ``pr_blast_radius`` lists, capturing what gets dropped.
+
+    *dependents* floors the band the scale carries, as it floors ``reach``.
 
     ``pr_blast_radius`` is the analyzer's own payload — preserve it for
     callers that want the full picture, but drop excluded paths and truncate
@@ -362,7 +379,9 @@ def _trim_blast_lists(
     # reply carries only its band (``directive.reach``). The number and its
     # scale ride with ``include=["scales"]``; REST and the CLI keep the alias.
     structural_score = trimmed_blast.get("structural_impact_score")
-    contract = structural_impact_contract(float(structural_score or 0.0), full_scale=True)
+    contract = structural_impact_contract(
+        float(structural_score or 0.0), dependents=dependents, full_scale=True
+    )
     for key in contract:
         trimmed_blast.pop(key, None)
     if structural_score is not None and full_scale:
@@ -400,7 +419,11 @@ async def _governance_directive(ctx: Any, changed_files: list[str]) -> list[dict
     """Governing decisions over *changed_files* that are stale, superseded, or
     contradicted. Bounded to 5 entries. Never raises (returns what it has).
     """
+    from repowise.core.analysis.decisions.policy_store import layer_mode
+
     governance_risk: list[dict[str, Any]] = []
+    if layer_mode(getattr(ctx, "path", None)) == "off":
+        return governance_risk
     try:
         async with get_session(ctx.session_factory) as _gr_session:
             _gr_repo = await _get_repo(_gr_session)
@@ -485,8 +508,8 @@ class ChangeTests:
 
     result: dict[str, Any] = field(default_factory=dict)
     selection: Selection | None = None
-    #: Files whose own code imports a changed file (no runner wiring).
-    importers: set[str] = field(default_factory=set)
+    #: Per changed file, the files whose own code imports it (no runner wiring).
+    importers: dict[str, set[str]] = field(default_factory=dict)
     #: pytest's collection roots, so a production ``test_*.py`` is not a test.
     roots: Any = None
     status: str = "selected"
@@ -499,52 +522,51 @@ def _tests_to_update(
     pr_blast_radius: dict,
     exclude_spec: Any,
 ) -> list[dict[str, str]]:
-    """Test files the change will probably need edited, strongest reason first.
+    """Test files the change will probably need edited (:func:`tests_to_update`).
 
-    Only tests the selection runs because of a changed file (not a rule that
-    runs them with every subset), that a runner collects, and that the change
-    does not already touch. Among those: a test named for a changed file
-    (``name_pair``), then one whose own code imports it (``imports``; a
-    conftest or setup file reaches tests through runner wiring, not an
-    import), then one that changes with it in git history (``co_change``). A
-    path keeps its first reason.
+    Runnable here means a test the selection runs because of a changed file
+    (not a rule that runs it with every subset), that a runner collects. A JS
+    or TS test file the selection does not hold at all counts when it imports
+    a changed file: the import is the evidence, and the selection misses a
+    test its runner config names (a custom ``testMatch``). A conftest or setup
+    file reaches tests through runner wiring, not an import, and is not a test.
     """
     selection = tests.selection
-    if selection is None:
-        return []
-    changed = set(changed_files)
-    eligible = set(
-        filter_path_list(
-            sorted(
-                t
-                for t in selection.test_files
-                if selected_by_change(selection, t)
-                and is_runnable_test(t, tests.roots)
-                and t not in changed
-            ),
-            exclude_spec,
-        )
+    runnable = (
+        [
+            t
+            for t in selection.test_files
+            if selected_by_change(selection, t) and is_runnable_test(t, tests.roots)
+        ]
+        if selection is not None
+        else []
     )
-    named = tests_matching_by_name(changed_files, sorted(eligible))
-    ordered: list[tuple[str | None, str]] = [
-        (path, "name_pair")
-        for source in changed_files
-        if source in named
-        for path in (named[source].all_tests or named[source].tests)
-    ]
-    ordered += [(path, "imports") for path in sorted(tests.importers)]
     # Indexing already drops pairs below the support floor; a row that still
     # records less is weak history, not a reason to edit a test.
-    ordered += [
-        (_as_path(e), "co_change")
+    co_changed = [
+        _as_path(e)
         for e in pr_blast_radius.get("cochange_warnings") or []
         if isinstance(e, dict) and e.get("support", MIN_CO_CHANGE_SUPPORT) >= MIN_CO_CHANGE_SUPPORT
     ]
-    rows: dict[str, str] = {}
-    for path, reason in ordered:
-        if path in eligible and path not in rows:
-            rows[path] = reason
-    return [{"path": path, "reason": reason} for path, reason in rows.items()]
+    # Only JS and TS runners name their tests in config the name rule cannot see
+    # (jest ``testMatch``, vitest ``include``): pytest's own config is read
+    # (``roots``), so a Python file under tests/ that is not runnable is a helper.
+    # A file the selection holds but did not pick for this change (it runs with
+    # every subset) is a known test, not one the runner model missed.
+    known = set(selection.test_files) if selection is not None else set()
+    # Excluded paths go before ranking: an excluded importer must not stand in
+    # for a changed file and so hold back its name-pair fallback.
+    importers = {
+        source: set(filter_path_list(sorted(paths), exclude_spec))
+        for source, paths in tests.importers.items()
+    }
+    return tests_to_update(
+        changed_files,
+        filter_path_list(runnable, exclude_spec),
+        importers,
+        filter_path_list(co_changed, exclude_spec),
+        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+    )
 
 
 def _tests_to_run(
@@ -567,10 +589,20 @@ def _tests_to_run(
     # In run order (``test_ranking``); the tests counted apart still run.
     population, *apart = split_apart(selection)
     counts = dict(zip(APART_FIELDS, apart, strict=True))
+    # A test that runs with every subset is not a test of these files: it runs,
+    # counted in ``tests_always_run_total``, but never takes a listed slot.
+    counts[ALWAYS_RUN_FIELD] = [t for t in population if not of_the_change(selection, t)]
+    population = [t for t in population if of_the_change(selection, t)]
     for key, tests in counts.items():
         if tests:
             collector.add(f"directive.{key.removesuffix('_total')} ({len(tests)})", tests)
     reasons = list(selection.reasons)
+    # A subset holding most of the suite saves little; the ranked head still leads.
+    # Its notes were never on the wire for a subset, so only this reason is.
+    share = share_run_all_reason(selection)
+    run_all = selection.run_all or share is not None
+    if share:
+        reasons = [share]
     if len(reasons) > _RUN_ALL_REASONS_LIMIT:
         collector.add(
             f"directive.tests_run_all_reasons beyond cap={_RUN_ALL_REASONS_LIMIT} "
@@ -578,9 +610,9 @@ def _tests_to_run(
             reasons[_RUN_ALL_REASONS_LIMIT:],
         )
     shown = dict.fromkeys(t.split("::", 1)[0] for t in population[:_TESTS_TO_RUN_LIMIT])
-    extra: dict[str, Any] = {"tests_run_all": selection.run_all}
+    extra: dict[str, Any] = {"tests_run_all": run_all}
     extra.update((key, len(tests)) for key, tests in counts.items() if tests)
-    if selection.run_all:
+    if run_all:
         extra["tests_run_all_reasons"] = reasons[:_RUN_ALL_REASONS_LIMIT]
     extra["tests_to_run_why"] = {p: selection.why[p] for p in shown if p in selection.why}
     return population, basis_of(selection), extra
@@ -612,19 +644,20 @@ def _build_pr_directive(
     trim_target_cochanges(response, collector)
     # The blast block mostly repeats the directive, so it ships on request;
     # unrequested, its trimmed rows are not omissions to recover.
+    # "may", not "will": a reverse-import walk over a file list that never sees
+    # the diff, so it cannot know whether the symbol an importer uses changed.
+    affected = blast_paths(pr_blast_radius.get("transitive_affected", []), exclude_spec)
+    all_may_break = [p for p in affected if p not in test_paths]
     trimmed_blast = _trim_blast_lists(
         pr_blast_radius,
         exclude_spec,
         collector if include_blast else None,
         full_scale=full_scale,
+        dependents=len(all_may_break),
     )
     if include_blast:
         response["pr_blast_radius"] = trimmed_blast
 
-    # "may", not "will": a reverse-import walk over a file list that never sees
-    # the diff, so it cannot know whether the symbol an importer uses changed.
-    affected = blast_paths(pr_blast_radius.get("transitive_affected", []), exclude_spec)
-    all_may_break = [p for p in affected if p not in test_paths]
     may_break = all_may_break[:_MAY_BREAK_LIMIT]
     all_missing_cochanges = blast_paths(pr_blast_radius.get("cochange_warnings", []), exclude_spec)
     all_tests_to_update = _tests_to_update(changed_files, tests, pr_blast_radius, exclude_spec)
@@ -661,7 +694,7 @@ def _build_pr_directive(
     directive = {
         "may_break": may_break,
         "missing_cochanges": all_missing_cochanges[:3],
-        "reach": reach_band(pr_blast_radius.get("structural_impact_score")),
+        "reach": reach_band(pr_blast_radius.get("structural_impact_score"), len(all_may_break)),
         **gaps.fields,
         **tests_to_run_fields(
             all_tests_to_run, tests_to_run_basis, tests_fields, _TESTS_TO_RUN_LIMIT

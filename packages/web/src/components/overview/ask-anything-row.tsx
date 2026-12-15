@@ -8,15 +8,6 @@ import { useTranslations } from "next-intl";
 /** Copy keys, resolved inside the component so the row follows the locale. */
 const PLACEHOLDER_KEY = "ask.placeholder";
 
-/** Openers that show what this is good at: tracing behaviour, locating a
- *  concern, and asking for rationale. Concrete beats "Ask me anything" — most
- *  people stall at a blank box because they cannot tell what it can answer. */
-const SUGGESTION_KEYS = [
-  "ask.suggestion1",
-  "ask.suggestion2",
-  "ask.suggestion3",
-];
-
 /**
  * One input row that deep-links into chat.
  *
@@ -31,14 +22,15 @@ const SUGGESTION_KEYS = [
  */
 export function AskAnythingRow({
   repoId,
-  suggestions: given,
+  suggestions,
 }: {
   repoId: string;
-  /** Openers built from this repo's data; the generic ones when omitted. */
-  suggestions?: string[];
+  /** Openers built from this repo's data (`overviewAskSuggestions`). Concrete
+   *  beats "Ask me anything": most people stall at a blank box because they
+   *  cannot tell what it can answer. */
+  suggestions: string[];
 }) {
   const t = useTranslations("overview");
-  const suggestions = given ?? SUGGESTION_KEYS.map((key) => t(key));
   const router = useRouter();
   const [question, setQuestion] = useState("");
 

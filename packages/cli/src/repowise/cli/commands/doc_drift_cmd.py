@@ -25,6 +25,7 @@ from repowise.cli.ci import (
     report_baseline_growth,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
 from repowise.cli.output import emit_json, emit_refusal, format_option
 from repowise.core.analysis.doc_drift.constants import (
@@ -53,8 +54,7 @@ def _repo_path(path: str | None, repo_alias: str | None, no_workspace: bool, fmt
     target = resolve_command_target(
         path=path, no_workspace_flag=no_workspace, repo_alias=repo_alias
     )
-    target.notice(ci_notices(fmt), command="doc-drift")
-    return target.single_repo_path().resolve()
+    return target.narrow(ci_notices(fmt), command="doc-drift").resolve()
 
 
 async def _read(root: Path, *, min_confidence: float | None, kinds: tuple[str, ...]) -> Any:
@@ -236,8 +236,8 @@ def _emit(
             for line in render.render_github_annotations(findings, gate=gate):
                 click.echo(line)
             append_step_summary(markdown)
-            if gate is not None:
-                write_gate_summary(render.gate_summary(gate))
+        if gate is not None:
+            write_gate_summary(render.gate_summary(gate))
     else:
         _render(payload)
         if gate is not None:
@@ -269,7 +269,9 @@ def _refuse(code: str, message: str, fmt: str, *, remedy: str, repo: str) -> NoR
     notices = ci_notices(fmt)
     notices.print(f"[red]{escape(message)}[/red]")
     notices.print(f"[dim]{escape(remedy)}[/dim]")
-    raise click.exceptions.Exit(1)
+    from repowise.cli.errors import failed_exit
+
+    raise failed_exit(code)
 
 
 def _scope_to(root: Path, since: str, findings: list[dict], fmt: str) -> tuple[list, dict]:
@@ -350,7 +352,7 @@ def _run_check(
     _emit(fmt, payload, gate=gate, report=report, accepted=baseline or frozenset())
     report_baseline_growth(fmt, baseline_path, grown)
     if not gate.passed or grown:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _check_symbol_names(root: Path, kinds: tuple[str, ...], fmt: str) -> frozenset[str] | None:

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from repowise.core.analysis.change_risk.render import LIMITS, size_text
+from repowise.core.analysis.change_risk.render import size_text
 from repowise.core.analysis.review_directive import review_order
+from repowise.core.owned_paths import OWNED_PATTERNS
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_change_risk as _pkg
@@ -20,6 +21,9 @@ from repowise.server.mcp_server._change_health import (
     health_delta_block as _health_delta_block,
 )
 from repowise.server.mcp_server._change_health import (
+    new_duplication_block as _new_duplication_block,
+)
+from repowise.server.mcp_server._change_health import (
     patch_coverage_action as _patch_coverage_action,
 )
 from repowise.server.mcp_server._helpers import (
@@ -32,7 +36,8 @@ _SHED_ORDER = response_budget_shed_order("get_change_risk")
 
 #: Per-field units and calibration. Identical on every call, so it is opt-in.
 #: ``diagnostics`` carries the raw model mechanics; ``findings`` lifts the
-#: top-findings cap. Both are projections, recoverable by an exact call.
+#: top-findings cap and lists the changed symbols. Both are projections,
+#: recoverable by an exact call.
 #: ``evidence`` adds the change's evidence checklist, the record ``repowise
 #: changes show`` and the REST change detail serve. ``tests`` adds why each
 #: listed test runs and the evidence that decided each changed file.
@@ -106,14 +111,22 @@ def _shape_payload(result: Any, include_set: set[str], revspec: str | None) -> t
         payload["fix_history"].pop("density", None)
     else:
         diagnostics = {}
-    # Fields that only repeat the request or say nothing: an empty exclude list,
-    # a working-tree flag after an explicit revspec, a false ``is_fix``.
+    # Fields that only repeat the request or say nothing: an exclude list of
+    # repowise's own output alone, a working-tree flag after an explicit
+    # revspec, a false ``is_fix``.
+    payload["exclude_patterns"] = [
+        p for p in payload["exclude_patterns"] if p not in OWNED_PATTERNS
+    ]
     if not payload["exclude_patterns"]:
         del payload["exclude_patterns"]
     if revspec is not None:
         del payload["working_tree"]
     if not payload["is_fix"]:
         del payload["is_fix"]
+    elif ".." in payload["ref"]:
+        # A range is flagged when any commit in it is a fix, so it says so
+        # rather than reading as one fix commit (the CLI's "range contains a fix").
+        payload = {("contains_fix" if k == "is_fix" else k): v for k, v in payload.items()}
     return payload, diagnostics
 
 
@@ -126,7 +139,7 @@ def _attach_health(
         for key in _HEALTH_DIAGNOSTIC_FIELDS:
             block.pop(key, None)
     if expand:
-        from repowise.server.mcp_server._change_health import finding_row
+        from repowise.server.mcp_server._change_health import changed_symbol_rows, finding_row
 
         block["top_findings"] = [
             finding_row(f, revspec, inspect=True) for f in review_order(delta.findings)
@@ -134,15 +147,19 @@ def _attach_health(
         block["findings_emitted"] = len(delta.findings)
         block.pop("findings_reduced_reason", None)
         block.pop("all_findings_via", None)
+        block.update(changed_symbol_rows(delta))
     directive = _directive(delta, payload.get("impacted_tests"))
     if action := _patch_coverage_action(payload.get("patch_coverage")):
         directive["next_actions"].append(action)
     if payload.get("patch_coverage") and not diagnostics:
         payload["patch_coverage"] = _compact_patch_coverage(payload["patch_coverage"])
-    ordered = {
-        "directive": directive,
-        "health_delta": block,
-    }
+    ordered = {"directive": directive, "health_delta": block}
+    # Default responses never grow: the block appears only when the change
+    # introduces clones. An empty or unavailable block is left out, so a repo
+    # without a clone index does not carry the key on every call.
+    duplication = _new_duplication_block(delta)
+    if duplication["pairs"]:
+        ordered["new_duplication"] = duplication
     for key, value in payload.items():
         ordered[key] = value
     payload.clear()
@@ -195,20 +212,25 @@ def _compact_patch_coverage(block: dict) -> dict:
 
 
 def _diff_shape_sentence(payload: dict, diagnostics: dict) -> str:
-    """One line for what the diff-shape rank says, and what it does not."""
+    """One line for what the diff-shape rank says; its limits are in the tool docstring."""
     tail = " Mechanics: get_change_risk(include=['diagnostics'])." if diagnostics else ""
-    return f"{size_text(payload.get('risk_percentile'))}. {LIMITS}{tail}"
+    return f"{size_text(payload.get('risk_percentile'))}.{tail}"
 
 
 def _drill_down(payload: dict, delta: Any, finding_id: str, revspec: str | None) -> dict:
     """Expand one ephemeral change finding, or say why it is not there."""
     match = next((f for f in delta.findings if f.change_finding_id == finding_id), None)
     if match is None:
-        return {
-            "error": f"No change finding {finding_id!r} in {payload.get('ref', 'this change')}.",
-            "hint": "Ids are scoped to one comparison; re-run without finding_id to list them.",
-            "available": [f.change_finding_id for f in review_order(delta.findings)[:10]],
-        }
+        from repowise.server.mcp_server._savings.interaction import error_reply
+
+        return error_reply(
+            "not_found",
+            {
+                "error": f"No change finding {finding_id!r} in {payload.get('ref', 'this change')}.",
+                "hint": "Ids are scoped to one comparison; re-run without finding_id to list them.",
+                "available": [f.change_finding_id for f in review_order(delta.findings)[:10]],
+            },
+        )
     return {
         "finding": _finding_detail(match, revspec),
         "ref": payload.get("ref"),
