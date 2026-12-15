@@ -607,6 +607,8 @@ def _find_tag_end(source: bytes, pos: int) -> int:
                 return size
             tag_end += 1
             continue
+        if b == b"<":
+            return pos
         if b == b">":
             return tag_end + 1
         tag_end += 1
