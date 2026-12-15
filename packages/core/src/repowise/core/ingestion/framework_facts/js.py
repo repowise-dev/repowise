@@ -19,7 +19,15 @@ from .sveltekit import SVELTEKIT, sveltekit_facts
 from .vite_pages import VITE_PAGES
 
 JS_FRAMEWORKS: tuple[FrameworkFacts, ...] = (
-    REACT_EMAIL, NEXT_PAGES, NEXT_APP, REMIX, NUXT, SVELTEKIT, ASTRO, EXPO_ROUTER, VITE_PAGES,
+    REACT_EMAIL,
+    NEXT_PAGES,
+    NEXT_APP,
+    REMIX,
+    NUXT,
+    SVELTEKIT,
+    ASTRO,
+    EXPO_ROUTER,
+    VITE_PAGES,
 )
 
 
@@ -70,7 +78,7 @@ def convention_load_reasons(
     """
     wanted = sorted(set(paths))
     reasons: dict[str, str] = {}
-    for manifest in npm_manifests(repo_root, wanted):
+    for manifest in npm_manifests(repo_root, repo_paths if repo_paths is not None else wanted):
         for facts, pkg in js_frameworks(manifest, repo_paths):
             loaded = replace(facts, entry_globs=facts.entry_globs + facts.review_globs)
             for path in loaded.entry_files(manifest.rel_dir, wanted):

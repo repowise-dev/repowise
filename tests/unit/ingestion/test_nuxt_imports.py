@@ -512,3 +512,27 @@ def test_subdir_app_with_src_dir_and_parent_relative_dir_override(tmp_path: Path
     assert builder.graph().has_edge("framework:nuxt", "apps/web/shared/pages/index.vue")
     reasons = convention_load_reasons(tmp_path, ["apps/web/shared/pages/index.vue"])
     assert "apps/web/shared/pages/index.vue" in reasons
+
+
+def test_subdir_app_with_source_and_pages_outside_the_package(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "apps/web/package.json": '{"devDependencies": {"nuxt": "^4.0.0"}}',
+            "apps/web/nuxt.config.ts": (
+                "export default defineNuxtConfig({ srcDir: '../src', dir: { pages: '../shared/pages' } });\n"
+            ),
+            "apps/src/app.vue": "<template><h1>App</h1></template>\n",
+            "apps/shared/pages/index.vue": "<template><h1>Shared</h1></template>\n",
+            "apps/web/shared/pages/index.vue": "<template><h1>Wrong package</h1></template>\n",
+        },
+    )
+    builder, _graph, _ = _build(tmp_path)
+    builder.add_framework_edges([])
+    assert builder.graph().has_edge("framework:nuxt", "apps/shared/pages/index.vue")
+    assert not builder.graph().has_edge("framework:nuxt", "apps/web/shared/pages/index.vue")
+    repo_paths = [
+        path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()
+    ]
+    reasons = convention_load_reasons(tmp_path, ["apps/shared/pages/index.vue"], repo_paths)
+    assert "apps/shared/pages/index.vue" in reasons

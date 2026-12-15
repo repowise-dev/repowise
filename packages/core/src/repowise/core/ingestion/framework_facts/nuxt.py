@@ -193,6 +193,13 @@ def _layer_srcs(root: str, config: str) -> list[str]:
     return extra_srcs
 
 
+def _source_prefixes(root: str, source: str | None) -> tuple[str, ...]:
+    if source is None or source == ".." or source.startswith(("../", "/")):
+        return _NUXT_SRC
+    relative = posixpath.relpath(source or ".", root or ".")
+    return ("",) if relative == "." else (relative + "/",)
+
+
 def nuxt_facts(manifest: NpmManifest, paths: Collection[str] | None = None) -> FrameworkFacts:
     """:data:`NUXT` with its globs rooted at the app's source directory.
 
@@ -201,17 +208,7 @@ def nuxt_facts(manifest: NpmManifest, paths: Collection[str] | None = None) -> F
     """
     root = manifest.rel_dir
     config = NUXT.config(manifest) or ""
-    src = nuxt_src_dir(manifest, paths)
-    if src is None:
-        srcs = _NUXT_SRC
-    else:
-        rel = src[len(root) + 1 :] if root and src.startswith(root + "/") else src
-        if src == root:
-            srcs = ("",)
-        elif root and rel == src:
-            srcs = _NUXT_SRC  # a srcDir outside the package: nothing of ours to root at
-        else:
-            srcs = (f"{rel}/",)
+    srcs = _source_prefixes(root, nuxt_src_dir(manifest, paths))
     layers = tuple(dict.fromkeys(extra_srcs)) if (extra_srcs := _layer_srcs(root, config)) else ()
     dirs = _nuxt_dirs(config)
     server_dir = _nuxt_server_dir(config)
