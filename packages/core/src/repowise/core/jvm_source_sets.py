@@ -20,11 +20,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+_GRADLE_BUILD_FILES: tuple[str, ...] = ("build.gradle.kts", "build.gradle")
+_MAVEN_BUILD_FILE = "pom.xml"
+_SBT_BUILD_FILE = "build.sbt"
 JVM_BUILD_FILE_NAMES: tuple[str, ...] = (
-    "build.gradle.kts",
-    "build.gradle",
-    "pom.xml",
-    "build.sbt",
+    *_GRADLE_BUILD_FILES,
+    _MAVEN_BUILD_FILE,
+    _SBT_BUILD_FILE,
 )
 _PRECEDENCE = {name: rank for rank, name in enumerate(JVM_BUILD_FILE_NAMES)}
 
@@ -206,13 +208,19 @@ def _parse_sbt_build(text: str) -> _SourceSetRule:
     if "unmanagedSourceDirectories" in text:
         if any(marker in text for marker in ("baseDirectory", "target", "crossTarget", "$")):
             raise JvmBuildUnreadableError("Dynamic expression in sbt unmanagedSourceDirectories")
-        custom_dirs = re.findall(
-            r"""unmanagedSourceDirectories\s*(?:\+=|\+\+=|:=)\s*.*['"]([^'"]+)['"]""",
+        matches = re.findall(
+            r"""(?:(?P<scope>Test|Compile)\s*/\s*)?unmanagedSourceDirectories\s*(?:\+=|\+\+=|:=)\s*.*['"]([^'"]+)['"]""",
             text,
         )
-        if custom_dirs:
-            main_dirs = [d.strip("/").removeprefix("./") for d in custom_dirs if "Test" not in d]
-            test_dirs = [d.strip("/").removeprefix("./") for d in custom_dirs if "Test" in d]
+        if matches:
+            main_dirs = []
+            test_dirs = []
+            for scope, d in matches:
+                cleaned = d.strip("/").removeprefix("./")
+                if scope == "Test" or (not scope and "test" in cleaned.lower()):
+                    test_dirs.append(cleaned)
+                else:
+                    main_dirs.append(cleaned)
             return _SourceSetRule(tuple(main_dirs), tuple(test_dirs), is_custom=True)
     return _SourceSetRule(is_custom=False)
 

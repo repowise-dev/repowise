@@ -696,6 +696,22 @@ def _classify_without_context(path: str, language: str | None) -> str:
     return _classify_with_context(path, language)
 
 
+def _needs_test_dir(
+    path: str,
+    filename: str,
+    named_test: bool,
+    roots: PytestRoots | None,
+    jvm_roots: JvmSourceSets | None,
+    phpunit_roots: PhpunitRoots | None,
+) -> bool:
+    return (
+        not named_test
+        or _pytest_skips(path, filename, roots)
+        or _jvm_skips(path, filename, jvm_roots)
+        or _phpunit_skips(path, filename, phpunit_roots)
+    )
+
+
 def _classify_with_context(
     path: str,
     language: str | None,
@@ -741,14 +757,8 @@ def _classify_with_context(
     # A test name outside a test directory still needs pytest to collect it,
     # JVM build configuration not to mark it as a main source set,
     # or PHPUnit config not to keep it out of collection.
-    needs_test_dir = (
-        not named_test
-        or _pytest_skips(path, filename, roots)
-        or _jvm_skips(path, filename, jvm_roots)
-        or _phpunit_skips(path, filename, phpunit_roots)
-    )
     if (
-        needs_test_dir
+        _needs_test_dir(path, filename, named_test, roots, jvm_roots, phpunit_roots)
         and not _is_test_dir(
             *_tree_segments(segments, original_segments, filename),
             filename,
