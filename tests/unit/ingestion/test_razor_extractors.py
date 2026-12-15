@@ -158,6 +158,22 @@ class TestCalls:
         assert "HandleClick" in targets
         assert "ProcessChange" in targets
 
+    def test_non_event_on_attributes_add_no_call(self, parser: ASTParser) -> None:
+        content = b"""@page "/test"
+<button once="Nope" online="Ghost" onclick="RealClick">Click</button>
+<div @oncustom="CustomEvent"></div>
+@code {
+    void RealClick() {}
+    void CustomEvent() {}
+}
+"""
+        parsed = parser.parse_file(_file("Pages/Test.razor"), content)
+        targets = {c.target_name for c in parsed.calls}
+        assert "RealClick" in targets
+        assert "CustomEvent" in targets
+        assert "Nope" not in targets
+        assert "Ghost" not in targets
+
 
 class TestCshtml:
     def test_cshtml_files_parse_as_razor(self, parser) -> None:

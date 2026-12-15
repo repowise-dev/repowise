@@ -565,12 +565,12 @@ def _razor_byte_scan(source: bytes, state: dict) -> None:
 _MARKUP_TAG = re.compile(rb"<(?:!--|([\w.]+))")
 _ATTR_PATTERN = re.compile(rb"""([@\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _EVENT_ATTR_RE = re.compile(
-    rb"^(?:@on\w+|on\w+|click|change|select|submit|callback|\w+(?:click|change|changed|select|selected|submit|callback|handler))$",
+    rb"^(?:@on\w+|on(?:click|dblclick|change|input|submit|focus|blur|keydown|keyup|keypress|mousedown|mouseup|mouseover|mouseout)|click|change|select|submit|callback|\w+(?:click|change|changed|select|selected|submit|callback|handler))$",
     re.IGNORECASE,
 )
-_CSHARP_KEYWORDS = frozenset({
-    "await", "async", "true", "false", "null", "new", "this", "base", "var"
-})
+_CSHARP_KEYWORDS = frozenset(
+    {"await", "async", "true", "false", "null", "new", "this", "base", "var"}
+)
 
 
 def _extract_event_targets(val: bytes) -> list[str]:
