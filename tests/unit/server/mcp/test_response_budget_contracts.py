@@ -842,3 +842,24 @@ def test_a_small_requested_evidence_block_is_untouched(setup_mcp: str) -> None:
 
     assert result["evidence"]["items"] == rows
     assert "truncated" not in result
+
+
+def test_a_runs_covering_function_is_shed_before_any_measured_row(setup_mcp: str) -> None:
+    """The run's ``covering`` advice goes before the ranked rows it sits beside,
+    so adding it never pushes an untouched row out of a response."""
+    rows = [{"symbol_id": f"src/a.py::f{i}", "share": 0.1, "next": "n" * 400} for i in range(10)]
+    runs = [
+        {"run_id": f"r{i}", "workload_name": "w",
+         "covering": [{"symbol_id": "src/a.py::load", "share": 0.5, "through": "src/a.py::h",
+                       "reason": "r" * 6_000}]}
+        for i in range(8)
+    ]
+    payload = {
+        "mode": "dashboard",
+        "performance_measured": {"basis": "measured", "rows": rows, "runs": runs},
+        "_meta": {"contract_version": 1},
+    }
+    result = _enforce_health(payload, include=["performance"])
+    block = result["performance_measured"]
+    assert block["rows"] == rows
+    assert any("covering" not in run for run in block["runs"])

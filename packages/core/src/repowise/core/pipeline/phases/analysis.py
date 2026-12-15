@@ -148,6 +148,7 @@ async def _run_doc_drift_analysis(
             symbols=(
                 SymbolOptions(graph_symbol_names(graph_builder.graph())) if graph_builder else None
             ),
+            cache_dir=Path(repo_path) / ".repowise" if repo_path else None,
         )
 
         def _step(_stage: str) -> None:
@@ -192,6 +193,7 @@ def _build_pipeline_coverage(
         from repowise.core.analysis.health.coverage import (
             CoverageConfig,
             build_coverage_map,
+            prefix_hint,
         )
         from repowise.core.repo_config import load_repo_config
 
@@ -219,25 +221,29 @@ def _build_pipeline_coverage(
             more = f" (+{len(report_paths) - 3} more)" if len(report_paths) > 3 else ""
             progress.on_message(
                 "info",
-                f"→ coverage: {resolved.matched} files matched from {names}{more}",
+                f"→ coverage: {0 if resolved.withheld else resolved.matched} files "
+                f"matched from {names}{more}",
             )
             skipped = len(resolved.unmatched) + len(resolved.ambiguous)
-            if skipped:
-                sample = ", ".join((resolved.unmatched + resolved.ambiguous)[:3])
+            sample = ", ".join((resolved.unmatched + resolved.ambiguous)[:3])
+            if resolved.withheld:
+                progress.on_message(
+                    "warning",
+                    f"  ↳ {skipped} report file(s) did not map (e.g. {sample}), more "
+                    "than half the report, so no coverage was kept; "
+                    f"{prefix_hint(resolved.suggested_prefixes)}.",
+                )
+            elif skipped:
                 progress.on_message(
                     "warning",
                     f"  ↳ {skipped} report file(s) did not map to the repo tree "
                     f"(e.g. {sample}). Set coverage.strip_prefix in "
                     f".repowise/config.yaml if paths are off.",
                 )
-            if resolved.mapping_partial:
-                progress.on_message(
-                    "warning",
-                    "  ↳ more than half the report did not map: the stored "
-                    "coverage is a fragment, not the whole repository.",
-                )
             for path, err in errors:
                 progress.on_message("warning", f"  ↳ coverage {path.name}: {err}")
+            if stale := resolved.alignment.warning():
+                progress.on_message("warning", f"  ↳ coverage: {stale}")
 
         return (
             resolved.coverage_map,
@@ -541,6 +547,12 @@ async def _add_session_decisions(
             progress.on_message("warning", f"Session decision mining skipped: {exc}")
 
 
+def _aside(reason: str) -> str:
+    """A source's reason as the aside in a list: "switched off", not "(This source is switched off)"."""
+    text = reason.rstrip(".").removeprefix("This source is ")
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
 def _report_decision_sources(
     progress: ProgressCallback,
     report: Any,
@@ -588,7 +600,7 @@ def _report_decision_sources(
                 f"so this run found none there: {failures[source]}",
             )
     skipped = [
-        f"{label.removeprefix('from ')} ({runtime[source].reason.rstrip('.')})"
+        f"{label.removeprefix('from ')} ({_aside(runtime[source].reason)})"
         for source, label in _DECISION_SOURCE_LABELS
         if source in not_run
     ]

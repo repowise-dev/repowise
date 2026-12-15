@@ -35,8 +35,11 @@ def test_dependency_fingerprints_classify_config_keys(tmp_path: Path) -> None:
         ("traversal", {"exclude_patterns": ["generated/**"]}),
         ("generation", {"provider": "openai"}),
         ("generation", {"enable_onboarding": False}),
+        ("generation", {"folder_coverage": ["src/core=1.0"]}),
         ("state_only", {"hooks": {"read_skeleton": False}}),
         ("state_only", {"editor_files": {"claude_md": False}}),
+        ("state_only", {"editor_setup": False}),
+        ("state_only", {"evidence": {"max_runs": 10}}),
         ("other", {"future_setting": True}),
     ]
     for expected, change in cases:
@@ -84,4 +87,22 @@ def test_preloaded_config_preserves_tolerant_cli_fallback(tmp_path: Path) -> Non
         "generation",
         "state_only",
         "other",
+    }
+
+
+def test_riskignore_patterns_only_invalidate_git_history(tmp_path: Path) -> None:
+    """The commit rows are scored without ``.riskignore`` paths, so an edit re-walks them."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _write_config(tmp_path, commit_limit=1)
+    baseline = config_dependency_fingerprints(tmp_path)
+
+    # Comments alone exclude nothing, so the stored hashes still hold.
+    (tmp_path / ".riskignore").write_text("# nothing yet\n", encoding="utf-8")
+    assert config_dependency_fingerprints(tmp_path) == baseline
+
+    (tmp_path / ".riskignore").write_text("docs/plans/**\n", encoding="utf-8")
+    assert changed_config_dependencies(baseline, config_dependency_fingerprints(tmp_path)) == {
+        "git_history"
     }

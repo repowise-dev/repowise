@@ -119,6 +119,7 @@ async def _compute_index(run: PipelineRun) -> None:
             follow_renames=run.follow_renames,
             tier=run.git_tier,
             exclude_patterns=run.exclude_patterns,
+            issue_links=run.issue_links,
             progress=run.progress,
         ),
     )
@@ -147,6 +148,7 @@ async def _extract_external_systems(run: PipelineRun) -> list[dict]:
                 "version": r.version,
                 "declared_in": r.declared_in,
                 "is_dev_dep": r.is_dev_dep,
+                "package": r.package,
             }
             for r in records
         ]
@@ -174,7 +176,7 @@ def _emit_index_summary(run: PipelineRun) -> None:
     progress.on_message(
         "info",
         f"→ {len(run.parsed_files):,} files parsed · "
-        f"{sum(len(pf.symbols) for pf in run.parsed_files):,} symbols extracted",
+        f"{sum(pf.symbol_count for pf in run.parsed_files):,} symbols extracted",
     )
     progress.on_message(
         "info",

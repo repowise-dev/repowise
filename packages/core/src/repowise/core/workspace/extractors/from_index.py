@@ -34,9 +34,12 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
+
 from .http.dialect import build_provider_contract
+from .http.fastapi import mount_prefix, router_bindings
 from .http.flask import flask_file
-from .http.mounts import compose_prefix, router_prefixes
+from .http.mounts import compose_prefix
 from .langs import JS_TS, PYTHON
 
 if TYPE_CHECKING:
@@ -48,15 +51,6 @@ if TYPE_CHECKING:
     from .base import ScanContext
 
 _log = logging.getLogger(__name__)
-
-# Recorded on every contract as ``meta[EXTRACTION_LAYER_KEY]`` so the coverage
-# metric can report which layer produced it. Deliberately not ``meta["source"]``:
-# eleven gRPC dialects already use that key for *dialect* provenance
-# ("py_servicer", "go_client", "proto", ...), and reusing it would have left
-# every gRPC contract classified as neither index- nor regex-sourced.
-EXTRACTION_LAYER_KEY = "extraction_layer"
-LAYER_INDEX = "index"
-LAYER_REGEX = "regex"
 
 # ---------------------------------------------------------------------------
 # Decorator parsing
@@ -159,7 +153,14 @@ def _decorators_above(lines: list[str], start_line: int) -> list[str]:
     while i >= floor:
         line = lines[i]
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        # A comment may sit between two decorators or inside one's argument
+        # list, a blank line only inside the list. Neither ends the run (the
+        # next code line above decides), and neither joins the decorator text,
+        # so a commented ``methods=[...]`` is not read as one.
+        if stripped.startswith("#") or (not stripped and depth > 0):
+            i -= 1
+            continue
+        if not stripped:
             break
         # A line belongs to the stack only as a decorator head or as the
         # argument list of one still open below it. Anything else is ordinary
@@ -251,7 +252,7 @@ def extract_http_providers(
     # prefix is keyed on a mount map only that dialect writes and reads.
     if flask_file(ctx.content):
         return []
-    # Routes before prefixes: ``router_prefixes`` scans the whole file, so it
+    # Routes before prefixes: ``router_bindings`` scans the whole file, so it
     # is worth paying for only once a route exists to stitch a prefix onto.
     routes = [
         (symbol, decorator, route)
@@ -263,7 +264,7 @@ def extract_http_providers(
     if not routes:
         return []
 
-    prefixes = router_prefixes(ctx.content, "APIRouter|FastAPI|Flask|Blueprint")
+    prefixes = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
     known = set(prefixes) | {"app", "router", "bp", "blueprint"}
 
     out: list[Contract] = []
@@ -272,7 +273,7 @@ def extract_http_providers(
         if var not in known:
             continue
         path = compose_prefix(prefixes.get(var, ""), raw_path)
-        path = compose_prefix(ctx.mounts.get(var, ""), path)
+        path = compose_prefix(mount_prefix(ctx, var), path)
         key = (method, path)
         if key in seen:
             continue

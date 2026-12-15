@@ -48,6 +48,10 @@ def test_a_secret_deleted_inside_the_change_exits_one(repo):
     assert finding["kind"] == "aws_access_key" and finding["commit"]
     assert doc["gate"]["passed"] is False and doc["commits_scanned"] == 2
     assert KEY not in result.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(result.exception, IntendedExit) and result.exception.status == "check_failed"
 
 
 def test_fail_on_decides_what_fails(repo):
@@ -96,6 +100,16 @@ def test_github_format_annotates_and_fills_the_step_summary(repo, tmp_path):
     assert result.exit_code == 1
     assert result.stdout.startswith("::error file=run.py,line=2,")
     assert "a floor, not a scanner" in summary.read_text(encoding="utf-8")
+
+
+def test_markdown_format_leaves_the_row_the_combined_summary_reads(repo, tmp_path):
+    _commit(repo, "run.py", "import os\nos.system(cmd)\n")
+    rows = tmp_path / "rows"
+    result = _check(repo, "--format", "markdown", env={"REPOWISE_GATE_SUMMARY_DIR": str(rows)})
+    assert result.exit_code == 1
+    row = json.loads((rows / "security.json").read_text(encoding="utf-8"))
+    assert row["verdict"] == "fail"
+    assert [f["file_path"] for f in row["findings"]] == ["run.py"]
 
 
 def test_sarif_format_is_one_log(repo):
@@ -232,6 +246,23 @@ def test_a_custom_pattern_from_config_gates_the_change(repo):
     assert result.exit_code == 1, result.output
     (finding,) = json.loads(result.stdout)["findings"]
     assert finding["kind"] == "custom:internal_token" and token not in result.output
+
+
+def test_an_unknown_ignored_kind_exits_two_naming_the_valid_kinds(repo):
+    _config(repo, "security:\n  ignore_kinds: [template_sql]\n")
+    result = _check(repo, "--format", "json")
+    assert result.exit_code == 2
+    doc = json.loads(result.stdout)
+    assert doc["error"] == "config_invalid"
+    assert "template_sql" in doc["message"] and "template_literal_sql" in doc["message"]
+
+
+def test_an_ignored_kind_from_config_passes_and_is_listed(repo):
+    _config(repo, "security:\n  ignore_kinds: [os_system]\n")
+    _commit(repo, "run.py", "import os\nos.system(c)\n")
+    result = _check(repo)
+    assert result.exit_code == 0, result.output
+    assert "turned off in config" in result.output and "run.py:2" in result.output
 
 
 def test_gitlab_counts_suppressed_findings_on_stderr_only(repo):

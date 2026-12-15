@@ -119,6 +119,48 @@ def test_default_order_is_deterministic() -> None:
     assert forward == reverse == ["A", "B", "C"]
 
 
+def test_canonical_order_breaks_same_symbol_ties_by_line_start_before_id() -> None:
+    def row(plan_id: str, line_start: int | None) -> dict[str, object]:
+        return {
+            "id": plan_id,
+            "refactoring_type": "extract_method",
+            "file_path": "src/app.py",
+            "target_symbol": "handle",
+            "line_start": line_start,
+            "line_end": line_start + 10 if line_start else None,
+            "plan": {},
+            "evidence": {},
+            "impact_delta": 2.0,
+            "effort_bucket": "M",
+            "blast_radius": {"file_count": 0},
+            "confidence": "high",
+            "source_biomarker": "long_function",
+        }
+
+    for early_id, late_id in (("4f2a", "9c1e"), ("9c1e", "4f2a")):
+        ranked = build_recommendations(
+            [rehydrate_suggestion(row(late_id, 200)), rehydrate_suggestion(row(early_id, 10))]
+        )
+        assert [(item.id, item.suggestion.line_start) for item in ranked] == [
+            (early_id, 10),
+            (late_id, 200),
+        ]
+
+    # Missing line_start behaves as 0 before falling back to id at the same line.
+    missing_and_lined = build_recommendations(
+        [
+            rehydrate_suggestion(row("0001", 10)),
+            rehydrate_suggestion(row("zzzz", None)),
+            rehydrate_suggestion(row("aaaa", 0)),
+        ]
+    )
+    assert [(item.id, item.suggestion.line_start) for item in missing_and_lined] == [
+        ("aaaa", 0),
+        ("zzzz", None),
+        ("0001", 10),
+    ]
+
+
 def test_a_test_file_plan_never_leads_the_canonical_order() -> None:
     plans = [
         _plan("helper", file_path="tests/test_core.py", impact=9.0),

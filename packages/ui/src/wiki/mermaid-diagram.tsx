@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
 import { toFriendlyMessage } from "../lib/errors";
 
@@ -19,80 +19,98 @@ interface MermaidDiagramProps {
 }
 
 /**
- * Derive Mermaid's `themeVariables` from the live design tokens. Mermaid bakes
- * concrete colors into the SVG it renders, so it can't consume `var()` — we
- * read the computed token values and rebuild on each theme switch. `theme:
- * "base"` is the only built-in theme that honors a full custom palette.
+ * Mermaid's palette, from the live design tokens. `theme: "base"` is the only
+ * built-in theme that honors a full custom palette.
  *
- * The look is the brand "blueprint" aesthetic: ink-filled rounded nodes on a
- * faint grid (grid lives on the container, see MermaidDiagram), dashed
- * connectors, and the entry node highlighted in brand orange.
+ * The look is neutral: soft raised nodes with a hairline border on the frame's
+ * surface, solid hairline connectors, quiet cluster frames, and no fill accent.
+ * Orange marks interaction only (a linked node's border on hover), as the
+ * design language reserves it for links and focus.
+ *
+ * `themeVariables` must be concrete colors because mermaid derives shades from
+ * them, so they are read off <html> and rebuilt on each theme switch.
+ * `themeCSS` paints with `var()` instead: the SVG is inline, so each diagram
+ * takes the tokens of the scope it sits in, including a band that pins the
+ * other theme.
  */
 function mermaidThemeConfig() {
   // Rendered only client-side (dynamic import inside an effect), so the live
   // computed tokens always resolve — no SSR fallback needed.
+  const surface = resolveToken("--color-bg-surface");
   const elevated = resolveToken("--color-bg-elevated");
-  const inset = resolveToken("--color-bg-inset");
   const text = resolveToken("--color-text-primary");
-  const nodeFill = resolveToken("--color-diagram-node-fill");
-  const nodeText = resolveToken("--color-diagram-node-text");
-  const nodeBorder = resolveToken("--color-diagram-node-border");
-  const edge = resolveToken("--color-diagram-edge");
-  const clusterBorder = resolveToken("--color-diagram-cluster-border");
-  const accentFill = resolveToken("--color-accent-fill");
-  const textOnAccent = resolveToken("--color-text-on-accent");
-  const fontMono = resolveToken("--font-mono") || "ui-monospace, Menlo, monospace";
+  const textSecondary = resolveToken("--color-text-secondary");
+  const line = resolveToken("--color-text-tertiary");
+  const hairline = resolveToken("--color-border-hover");
+  const fontSans = resolveToken("--font-sans") || "ui-sans-serif, system-ui, sans-serif";
 
   return {
     theme: "base" as const,
     themeVariables: {
-      background: elevated,
-      fontFamily: fontMono,
-      fontSize: "14px",
-      primaryColor: nodeFill,
-      primaryBorderColor: nodeBorder,
-      primaryTextColor: nodeText,
-      secondaryColor: inset,
-      tertiaryColor: inset,
-      lineColor: edge,
-      textColor: text,
-      nodeBorder: nodeBorder,
+      background: surface,
+      fontFamily: fontSans,
+      fontSize: "15px",
+      primaryColor: elevated,
+      primaryBorderColor: hairline,
+      primaryTextColor: text,
+      secondaryColor: elevated,
+      tertiaryColor: surface,
+      lineColor: line,
+      textColor: textSecondary,
+      nodeBorder: hairline,
       clusterBkg: "transparent",
-      clusterBorder: clusterBorder,
-      edgeLabelBackground: elevated,
+      clusterBorder: hairline,
+      edgeLabelBackground: surface,
     },
-    // Flowchart-specific polish themeVariables can't express: rounded ink
-    // blocks, dashed connectors, dashed cluster frames, orange entry node.
+    // Flowchart polish themeVariables can't express. Every node is painted
+    // alike, and fill and label ink always change together. No positional
+    // selectors: a linked node sits alone in its <a>, so :first-of-type
+    // matches every one of them.
     themeCSS: `
-      .node rect, .node polygon, .node circle {
-        rx: 8px; ry: 8px;
-        stroke-width: 1.25px;
+      /* .label-container is the shape body: a rect or polygon, or a group of
+         paths for drawn shapes like the stadium. Broader selectors also hit
+         label backgrounds and the parts of state and ER shapes. */
+      .node .label-container, .node .label-container path {
+        fill: var(--color-bg-elevated);
+        stroke: var(--color-border-hover);
+        stroke-width: 1px;
       }
-      .nodeLabel { font-weight: 600; }
-      .edgePaths path, .flowchart-link {
-        stroke-dasharray: 6 4;
-        stroke-width: 1.5px;
+      .node rect.label-container { rx: 8px; ry: 8px; }
+      .nodeLabel, .nodeLabel * { color: var(--color-text-primary); fill: var(--color-text-primary); }
+      .nodeLabel b { font-weight: 600; }
+      .nodeLabel small { font-size: 12px; color: var(--color-text-secondary); }
+      .node.clickable { cursor: pointer; }
+      .node.clickable:hover .label-container, .node.clickable:hover .label-container path {
+        stroke: var(--color-accent-primary);
       }
-      .cluster rect { stroke-dasharray: 8 5; rx: 12px; ry: 12px; }
-      /* Edge labels: mermaid draws the background rect from edgeLabelBackground
-         but leaves the label text uncolored, so labelled edges (the new
-         deterministic diagrams carry import counts) rendered as blank boxes.
-         Paint the text in the edge ink. */
+      .edgePaths path, .flowchart-link { stroke: var(--color-text-tertiary); }
+      .edge-thickness-normal { stroke-width: 1px; }
+      .edge-thickness-thick { stroke-width: 2px; }
+      marker path, .marker, .arrowheadPath {
+        fill: var(--color-text-tertiary);
+        stroke: var(--color-text-tertiary);
+      }
+      /* Mermaid leaves edge label text uncolored; without this a labelled
+         edge renders as a blank box. */
       .edgeLabel, .edgeLabel p, .edgeLabel span {
-        color: ${edge};
-        fill: ${edge};
-        font-weight: 600;
+        color: var(--color-text-secondary);
+        fill: var(--color-text-secondary);
+        background-color: var(--color-bg-surface);
+        font-family: var(--font-mono);
+        font-size: 12px;
       }
-      .nodes .node:first-of-type rect,
-      .nodes .node:first-of-type polygon,
-      .nodes .node:first-of-type circle {
-        fill: ${accentFill};
-        stroke: ${accentFill};
+      .edgeLabel rect, .labelBkg { fill: var(--color-bg-surface); background-color: var(--color-bg-surface); }
+      .cluster rect {
+        fill: transparent;
+        stroke: var(--color-border-hover);
+        stroke-width: 1px;
+        rx: 12px; ry: 12px;
       }
-      .nodes .node:first-of-type .nodeLabel,
-      .nodes .node:first-of-type .nodeLabel * {
-        color: ${textOnAccent} !important;
-        fill: ${textOnAccent} !important;
+      .cluster-label, .cluster-label *, .cluster text {
+        color: var(--color-text-secondary);
+        fill: var(--color-text-secondary);
+        font-family: var(--font-mono);
+        font-size: 12px;
       }
     `,
   };
@@ -119,10 +137,12 @@ async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
       // instead — the inline wrapper scrolls and the dialog pans/zooms.
       flowchart: {
         htmlLabels: true,
-        curve: "linear",
+        // Smooth curves read as one fan where several arrows leave a box;
+        // the extra spacing keeps their labels from touching.
+        curve: "basis",
         padding: 16,
-        nodeSpacing: 50,
-        rankSpacing: 60,
+        nodeSpacing: 60,
+        rankSpacing: 72,
         useMaxWidth: false,
       },
       sequence: { useMaxWidth: false },
@@ -199,12 +219,108 @@ function fitScale(size: { w: number; h: number } | null, boxW: number, boxH: num
   return s > 0 && Number.isFinite(s) ? s : 1;
 }
 
-const GRID_BACKGROUND: React.CSSProperties = {
-  backgroundImage:
-    "linear-gradient(var(--color-diagram-grid) 1px, transparent 1px), " +
-    "linear-gradient(90deg, var(--color-diagram-grid) 1px, transparent 1px)",
-  backgroundSize: "24px 24px",
-};
+const CSS_VAR = /var\(\s*(--[\w-]+)\s*(?:,([^()]*))?\)/g;
+
+/**
+ * The rendered diagram as a file that stands on its own: every `var(--token)`
+ * resolved to the color it has where the diagram sits, and the frame's surface
+ * painted behind it, so it reads the same outside the page in either theme.
+ */
+function standaloneSvg(container: HTMLDivElement | null): string | null {
+  const svg = container?.querySelector("svg");
+  if (!container || !svg) return null;
+  const scope = getComputedStyle(container);
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  const vb = svg.viewBox?.baseVal;
+  const size = svgNaturalSize(container);
+  const ground = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  ground.setAttribute("x", String(vb?.width ? vb.x : 0));
+  ground.setAttribute("y", String(vb?.height ? vb.y : 0));
+  ground.setAttribute("width", String(vb?.width || size?.w || 0));
+  ground.setAttribute("height", String(vb?.height || size?.h || 0));
+  ground.setAttribute("fill", "var(--color-bg-surface)");
+  clone.insertBefore(ground, clone.firstChild);
+  let text = new XMLSerializer().serializeToString(clone);
+  if (!/^<svg[^>]*\sxmlns=/.test(text)) {
+    text = text.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  const resolve = (css: string) =>
+    css.replace(
+      CSS_VAR,
+      (_, name: string, fallback?: string) =>
+        scope.getPropertyValue(name).trim() || resolveToken(name) || fallback?.trim() || "currentColor",
+    );
+  // Only style sheets and attribute values carry tokens; a label that reads
+  // "var(--x)" is text and stays as written.
+  return text
+    .replace(/(<style[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open: string, css: string, close: string) => open + resolve(css) + close)
+    .replace(/="([^"]*var\([^"]*)"/g, (_, value: string) => `="${resolve(value)}"`);
+}
+
+function downloadSvg(container: HTMLDivElement | null): void {
+  const svg = standaloneSvg(container);
+  if (!svg) return;
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "diagram.svg";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const ICON_BUTTON =
+  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] disabled:opacity-40";
+
+/** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
+function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const show = (state: "copied" | "failed") => {
+    setCopy(state);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopy("idle"), 2000);
+  };
+  const copySource = async () => {
+    try {
+      await navigator.clipboard.writeText(chart);
+      show("copied");
+    } catch {
+      // No clipboard (plain HTTP) or permission refused.
+      show("failed");
+    }
+  };
+  const copied = copy === "copied";
+  const label = copied ? "Mermaid source copied" : copy === "failed" ? "Copy failed" : "";
+  return (
+    <>
+      <button
+        type="button"
+        onClick={copySource}
+        className={ICON_BUTTON}
+        aria-label={label || "Copy Mermaid source"}
+        title={copied ? "Copied" : copy === "failed" ? "Copy failed" : "Copy Mermaid"}
+      >
+        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+      <button
+        type="button"
+        onClick={() => downloadSvg(container)}
+        disabled={!container?.querySelector("svg")}
+        className={ICON_BUTTON}
+        aria-label="Download diagram as SVG"
+        title="Download SVG"
+      >
+        <Download className="h-3.5 w-3.5" />
+      </button>
+      <span aria-live="polite" className="sr-only">
+        {label}
+      </span>
+    </>
+  );
+}
 
 function MaximizedDialog({
   chart,
@@ -296,6 +412,8 @@ function MaximizedDialog({
           Diagram
         </span>
         <div className="flex items-center gap-1">
+          <DiagramActions chart={chart} container={container} />
+          <span aria-hidden className="mx-1 h-4 w-px bg-[var(--color-border-default)]" />
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.1, z - 0.25))}
@@ -335,8 +453,7 @@ function MaximizedDialog({
       </div>
       <div
         ref={viewportRef}
-        className="flex-1 overflow-hidden cursor-grab active:cursor-grabbing"
-        style={GRID_BACKGROUND}
+        className="flex-1 overflow-hidden cursor-grab active:cursor-grabbing bg-[var(--color-bg-surface)]"
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}
         onMouseUp={onMouseUp}
@@ -408,24 +525,30 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
     <>
       <figure
         ref={frameRef}
-        role="img"
-        aria-label="Mermaid diagram"
-        className="group relative my-4 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]"
-        style={GRID_BACKGROUND}
+        className="group relative my-4 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
       >
-        <button
-          type="button"
-          onClick={() => setMaximized(true)}
-          className="absolute top-2 right-2 z-10 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-1.5 text-[var(--color-text-secondary)] opacity-0 group-hover:opacity-100 hover:text-[var(--color-text-primary)] transition-opacity"
-          aria-label="Maximize diagram"
-          title="Maximize"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
+        {/* Hidden until the diagram is hovered or a button is focused, and
+            always shown where there is no hover (touch). */}
+        <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
+          <DiagramActions chart={chart} container={container} />
+          <button
+            type="button"
+            onClick={() => setMaximized(true)}
+            className={ICON_BUTTON}
+            aria-label="Maximize diagram"
+            title="Maximize"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
         {/* Scaled to the column and centred, so the whole diagram is on screen
             at once. Dense ones do come out small; the maximize button above is
             the way into those, and it pans and zooms. */}
+        {/* The image role sits on the drawing, not the figure, so the buttons
+            above stay reachable to assistive technology. */}
         <div
+          role="img"
+          aria-label="Mermaid diagram"
           className="flex justify-center overflow-y-auto overflow-x-hidden p-4"
           style={{ maxHeight: "75vh", ...(fit ? { height: fit.height + FRAME_PADDING } : {}) }}
         >

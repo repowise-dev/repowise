@@ -58,6 +58,8 @@ def name_causes(
     files: Iterable[str],
     changed: Collection[str],
     deleted: Collection[str],
+    indexed_files: Collection[str] = (),
+    *,
     roots: Any | None = None,
 ) -> dict[str, tuple[IndirectCause, ...]]:
     """``{file: causes}`` from git alone: changed tests named for each file."""
@@ -65,7 +67,7 @@ def name_causes(
 
     tests = [p for p in changed if is_test_related_path(p, roots=roots)]
     files = list(files)
-    matched = tests_matching_by_name(files, tests)
+    matched = tests_matching_by_name(files, tests, set(indexed_files) | set(changed))
     return {
         f: tuple(
             _test_causes(matched[f].all_tests or matched[f].tests, tests, deleted, "name")
@@ -104,12 +106,18 @@ async def read_indirect_causes(
     if not files:
         return {}
     try:
-        found = await _read(session, repository_id, files[:MAX_TARGETS], changed, deleted, roots=roots)
+        found = await _read(
+            session, repository_id, files[:MAX_TARGETS], changed, deleted, roots=roots
+        )
+        from ..test_reachability import cached_file_paths
+
+        by_name = name_causes(
+            files, changed, deleted, await cached_file_paths(session, repository_id), roots=roots
+        )
     except Exception:
         # Advice never breaks the caller: any failure is logged and reads as unassessed.
         log.warning("indirect_coverage_causes_failed", exc_info=True)
         return None
-    by_name = name_causes(files, changed, deleted, roots=roots)
     return {f: _merge(found.get(f, ()), by_name[f]) for f in files}
 
 
@@ -120,9 +128,7 @@ def _merge(
     index named no test. Tests first, then dependents."""
     tests = [c for c in indexed if c.kind != "dependent_changed"]
     named = {c.path for c in tests}
-    extra = [
-        c for c in by_name if c.path not in named and (c.kind == "test_deleted" or not tests)
-    ]
+    extra = [c for c in by_name if c.path not in named and (c.kind == "test_deleted" or not tests)]
     return (*tests, *extra, *(c for c in indexed if c.kind == "dependent_changed"))
 
 

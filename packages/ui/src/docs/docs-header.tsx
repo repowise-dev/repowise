@@ -34,19 +34,28 @@ const ICONS = {
 export function DocsHeader({
   tabs,
   LinkComponent,
+  leading,
   children,
 }: {
   tabs: DocsHeaderTab[];
   LinkComponent: ReaderLinkComponent;
+  /** In-flow control before the view switch, e.g. the pages-tree toggle.
+   *  In the row rather than positioned over it, so the two never overlap. */
+  leading?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   const Link = LinkComponent;
   return (
-    <div className="shrink-0 flex h-12 items-center gap-2 border-b border-[var(--color-border-default)] px-3 sm:gap-3 sm:px-6">
+    // Wraps rather than squeezes: on a narrow screen the actions take a second
+    // line, so the view switch keeps its labels and no action is cut off.
+    <div className="shrink-0 flex min-h-12 flex-wrap items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6">
       <h1 className="sr-only">Documentation</h1>
 
+      {leading}
+
       <nav
-        className="flex shrink-0 items-center rounded-lg bg-[var(--color-bg-elevated)] p-0.5"
+        // h-7 to match the bar's right-hand controls (Search, More).
+        className="flex h-7 shrink-0 items-center rounded-lg bg-[var(--color-bg-elevated)] p-0.5"
         aria-label="Docs views"
       >
         {tabs.map((tab) => {
@@ -58,20 +67,16 @@ export function DocsHeader({
               aria-current={tab.isActive ? "page" : undefined}
               title={tab.label}
               className={cn(
-                "flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5",
+                "flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5",
                 tab.isActive
                   ? "bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] shadow-sm"
                   : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]",
               )}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" />
-              {/* On a phone the two icons carry the switch on their own. The
-                  labels are the first thing to go: they are the widest element
-                  in the row and the least load-bearing, since the active tab is
-                  already marked by its filled ground. */}
-              <span className="hidden sm:inline">{tab.label}</span>
+              <span>{tab.label}</span>
               {tab.badge !== undefined && (
-                <span className="font-mono text-[10px] tabular-nums text-[var(--color-text-tertiary)]">
+                <span className="font-mono text-[10px] font-normal tabular-nums text-[var(--color-text-tertiary)]">
                   {tab.badge}
                 </span>
               )}
@@ -80,7 +85,8 @@ export function DocsHeader({
         })}
       </nav>
 
-      {/* Actions scroll rather than wrap or squeeze the switch. */}
+      {/* Wraps to its own line before it squeezes the switch; scrolls only
+          when even a full line is too narrow. */}
       <div className="ml-auto flex min-w-0 items-center gap-2 overflow-x-auto">
         {children}
       </div>

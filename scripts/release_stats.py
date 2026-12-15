@@ -29,6 +29,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 STATS_JSON = ROOT / "packages/core/src/repowise/core/upgrade/_data/release_stats.json"
@@ -175,20 +176,20 @@ def render_thanks(returning: list[str], first: list[str]) -> str:
     """The contributor thank-you for the release PR body (never bundled)."""
 
     def _join(handles: list[str]) -> str:
-        tagged = [f"@{h}" for h in handles]
+        # Explicit links: GitHub autolinks only the first 50 @mentions in a body.
+        tagged = [f"[@{h}](https://github.com/{h})" for h in handles]
         return tagged[0] if len(tagged) == 1 else ", ".join(tagged[:-1]) + " and " + tagged[-1]
 
     out = []
     if returning:
         out.append(
-            f"To our returning contributors: {_join(returning)}, thank you for coming back "
-            "and raising the bar again."
+            f"Welcome back to everyone who contributed again this release: {_join(returning)}."
         )
     if first:
         n = len(first)
         who = "person whose first contribution" if n == 1 else "people whose first contribution"
         out.append(
-            f"And a special welcome to the **{n} {who} landed in this release**: "
+            f"And a special welcome to the {n} {who} landed in this release: "
             f"{_join(first)}. Glad to have you here."
         )
     return "\n\n".join(out)
@@ -238,8 +239,11 @@ def _resolve_handles(commits: list[dict[str, str]]) -> dict[str, str | None]:
 
 
 def _prior_commit_counts(handles: list[str], until: str) -> dict[str, int | None]:
+    # A tag date carries an offset such as +05:30; an unescaped "+" reads as a space.
+    since_tag = quote(until, safe="")
+
     def _one(handle: str) -> int | None:
-        out = _gh(f"repos/{GITHUB_REPO}/commits?author={handle}&until={until}&per_page=1", "length")
+        out = _gh(f"repos/{GITHUB_REPO}/commits?author={handle}&until={since_tag}&per_page=1", "length")
         return int(out) if out and out.isdigit() else None
 
     with ThreadPoolExecutor(max_workers=8) as pool:

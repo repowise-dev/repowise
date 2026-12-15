@@ -376,6 +376,19 @@ def test_build_commit_file_rows_folds_a_repeated_path():
     assert len(rows) == 1
 
 
+def test_build_commit_file_rows_skips_paths_the_index_never_reads():
+    """An asset import can touch thousands of binaries; only readable paths get rows."""
+    assets = [(f"Content/Props/SM_Rock_{i:05d}.uasset", 0, 0) for i in range(10_000)]
+    changes = [*assets, ("Source/Game/Rock.cpp", 12, 3), ("Plugins/Fmod/Master.BANK", 0, 0)]
+
+    commits = [{"sha": "a" * 40, "changes": changes}]
+    rows = build_commit_file_rows(commits)
+
+    assert [r["file_path"] for r in rows] == ["Source/Game/Rock.cpp"]
+    # The commit row still describes the whole commit.
+    assert build_commit_rows(commits)[0]["files_changed"] == len(changes)
+
+
 def test_build_commit_file_rows_skips_records_without_a_sha():
     rows = build_commit_file_rows([{"changes": [("x.py", 1, 1)]}, {"sha": "", "changes": []}])
 
@@ -392,3 +405,33 @@ def test_build_commit_file_rows_covers_exactly_the_commits_it_was_given():
     commit_rows = build_commit_rows(commits)
 
     assert {r["sha"] for r in file_rows} == {r["sha"] for r in commit_rows}
+
+
+def test_build_commit_rows_leaves_excluded_files_out_of_the_score() -> None:
+    """``.riskignore`` paths leave the features; experience still counts the commit."""
+    commits = [
+        {
+            "sha": "b" * 40,
+            "author_name": "Dev",
+            "author_email": "dev@e.com",
+            "ts": 200,
+            "subject": "feat: plan and code",
+            "changes": [("docs/plans/big.md", 3000, 0), ("src/app.py", 10, 2)],
+        },
+        {
+            "sha": "a" * 40,
+            "author_name": "Dev",
+            "author_email": "dev@e.com",
+            "ts": 100,
+            "subject": "docs: write the plan",
+            "changes": [("docs/plans/plan.md", 800, 0)],
+        },
+    ]
+    mixed, docs_only = build_commit_rows(commits, ("docs/plans/**",))
+    everything = build_commit_rows(commits)
+
+    assert (mixed["lines_added"], mixed["files_changed"]) == (10, 1)
+    assert (docs_only["lines_added"], docs_only["files_changed"]) == (0, 0)
+    assert docs_only["change_risk_score"] < everything[1]["change_risk_score"]
+    # The docs-only commit is still the author's first, so the next is their second.
+    assert mixed["author_experience"] == everything[0]["author_experience"] == 1
