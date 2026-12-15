@@ -387,3 +387,65 @@ def test_every_alternative_is_returned_for_the_caller_to_cap() -> None:
 def test_a_regex_with_backslashes_is_not_a_path() -> None:
     assert _resolve_mode(r"_MAX_\w+_BYTES", None) == "concept"
     assert _resolve_mode(r"src\app\main.py", None) == "path"
+
+
+@pytest.mark.parametrize(
+    "query, branches",
+    [
+        (
+            "nothing to launch|is at .* but this CLI is|orphaned",
+            [
+                ("nothing to launch", "nothing to launch"),
+                (" but this CLI is", "is at .* but this CLI is"),
+                ("orphaned", "orphaned"),
+            ],
+        ),
+        (r"retry_limit\s*=|foo\d+", [("retry_limit", r"retry_limit\s*="), ("foo", r"foo\d+")]),
+        (r"hello there|\d+", [("hello there", "hello there"), (None, r"\d+")]),
+        # The alternatives of the issue's shape: the middle one has no literal.
+        (r"hello there|conn.*47821", [("hello there", "hello there"), ("47821", "conn.*47821")]),
+    ],
+)
+def test_an_alternation_regex_names_each_alternatives_literal(query, branches) -> None:
+    from repowise.server.mcp_server._query_shape import branch_literals, query_pattern
+
+    kind, pattern = query_pattern(query)
+    assert kind == "regex"
+    assert branch_literals(pattern) == branches
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        r"x(?:foo|bar)y",  # the alternation sits below the top level
+        r"class \w+Analyzer\b",  # not an alternation at all
+    ],
+)
+def test_a_regex_that_is_not_a_bare_alternation_names_no_branch_literals(query) -> None:
+    from repowise.server.mcp_server._query_shape import branch_literals, query_pattern
+
+    kind, pattern = query_pattern(query)
+    assert kind == "regex"
+    assert branch_literals(pattern) is None
+
+
+def test_a_case_insensitive_alternation_names_no_branch_literals() -> None:
+    import re
+
+    from repowise.server.mcp_server._query_shape import branch_literals
+
+    assert branch_literals(re.compile("error|warn", re.IGNORECASE)) is None
+
+
+@pytest.mark.parametrize(
+    "query, branches",
+    [
+        (r"ab|foo\d+", [(None, "ab"), ("foo", r"foo\d+")]),  # a run under 3 characters
+    ],
+)
+def test_a_short_literal_run_names_no_branch_literal(query, branches) -> None:
+    from repowise.server.mcp_server._query_shape import branch_literals, query_pattern
+
+    kind, pattern = query_pattern(query)
+    assert kind == "regex"
+    assert branch_literals(pattern) == branches

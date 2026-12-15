@@ -574,11 +574,17 @@ def required_literal(pattern: re.Pattern[str]) -> str | None:
     """
     if pattern.flags & re.IGNORECASE:
         return None
-    from re import _constants as c  # type: ignore[attr-defined]
     from re import _parser  # type: ignore[attr-defined]
 
+    return _literal_run(_parser.parse(pattern.pattern))
+
+
+def _literal_run(items: Any) -> str | None:
+    """:func:`required_literal`'s run, read off one parsed sequence."""
+    from re import _constants as c  # type: ignore[attr-defined]
+
     best = run = ""
-    for op, av in _parser.parse(pattern.pattern):
+    for op, av in items:
         run = run + chr(av) if op is c.LITERAL else ""
         best = max(best, run, key=len)
     # A line never holds a newline, and a lone surrogate has no bytes to find.
@@ -589,6 +595,59 @@ def required_literal(pattern: re.Pattern[str]) -> str | None:
     except UnicodeEncodeError:
         return None
     return best
+
+
+def branch_literals(pattern: re.Pattern[str]) -> list[tuple[str | None, str]] | None:
+    """The ``(literal, source)`` of each alternative of a regex whose top level
+    is one alternation, else ``None``.
+
+    *literal* is the alternative's :func:`required_literal` run (``None`` when
+    it has none), *source* the alternative's text in the pattern, for reasons
+    that name the one a scan could not narrow. Text below the top level never
+    counts, and a case-insensitive pattern narrows as a whole or not at all.
+    """
+    if pattern.flags & re.IGNORECASE:
+        return None
+    from re import _constants as c  # type: ignore[attr-defined]
+    from re import _parser  # type: ignore[attr-defined]
+
+    top = _parser.parse(pattern.pattern)
+    if len(top) != 1 or top[0][0] is not c.BRANCH:
+        return None
+    branches = top[0][1][1]
+    sources = _top_level_alternatives(pattern.pattern)
+    if len(sources) != len(branches):
+        # A source split that disagrees with the parse (a ``|`` a character
+        # class held, say) narrows nothing rather than the wrong branches.
+        return None
+    return [
+        (_literal_run(branch), source)
+        for source, branch in zip(sources, branches, strict=True)
+    ]
+
+
+def _top_level_alternatives(source: str) -> list[str]:
+    """*source* split on its ``|`` alternations at the top level only, with
+    escapes, groups and classes keeping their own ``|`` to themselves."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    i = 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in "])}":
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(source[start:i])
+            start = i + 1
+        i += 1
+    parts.append(source[start:])
+    return parts
 
 
 def query_pattern(query: str) -> tuple[str, Any] | None:

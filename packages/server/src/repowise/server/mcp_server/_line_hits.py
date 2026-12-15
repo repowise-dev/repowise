@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ from repowise.server.mcp_server._query_shape import (
     _canonical_symbol_query,
     _identifier_candidates,
     _qual_norm,
+    branch_literals,
     query_pattern,
     required_literal,
 )
@@ -471,6 +472,12 @@ def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
     first, and the reason excluded paths were left out."""
     held = _files_holding(root, needle) if needle else None
     files = _listed_files(root) if held is None else held
+    return _scan_file_list(root, files)
+
+
+def _scan_file_list(root: Path, files: Iterable[str]) -> tuple[list[str], list[str]]:
+    """*files* ordered source first, without the repository's excluded paths,
+    and the reason they were left out."""
     # Ordered so a scan that stops on a budget has read source before docs.
     files = sorted(files, key=lambda f: (_scan_rank(f), f))
     patterns = load_repo_config(root).get("exclude_patterns") or []
@@ -591,14 +598,52 @@ def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
-    when it has one; without one every listed file is read, inside the scan's
-    time budget, and the reasons say how far it got.
+    when it has one, and an alternation without one narrows per alternative,
+    each through its own required text; otherwise every listed file is read,
+    inside the scan's time budget, and the reasons say how far it got.
     """
     needle = required_literal(pattern)
-    files, reasons = _scan_files(root, needle)
-    raw = needle.encode("utf-8") if needle else None
+    if needle is not None:
+        files, reasons = _scan_files(root, needle)
+        raw, missing = needle.encode("utf-8"), []
+    else:
+        files, reasons, raw, missing = _branch_narrowed_files(root, pattern)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
+    if missing and any(r.startswith("time budget") for r in scan_reasons):
+        scan_reasons += [f"alternative with no required literal: {m}" for m in missing]
     return rows, reasons + scan_reasons
+
+
+def _branch_narrowed_files(
+    root: Path, pattern: re.Pattern[str]
+) -> tuple[list[str], list[str], bytes | None, list[str]]:
+    """The files to scan for a regex whose top level is an alternation, the raw
+    bytes to pre-filter with (``None``: the alternatives share none), and the
+    alternatives that could not be narrowed.
+
+    Each alternative's required literal narrows through :func:`_files_holding`,
+    and the union of the answers covers every match. An alternative without a
+    literal, or whose grep cannot answer, keeps today's full scan, so the
+    caller names the alternative when that scan still stops on its budget. A
+    pattern that is not a bare top-level alternation scans as today."""
+    branches = branch_literals(pattern)
+    if branches is None:
+        files, reasons = _scan_files(root, None)
+        return files, reasons, None, []
+    missing = [source for literal, source in branches if literal is None]
+    held: set[str] | None = set()
+    for literal, _ in branches:
+        branch_held = _files_holding(root, literal) if literal else None
+        if branch_held is None:
+            # A branch git cannot narrow: only the full scan answers it.
+            held = None
+            break
+        held.update(branch_held)
+    if held is None:
+        files, reasons = _scan_files(root, None)
+        return files, reasons, None, missing
+    files, reasons = _scan_file_list(root, held)
+    return files, reasons, None, missing
 
 
 def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:

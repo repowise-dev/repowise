@@ -1309,3 +1309,44 @@ def test_untracked_passes_lock_per_repo(tmp_path):
     assert _line_hits._untracked_lock(a) is _line_hits._untracked_lock(a)
     # Another repo's listing never waits on this one's.
     assert _line_hits._untracked_lock(a) is not _line_hits._untracked_lock(b)
+
+
+@pytest.mark.asyncio
+async def test_an_alternation_regex_is_narrowed_per_branch(tree, monkeypatch):
+    """A regex whose top level is an alternation narrows per alternative.
+
+    No one literal covers every match of ``hello there|conn.*47821``, so each
+    alternative's own required text narrows the scan and it completes without
+    reading every listed file (the shape issue #7323 reports).
+    """
+    needles = []
+    inner = _line_hits._files_holding
+
+    def holding(root, needle, **kwargs):
+        needles.append(needle)
+        return inner(root, needle, **kwargs)
+
+    monkeypatch.setattr(_line_hits, "_files_holding", holding)
+
+    out = await search_codebase("hello there|conn.*47821")
+
+    assert sorted(needles) == ["47821", "hello there"]
+    assert out["complete"] is True
+    assert _rows(out) == [
+        ("app/widget.py", 4, "match"),
+        ("app/widget.py", 5, "match"),
+        ("pkg/catalog.py", 2, "match"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_alternation_branch_without_a_literal_keeps_the_full_scan(tree, monkeypatch):
+    """An alternative with no required literal keeps today's full scan, and a
+    scan that stops on its budget names that alternative."""
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+
+    out = await search_codebase(r"hello there|\d+")
+
+    assert out["complete"] is False
+    assert any(r.startswith("time budget") for r in out["reasons"])
+    assert "alternative with no required literal: \\d+" in out["reasons"]
