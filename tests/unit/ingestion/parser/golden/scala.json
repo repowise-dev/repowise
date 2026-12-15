@@ -9,7 +9,10 @@
       "is_api_contract": false,
       "is_entry_point": false,
       "is_manifest_entry": false,
-      "is_reachability_root": false
+      "is_reachability_root": false,
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -30,9 +33,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/assertions.scala::AssertionsSpec::testManyAsserts",
@@ -52,9 +58,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/assertions.scala::AssertionsSpec::testFewAsserts",
@@ -74,9 +83,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/assertions.scala::AssertionsSpec::compute",
@@ -88,7 +100,7 @@
         "end_line": 23,
         "docstring": null,
         "decorators": [],
-        "visibility": "public",
+        "visibility": "private",
         "is_async": false,
         "complexity_estimate": 1,
         "language": "scala",
@@ -96,11 +108,14 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
           "private"
-        ]
+        ],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/assertions.scala::AssertionsSpec::assertEquals",
@@ -112,7 +127,7 @@
         "end_line": 25,
         "docstring": null,
         "decorators": [],
-        "visibility": "public",
+        "visibility": "private",
         "is_async": false,
         "complexity_estimate": 1,
         "language": "scala",
@@ -120,11 +135,14 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
           "private"
-        ]
+        ],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/assertions.scala::AssertionsSpec::assertNotEquals",
@@ -136,7 +154,7 @@
         "end_line": 27,
         "docstring": null,
         "decorators": [],
-        "visibility": "public",
+        "visibility": "private",
         "is_async": false,
         "complexity_estimate": 1,
         "language": "scala",
@@ -144,17 +162,21 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
           "private"
-        ]
+        ],
+        "alias_of": null
       }
     ],
     "imports": [],
     "exports": [
       "AssertionsSpec"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -164,13 +186,16 @@
         "line": 8,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 284,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "assertEquals",
@@ -179,13 +204,16 @@
         "line": 11,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 336,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "assertNotEquals",
@@ -194,13 +222,16 @@
         "line": 12,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 359,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "compute",
@@ -209,13 +240,16 @@
         "line": 17,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 449,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -225,7 +259,10 @@
     "type_refs": [],
     "local_refs": [],
     "registrars": [],
-    "references": []
+    "references": [],
+    "schema_refs": [],
+    "grammar_missing": false,
+    "grammar_tag": "scala"
   },
   "scala/classes.scala": {
     "file_info": {
@@ -237,7 +274,10 @@
       "is_api_contract": false,
       "is_entry_point": false,
       "is_manifest_entry": false,
-      "is_reachability_root": false
+      "is_reachability_root": false,
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -258,9 +298,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::total",
@@ -280,9 +323,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::count",
@@ -302,9 +348,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::add",
@@ -324,9 +373,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::average",
@@ -346,9 +398,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::reset",
@@ -368,9 +423,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Cohesive::describe",
@@ -390,9 +448,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered",
@@ -412,9 +473,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::a",
@@ -434,9 +498,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::b",
@@ -456,9 +523,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::setA",
@@ -478,9 +548,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::getA",
@@ -500,9 +573,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::setB",
@@ -522,9 +598,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::getB",
@@ -544,9 +623,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Splintered::loner",
@@ -566,9 +648,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Registry",
@@ -588,9 +673,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Registry::lookup",
@@ -610,9 +698,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Registry::register",
@@ -632,9 +723,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Shape",
@@ -654,9 +748,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/classes.scala::Shape::area",
@@ -676,9 +773,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       }
     ],
     "imports": [],
@@ -688,6 +788,7 @@
       "Registry",
       "Shape"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [],
     "heritage": [],
@@ -697,7 +798,10 @@
     "type_refs": [],
     "local_refs": [],
     "registrars": [],
-    "references": []
+    "references": [],
+    "schema_refs": [],
+    "grammar_missing": false,
+    "grammar_tag": "scala"
   },
   "scala/nested.scala": {
     "file_info": {
@@ -709,7 +813,10 @@
       "is_api_contract": false,
       "is_entry_point": false,
       "is_manifest_entry": false,
-      "is_reachability_root": false
+      "is_reachability_root": false,
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -730,9 +837,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::deeplyNested",
@@ -752,9 +862,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::manyBranches",
@@ -774,9 +887,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::matchGuards",
@@ -796,9 +912,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::flatMatch",
@@ -818,9 +937,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::forGuard",
@@ -840,9 +962,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/nested.scala::Nested::shallow",
@@ -862,15 +987,19 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       }
     ],
     "imports": [],
     "exports": [
       "Nested"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [],
     "heritage": [],
@@ -880,7 +1009,10 @@
     "type_refs": [],
     "local_refs": [],
     "registrars": [],
-    "references": []
+    "references": [],
+    "schema_refs": [],
+    "grammar_missing": false,
+    "grammar_tag": "scala"
   },
   "scala/perf_io_in_loop.scala": {
     "file_info": {
@@ -892,7 +1024,10 @@
       "is_api_contract": false,
       "is_entry_point": false,
       "is_manifest_entry": false,
-      "is_reachability_root": false
+      "is_reachability_root": false,
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -913,9 +1048,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::readAll",
@@ -935,9 +1073,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::matrix",
@@ -957,9 +1098,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::regexInLoop",
@@ -979,9 +1123,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::hoistedRegex",
@@ -1001,9 +1148,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::concat",
@@ -1023,9 +1173,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::bufferAppend",
@@ -1045,9 +1198,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::slow",
@@ -1067,9 +1223,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::constantBound",
@@ -1089,9 +1248,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::locked",
@@ -1111,9 +1273,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::helperInLoop",
@@ -1133,9 +1298,12 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
-        "modifiers": []
+        "modifiers": [],
+        "alias_of": null
       },
       {
         "id": "lang_samples/scala/perf_io_in_loop.scala::PerfIoInLoop::process",
@@ -1147,7 +1315,7 @@
         "end_line": 95,
         "docstring": null,
         "decorators": [],
-        "visibility": "public",
+        "visibility": "private",
         "is_async": false,
         "complexity_estimate": 1,
         "language": "scala",
@@ -1155,11 +1323,14 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
           "private"
-        ]
+        ],
+        "alias_of": null
       }
     ],
     "imports": [
@@ -1179,6 +1350,7 @@
             "is_module_alias": false,
             "is_global": false,
             "is_static_import": false,
+            "member_of": null,
             "line": null,
             "column": null
           }
@@ -1186,7 +1358,10 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null
       },
       {
         "raw_statement": "import scala.concurrent.{Await, Future}",
@@ -1204,6 +1379,7 @@
             "is_module_alias": false,
             "is_global": false,
             "is_static_import": false,
+            "member_of": null,
             "line": null,
             "column": null
           }
@@ -1211,7 +1387,10 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null
       },
       {
         "raw_statement": "import scala.concurrent.{Await, Future}",
@@ -1229,6 +1408,7 @@
             "is_module_alias": false,
             "is_global": false,
             "is_static_import": false,
+            "member_of": null,
             "line": null,
             "column": null
           }
@@ -1236,7 +1416,10 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null
       },
       {
         "raw_statement": "import scala.concurrent.duration.Duration",
@@ -1254,6 +1437,7 @@
             "is_module_alias": false,
             "is_global": false,
             "is_static_import": false,
+            "member_of": null,
             "line": null,
             "column": null
           }
@@ -1261,7 +1445,10 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null
       },
       {
         "raw_statement": "import scala.io.Source",
@@ -1279,6 +1466,7 @@
             "is_module_alias": false,
             "is_global": false,
             "is_static_import": false,
+            "member_of": null,
             "line": null,
             "column": null
           }
@@ -1286,12 +1474,16 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null
       }
     ],
     "exports": [
       "PerfIoInLoop"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -1301,13 +1493,16 @@
         "line": 17,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 542,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "fromFile",
@@ -1316,13 +1511,16 @@
         "line": 26,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 746,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "compile",
@@ -1331,13 +1529,16 @@
         "line": 35,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 988,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "findFirstIn",
@@ -1346,13 +1547,16 @@
         "line": 36,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1055,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "findFirstIn",
@@ -1361,13 +1565,16 @@
         "line": 45,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1251,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "result",
@@ -1376,13 +1583,16 @@
         "line": 68,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 1804,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "successful",
@@ -1391,13 +1601,16 @@
         "line": 69,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1867,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "fromFile",
@@ -1406,13 +1619,16 @@
         "line": 75,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1972,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "process",
@@ -1421,13 +1637,16 @@
         "line": 84,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2198,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "process",
@@ -1436,13 +1655,16 @@
         "line": 91,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2313,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
         "bare_name_fallback": false,
         "spawned": false,
+        "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -1452,6 +1674,9 @@
     "type_refs": [],
     "local_refs": [],
     "registrars": [],
-    "references": []
+    "references": [],
+    "schema_refs": [],
+    "grammar_missing": false,
+    "grammar_tag": "scala"
   }
 }

@@ -156,7 +156,7 @@ orchestrator (falls back to the top-level directory). The MCP tool
 - `duplication/` — Rabin–Karp over tree-sitter tokens. Co-change correlation
   via `git_meta_map[path]["co_change_partners_json"]`.
 - `biomarkers/` — one detector per file. Implements the `Biomarker`
-  Protocol from `biomarkers/base.py`. Twenty-six registered (see
+  Protocol from `biomarkers/base.py`. Fifty-nine registered (see
   `biomarkers/registry.py` and `biomarkers/README.md` for the full list),
   plus three governance findings written by a separate additive pass.
 - `grading.py` — the presentation "currency" layer over the score: the five
@@ -175,7 +175,9 @@ extension points.
 - **New marker.** Drop a file under `biomarkers/`, implement
   `Biomarker.detect(ctx) -> list[BiomarkerResult]`, register in
   `biomarkers/registry.py`, add a suggestion in `suggestions.py`, add the
-  category mapping in `scoring._BIOMARKER_CATEGORY`.
+  category mapping in `scoring._BIOMARKER_CATEGORY`. Add its label in
+  `biomarker_labels.py` (then run `scripts/generate_biomarker_labels.py`) and
+  its entry in the web glossary `packages/ui/src/health/biomarker-glossary.ts`.
 - **New complexity language.** Add a `LanguageNodeMap` entry to
   `complexity/languages.py`. No new `.scm` files needed.
 - **New coverage format.** Drop a parser under `coverage/` and register it
@@ -199,4 +201,4 @@ parallel path automatically when `len(parsed_files) >= 500`.
 - API: `packages/server/src/repowise/server/routers/code_health.py`.
 - UI primitives: `packages/ui/src/health/`. Web routes:
   `packages/web/src/app/repos/[id]/health/`.
-- CLAUDE.md template stanza: `packages/core/src/repowise/core/generation/templates/claude_md.j2`.
+- CLAUDE.md template stanza: `packages/core/src/repowise/core/generation/templates/_editor_block.j2`.

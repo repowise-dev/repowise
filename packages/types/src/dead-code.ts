@@ -64,6 +64,7 @@ export const DEAD_CODE_RISK_FACTOR_LABELS: Record<string, string> = {
   database: "database/schema",
   script: "script/task",
   asset: "runtime-loaded web asset",
+  aura: "Salesforce Aura bundle",
 };
 
 /** Label for one risk factor, falling back to the raw slug for an unknown tag. */
@@ -133,4 +134,6 @@ export interface DeadCodeSummary {
   analyzed_at?: string | null;
   /** What a language gate held back, by language. Empty or absent when nothing was. */
   gated?: GatedByLanguage;
+  /** Open findings outside production code (docs examples, samples), by origin. */
+  outside_production?: Record<string, number>;
 }

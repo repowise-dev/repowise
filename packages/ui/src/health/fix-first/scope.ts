@@ -18,6 +18,7 @@ export const TIER_LABEL: Record<FixTier, string> = {
   now: "Now",
   next: "Next",
   later: "Later",
+  investigate: "Investigate",
 };
 
 /** Core's own reason for the tier, from `why_ranked`. */
@@ -36,6 +37,7 @@ export const EXCLUSION_LABEL: Record<FixExclusion, string> = {
   generated: "generated",
   vendored: "vendored",
   docs_example: "docs and examples",
+  data: "in data folders",
   expected: "expected repetition",
   unknown: "where the code's context is unknown",
   no_strategy: "with no fix strategy",
@@ -53,6 +55,10 @@ export const EXCLUSION_LABEL: Record<FixExclusion, string> = {
   kind_unaudited: "of a kind not yet audited for this list",
   terminal_flow: "print and prompt flows",
   moderate_quiet: "moderate functions that rarely change or break",
+  unmeasured_cost: "performance causes whose loop is not shown to grow",
+  cold_role: "performance causes only startup, a CLI, tooling or tests run",
+  background_unproven: "scheduled-job causes not shown to grow",
+  unconfirmed_cost: "performance causes whose cost rests on a name or a guess",
 };
 
 const EXCLUSION_ORDER: FixExclusion[] = [
@@ -61,6 +67,7 @@ const EXCLUSION_ORDER: FixExclusion[] = [
   "generated",
   "vendored",
   "docs_example",
+  "data",
   "expected",
   "unknown",
   "no_strategy",
@@ -78,6 +85,10 @@ const EXCLUSION_ORDER: FixExclusion[] = [
   "kind_unaudited",
   "terminal_flow",
   "moderate_quiet",
+  "unmeasured_cost",
+  "cold_role",
+  "background_unproven",
+  "unconfirmed_cost",
 ];
 
 /**
@@ -137,9 +148,14 @@ export function fixLocation(item: Pick<FixItem, "target">): string {
  * only when it leads with a stored plan (`source.plan_ids` non-empty); a bare
  * finding has nothing to open, so null.
  */
-export function fixPlanLabel(item: Pick<FixItem, "kind" | "source">): string | null {
+export function fixPlanLabel(
+  item: Pick<FixItem, "kind" | "source"> & Partial<Pick<FixItem, "tier">>,
+): string | null {
   if (item.kind === "refactor") return `Open the ${WORK_UNIT_LABEL.refactor}`;
-  if (item.kind === "perf_fix") return `Open the ${WORK_UNIT_LABEL.perf_fix}`;
+  // An investigate item has no fix a rule names: its plan is the generic one.
+  if (item.kind === "perf_fix") {
+    return item.tier === "investigate" ? null : `Open the ${WORK_UNIT_LABEL.perf_fix}`;
+  }
   if (item.kind === "finding" && item.source.plan_ids.length > 0) {
     return `Open the ${WORK_UNIT_LABEL.refactor}`;
   }

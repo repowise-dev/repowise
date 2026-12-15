@@ -193,8 +193,8 @@ export function Card() {
         result = parser.parse_file(fi, src)
         assert result.parse_errors == []
         targets = {c.target_name for c in result.calls}
-        assert "StatRow" in targets   # self-closing JSX captured as call
-        assert "Section" in targets   # paired JSX captured as call
+        assert "StatRow" in targets  # self-closing JSX captured as call
+        assert "Section" in targets  # paired JSX captured as call
 
     def test_ts_file_unrelated_syntax_error_with_html_in_string_preserves_original_parse(
         self, parser: ASTParser
@@ -219,7 +219,6 @@ export function f() {
         result = parser.parse_file(fi, src)
         # The real TypeScript error must still be reported — fallback did not clear it.
         assert result.parse_errors != []
-
 
     def test_jsx_element_registers_as_call_target(self, parser: ASTParser) -> None:
         # Regression: ``<StatRow ... />`` inside the same file as the
@@ -305,9 +304,42 @@ export function MyForm() {
         assert "form" not in targets
         assert "input" not in targets
 
-    def test_jsx_motion_and_styled_components_filtered(
+    def test_jsx_literal_ampersands_in_text_and_attributes_parse_cleanly(
         self, parser: ASTParser
     ) -> None:
+        # Regression (#6558): valid literal ampersands in JSX text and quoted
+        # attribute values trigger false tree-sitter ERROR nodes and hide symbols.
+        src = b"""
+export const title = <span>Fees & quotes</span>;
+export const link = <a href="/?a=1&b=2&amp;c=3">Open & save</a>;
+export function SingleQuoted() {
+  return <a href='/?x=1&y=2'>A & B & C</a>;
+}
+export function EntityStillWorks() {
+  return <span>Fees &amp; &#123; quotes</span>;
+}
+"""
+        for path, lang in (("ui/src/amp.tsx", "typescript"), ("ui/src/amp.jsx", "javascript")):
+            fi = _make_file_info(path, lang)
+            result = parser.parse_file(fi, src)
+            assert result.parse_errors == []
+            names = {s.name for s in result.symbols}
+            assert {"SingleQuoted", "EntityStillWorks"} <= names
+
+    def test_jsx_invalid_ampersand_outside_text_still_reports_parse_error(
+        self, parser: ASTParser
+    ) -> None:
+        # Safety net: genuine syntax errors (empty attribute or dangling `&`
+        # outside JSX text/attributes) must still surface parse_errors.
+        for src in (
+            b"export const broken = <span attr=>Fees & quotes</span>;\n",
+            b"export const bad = a & ;\n",
+        ):
+            fi = _make_file_info("ui/src/broken.tsx", "typescript")
+            result = parser.parse_file(fi, src)
+            assert result.parse_errors != []
+
+    def test_jsx_motion_and_styled_components_filtered(self, parser: ASTParser) -> None:
         # Regression: framer-motion / styled-components bring lowercase member
         # expressions like <motion.div>, <motion.span>, <styled.button> which
         # are HTML wrappers and must NOT be emitted as call targets.
@@ -337,11 +369,10 @@ export function AnimatedCard() {
         assert "Item" in targets
         assert "Form" in receivers
         # Lowercase member properties are HTML wrappers — must be filtered
-        assert "div" not in targets    # motion.div
-        assert "span" not in targets   # motion.span
-        assert "button" not in targets # styled.button
+        assert "div" not in targets  # motion.div
+        assert "span" not in targets  # motion.span
+        assert "button" not in targets  # styled.button
         assert "input" not in targets  # motion.input
-
 
     def test_class_methods_still_extracted(self, parser: ASTParser) -> None:
         # Negative for D5: methods inside class bodies must still be
@@ -378,9 +409,7 @@ const priv = x => x;
         assert fn_symbols["double"].visibility == "public"
         assert fn_symbols["priv"].visibility == "private"
 
-    def test_unparenthesized_arrow_functions_extracted_javascript(
-        self, parser: ASTParser
-    ) -> None:
+    def test_unparenthesized_arrow_functions_extracted_javascript(self, parser: ASTParser) -> None:
         # javascript.scm was also patched — verify the same fix works for .js files.
         src = b"""
 export const double = x => x * 2;
@@ -456,6 +485,18 @@ function g() {
         names = {s.name for s in syms}
         assert "localConst" not in names
         assert "inner" not in names
+
+    def test_typed_export_without_a_value_is_indexed(self, parser: ASTParser) -> None:
+        src = b"""\
+export let count: number;
+export let onDone: () => void;
+export let a: string, b: number;
+let local: number;
+export declare const AMBIENT: number;
+"""
+        fi = _make_file_info("pkg/state.ts", "typescript")
+        kinds = {s.name: s.kind for s in parser.parse_file(fi, src).symbols}
+        assert kinds == {"count": "variable", "onDone": "function", "a": "variable", "b": "variable"}
 
 
 class TestTypeScriptCallExpressionBindings:
@@ -735,9 +776,7 @@ class Thing {
         assert "label" not in names
         assert "items" not in names
 
-    def test_existing_type_annotation_capture_still_intact(
-        self, parser: ASTParser
-    ) -> None:
+    def test_existing_type_annotation_capture_still_intact(self, parser: ASTParser) -> None:
         # The type-annotation pattern is untouched; the new definition pattern
         # sits beside it. ``f: Field`` must still emit its field_type ref.
         src = b"""\
@@ -751,9 +790,7 @@ class Holder {
         refs = {(r.type_name, r.origin) for r in result.type_refs}
         assert ("Field", "field_type") in refs
 
-    def test_class_field_function_visibility_follows_modifier(
-        self, parser: ASTParser
-    ) -> None:
+    def test_class_field_function_visibility_follows_modifier(self, parser: ASTParser) -> None:
         src = b"""\
 class Svc {
   private handler = () => 1;
@@ -772,9 +809,7 @@ class Svc {
         assert "create" in from_tsx
         assert "count" not in from_tsx
 
-    def test_method_inside_a_class_expression_field_stays_out(
-        self, parser: ASTParser
-    ) -> None:
+    def test_method_inside_a_class_expression_field_stays_out(self, parser: ASTParser) -> None:
         """A consequence of the kind, pinned so it is deliberate.
 
         ``public_field_definition`` is now a callable kind, so it joins the

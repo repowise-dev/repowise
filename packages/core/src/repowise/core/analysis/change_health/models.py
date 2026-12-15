@@ -48,6 +48,9 @@ ATTRIBUTION_CONFIDENCE: dict[str, str] = {
     "unknown": "low",
 }
 
+#: Bases that place a finding away from the lines the change wrote.
+INCIDENTAL_BASES = frozenset({"file_change", "context_change", "unknown"})
+
 SEVERITY_RANK: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 #: Documentation or configuration: skipped, but no code went unexamined.
@@ -75,6 +78,29 @@ SkipReason = Literal[
     "parse_failed",
     "too_large",
 ]
+
+
+#: How a symbol changed: written by the change, edited in place, removed, or
+#: carried from another file (``moved_from`` names where).
+SymbolChange = Literal["added", "edited", "deleted", "moved"]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedSymbol:
+    """One symbol the diff touches, whether or not any finding sits in it.
+
+    *path* and the line span are on the head side, or on the base side for a
+    ``deleted`` symbol. *symbol* is the in-file identity (``Class::method``);
+    *moved_from* is ``(path, name)`` with the bare name the move map pairs on.
+    """
+
+    path: str
+    symbol: str
+    kind: str
+    change: SymbolChange
+    start_line: int
+    end_line: int
+    moved_from: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +178,71 @@ class ChangeFinding:
     #: ``{"path", "symbol"}`` the finding's code was moved from, when it moved.
     moved_from: dict[str, str] | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
+    #: The head finding's line-free public id (``finding_public_id``), the same
+    #: id the index gives it, so it holds across commits and comparisons.
+    finding_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NewDuplicationPair:
+    """One clone pair the change introduces.
+
+    *new_* is the side in a changed file, on lines the change added inside a
+    changed function; *existing_* is the file and range it matches elsewhere
+    in the repo. *shared_lines* counts the new side's lines that are added
+    lines inside a changed function, so it is the duplication the change
+    itself wrote rather than the whole clone region.
+    """
+
+    new_file: str
+    new_start_line: int
+    new_end_line: int
+    existing_file: str
+    existing_start_line: int
+    existing_end_line: int
+    shared_lines: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "new_file": self.new_file,
+            "new_lines": [self.new_start_line, self.new_end_line],
+            "existing_file": self.existing_file,
+            "existing_lines": [self.existing_start_line, self.existing_end_line],
+            "shared_lines": self.shared_lines,
+        }
+
+
+#: How many pairs ``new_duplication`` lists, however many the change creates.
+MAX_NEW_DUPLICATION_PAIRS = 5
+
+
+@dataclass(frozen=True, slots=True)
+class NewDuplication:
+    """The clones a change introduces, matched against the whole index.
+
+    Separate from the scored findings: it never feeds the score or the
+    verdict, so it is ``available`` with no pairs as readily as with some.
+    *coverage* is present only when the index's clone state is partial, so a
+    reader knows clones with files the index never read are not counted.
+    """
+
+    status: Literal["available", "unavailable"]
+    pairs: tuple[NewDuplicationPair, ...] = ()
+    pairs_total: int = 0
+    reason: str = ""
+    coverage: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "status": self.status,
+            "pairs_total": self.pairs_total,
+            "pairs": [pair.as_dict() for pair in self.pairs],
+        }
+        if self.reason:
+            out["reason"] = self.reason
+        if self.coverage is not None:
+            out["coverage"] = self.coverage
+        return out
 
 
 @dataclass(slots=True)
@@ -204,6 +295,11 @@ class ChangeHealthDelta:
     context: str = "changed_files"
     #: Per-file scores on both sides, largest structure move first.
     files: list[FileScoreDelta] = field(default_factory=list)
+    #: Every symbol the diff touches, by path then line; not only those with findings.
+    changed_symbols: list[ChangedSymbol] = field(default_factory=list)
+    #: Clones the change introduces, matched against the whole index. It is
+    #: not a finding: it never feeds the score or the verdict.
+    new_duplication: NewDuplication | None = None
 
     @property
     def introduced_total(self) -> int:

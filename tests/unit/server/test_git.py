@@ -258,30 +258,68 @@ async def test_get_commits_sorted_by_risk(client: AsyncClient, app) -> None:
     items = payload["items"]
     # Risk-descending review-priority order.
     assert [c["short_sha"] for c in items] == ["bbbbbbbb", "cccccccc", "aaaaaaaa"]
-    top = items[0]
-    assert top["change_risk_score"] == 8.5
-    # Repo-relative normalization: the top commit is the highest percentile and
-    # falls in the top tercile (portable, not the absolute calibration band).
-    assert top["risk_percentile"] > items[-1]["risk_percentile"]
-    assert top["review_priority"] == "high"
-    assert items[-1]["review_priority"] == "low"
+    assert items[0]["change_risk_score"] == 8.5
+
+
+async def _insert_scored(session_factory, repo_id: str, scores: list[float]) -> list[str]:
+    """One commit per score, oldest first; returns their shas in that order."""
+    from datetime import UTC, datetime
+
+    shas = [f"{i:02d}" * 5 for i in range(len(scores))]
+    rows = [
+        {
+            "sha": sha,
+            "author_name": "Ann",
+            "author_email": "ann@example.com",
+            "committed_at": datetime.fromtimestamp(1000 * (i + 1), tz=UTC),
+            "subject": f"commit {i}",
+            "change_risk_score": score,
+            "change_risk_level": "low",
+        }
+        for i, (sha, score) in enumerate(zip(shas, scores, strict=True))
+    ]
+    async with get_session(session_factory) as session:
+        await crud.upsert_git_commits_bulk(session, repo_id, rows)
+    return shas
 
 
 @pytest.mark.asyncio
-async def test_the_high_band_filters_the_repository_not_the_page(
-    client: AsyncClient, app
-) -> None:
-    """A risk-sorted page is entirely top-tercile, so a page-scoped filter is a no-op."""
+async def test_a_commit_ranks_against_earlier_commits_only(client: AsyncClient, app) -> None:
+    """A later, larger commit does not move an earlier commit's rank."""
     repo = await create_test_repo(client)
-    await _insert_git_commits(app.state.session_factory, repo["id"])
+    scores = [float(i) for i in range(1, 10)]
+    shas = await _insert_scored(app.state.session_factory, repo["id"], scores)
 
-    resp = await client.get(f"/api/repos/{repo['id']}/commits", params={"kind": "high"})
+    async def _rank(sha: str) -> tuple[float | None, str | None]:
+        data = (await client.get(f"/api/repos/{repo['id']}/commits/{sha}")).json()
+        return data["risk_percentile"], data["review_priority"]
+
+    # The ninth commit is the first with eight before it, and tops them.
+    assert await _rank(shas[8]) == (100.0, "high")
+    # Too few commits before the first eight to rank them, as for a live change.
+    assert await _rank(shas[7]) == (None, None)
+
+    await _insert_scored(app.state.session_factory, repo["id"], [*scores, 50.0])
+    assert await _rank(shas[8]) == (100.0, "high")
+
+
+@pytest.mark.asyncio
+async def test_the_high_band_filters_the_repository_not_the_page(client: AsyncClient, app) -> None:
+    """The filter keeps the commits whose own rank is high, across the repository."""
+    repo = await create_test_repo(client)
+    # Eight to rank against, then 9.0 (high), 0.5 (low) and 10.0 (high again).
+    scores = [float(i) for i in range(1, 9)] + [9.0, 0.5, 10.0]
+    shas = await _insert_scored(app.state.session_factory, repo["id"], scores)
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits", params={"kind": "high", "limit": 1})
     assert resp.status_code == 200
     payload = resp.json()
 
-    assert payload["total"] == 1
-    assert [c["short_sha"] for c in payload["items"]] == ["bbbbbbbb"]
+    assert payload["total"] == 2
+    assert payload["items"][0]["sha"] == shas[10]
     assert all(c["review_priority"] == "high" for c in payload["items"])
+    stats = (await client.get(f"/api/repos/{repo['id']}/commits/stats")).json()
+    assert stats["high_priority_count"] == payload["total"]
 
 
 @pytest.mark.asyncio

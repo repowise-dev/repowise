@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from repowise.core.analysis.health.rows import detail_map, field
-from repowise.core.analysis.health.scoring import biomarker_dimension
+from repowise.core.analysis.health.scoring import biomarker_dimension, ranked_severity
 from repowise.core.analysis.health.suggestions import suggestion_for
 from repowise.core.analysis.health.worth import (
     SIZE_MARKERS,
@@ -24,7 +24,6 @@ from ._parts import (
     MAX_FACTS,
     SIZE_BREAK_UP,
     Validate,
-    _num,
     _one_of,
     _risk,
     _tail,
@@ -60,7 +59,7 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
         ),
         cloned=sized and files.cloned(path, shape),
         low=low_priority(marker, shape, error_kind=detail_map(finding).get("kind")),
-        gain=_num(field(finding, "health_impact")),
+        gain=files.gain(finding),
         # Breaking up the whole function takes out its whole CCN.
         ccn_removed=shape.get("ccn", 0) if sized else 0,
         dependents=deps,
@@ -68,7 +67,9 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
     )
 
 
-def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate | None) -> _Unit:
+def _finding_unit(
+    lead: Any, files: _Files, first: FixStep | None, validate: Validate | None
+) -> _Unit:
     path = field(lead, "file_path")
     marker = field(lead, "biomarker_type") or ""
     function = field(lead, "function_name")
@@ -78,6 +79,9 @@ def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate |
     after = _plan_after(led, rank.shape, function) if led is not None else None
     if after is None or not _lowers_worst(after, rank.shape):
         led = None
+    if led is None and marker in SIZE_MARKERS:
+        # A size finding's step is only ever its leading plan's lift.
+        first = None
 
     def fields() -> dict[str, Any]:
         where = function or text.basename(path)
@@ -97,11 +101,13 @@ def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate |
                 [
                     FixFact("finding", text.marker_label(marker)),
                     *_size_facts(rank.shape),
-                    FixFact("severity", _severity(field(lead, "severity"), rank.low)),
+                    FixFact("severity", _severity(marker, field(lead, "severity"), rank.low)),
                     *files.common_facts(path, function=function is not None),
                 ][:MAX_FACTS]
             ),
-            "action": _action(text.first_sentence(suggestion_for(marker)), (first,), False),
+            "action": _action(
+                text.first_sentence(suggestion_for(marker)), (first,) if first else (), False
+            ),
             "gain": _health_gain(rank.gain, ceiling=True),
             "risk": _risk(1, files.dependents(path), function=function is not None),
             "verify": _verify(
@@ -210,7 +216,8 @@ def _file_findings_call(path: str) -> ActionCommand:
     )
 
 
-def _severity(severity: str | None, low: str | None) -> str:
-    """The detector's severity; on a later item it says the tier overrides it."""
-    severity = severity or "unknown"
-    return severity if low is None else f"{severity} by the detector; lower priority by shape"
+def _severity(marker: str, severity: str | None, low: str | None) -> str:
+    """The severity as work is ranked (a code-shape marker tops out at high);
+    on a later item it says the tier overrides it."""
+    severity = ranked_severity(marker, severity) or "unknown"
+    return severity if low is None else f"{severity}; lower priority by shape"

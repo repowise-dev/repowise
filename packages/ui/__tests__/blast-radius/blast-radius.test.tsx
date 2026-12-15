@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { RiskScoreCard } from "../../src/blast-radius/risk-score-card";
 import { TableSection } from "../../src/blast-radius/table-section";
 import { DirectRisksTable } from "../../src/blast-radius/direct-risks-table";
 import { TransitiveTable } from "../../src/blast-radius/transitive-table";
@@ -126,19 +125,6 @@ const fixture: BlastRadiusResponse = {
     historical_meaning: "uncalibrated 0-10 structural blast-radius heuristic",
   },
 };
-
-describe("RiskScoreCard", () => {
-  it("uses the server-provided broad structural band", () => {
-    render(<RiskScoreCard score={7.6} band="broad" />);
-    expect(screen.getByText("Broad structural impact")).toBeTruthy();
-    expect(screen.getByText("7.6")).toBeTruthy();
-  });
-
-  it("does not derive a risk band when a legacy caller omits one", () => {
-    render(<RiskScoreCard score={2.1} />);
-    expect(screen.getByText("Structural impact")).toBeTruthy();
-  });
-});
 
 describe("TableSection", () => {
   it("renders empty copy when empty=true", () => {

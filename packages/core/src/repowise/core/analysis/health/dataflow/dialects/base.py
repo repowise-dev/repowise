@@ -63,6 +63,11 @@ class Occurrence:
     #: initializer) reads an outer variable of the same name. None for any
     #: other write, and for a declarator that ends on a later line.
     declared_at: int | None = None
+    #: A write whose own statement runs past ``line``: the last line of that
+    #: declarator or assignment. A read on a later line up to it sits in the
+    #: write's own right-hand side, so it sees the value from before the write
+    #: (``let host = if ... host.find(..) ...`` over several lines).
+    through_line: int | None = None
     #: A use recorded only because the paired write may not happen (a write
     #: inside a ``switch`` / ``match`` arm the CFG keeps as one statement), not
     #: a read in the source. It keeps must-def proofs conservative; code that
@@ -287,7 +292,21 @@ class BaseDefUseDialect:
         end_row, end_col = declarator.end_point
         for i in range(start, len(defs)):
             at = end_col if defs[i].line == end_row + 1 else None
-            defs[i] = replace(defs[i], declared_at=at, declares=binds, valueless=valueless)
+            defs[i] = replace(
+                defs[i],
+                declared_at=at,
+                declares=binds,
+                valueless=valueless,
+                through_line=_through(defs[i], end_row),
+            )
+
+    @staticmethod
+    def _written_through(defs: list[Occurrence], start: int, write: Node) -> None:
+        """Mark ``defs[start:]`` as written by *write*, an assignment whose
+        right-hand side may run onto later lines (``Occurrence.through_line``)."""
+        end_row = write.end_point[0]
+        for i in range(start, len(defs)):
+            defs[i] = replace(defs[i], through_line=_through(defs[i], end_row))
 
     @staticmethod
     def _loop_scoped(defs: list[Occurrence], start: int) -> None:
@@ -525,6 +544,12 @@ class BaseDefUseDialect:
         Default: none (a language with no override seeds no parameters)."""
         return ()
 
+    def exit_reads(self, fn_node: Node) -> tuple[Occurrence, ...]:
+        """Names the caller reads once *fn_node* returns, as uses at its exit:
+        a Pascal ``Result`` or ``var`` parameter. A span writing one has it as
+        an output. Default: none (every value leaves through a ``return``)."""
+        return ()
+
     def outer_declared(self, node: Node) -> list[Occurrence]:
         """The names statement *node* declares as the module's or an
         enclosing function's (Python ``global`` / ``nonlocal``); none in a
@@ -699,6 +724,12 @@ def _written_before_read(writes: list[Occurrence], reads: list[Occurrence]) -> s
 # The registry, populated by ``dialects/__init__.py`` from each language module.
 # Keyed by ``LanguageTag``; a missing key => the def/use pass is silent for that
 # language (no dialect = no signal).
+def _through(occ: Occurrence, end_row: int) -> int | None:
+    """The last line of the statement writing *occ* when it ends past *occ*'s
+    own line (0-indexed *end_row*), else None."""
+    return end_row + 1 if end_row + 1 > occ.line else None
+
+
 DEFUSE_DIALECTS: dict[str, BaseDefUseDialect] = {}
 
 
