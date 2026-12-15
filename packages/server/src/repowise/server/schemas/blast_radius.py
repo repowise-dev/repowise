@@ -259,6 +259,10 @@ class ChangeBlastRadiusRequest(BaseModel):
     #: The page of ``transitive_affected``: rows ``offset`` to ``offset + limit``.
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=CHANGE_PAGE_SIZE, ge=1, le=CHANGE_PAGE_MAX)
+    #: Score and select tests on a first page (``review``). A page that asks for
+    #: them on their own (``POST /blast-radius/change/review``) sends false, so
+    #: the blast radius is not held back by the review.
+    review: bool = True
 
 
 class ReachSummary(BaseModel):
@@ -275,6 +279,9 @@ class ReachSummary(BaseModel):
     max_depth: int
     #: Changed files something imports directly.
     imported: list[str]
+    #: Source files per import step, one step away first, so a page can say
+    #: how the reach spreads without reading every file.
+    by_depth: list[int] = Field(default_factory=list)
 
 
 class ChangeRiskBlock(BaseModel):
@@ -379,6 +386,20 @@ class ChangeBlastRadiusResponse(BlastRadiusResponse):
     #: The score and tests; ``None`` when the change could not be read from
     #: git here, with ``review_unavailable`` saying why. The blast radius
     #: above is the evidence behind it.
+    review: ChangeReview | None = None
+    review_unavailable: str | None = None
+
+
+class ChangeReviewRequest(BaseModel):
+    #: An ``id`` from ``GET /blast-radius/changes``, or the pinned one a change reply returned.
+    change_id: str = Field(min_length=1, max_length=300)
+
+
+class ChangeReviewResponse(BaseModel):
+    """A change's score and tests on their own, as ``ChangeBlastRadiusResponse`` carries them."""
+
+    #: The change reviewed; a merge or pull request comes back pinned, as in a change reply.
+    change_id: str
     review: ChangeReview | None = None
     review_unavailable: str | None = None
 

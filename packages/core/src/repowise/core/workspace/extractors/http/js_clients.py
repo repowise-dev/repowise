@@ -11,6 +11,7 @@ arguments, router navigation and i18n keys, are not mistaken for service calls.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterator
 from dataclasses import replace
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..calls import FileStrings, receiver_name
-from ..langs import JS_TS
+from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     JS_SYNTAX,
     call_arguments,
@@ -30,9 +31,24 @@ from ..strings import (
     string_constants,
 )
 from .angular import environment_mounts
-from .client_calls import ClientCallMatch, consumer_contracts, join_base, method_from_options
+from .client_calls import (
+    ClientCallMatch,
+    consumer_contracts,
+    is_rooted_url,
+    join_base,
+    method_from_options,
+)
 from .commonjs import exports_mounts
-from .node_clients import FieldScope, client_calls, client_mounts
+from .js_factories import factory_bases, factory_mounts
+from .node_clients import (
+    _EXPORT_DEFAULT_RE,
+    FieldScope,
+    _imports,
+    _is_package,
+    client_calls,
+    client_mounts,
+)
+from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
@@ -44,12 +60,112 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+_HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
+_URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
+_METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
+_QUOTES = "'\"`"
+
+
+def _clean_resource_url(url: str | None) -> str | None:
+    if url and (
+        url.startswith("this.") or (url.isidentifier() and not url.startswith(("'", '"', "`")))
+    ):
+        return f"`${{{url}}}`"
+    return url
+
+
+def _scan_quote(
+    text: str, i: int, end: int, quote: str, depth: int, tmpl: list[int]
+) -> tuple[int, str | None, int]:
+    ch = text[i]
+    if ch == "\\":
+        return i + 2, quote, depth
+    if quote == "`" and ch == "$" and i + 1 < end and text[i + 1] == "{":
+        tmpl.append(depth)
+        return i + 2, None, depth + 1
+    return i + 1, (None if ch == quote else quote), depth
+
+
+def _extract_url_value(text: str, start: int) -> str:
+    depth = 0
+    tmpl: list[int] = []
+    quote: str | None = None
+    i, end = start, len(text)
+    while i < end:
+        if quote is not None:
+            i, quote, depth = _scan_quote(text, i, end, quote, depth, tmpl)
+            continue
+        ch = text[i]
+        if ch in _QUOTES:
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return text[start:i].strip()
+            depth -= 1
+            if tmpl and depth == tmpl[-1]:
+                tmpl.pop()
+                quote = "`"
+        elif ch == "," and depth == 0:
+            return text[start:i].strip()
+        i += 1
+    return text[start:i].strip()
+
+
+def _arrow_target(text: str) -> str | None:
+    if "=>" not in text:
+        return text
+    rhs = text.split("=>", 1)[1].strip()
+    if rhs.startswith("(") and rhs.endswith(")"):
+        rhs = rhs[1:-1].strip()
+    return None if rhs.startswith("{") and rhs.endswith("}") else rhs
+
+
+def _http_resource_url(arg_text: str) -> str | None:
+    if m_url := _URL_PROP_RE.search(arg_text):
+        if ":" in m_url.group(0):
+            val = _extract_url_value(arg_text, m_url.end())
+            val = _arrow_target(val) if val else None
+        else:
+            val = "`${url}`"
+        return _clean_resource_url(val)
+    if "=>" in arg_text:
+        return _clean_resource_url(_arrow_target(arg_text))
+    if not (arg_text.startswith("{") and arg_text.endswith("}")):
+        return _clean_resource_url(arg_text)
+    return None
+
+
+def http_resource_calls(content: str) -> Iterator[ClientCallMatch]:
+    """Angular ``httpResource(...)`` calls; method defaults to GET."""
+    if "httpResource" not in content:
+        return
+    for m in _HTTP_RESOURCE_RE.finditer(content):
+        paren = m.end() - 1
+        close = match_paren(content, paren)
+        if close <= 0:
+            continue
+        arg_text = content[paren + 1 : close].strip()
+        if not arg_text:
+            continue
+        url = _http_resource_url(arg_text)
+        if not url:
+            continue
+        m_method = _METHOD_PROP_RE.search(arg_text)
+        method = m_method.group(1).upper() if m_method else "GET"
+        yield ClientCallMatch(
+            client="angular",
+            url=url,
+            offset=m.start(),
+            callee="httpResource",
+            method=method,
+        )
+
 
 # Wrapper call: IDENT("<url>" | `<url>`, ...) where the URL literal is concrete,
-# i.e. starts with `/`, a `${...}` base placeholder, or a scheme. The scan is
-# led by the `(` and reads the identifier back from it: led by the identifier,
-# the regex was tried at every word of every file.
-_WRAPPER_ARG_RE = re.compile(r"""\(\s*['"`]((?:/|\$\{|https?:)[^'"`]*)['"`]""")
+# or relative when the callee has prefix evidence.
+_WRAPPER_ARG_RE = re.compile(r"""\(\s*['"`]([^'"`\n]+)['"`]""")
 # The callee may carry TypeScript type arguments, nested up to three levels
 # (`apiGet<Paginated<Array<Commit>>>(`). Each inner level starts at a `<`, so
 # the pattern cannot backtrack across levels. The `<` must follow the name
@@ -58,11 +174,70 @@ _TYPE_ARGS = r"(?:<[^<>()]*(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>[^<>()]*)*>)?"
 _CALLEE_BEFORE_RE = re.compile(r"\b(\w+)" + _TYPE_ARGS + r"\s*$")
 _CALLEE_WINDOW = 200
 
+
+def _callee_before(content: str, end: int) -> re.Match[str] | None:
+    """:data:`_CALLEE_BEFORE_RE` ending at *end*, the callee of the call opening there.
+
+    A search over the window tries the pattern at every character, and this
+    runs at every string-argument call of every file. With no type arguments
+    the callee is the identifier just before *end*, so it is matched there
+    directly.
+    """
+    lo = max(0, end - _CALLEE_WINDOW)
+    i = end
+    while i > lo and content[i - 1].isspace():
+        i -= 1
+    if i > lo and content[i - 1] == ">":
+        return _CALLEE_BEFORE_RE.search(content, lo, end)
+    start = i
+    while start > lo and (content[start - 1].isalnum() or content[start - 1] == "_"):
+        start -= 1
+    return _CALLEE_BEFORE_RE.match(content, start, end) if start < i else None
+
+
 # The callee names that read as an HTTP wrapper rather than navigation/util.
 _HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
-_WRAPPER_SKIP = frozenset({"fetch", "ofetch", "if", "for", "while", "switch", "catch", "return"})
+_WRAPPER_SKIP = frozenset(
+    {"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"}
+)
+# A factory with an HTTP-ish name (`createUsersApi`) is a builder, not a call:
+# with no method option its bare prefix argument is a base, not a GET. Only the
+# names that *end* in the built thing (``...api``/``...clients``) are factories
+# --``makeRequest`` is a call that fetches on its own.
+_FACTORY_NAME_RE = re.compile(r"(?i)^(?:create|make|build)\w*(?:api|client)s?$")
+
+
+def _bare_prefix(literal: str) -> bool:
+    """A factory's base argument: rooted, and free of path parameters or a query."""
+    return literal.startswith("/") and "${" not in literal and "?" not in literal
+
+
+def _enclosing_paren(content: str, before: int) -> int:
+    """Index of the `(` that opens the call *before* is inside, or -1.
+
+    Walks backwards from *before* over balanced ``)``/``(`` pairs, so the first
+    unmatched ``(`` met is the immediately-enclosing call's own. The scan stops
+    after ``_CALLEE_WINDOW`` characters: a truly enclosing call is nearby, and
+    a boundless walk is quadratic on long call chains. It steps from paren to
+    paren instead of character by character, because it runs at every
+    string-argument call.
+    """
+    lo = max(0, before - _CALLEE_WINDOW)
+    depth = 0
+    i = before
+    while (opening := content.rfind("(", lo, i)) > -1:
+        closing = content.rfind(")", opening + 1, i)
+        if closing > -1:
+            depth += 1
+            i = closing
+        elif depth:
+            depth -= 1
+            i = opening
+        else:
+            return opening
+    return -1
 
 
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
@@ -98,13 +273,59 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
+def _method_after(content: str, paren: int, last_key: int) -> str | None:
+    """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
+
+    *last_key* is where the file's last ``method`` starts. The options are read
+    after the URL, so a call that opens past it names no verb, and the argument
+    scan, the costly part of most string-argument calls, is spared.
+    """
+    return _options_method(content, paren) if last_key > paren else None
+
+
+def _outer_wrapper(
+    content: str, head: re.Match[str], clients: frozenset[str], last_key: int
+) -> tuple[re.Match[str], str | None] | None:
+    """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
+
+    One call outward, as in `request(withQuery(`${base}/x`))`, where the callee
+    before the URL literal is the query builder and the HTTP wrapper is the call
+    around it.
+    """
+    outer = _enclosing_paren(content, head.start())
+    if outer < 0:
+        return None
+    if re.search(r"=>|\bfunction\b", content[outer + 1 : head.start()]):
+        # The inner literal sits in a callback handed to the outer call
+        # (apiRequest(opts, () => track(`${base}/users`))), it is not a
+        # URL argument flowing outward to the wrapper.
+        return None
+    head2 = _callee_before(content, outer)
+    if head2 is None or not _is_http_wrapper_callee(content, head2, clients):
+        return None
+    # The outer call's options carry the verb when there are any:
+    # `request(withQuery('/x'), { method: 'POST' })` is a POST.
+    return head2, _method_after(content, outer, last_key)
+
+
+def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
+    """*head* names an HTTP-ish callee that is no skipped name and none of the file's *clients*."""
+    callee = head.group(1)
+    if not _HTTP_NAME_RE.search(callee) or callee in _WRAPPER_SKIP:
+        return False
+    if _callee(content, head.start(1), head.end(1)) in clients:
+        return False
+    return not (clients and _receiver(content, head.start(1)) in clients)
+
+
 def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallMatch]:
     """``fetchJSON(`${BASE}/path`, { method: "POST" })`` and its relatives.
 
     *clients* are the client names the file calls, read with their base elsewhere.
     """
+    last_key = content.rfind("method")
     for m in _WRAPPER_ARG_RE.finditer(content):
-        head = _CALLEE_BEFORE_RE.search(content, max(0, m.start() - _CALLEE_WINDOW), m.start())
+        head = _callee_before(content, m.start())
         if head is None:
             continue
         callee = head.group(1)
@@ -113,9 +334,22 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
         if clients and _receiver(content, head.start(1)) in clients:
             continue  # `http.post(url, { method })`, a client's own verb
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _options_method(content, m.start())
+        method = _method_after(content, m.start(), last_key)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
         if not (_HTTP_NAME_RE.search(callee) or method):
+            # When its own callee is the HTTP signal, the consumer is the outer
+            # call's, and the outer call's options carry the verb.
+            outer = _outer_wrapper(content, head, clients, last_key)
+            if outer is None:
+                continue
+            head, method = outer
+            callee = head.group(1)
+        # `createUsersApi('/api/v1')`: an HTTP-sounding factory name with a
+        # bare prefix argument and no method option builds a client, it does
+        # not call one, adopted from one call outward or not
+        # (`createUsersApi(withPrefix('/api/v1'))`). A bare prefix carries no
+        # path parameter and no query, so `/overview/${id}?x=1` still reads.
+        if _FACTORY_NAME_RE.search(callee) and not method and _bare_prefix(m.group(1)):
             continue
         # No `method:` option: the callee name is the only verb evidence there
         # is, and `apiPost`/`apiDelete` carry it.
@@ -144,8 +378,14 @@ _DEF_HEAD = (
     r"{n3}\s*{g})\("
 )
 # After the parameter list: an optional return type with no brace in it, then
-# the body's `{`, or an arrow straight into a template.
-_BODY_START_RE = re.compile(r"\s*(?::[^{;=`]*?)?\s*(?:=>\s*)?(?P<open>[{`])")
+# the body's `{`, an arrow into a template, or an arrow expression.
+_BODY_START_RE = re.compile(
+    r"\s*(?::[^{;=`]*?)?\s*(?:=>\s*)?(?P<open>[{`])|\s*(?::[^{;=`]*?)?\s*=>\s*(?P<arrow_expr>[^{`\s])"
+)
+_WRAPPER_MOUNT_KEY = "wrapper-prefix:"
+_EXPORT_NAMES_RE = re.compile(
+    r"""export(?<![\w$]export)\s+(?P<default>default\s+)?(?:async\s+)?(?:function\s*\*?\s*(?P<fn>[A-Za-z_$][\w$]*)|(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*))"""
+)
 _TEMPLATE_RE = re.compile(r"`[^`]*`")
 _FIRST_PARAM_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)")
 # One leading base placeholder (`${API_BASE_URL}/api/x`).
@@ -157,6 +397,40 @@ _ENV_RE = re.compile(r"(?:process\.env|import\.meta\.env)\b")
 _NOT_A_REQUEST_RE = re.compile(
     r"=>|\bfunction\b|\bconsole\.|\bthrow\b|Error\s*\(|\b(?:log|logger)\s*[.(]|\bwarn\s*\("
 )
+
+
+def _module_path(rel_path: str) -> str:
+    path = JS_EXTENSION_RE.sub("", rel_path)
+    return path.removesuffix("/index") if path.endswith("/index") else path
+
+
+def _mounted_wrapper_prefixes(
+    ctx: ScanContext,
+    callees: set[str],
+    prefixes: dict[str, str | None],
+) -> None:
+    content = ctx.content
+    if not any(c not in prefixes for c in callees) or (
+        "import" not in content and "require" not in content
+    ):
+        return
+    imports = _imports(content)
+    imported_map = {
+        local: (imported, spec) for local, imported, spec in imports if not _is_package(spec)
+    }
+    for callee in callees:
+        if callee in prefixes or callee not in imported_map:
+            continue
+        imported_name, spec = imported_map[callee]
+        target = (
+            posixpath.normpath(posixpath.join(posixpath.dirname(ctx.rel_path), spec))
+            if spec.startswith(".")
+            else spec
+        )
+        module = _module_path(target)
+        mounted = ctx.mounts.get(f"{_WRAPPER_MOUNT_KEY}{module}:{imported_name}")
+        if mounted is not None:
+            prefixes[callee] = mounted
 
 
 def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientCallMatch]:
@@ -174,8 +448,10 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
     if not callees and not any("this." in m.url for m in matches):
         return matches
     strings = FileStrings(content, JS_SYNTAX)
+    settle_url_builders(ctx, _imports(content), strings)
     fields = FieldScope(strings)
     prefixes = wrapper_prefixes(content, callees, strings, fields)
+    _mounted_wrapper_prefixes(ctx, callees, prefixes)
     out: list[ClientCallMatch] = []
     for m in matches:
         settled: dict[str, str] = {}
@@ -192,6 +468,9 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
             prefix = prefixes.get(m.callee, "")
         if prefix is None:
             ctx.note_unresolved(m.offset)
+            continue
+        unquoted = m.url[1:-1] if len(m.url) >= 2 and m.url[0] in "'\"`" else m.url
+        if not is_rooted_url(unquoted) and not prefix:
             continue
         if settled or prefix:
             m = replace(m, compose=partial(_compose, settled, prefix))
@@ -213,12 +492,12 @@ def based_url(url: str | None, prefix: str | None, fields: FieldScope) -> str | 
     """*url* with a wrapper's *prefix* put on; None when either base cannot be read."""
     if url is None or prefix is None or unsettled_field(url, fields):
         return None
-    return join_base(prefix, url) if prefix and url.startswith("/") else url
+    return join_base(prefix, url) if prefix else url
 
 
 def _compose(settled: dict[str, str], prefix: str, url: str) -> str:
     url = inline_names(url, settled) if settled else url
-    return join_base(prefix, url) if prefix and url.startswith("/") else url
+    return join_base(prefix, url) if prefix else url
 
 
 def wrapper_prefixes(
@@ -286,10 +565,20 @@ def _definition_body(content: str, paren: int) -> tuple[str, int, int, bool] | s
     param = _FIRST_PARAM_RE.match(params)
     if param is None:
         return None  # destructured: what the URL is cannot be read
-    start = body.start("open")
-    arrow_template = body.group("open") == "`"
-    end = start + 1 if arrow_template else match_paren(content, start, closer="}")
-    return (param.group(1), start, end, arrow_template) if end > 0 else ""
+    if body.group("open"):
+        start = body.start("open")
+        arrow_template = body.group("open") == "`"
+        end = start + 1 if arrow_template else match_paren(content, start, closer="}")
+        return (param.group(1), start, end, arrow_template) if end > 0 else ""
+    start = body.start("arrow_expr")
+    line_end = content.find("\n", start)
+    semi = content.find(";", start)
+    end = len(content)
+    if line_end != -1:
+        end = min(end, line_end)
+    if semi != -1:
+        end = min(end, semi)
+    return (param.group(1), start, end, False)
 
 
 def _url_templates(
@@ -343,6 +632,36 @@ def _template_prefix(
     return ""
 
 
+def wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
+    """Prefixes for exported wrappers defined in *ctx*."""
+    content = ctx.content
+    if "export" not in content or not _HTTP_NAME_RE.search(content):
+        return {}
+    strings = FileStrings(content, JS_SYNTAX)
+    fields = FieldScope(strings)
+    names = {m.group("fn") or m.group("var") for m in _EXPORT_NAMES_RE.finditer(content)}
+    http_names = {n for n in names if n and _HTTP_NAME_RE.search(n)}
+    if not http_names:
+        return {}
+    prefixes = wrapper_prefixes(content, http_names, strings, fields)
+    module = _module_path(ctx.rel_path)
+    mounts = {
+        f"{_WRAPPER_MOUNT_KEY}{module}:{name}": prefix
+        for name, prefix in prefixes.items()
+        if prefix
+    }
+    for m in _EXPORT_NAMES_RE.finditer(content):
+        if m.group("default"):
+            name = m.group("fn") or m.group("var")
+            if prefixes.get(name):
+                mounts[f"{_WRAPPER_MOUNT_KEY}{module}:default"] = prefixes[name]
+    for m in _EXPORT_DEFAULT_RE.finditer(content):
+        name = m.group("name")
+        if prefixes.get(name):
+            mounts[f"{_WRAPPER_MOUNT_KEY}{module}:default"] = prefixes[name]
+    return mounts
+
+
 class JsClientsDialect:
     name = "js-clients"
     extensions = JS_TS
@@ -353,14 +672,33 @@ class JsClientsDialect:
     requires = ("fetch", "'/", '"/', "`/", "${", "http", "axios", "import", "require", "export")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
-        return client_mounts(ctx) | environment_mounts(ctx) | exports_mounts(ctx)
+        return (
+            client_mounts(ctx)
+            | environment_mounts(ctx)
+            | exports_mounts(ctx)
+            | factory_mounts(ctx)
+            | url_builder_mounts(ctx)
+            | wrapper_mounts(ctx)
+        )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
         from_clients, clients = client_calls(ctx)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
-        fetches = [m for m in fetch_calls(content) if _callee(content, m.offset, m.offset + 5) not in clients]
-        matches = with_bases(ctx, [*fetches, *wrapper_calls(content, clients)])
+        fetches = [
+            m
+            for m in fetch_calls(content)
+            if _callee(content, m.offset, m.offset + 5) not in clients
+        ]
+        matches = factory_bases(
+            ctx,
+            with_bases(
+                ctx,
+                [*fetches, *http_resource_calls(content), *wrapper_calls(content, clients)],
+            ),
+        )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.
-        constants = string_constants(content, JS_SYNTAX) if any("${" in m.url for m in matches) else {}
+        constants = (
+            string_constants(content, JS_SYNTAX) if any("${" in m.url for m in matches) else {}
+        )
         return from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)

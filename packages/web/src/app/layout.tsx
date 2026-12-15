@@ -112,8 +112,10 @@ export default async function RootLayout({
               {/* Printed, the shell unclips so a long page (a chat
                   transcript) flows across sheets instead of one viewport. */}
               <div className="flex h-screen flex-col overflow-hidden print:block print:h-auto print:overflow-visible">
-                <UpgradeBanner />
-                <ReleaseMoment firstRepoId={repos[0]?.id ?? null} />
+                <div className="contents print:hidden">
+                  <UpgradeBanner />
+                  <ReleaseMoment firstRepoId={repos[0]?.id ?? null} />
+                </div>
                 <div className="flex flex-1 overflow-hidden print:block print:overflow-visible">
                 <Sidebar
                   repos={repos}

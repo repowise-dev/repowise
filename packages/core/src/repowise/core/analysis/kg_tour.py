@@ -19,6 +19,7 @@ from repowise.core.analysis.kg_inputs import (
     _is_barrel,
 )
 from repowise.core.analysis.knowledge_graph import KnowledgeGraphResult, _slugify
+from repowise.core.code_origin import path_origin
 from repowise.core.generation.layers import ADJACENT_LAYERS, compute_layer_order, infer_layer
 from repowise.core.generation.tour import (
     DEFAULT_MAX_STOPS,
@@ -437,13 +438,17 @@ def _walk_universe(ctx: _TourContext, overview_target: str | None) -> list[str]:
     """Files the walk may visit.
 
     The README is the overview stop, so it stays out of the walk. Tests and
-    examples are excluded before build_tour spends its step budget on them.
+    examples are excluded before build_tour spends its step budget on them,
+    and so is code whose origin is not production (a ``scripts/`` gate,
+    generated code) unless nothing else is left.
     """
-    return [
+    universe = [
         p
         for p in ctx.paths
         if p != overview_target and not ctx.off_the_walk(p) and not _in_dot_dir(p)
     ]
+    production = [p for p in universe if path_origin(p) == "production"]
+    return production or universe
 
 
 def _base_tour(
@@ -764,8 +769,11 @@ def _code_only(paths: list[str], ctx: _TourContext) -> list[str]:
 
 
 def _may_face_a_layer(path: str, ctx: _TourContext, manifest_names: frozenset[str]) -> bool:
-    """Support files, re-export shells, dot-dir tooling and manifests never face a layer."""
+    """Support files, re-export shells, dot-dir tooling, manifests and code
+    whose origin is not production never face a layer."""
     if is_support_path(path) or path in ctx.barrels or _in_dot_dir(path):
+        return False
+    if path_origin(path) != "production":
         return False
     return PurePosixPath(path).name not in manifest_names
 

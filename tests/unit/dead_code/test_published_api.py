@@ -371,3 +371,42 @@ def test_an_npm_package_publishes_unless_private(tmp_path: Path) -> None:
         "packages/server/src/app.ts",
         "packages/old/lib/d.js",
     ) == [True, False, False, False, False, True]
+
+
+def test_an_installed_cmake_library_publishes_its_functions(tmp_path: Path) -> None:
+    """aeron's C client: a library ``install(TARGETS)`` ships is used outside the repository."""
+    _write(
+        tmp_path,
+        {
+            "CMakeLists.txt": "add_subdirectory(client)\n",
+            "client/CMakeLists.txt": (
+                "add_library(aeron SHARED ${SOURCE})\n"
+                "add_library(aeron::aeron ALIAS aeron)\n"
+                "if (AERON_INSTALL_TARGETS)\n"
+                "    install(\n        TARGETS aeron\n        EXPORT aeron-targets\n"
+                "        RUNTIME DESTINATION lib)\n"
+                '    install(DIRECTORY ./ DESTINATION include/aeron FILES_MATCHING PATTERN "*.h")\n'
+                "endif ()\n"
+            ),
+            "client/util/CMakeLists.txt": "target_sources(aeron PRIVATE strutil.c)\n",
+            "client/test/CMakeLists.txt": "add_executable(client_test client_test.c)\n",
+            "support/CMakeLists.txt": "add_library(test_support STATIC loss.c)\n",
+            "driver/CMakeLists.txt": (
+                "# install(TARGETS aeron_driver)\nadd_library(aeron_driver SHARED driver.c)\n"
+            ),
+            "tools/CMakeLists.txt": "add_library(ext SHARED IMPORTED)\ninstall(TARGETS ext)\n",
+            "hidden/CMakeLists.txt": "set(CMAKE_C_VISIBILITY_PRESET hidden)\nadd_subdirectory(core)\n",
+            "hidden/core/CMakeLists.txt": "add_library(core SHARED core.c)\ninstall(TARGETS core)\n",
+        },
+    )
+    assert _demoted(
+        tmp_path,
+        "c",
+        "client/aeron_context.c",
+        "client/util/strutil.c",
+        "client/test/client_test.c",
+        "support/loss.c",
+        "driver/driver.c",
+        "tools/ext.c",
+        "hidden/core/core.c",
+    ) == [True, True, False, False, False, False, False]

@@ -84,6 +84,8 @@ class UpsertGate:
       the rows that change was about. Build it from a SELECT in the same call,
       after any write the caller makes to that table, and exclude any key the
       caller then deletes.
+    - *stamp* is written on every changed row and never compared, such as an
+      ``updated_at`` that ``update_fn`` sets: an unchanged row keeps its own.
     """
 
     key_column: Any
@@ -92,6 +94,7 @@ class UpsertGate:
     float_columns: frozenset[str] = field(default_factory=frozenset)
     float_atol: float = 0.0
     prefetched: dict[Any, tuple] | None = None
+    stamp: dict[str, Any] = field(default_factory=dict)
 
 
 def _gate_unchanged(gate: UpsertGate, index: dict[str, int], item: Any, stored: tuple) -> bool:
@@ -280,7 +283,7 @@ def _sort_gated_items(
             continue
         values = gate.item_values_fn(item)
         if values.keys() <= index.keys():
-            rewrites.append((key, values))
+            rewrites.append((key, {**values, **gate.stamp}))
             continue
         surviving.append(item)
         gated_keys.append(key)

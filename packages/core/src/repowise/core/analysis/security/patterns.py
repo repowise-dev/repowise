@@ -11,7 +11,18 @@ import re
 # the same way ``HEALTH_ANALYZER_VERSION`` forces a full health re-score
 # (#3072). Without this, a scanner fix only ever reaches a file a user
 # happens to edit.
-SECURITY_SCANNER_VERSION = 7
+#
+# 8 (0.63): sample passwords and a committed keystore's password rate low
+# (#6244); a dotted key name is not a secret; in tests, docs and samples a
+# heuristic secret rates low and a provider key format keeps its severity.
+#
+# 9 (0.64): a config key name is no hard-coded credential (#4470), and a public
+# client Google key and a named test key file rate low (#7183).
+#
+# 10 (0.64.1): a tagged SQL template, a secret that is a shell or CI variable
+# reference and a hand-written provider key are not reported (#7339), and the
+# ignore marker covers every line a finding spans plus a next-line form (#7340).
+SECURITY_SCANNER_VERSION = 10
 
 
 def security_scanner_changed(state: dict) -> bool:
@@ -285,6 +296,13 @@ _JS_ONLY_KINDS = frozenset(
         "reject_unauthorized_false",
         "public_env_secret",
     }
+)
+
+
+#: Every kind the registry reports, which ``security.ignore_kinds`` may name.
+#: ``security_sensitive_symbol`` is a symbol-name note, never a gate finding.
+RULE_KINDS: frozenset[str] = frozenset(
+    kind for _, kind, _ in (*_PATTERNS, *_SPANNING_PATTERNS, *_CALL_PATTERNS)
 )
 
 

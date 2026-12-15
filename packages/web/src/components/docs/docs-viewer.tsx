@@ -315,6 +315,8 @@ interface DocsViewerProps {
   onGenerated?: () => void;
   /** A `?page=` id whose fetch settled with nothing. See `DocsReader`. */
   missingPageId?: string | undefined;
+  /** The page's step band, in the reading column. See `DocsReader`. */
+  topSlot?: React.ReactNode;
 }
 
 /**
@@ -333,6 +335,7 @@ export function DocsViewer({
   sidebarOpen,
   onGenerated,
   missingPageId,
+  topSlot,
 }: DocsViewerProps) {
   const t = useTranslations("docs");
   const readerCopy = useDocsReaderCopy();
@@ -386,6 +389,7 @@ export function DocsViewer({
       // The page's own model action sits in its metadata row, on the page
       // types a model writes. Not passed as `upgradeSlot` as well: one action
       // per page, not a second copy at the foot.
+      topSlot={topSlot}
       pageActionSlot={
         page && isModelWrittenType(page.page_type) ? (
           <PageGenerateButton

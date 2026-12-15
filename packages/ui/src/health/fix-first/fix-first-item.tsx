@@ -16,7 +16,7 @@ import { ChevronDown } from "lucide-react";
 import type { FixItem, FixStep, FixTier } from "@repowise-dev/types/fix-first";
 import type { OpportunityStatus } from "@repowise-dev/types/refactoring";
 
-import { getLanguageFromPath } from "../../c4/panels/CodeViewer";
+import { getLanguageFromPath } from "../../lib/language-from-path";
 import { HighlightedCodeBlock } from "../../shared/code-block";
 import { CommandLine } from "../../shared/command-line";
 import { PlaceholderHint } from "../../refactoring/placeholder-hint";
@@ -38,6 +38,7 @@ const TIER_DOT: Record<FixTier, string> = {
   now: "bg-[var(--color-text-primary)]",
   next: "bg-[var(--color-text-tertiary)]",
   later: "border border-[var(--color-text-tertiary)]",
+  investigate: "border border-[var(--color-text-primary)]",
 };
 
 
@@ -79,6 +80,8 @@ export function FixFirstItem({
   const href = fileHref?.(item.target.file_path, item.target.line_start);
   const reason = tierReason(item);
   const firstStep = item.tier !== "later" ? item.action.steps[0] : undefined;
+  // An investigate item's step is what its run says the time is, not a fix.
+  const stepLabel = item.tier === "investigate" ? "Look first" : "First step";
 
   return (
     <li className="py-1.5">
@@ -87,7 +90,7 @@ export function FixFirstItem({
           column from sm; on a phone it rides above the title. */}
       <div className="flex min-w-0 flex-col sm:flex-row sm:items-start sm:gap-3">
         <span
-          className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5 text-[var(--color-text-secondary)] sm:w-14"
+          className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5 text-[var(--color-text-secondary)] sm:w-20"
           {...(reason ? { title: reason } : {})}
         >
           <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${TIER_DOT[item.tier]}`} />
@@ -130,7 +133,7 @@ export function FixFirstItem({
           {/* Open, the steps below say it in full. */}
           {firstStep && !expanded ? (
             <p className="mt-0.5 min-w-0 text-xs leading-4 text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-              First step <span className="text-[var(--color-text-secondary)]">{firstStep.text}</span>
+              {stepLabel} <span className="text-[var(--color-text-secondary)]">{firstStep.text}</span>
             </p>
           ) : null}
 
@@ -209,7 +212,7 @@ function Steps({
   }
   return (
     <section>
-      <h4 className={MICRO}>Steps</h4>
+      <h4 className={MICRO}>{item.tier === "investigate" ? "Look first" : "Steps"}</h4>
       <ol className="mt-1.5 flex flex-col gap-2">
         {steps.map((step) => {
           const where = `${step.file_path}${step.line ? `:${step.line}` : ""}`;

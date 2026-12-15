@@ -50,7 +50,7 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
-async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
+async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
     One writer for the full index and the incremental update. A partial report
@@ -59,7 +59,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
     holds exactly that, on both paths.
 
     Best-effort: a snapshot that fails to write is logged and never fails the
-    run that produced the rows it describes.
+    run that produced the rows it describes. Returns False only for that failure.
     """
     from sqlalchemy import select
 
@@ -80,7 +80,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             .all()
         )
         if not metrics:
-            return
+            return True
         findings = list(
             (
                 await session.execute(
@@ -103,6 +103,8 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             await save_health_snapshot(session, repo_id, **fields)
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
+        return False
+    return True
 
 
 def _metric_file_path(metric: Any) -> str | None:
@@ -279,6 +281,7 @@ async def _persist_health_subsystems(
     analyzed_commit: str | None,
     repo_path: Any,
     refresh_governance: bool,
+    compose_queue: bool = True,
 ) -> None:
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
@@ -329,7 +332,13 @@ async def _persist_health_subsystems(
         )
         if refresh_governance:
             await _refresh_governance_best_effort(session, repo_id)
-        await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=analyzed_commit)
+        # Fold the plans just written into per-file opportunities. Last in the
+        # savepoint because it composes over the stored rows, so it has to see
+        # the reconciliation above rather than the detector output.
+        if compose_queue:
+            await finalize_refactoring_opportunities(
+                session, repo_id, analyzed_commit=analyzed_commit
+            )
 
 
 async def save_full_health_report(
@@ -342,7 +351,8 @@ async def save_full_health_report(
     refresh_governance: bool = False,
     traversal_stats: Any = None,
     skipped_generated_files: list[str] | None = None,
-) -> None:
+    compose_queue: bool = True,
+) -> bool:
     """Full-replace a repository's health rows and everything derived from them.
 
     Both callers that re-score every file land here: the analysis phase of an
@@ -385,7 +395,7 @@ async def save_full_health_report(
             await _save_skipped_generated_placeholders(
                 session, repo_id, gen_metrics, analyzed_commit
             )
-        return
+        return False
 
     if gen_metrics:
         metrics.extend(gen_metrics)
@@ -398,7 +408,9 @@ async def save_full_health_report(
         analyzed_commit=analyzed_commit,
         repo_path=repo_path,
         refresh_governance=refresh_governance,
+        compose_queue=compose_queue,
     )
+    return True
 
 
 async def _refresh_governance_best_effort(session: Any, repo_id: str) -> None:

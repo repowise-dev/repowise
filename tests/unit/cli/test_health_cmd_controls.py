@@ -305,3 +305,48 @@ def test_the_performance_line_leads_with_the_causes_worth_fixing_now() -> None:
         "4 causes worth fixing now · 415 open in production code · 926 overall · "
         "9.03/10K covered LOC · avg score 9.7/10" in out
     )
+    assert "to investigate" not in out
+
+
+def test_the_performance_line_names_the_causes_to_investigate() -> None:
+    """Measured hotspots with no next step are not counted as worth fixing now."""
+    from repowise.cli.commands.health_cmd.summary import _render_performance_section
+    from repowise.core.analysis.health.perf.coverage import PerfCoverage
+    from repowise.core.persistence.crud.analysis.performance import PerformanceHeadline
+
+    coverage = PerfCoverage(analyzed_files=10, covered_files=9, covered_nloc=9000, total_nloc=10000)
+    report = SimpleNamespace(kpis={"performance_average": 10.0})
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_performance_section(report, coverage, PerformanceHeadline(0, 7, 7, 3.02, 3))
+    assert (
+        "0 causes worth fixing now · 3 to investigate · 7 open in production code · 7 overall"
+        in console.file.getvalue()
+    )
+
+
+def test_the_report_names_the_measured_hotspots_get_health_leaves_out() -> None:
+    """The CLI counts them and get_health does not, so the gap is labelled."""
+    from repowise.cli.commands.health_cmd.summary import _render_agent_hidden_line
+
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_agent_hidden_line(0)
+        assert console.file.getvalue() == ""
+        _render_agent_hidden_line(2)
+    assert "count 2 measured hotspots with no next step" in console.file.getvalue()
+    assert "get_health leaves those out" in console.file.getvalue()
+
+
+def test_the_headline_floors_every_score_as_status_and_the_web_do() -> None:
+    """8.07 prints 8.0, the figure ``repowise status``, the badge and every page show."""
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch.object(health_module, "console", console):
+        health_module._render_headline(
+            {"average_health": 8.07, "hotspot_health": 6.99, "worst_performer_score": 3.17},
+            False,
+            0,
+        )
+    out = console.file.getvalue()
+    assert "Code health: 8.0/10" in out
+    assert "Hotspot: 6.9/10" in out and "Worst: 3.1/10" in out

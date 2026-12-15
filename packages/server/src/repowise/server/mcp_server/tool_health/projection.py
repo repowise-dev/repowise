@@ -56,7 +56,9 @@ _INCLUDE_OF_KEY = {
         ),
         "refactoring",
     ),
-    **{k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if")},
+    **{
+        k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if", "errors")
+    },
 }
 
 #: Which control accepts each value, to name the right one for a swapped value.

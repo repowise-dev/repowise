@@ -43,17 +43,23 @@ def start_call_task(coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
 
 
 def ends_call_tasks(fn: Callable[..., Coroutine[Any, Any, Any]]) -> Callable[..., Any]:
-    """Wrap tool *fn* so every helper it starts is cancelled and awaited when it ends."""
+    """Wrap tool *fn* so every helper it starts is cancelled and awaited when it ends.
+
+    The call and its helpers also share their git reads (:func:`shared_git_reads`):
+    they review one change, and several of them ask git the same question.
+    """
+    from repowise.core.analysis.git_cli import shared_git_reads
 
     @functools.wraps(fn)
     async def wrapped(*args: Any, **kwargs: Any) -> Any:
         tasks: set[asyncio.Future] = set()
-        token = _CALL_TASKS.set(tasks)
-        try:
-            return await fn(*args, **kwargs)
-        finally:
-            _CALL_TASKS.reset(token)
-            await cancel_and_wait(tasks)
+        with shared_git_reads():
+            token = _CALL_TASKS.set(tasks)
+            try:
+                return await fn(*args, **kwargs)
+            finally:
+                _CALL_TASKS.reset(token)
+                await cancel_and_wait(tasks)
 
     return wrapped
 

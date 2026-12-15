@@ -119,7 +119,7 @@ from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
 from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
-from repowise.server.mcp_server._savings.interaction import timed_stage
+from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
     _gather_body_candidates,
@@ -186,11 +186,13 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
     lead_file,
     neighbor_evidence,
 )
+from repowise.server.mcp_server.tool_answer.origin import origin_hint, origin_reply, wants_origin
 from repowise.server.mcp_server.tool_answer.payload import (
     _apply_lean_high,  # noqa: F401  — backward-compatible helper re-export
     _build_best_guesses,  # noqa: F401  — re-exported: imported from here by tests
@@ -225,6 +227,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     drop_ruled_out_files,
     lead_with_files,
     place_named_files,
+    role_named_symbols,
 )
 from repowise.server.mcp_server.tool_answer.synthesis import (
     _hash_answer_identity,
@@ -362,7 +365,13 @@ async def _run_retrieval_pipeline(
     hits = filter_dicts_by_key(hits, "target_path", exclude_spec)
     _stamp_hybrid_rank(hits)
 
-    question_ids = _extract_question_identifiers(question)
+    # A speed question's `GET /path` names a route: the measured row answers it.
+    question_ids = _extract_question_identifiers(question) - route_verbs(question)
+    # "the main function of agentd": a plain word typed as code by its noun,
+    # kept only when the question's words pin it to one file.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            question_ids |= await role_named_symbols(session, repo_id, question, question_ids)
 
     # Coverage re-rank before any graph-aware bias so conjunctive matches survive.
     hits = _rerank_by_coverage(hits, question)
@@ -374,7 +383,7 @@ async def _run_retrieval_pipeline(
         await _apply_pagerank_bias(hits, ctx)
     # 1-hop walk rescues "right module, wrong file" near-misses.
     with contextlib.suppress(Exception):
-        hits = await _expand_via_graph(hits, ctx, repo_id)
+        hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
     # Graph expansion can pull excluded neighbors back in; re-filter before the cap.
     hits = filter_dicts_by_key(hits, "target_path", exclude_spec)
     # Symbol anchoring: force a question-named symbol's defining file in as a
@@ -403,7 +412,9 @@ async def _run_retrieval_pipeline(
     # anchors the function holding it.
     with contextlib.suppress(Exception):
         async with get_session(ctx.session_factory) as session:
-            hits = await value_line_anchor_hits(ctx, session, repo_id, question, question_ids, hits)
+            hits = await value_line_anchor_hits(
+                ctx, session, repo_id, question, question_ids, hits, exclude_spec
+            )
     # Flow-path expansion: when the question anchors 2+ endpoints, inject the
     # files on the path between them, reaching a far endpoint 1-hop expansion
     # cannot. This and the stages below run before the cap so an injected file
@@ -421,13 +432,15 @@ async def _run_retrieval_pipeline(
         with contextlib.suppress(Exception):
             async with get_session(ctx.session_factory) as session:
                 hits, flow_paths = await _expand_via_flow_path(
-                    session, repo_id, hits, question, question_ids
+                    session, repo_id, hits, question, question_ids, exclude_spec
                 )
     # Neighborhood re-rank: for flow questions whose target file is never named,
     # re-rank the 1-2 hop neighborhood of the top hits. No-op on other shapes.
     with contextlib.suppress(Exception):
         async with get_session(ctx.session_factory) as session:
-            hits = await _expand_via_neighbor_rerank(session, repo_id, hits, question, ctx)
+            hits = await _expand_via_neighbor_rerank(
+                session, repo_id, hits, question, ctx, exclude_spec
+            )
     # Parent-concept surfacing: a subsystem-shaped question leads with the
     # rollup page for the subsystem. No-op on other shapes, and skipped once a
     # call trace answers the question: its entry file must keep the lead.
@@ -598,19 +611,34 @@ def _empty_question_payload(t0: float) -> dict:
     )
 
 
-async def _data_shape_answer(question: str, ctx, repository, t0: float) -> dict | None:
+async def _data_shape_answer(ask: _Ask, scoped: ScopeResolution) -> dict | None:
     """The data-shape reply, mined from live source, or ``None`` when not grounded.
 
     Runs before cache and retrieval: retrieval scatters across every consumer
-    of the blob.
+    of the blob. Mines only inside the scope; a scope holding no indexed file
+    mines nothing and the scope-miss reply answers.
     """
+    question, ctx, repository, t0 = ask.question, ask.ctx, ask.repository, ask.t0
+    if scoped.missing and scoped.scope is None:
+        return None
     ds_ids = _extract_question_identifiers(question)
     if not _is_data_shape_question(question, ds_ids):
         return None
-    grounded = await asyncio.to_thread(mine_data_shape, getattr(ctx, "path", None), ds_ids)
+    grounded = await asyncio.to_thread(
+        mine_data_shape, getattr(ctx, "path", None), ds_ids, scoped.scope
+    )
     if grounded is None:
         return None
     return build_data_shape_payload(grounded, t0, repository)
+
+
+async def _origin_answer(ask: _Ask, scope: str | None) -> dict | None:
+    """The origin reply for "which change introduced X", or ``None``."""
+    try:
+        return await origin_reply(ask, scope)
+    except Exception:
+        _log.warning("get_answer: origin lookup failed", exc_info=True)
+        return None
 
 
 async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
@@ -722,12 +750,13 @@ async def _named_fix_history(ask: _Ask, hits: list[dict]) -> list[dict]:
 
 
 def _fallback_targets(hits: list[dict]) -> list[str]:
-    """Readable paths of the top hits, for the agent to verify."""
-    return [
-        h["target_path"]
-        for h in hits
-        if h.get("target_path") and _is_readable_path(h["target_path"])
-    ]
+    """Readable paths of the top hits, for the agent to verify.
+
+    A symbol row's target (``path::Name``) is reduced to its file: Read cannot
+    open the ``::`` form, and two rows of one file name it once.
+    """
+    paths = (str(h.get("target_path") or "").split("::", 1)[0] for h in hits)
+    return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
 
 async def _attach_excerpts(hits: list[dict], ctx) -> None:
@@ -884,6 +913,7 @@ async def _graded_payload(
     )
     if retrieved.scope and grade.split_names:
         grade = grade._replace(split_names=_split_in_scope(grade.split_names, retrieved.scope))
+    note_grade_reason(grade.grade_reason)
     if grade.off_topic:
         return _off_topic_payload(ask, grade.off_topic), grade, []
     payload = await build_synthesized_payload(
@@ -1089,15 +1119,20 @@ async def get_answer(
         repo_id = repository.id
     ask = _Ask(question, ctx, repository, repo_id, exclude_spec, t0)
 
-    shaped = await _data_shape_answer(question, ctx, repository, t0)
-    if shaped is not None:
-        return shaped
-
-    # Normalize once, then use the same value for retrieval and cache identity.
-    # The versioned identity deliberately misses legacy question-only rows.
-    # Several prefixes are one union; a prefix the index lacks is said, not
-    # silently searched.
+    # Normalize once, then use the same value for the data-shape miner,
+    # retrieval and cache identity. The versioned identity deliberately misses
+    # legacy question-only rows. Several prefixes are one union; a prefix the
+    # index lacks is said, not silently searched.
     scoped = await _resolve_scope(ask, scope)
+    shaped = await _data_shape_answer(ask, scoped)
+    if shaped is not None:
+        return _with_scope_note(shaped, scoped)
+    # Before cache and retrieval: retrieval answers "which PR added X" with
+    # X's definition, and an origin reply costs one git log, not a synthesis.
+    origin = await _origin_answer(ask, scope)
+    if origin is not None:
+        return origin
+
     if scoped.missing and scoped.scope is None:
         return _scope_miss_payload(ask, scoped)
     normalized_scope = scoped.scope
@@ -1144,6 +1179,11 @@ async def get_answer(
     agreement_dominant = _agreement(hits)
 
     def _finish(payload: dict, *, keep: bool = False, candidates: bool = True) -> dict:
+        if wants_origin(question):
+            # An origin question no symbol could be pinned to: the code-shaped
+            # answer stands, and the next step is the history of that code.
+            targets = _fallback_targets(hits)
+            payload["next_action_hint"] = origin_hint(targets[0] if targets else None)
         _with_scan_gaps(payload, retrieved.homonyms)
         if fix_history:
             payload["fix_history"] = fix_history

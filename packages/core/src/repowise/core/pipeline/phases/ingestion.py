@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import time
 from collections import Counter
@@ -384,7 +385,7 @@ def _parse_one(path_and_fi_and_bytes: tuple) -> Any:
     both are plain dataclasses and therefore picklable.
     """
     global _WORKER_PARSER
-    fi, source = path_and_fi_and_bytes
+    fi, source, *facts = path_and_fi_and_bytes
     try:
         if _WORKER_PARSER is None:
             from repowise.core.ingestion import ASTParser
@@ -393,7 +394,7 @@ def _parse_one(path_and_fi_and_bytes: tuple) -> Any:
             quiet_worker_logs()
 
             _WORKER_PARSER = ASTParser()
-        return _WORKER_PARSER.parse_file(fi, source)
+        return _WORKER_PARSER.parse_file(fi, source, facts[0] if facts else None)
     except MemoryError:
         # Raised, not folded into an error tuple: the parent reports it as a
         # file it gave up on (see ``report_parse_failures``).
@@ -408,6 +409,7 @@ def _split_cached(
     progress: ProgressCallback | None,
     *,
     write_cache: bool = True,
+    macro_facts: Any = None,
 ) -> tuple[Any, dict[int, Any], list[tuple[int, tuple, str]], list[Any]]:
     """Partition pre-read files into parse-cache hits and misses.
 
@@ -433,6 +435,8 @@ def _split_cached(
         cache.load()
     except Exception as exc:
         logger.debug("parse_cache_init_failed", error=str(exc))
+    if cache is not None and macro_facts is not None:
+        cache.key_on_macro_facts(macro_facts.files, macro_facts.digest)
 
     # Fingerprints hash the original bytes, so take them before extraction
     # swaps a document's bytes for its Markdown.
@@ -643,7 +647,10 @@ async def _traverse_stage(
 
 
 def _parse_in_process(
-    to_parse: list[tuple], results: list[Any], on_done: Callable[[int], None] | None
+    to_parse: list[tuple],
+    results: list[Any],
+    on_done: Callable[[int], None] | None,
+    macro_facts: Any = None,
 ) -> None:
     """Sequential in-process parse of every slot still ``PENDING``.
 
@@ -661,7 +668,7 @@ def _parse_in_process(
         try:
             if parser is None:
                 parser = ASTParser()
-            results[i] = parser.parse_file(fi, source)
+            results[i] = parser.parse_file(fi, source, _facts_for(fi, macro_facts))
         except Exception as exc:
             results[i] = (fi.abs_path, str(exc))
         if on_done is not None:
@@ -673,6 +680,7 @@ def parse_guarded(
     *,
     on_done: Callable[[int], None] | None = None,
     on_fallback: Callable[[Exception], None] | None = None,
+    macro_facts: Any = None,
 ) -> list[Any]:
     """Parse ``(idx, (FileInfo, bytes), hash)`` triples; results in *to_parse* order.
 
@@ -703,7 +711,7 @@ def parse_guarded(
 
     try:
         if pool_indices:
-            pool_items = [to_parse[i][1] for i in pool_indices]
+            pool_items = [_with_facts(to_parse[i][1], macro_facts) for i in pool_indices]
             pool_results = [PENDING] * len(pool_indices)
             workers = parse_pool_workers(len(pool_indices))
             pool_done = (
@@ -726,7 +734,7 @@ def parse_guarded(
                         results[pool_indices[sub_i]] = res
 
         if serial_indices:
-            serial_items = [to_parse[i][1] for i in serial_indices]
+            serial_items = [_with_facts(to_parse[i][1], macro_facts) for i in serial_indices]
             serial_results = [PENDING] * len(serial_indices)
             serial_done = (
                 None
@@ -752,8 +760,35 @@ def parse_guarded(
             on_fallback(pool_exc)
         else:
             logger.warning("parse_pool_unavailable", error=str(pool_exc))
-        _parse_in_process(to_parse, results, on_done)
+        _parse_in_process(to_parse, results, on_done, macro_facts)
     return results
+
+
+def macro_facts_of(repo_path: Path, fi_and_bytes: list[tuple]) -> Any:
+    """The repo's :class:`MacroFacts` from the bytes already read, or None.
+
+    Computed once per run, before the cache split, so every parse of the run
+    (pool, fallback, cache key) reads the same facts.
+    """
+    from repowise.core.ingestion.cpp_active_arms import compute_macro_facts
+
+    try:
+        return compute_macro_facts(
+            repo_path, ((fi.path, fi.language, source) for fi, source in fi_and_bytes)
+        )
+    except Exception as exc:  # a facts bug must not fail the parse: first live arm
+        logger.warning("macro_facts_failed", error=str(exc))
+        return None
+
+
+def _facts_for(fi: Any, macro_facts: Any) -> Any:
+    """*macro_facts* for a file that defines a multi-arm macro, else None."""
+    return macro_facts if macro_facts is not None and fi.path in macro_facts.files else None
+
+
+def _with_facts(item: tuple, macro_facts: Any) -> tuple:
+    facts = _facts_for(item[0], macro_facts)
+    return item if facts is None else (*item, facts)
 
 
 def report_parse_failures(to_parse: list[tuple], results: list[Any]) -> str | None:
@@ -786,6 +821,7 @@ async def _parse_misses(
     *,
     fallback_event: str,
     warn_on_fallback: bool,
+    macro_facts: Any = None,
 ) -> list[Any]:
     if not to_parse:
         return []
@@ -804,19 +840,26 @@ async def _parse_misses(
 
     def on_fallback(pool_exc: Exception) -> None:
         logger.warning(fallback_event, error=str(pool_exc))
-        if warn_on_fallback:
-            # Said out loud, not only logged: the index is still correct, but
-            # one process instead of up to eight makes a large repo several
-            # times slower for a reason nothing on screen explained.
+        on_message = getattr(progress, "on_message", None)
+        if warn_on_fallback and on_message is not None:
+            # Said out loud, not only logged: one process instead of up to
+            # eight makes a large repo several times slower for a reason
+            # nothing on screen explained. A "notice", not a warning: every
+            # file is still parsed, so the index is complete and the run must
+            # not end "finished with gaps" or be recorded as degraded.
             loop.call_soon_threadsafe(
-                emit_warning,
-                progress,
+                on_message,
+                "notice",
                 f"Parallel parsing unavailable ({pool_exc}); "
                 "falling back to a single process, which is much slower.",
             )
 
     results = await asyncio.to_thread(
-        parse_guarded, to_parse, on_done=on_done, on_fallback=on_fallback
+        parse_guarded,
+        to_parse,
+        on_done=on_done,
+        on_fallback=on_fallback,
+        macro_facts=macro_facts,
     )
     message = report_parse_failures(to_parse, results)
     if message:
@@ -881,8 +924,9 @@ async def _parse_stage(
     if progress:
         progress.on_phase_start("parse", len(file_infos))
     fi_and_bytes: list[tuple] = _read_sources(file_infos, progress)
+    macro_facts = await asyncio.to_thread(macro_facts_of, repo_path, fi_and_bytes)
     parse_cache, cached_hits, to_parse, skipped = await asyncio.to_thread(
-        _split_cached, repo_path, fi_and_bytes, None,
+        functools.partial(_split_cached, macro_facts=macro_facts), repo_path, fi_and_bytes, None
     )
     drop_skipped_documents(file_infos, stats, skipped)
     _emit_skipped_sources(progress, skipped)
@@ -890,7 +934,11 @@ async def _parse_stage(
         for _ in [*cached_hits, *skipped]:
             progress.on_item_done("parse")
     parse_results = await _parse_misses(
-        to_parse, progress, fallback_event=fallback_event, warn_on_fallback=warn_on_fallback
+        to_parse,
+        progress,
+        fallback_event=fallback_event,
+        warn_on_fallback=warn_on_fallback,
+        macro_facts=macro_facts,
     )
     merged = _merge_parse_results(cached_hits, to_parse, parse_results, parse_cache)
     parsed_files, source_map = _collect_parsed(fi_and_bytes, merged)
@@ -904,7 +952,7 @@ def _detect_tech_items(
 ) -> list:
     """Detect the repo's tech stack; a failure warns and yields ``[]``."""
     try:
-        from repowise.core.generation.editor_files.tech_stack import detect_tech_stack
+        from repowise.core.ingestion.tech_stack import detect_tech_stack
 
         return detect_tech_stack(repo_path)
     except Exception as tech_exc:

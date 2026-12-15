@@ -511,3 +511,272 @@ class Real:
     assert out["fields"] == ["author", "commit_sha", "line_count"]
     # No served source may point at the gitignored copy.
     assert all(s["file"] != "ignored/leak.py" for s in out["sources"])
+
+
+# --- Text that only looks like a documented shape --------------------------
+
+
+def test_contraction_apostrophes_are_not_fields(tmp_path):
+    """``"doesn't" : "don't"`` pairs a double quote with an apostrophe.
+
+    Read as quotes it yields fields ``doesn`` and ``don``; a field's closing
+    quote must match its opening one.
+    """
+    _write(
+        tmp_path,
+        "pkg/copy.py",
+        """\
+LABELS = {
+    "agent_status": "listed",
+    # agent_status note: {"doesn't" if one else "don't"} have this tool
+}
+""",
+    )
+    assert mine_data_shape(tmp_path, {"agent_status"}) is None
+
+
+def test_template_interpolation_is_not_a_shape(tmp_path):
+    """A backtick line holding ``${...}`` is a template literal, which is code."""
+    _write(
+        tmp_path,
+        "ui/copy.ts",
+        """\
+export const links = { get_summary: "Open" };
+export const line = (o) => `${o["mode_name"] + o["mode_kind"]} for get_summary`;
+""",
+    )
+    assert mine_data_shape(tmp_path, {"get_summary"}) is None
+
+
+def test_value_tokens_are_not_fields(tmp_path):
+    """In ``{"fts": "ok"}`` the token after the colon is a value, not a key."""
+    _write(
+        tmp_path,
+        "pkg/legs.py",
+        '''\
+def leg_outcomes() -> dict[str, str]:
+    """Outcomes, e.g. ``{"fts": "ok", "vector": "timeout"}``."""
+    return {}
+''',
+    )
+    out = mine_data_shape(tmp_path, {"leg_outcomes"})
+    assert out is not None
+    assert out["fields"] == ["fts", "vector"]
+
+
+def test_dict_unpacking_is_not_a_comment_line(tmp_path):
+    """``**{...}`` starts with ``*`` like a JSDoc line but is executable code."""
+    _write(
+        tmp_path,
+        "pkg/project.py",
+        """\
+TABLE = {
+    "summary": "x",
+    **{k: k for k in ("trend", "coverage", "untested_score")},
+}
+""",
+    )
+    assert mine_data_shape(tmp_path, {"untested_score"}) is None
+
+
+def test_docstring_shape_belongs_to_its_function_not_a_name_used_below(tmp_path):
+    """A docstring documents the def above it; a name the body uses after the
+    docstring is not what the shape describes."""
+    _write(
+        tmp_path,
+        "pkg/store.py",
+        '''\
+def vector_breakdown(store):
+    """Returns ``{"total", "page_count", "decision_count"}``."""
+    from pkg.semantic_index import PREFIX
+    return semantic_index_count(store, PREFIX)
+''',
+    )
+    assert mine_data_shape(tmp_path, {"semantic_index_count"}) is None
+    out = mine_data_shape(tmp_path, {"vector_breakdown"})
+    assert out is not None
+    assert out["fields"] == ["total", "page_count", "decision_count"]
+
+
+def test_comment_shape_belongs_to_the_line_below_it(tmp_path):
+    """``# {...}`` documents its own block and the declaration after it, not a
+    column declared above with code between."""
+    _write(
+        tmp_path,
+        "pkg/models.py",
+        """\
+class Event:
+    happened_at: str
+    commit_sha: str
+    stamp: str
+    # {"evidence", "vcs", "source"}: what the wire form needs.
+    payload_json: str
+""",
+    )
+    assert mine_data_shape(tmp_path, {"happened_at"}) is None
+    out = mine_data_shape(tmp_path, {"payload_json"})
+    assert out is not None
+    assert out["fields"] == ["evidence", "vcs", "source"]
+
+
+# --- Scope -----------------------------------------------------------------
+
+
+def _two_package_tree(tmp_path: Path) -> None:
+    for pkg, fields in (("core", '"alpha", "beta"'), ("ui", '"gamma", "delta"')):
+        _write(
+            tmp_path,
+            f"{pkg}/shape.py",
+            f'''\
+def row_summary():
+    """Returns ``{{{fields}}}``."""
+''',
+        )
+
+
+def test_scope_limits_where_a_shape_is_mined(tmp_path):
+    """A shape outside the scope answers a question the caller did not ask."""
+    _two_package_tree(tmp_path)
+    assert mine_data_shape(tmp_path, {"row_summary"}, "core")["fields"] == ["alpha", "beta"]
+    assert mine_data_shape(tmp_path, {"row_summary"}, "ui")["fields"] == ["gamma", "delta"]
+    assert mine_data_shape(tmp_path, {"row_summary"}, "docs") is None
+    # Several prefixes are one union, joined as resolve_scope joins them.
+    assert mine_data_shape(tmp_path, {"row_summary"}, "docs\nui")["fields"] == ["gamma", "delta"]
+
+
+@pytest.mark.asyncio
+async def test_get_answer_data_shape_reads_the_resolved_scope(monkeypatch):
+    """get_answer hands the miner the resolved scope, and mines nothing when no
+    prefix of the scope holds an indexed file."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+    from repowise.server.mcp_server.tool_answer.scope import ScopeResolution
+
+    seen: list = []
+    monkeypatch.setattr(
+        answer_mod, "mine_data_shape", lambda root, ids, scope=None: seen.append(scope)
+    )
+    ask = SimpleNamespace(
+        question="what fields does row_summary return?",
+        ctx=SimpleNamespace(path="."),
+        repository=None,
+        t0=0.0,
+    )
+    await answer_mod._data_shape_answer(ask, ScopeResolution("core", [], []))
+    await answer_mod._data_shape_answer(ask, ScopeResolution(None, ["nowhere"], []))
+    assert seen == ["core"]
+
+
+def test_jsdoc_block_names_the_shape_on_its_opener(tmp_path):
+    """``/** name ...`` then `` * {...}``: the opener is part of the comment block."""
+    _write(
+        tmp_path,
+        "ui/shape.ts",
+        """\
+/** foo_result shape:
+ * {"alpha", "beta"}
+ */
+export function bar() {}
+""",
+    )
+    out = mine_data_shape(tmp_path, {"foo_result"})
+    assert out is not None
+    assert out["fields"] == ["alpha", "beta"]
+
+
+def test_docstring_belongs_to_the_def_it_opens_under(tmp_path):
+    """A def just above another def does not own the second one's docstring."""
+    _write(
+        tmp_path,
+        "pkg/shapes.py",
+        '''\
+def requested_shape():
+    return build()
+
+
+def other_shape():
+    """Returns ``{"alpha", "beta"}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None
+    assert mine_data_shape(tmp_path, {"other_shape"})["fields"] == ["alpha", "beta"]
+
+
+def test_triple_quoted_expression_is_not_a_docstring(tmp_path):
+    """``x = \"\"\"...{...}...\"\"\"`` is a string value, not documentation."""
+    _write(
+        tmp_path,
+        "pkg/fixture.py",
+        '''\
+def requested_shape():
+    unrelated = """Fixture {"alpha", "beta"}."""
+    return unrelated
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None
+
+
+def test_trailing_comment_documents_the_line_above(tmp_path):
+    """A comment right under an assignment documents it; two code lines up does not."""
+    _write(
+        tmp_path,
+        "pkg/load.py",
+        """\
+requested_shape = load_schema()
+# The serialized fields are {"alpha", "beta"}.
+""",
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"})["fields"] == ["alpha", "beta"]
+
+
+def test_list_values_are_not_fields(tmp_path):
+    """``{"status": ["queued", "done"], "count": 1}`` has keys status and count."""
+    _write(
+        tmp_path,
+        "pkg/queue.py",
+        '''\
+def queue_state():
+    """Returns ``{"status": ["queued", "done"], "count": 1}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"queue_state"})["fields"] == ["status", "count"]
+
+
+def test_typescript_backtick_line_is_code(tmp_path):
+    """In TypeScript a backtick opens a template literal: its braces are code."""
+    _write(
+        tmp_path,
+        "ui/links.ts",
+        """\
+export const panel_links = { a: 1 };
+const label = `open`; const opts = { "mode_name": 1, "mode_kind": 2 };
+""",
+    )
+    assert mine_data_shape(tmp_path, {"panel_links"}) is None
+
+
+def test_bracket_inside_a_string_value_does_not_hide_keys(tmp_path):
+    """``{"prefix": "[", "count": 1}``: the ``[`` is text, ``count`` is a key."""
+    _write(
+        tmp_path,
+        "pkg/fmt.py",
+        '''\
+def list_format():
+    """Returns ``{"prefix": "[", "count": 1}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"list_format"})["fields"] == ["prefix", "count"]
+
+
+def test_backticks_do_not_revive_a_triple_quoted_expression(tmp_path):
+    _write(
+        tmp_path,
+        "pkg/fixture.py",
+        '''\
+def requested_shape():
+    sample = """Example `{"alpha", "beta"}`."""
+    return sample
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None

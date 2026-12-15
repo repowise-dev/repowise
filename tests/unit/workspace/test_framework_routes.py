@@ -23,6 +23,7 @@ from repowise.core.ingestion.framework_routes import (
     aspnet_groups,
     aspnet_routes,
     axum_routes,
+    express_route_chains,
     express_routes,
     go_groups,
     go_routes,
@@ -117,6 +118,57 @@ class TestExpressRecognition:
         (route,) = list(express_routes("app.use(router);"))
         assert route.path is None
         assert route.paren_offset == len("app.use")
+
+    def test_single_arg_setting_get_calls_are_skipped(self) -> None:
+        src = (
+            "var fn = app.get('etag fn');\n"
+            "var env = app.get('env');\n"
+            "var trailing = app.get('env',);\n"
+            "if (app.get('trust proxy fn')(addr)) {}\n"
+            "app.get('/users/:id', show);\n"
+            "router.get('*', fallback);\n"
+            "app.get(':id', show);\n"
+            "app.get('items', listItems);\n"
+        )
+        routes = [(r.verb, r.path) for r in express_routes(src)]
+        assert routes == [
+            ("GET", "/users/:id"),
+            ("GET", "*"),
+            ("GET", ":id"),
+            ("GET", "items"),
+        ]
+
+
+class TestExpressRouteChains:
+    def test_each_chained_verb_is_a_route_on_its_own_line(self) -> None:
+        src = (
+            "router\n"
+            "  .route('/')\n"
+            "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+            "  .get(auth('getUsers'), userController.getUsers);\n"
+        )
+        routes = list(express_route_chains(src))
+        assert [(r.verb, r.path, r.receiver) for r in routes] == [
+            ("POST", "/", "router"),
+            ("GET", "/", "router"),
+        ]
+        # The offset and paren are the verb call's, not the `route(` head's.
+        assert [src[r.offset : r.paren_offset] for r in routes] == [".post", ".get"]
+        assert not list(express_routes(src))
+
+    def test_other_links_are_stepped_over_and_all_is_not_an_http_method(self) -> None:
+        src = "app.route('/book').all(mw).get(list).put(update)"
+        verbs = [r.verb for r in express_route_chains(src)]
+        assert verbs == ["ALL", "GET", "PUT"]
+        assert "ALL" not in HTTP_METHODS
+
+    def test_a_mount_or_an_options_object_is_not_a_chain(self) -> None:
+        # Hono's `app.route('/x', sub)` mounts; Fastify's `route({...})` is one route object.
+        src = "app.route('/x', sub).get(h);\nfastify.route({ method: 'GET', url: '/y' });"
+        assert not list(express_route_chains(src))
+
+    def test_the_chain_stops_at_an_unbalanced_call(self) -> None:
+        assert [r.verb for r in express_route_chains("router.route('/a').get(h).post(")] == ["GET"]
 
 
 # ---------------------------------------------------------------------------

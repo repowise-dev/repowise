@@ -42,7 +42,6 @@ For a map of every layer and how they feed each other, read
 | [agent/HOOKS.md](agent/HOOKS.md) | Context and warnings that reach the agent without it asking |
 | [agent/DISTILL.md](agent/DISTILL.md) | Compress noisy command output before your agent reads it |
 | [agent/CLAUDE_CODE_COMMANDS.md](agent/CLAUDE_CODE_COMMANDS.md) | The 18 `/repowise:*` slash commands in the Claude Code plugin |
-| [agent/LENS.md](agent/LENS.md) | Lens in the Claude Code plugin: spinner, change review, Flow and the `/lens` map |
 | [agent/CLAUDE_CODE_PROVIDER.md](agent/CLAUDE_CODE_PROVIDER.md) | Claude Code as the model that writes your docs |
 | [agent/CODEX.md](agent/CODEX.md) | Codex: MCP and hooks setup, the `codex_cli` provider, the plugin |
 | [agent/OPENCODE.md](agent/OPENCODE.md) | OpenCode as an MCP host and as a provider |
@@ -56,7 +55,7 @@ For a map of every layer and how they feed each other, read
 | Doc | What it covers |
 |-----|----------------|
 | [layers/GRAPH.md](layers/GRAPH.md) | The dependency graph, and how much to trust each edge |
-| [layers/LANGUAGE_SUPPORT.md](layers/LANGUAGE_SUPPORT.md) | What works per language: 29 parsed to a full AST, 43 on the support ladder |
+| [layers/LANGUAGE_SUPPORT.md](layers/LANGUAGE_SUPPORT.md) | What works per language: 31 parsed to a full AST, 45 on the support ladder |
 | [layers/WIKI.md](layers/WIKI.md) | The generated wiki: page types, styles, and what `update` re-renders |
 | [layers/DECISIONS.md](layers/DECISIONS.md) | Architectural decisions mined from your repo and your agent sessions |
 | [layers/OWNERSHIP.md](layers/OWNERSHIP.md) | Owners, bus factor, and where knowledge is at risk |
@@ -73,6 +72,7 @@ For a map of every layer and how they feed each other, read
 | [layers/SECURITY.md](layers/SECURITY.md) | The local scan: 25 pattern kinds plus a symbol-name scan, and secrets across history |
 | [start/CI.md](start/CI.md) | Gate pull requests with the GitHub Action or the GitLab template |
 | [start/GIT_HOSTS.md](start/GIT_HOSTS.md) | What works on each git host and CI, and how to name a self-managed host |
+| [start/PERFORCE.md](start/PERFORCE.md) | Index a Perforce depot through a git-p4 or p4-fusion mirror |
 
 ### Improve the codebase
 
@@ -104,7 +104,8 @@ For a map of every layer and how they feed each other, read
 | [reference/MCP_RESPONSE_FIELDS.md](reference/MCP_RESPONSE_FIELDS.md) | The field dictionary for every MCP response, including the `_meta` envelope |
 | [reference/API_REFERENCE.md](reference/API_REFERENCE.md) | The `repowise serve` HTTP API: spend, auth, errors, streaming |
 | [reference/HOOKS_REFERENCE.md](reference/HOOKS_REFERENCE.md) | The exact settings entries each hook install writes |
-| [reference/PLUGINS.md](reference/PLUGINS.md) | Build, test and publish a plugin |
+| [reference/PLUGINS.md](reference/PLUGINS.md) | Connect your running system (Sentry, OpenTelemetry, Postgres, Linear, GitHub and GitLab issues) with `repowise plugins add`, or write your own plugin with `repowise plugins new`, then test and publish it |
+| [reference/PLUGINS_REFERENCE.md](reference/PLUGINS_REFERENCE.md) | The plugin contracts: every seam's protocol and failure rules, settings and credentials, source sync, testing helpers, API versions |
 | [reference/CHANGE_REVIEW_API.md](reference/CHANGE_REVIEW_API.md) | Reviewing a change from Python, with or without a checkout |
 | [reference/PACKAGE_USAGE.md](reference/PACKAGE_USAGE.md) | Where third-party packages are imported, CycloneDX export, Syft, SPDX and OSV input |
 | [reference/WORKSPACE_CONTRACTS.md](reference/WORKSPACE_CONTRACTS.md) | How a workspace names, reads and matches cross-repo contracts |
@@ -139,12 +140,14 @@ For a map of every layer and how they feed each other, read
 | [architecture/README.md](architecture/README.md) | Index of the internals pages |
 | [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | How repowise is built, end to end |
 | [architecture/single-sources.md](architecture/single-sources.md) | Which module owns each shared concept; check it before writing a helper |
+| [architecture/version-stamps.md](architecture/version-stamps.md) | Every version stamp and what bumping it does; check it before moving one |
 | [architecture/ci.md](architecture/ci.md) | Which CI jobs run when, and how to reproduce a failure |
 | [architecture/deep-dives.md](architecture/deep-dives.md) | Algorithm walkthroughs referenced from the architecture page |
 | [architecture/graph-algorithms.md](architecture/graph-algorithms.md) | Every graph algorithm, its math, and why it was chosen |
 | [architecture/language-support.md](architecture/language-support.md) | The language pipeline, and how to add a language |
 | [architecture/build-units.md](architecture/build-units.md) | Build units: projects, crates and packages a build tool declares |
 | [architecture/code-health.md](architecture/code-health.md) | Code health internals and the full detector roster |
+| [architecture/runtime-evidence.md](architecture/runtime-evidence.md) | Runtime evidence internals: input formats, the join, next-step and verdict rules |
 | [architecture/refactoring.md](architecture/refactoring.md) | Refactoring plan internals |
 | [architecture/dead-code.md](architecture/dead-code.md) | Dead-code analysis internals |
 | [architecture/change-risk.md](architecture/change-risk.md) | The change-risk model, its calibration and every risk scale |

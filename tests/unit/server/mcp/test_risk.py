@@ -407,15 +407,13 @@ async def test_get_risk_pr_directive_runs_tests_in_import_reach(pr_checkout):
 
 @pytest.mark.asyncio
 async def test_get_risk_pr_directive_lists_tests_to_update(pr_checkout):
-    """The test named for the change leads the edit-list, beside the run-list."""
+    """The test importing the change leads the edit-list, beside the run-list."""
     from repowise.server.mcp_server import get_risk
 
     directive = (await get_risk(["src/auth/service.py"], changed_files=["src/auth/service.py"]))[
         "directive"
     ]
-    assert directive["tests_to_update"] == [
-        {"path": "tests/test_service.py", "reason": "name_pair"}
-    ]
+    assert directive["tests_to_update"] == [{"path": "tests/test_service.py", "reason": "imports"}]
     assert "tests/test_service.py" in directive["tests_to_run"]
 
     untested = (await get_risk(["src/db/models.py"], changed_files=["src/db/models.py"]))[
@@ -438,13 +436,13 @@ def _selected(tests, importers=(), changed="src/core.py"):
         basis={changed: "import-graph"},
         why={t: f"{changed} changed (import-graph)" for t in tests},
     )
-    return ChangeTests(selection=selection, importers=set(importers))
+    return ChangeTests(selection=selection, importers={changed: set(importers)})
 
 
 def _update_list(changed, tests, blast, exclude_spec=None, importers=()):
     from repowise.server.mcp_server.tool_risk.directives import _tests_to_update
 
-    rows = _tests_to_update(changed, _selected(tests, importers), blast, exclude_spec)
+    rows = _tests_to_update(changed, _selected(tests, importers, changed[0]), blast, exclude_spec)
     return [(r["path"], r["reason"]) for r in rows]
 
 
@@ -525,10 +523,68 @@ def test_tests_to_update_orders_by_rule_and_keeps_the_first_reason():
     }
     importers = {"tests/test_api.py", "tests/test_core.py"}
     assert _update_list(["src/core.py"], tests, blast, importers=importers) == [
-        ("tests/test_core.py", "name_pair"),
         ("tests/test_api.py", "imports"),
+        ("tests/test_core.py", "imports"),
         ("tests/test_misc.py", "co_change"),
     ]
+
+
+def test_tests_to_update_names_a_pair_only_for_a_file_no_test_imports():
+    """A name is the fallback for an unresolved graph, never beside an import:
+    ``tests/ui/test_core.py`` is not a test of ``src/core.py`` that
+    ``tests/test_api.py`` imports."""
+    tests = {"tests/ui/test_core.py", "tests/test_api.py", "tests/test_other.py"}
+    assert _update_list(["src/core.py"], tests, {}, importers={"tests/test_api.py"}) == [
+        ("tests/test_api.py", "imports")
+    ]
+    assert _update_list(["src/other.py"], tests, {}, importers=()) == [
+        ("tests/test_other.py", "name_pair")
+    ]
+
+
+def test_tests_to_update_an_importing_test_in_the_change_still_answers_for_its_file():
+    """The test that imports the file is being edited already; a namesake elsewhere
+    is not the fallback for it."""
+    assert (
+        _update_list(
+            ["src/core.py", "tests/test_core.py"],
+            {"tests/test_core.py", "tests/ui/test_core.py"},
+            {},
+            importers={"tests/test_core.py"},
+        )
+        == []
+    )
+
+
+def test_tests_to_update_name_pairs_see_every_changed_file():
+    """``a/index.test.ts`` belongs to the changed ``a/index.ts``, so it is never the
+    name pair of the changed ``b/index.ts``."""
+    from repowise.core.analysis.test_reachability import tests_to_update
+
+    rows = tests_to_update(
+        ["a/index.ts", "b/index.ts"],
+        ["a/index.test.ts", "a/other.test.ts"],
+        {"a/index.ts": {"a/other.test.ts"}},
+        [],
+        lambda _p: False,
+    )
+    assert rows == [{"path": "a/other.test.ts", "reason": "imports"}]
+
+
+def test_tests_to_update_counts_an_importing_test_the_selection_never_held():
+    """A runner config can name tests no filename rule knows (jest's
+    ``testMatch: ["**/*.jest.ts"]``); the import is the evidence. Test support
+    production importers and a Python helper (pytest's naming is read, not
+    guessed) still are not tests to update."""
+    importers = {
+        "src/test/unit/Config.jest.ts",
+        "src/test/utils/fixtures.ts",
+        "src/Main.ts",
+        "tests/replay/process_replay.py",
+    }
+    assert _update_list(
+        ["src/Config.ts"], {"src/test/suite/extension.test.ts"}, {}, importers=importers
+    ) == [("src/test/unit/Config.jest.ts", "imports")]
 
 
 def test_tests_to_update_leaves_out_tests_already_in_the_change():
@@ -569,6 +625,19 @@ def _directive(blast, test_paths=(), **kwargs):
         set(test_paths), "repo", **kwargs,
     )
     return response["directive"]
+
+
+def test_a_partner_of_two_changed_files_is_one_missing_cochange():
+    blast = {
+        "cochange_warnings": [
+            {"changed": "src/a.py", "missing_partner": "docs/api.md", "score": 0.9},
+            {"changed": "src/b.py", "missing_partner": "docs/api.md", "score": 0.5},
+            {"changed": "src/a.py", "missing_partner": "src/c.py", "score": 0.4},
+        ]
+    }
+    directive = _directive(blast, tests=_selected(set()))
+    assert directive["missing_cochanges"] == ["docs/api.md", "src/c.py"]
+    assert "2 historical co-changer(s) missing" in directive["summary"]
 
 
 def test_pr_directive_runs_what_the_selection_selects():
@@ -982,8 +1051,8 @@ async def test_get_risk_reports_reach_not_the_uncalibrated_score(setup_mcp):
     )
     blast = expanded["pr_blast_radius"]
     assert expanded["risk_scales"][0]["field"] == "targets.*.hotspot_score"
-    assert structural_impact_band(blast["structural_impact_score"]) == (
-        expanded["directive"]["reach"]
+    assert (
+        structural_impact_band(blast["structural_impact_score"]) == (expanded["directive"]["reach"])
     )
     scale = blast["structural_impact_scale"]
     assert scale["calibration"]["status"] == "uncalibrated"
@@ -996,6 +1065,7 @@ async def test_get_risk_reports_reach_not_the_uncalibrated_score(setup_mcp):
 @pytest.mark.asyncio
 async def test_get_risk_reach_is_null_when_the_analyzer_gave_no_score(setup_mcp, monkeypatch):
     from repowise.server.mcp_server import get_risk
+
     get_risk_module = importlib.import_module("repowise.server.mcp_server.tool_risk.get_risk")
 
     real = get_risk_module._pr_blast_radius
@@ -1335,3 +1405,137 @@ async def test_get_risk_history_tier_file_omits_unmeasured_signals(setup_mcp, se
         assert "owner_pct" not in card and "contributor_count" not in card
     owners = (await get_risk([path], include=["owners"]))["targets"][path]
     assert owners["owner_pct"] == 0.5
+
+
+def _co_change_paths(partners, target_origin="production", origins=None):
+    """File order ``_build_co_changes`` gives stored *partners* (heaviest first in the list)."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_risk.assessment import _build_co_changes
+
+    records = [{"file_path": p, "count": float(len(partners) - i)} for i, p in enumerate(partners)]
+    meta = SimpleNamespace(co_change_partners_json=json.dumps(records))
+    rows, _ = _build_co_changes(meta, {}, None, origins, target_origin)
+    return [r["file_path"] for r in rows]
+
+
+def test_co_change_rows_lead_with_shipped_code_then_tests():
+    """A heavier test partner ranks below every shipped partner."""
+    order = _co_change_paths(["tests/test_a.py", "docs_src/tutorial/a.py", "src/b.py", "src/c.py"])
+
+    assert order == ["src/b.py", "src/c.py", "docs_src/tutorial/a.py", "tests/test_a.py"]
+
+
+def test_a_test_files_partners_keep_tests_beside_shipped_code():
+    order = _co_change_paths(
+        ["tests/test_b.py", "docs_src/tutorial/a.py", "src/a.py"], target_origin="test"
+    )
+
+    assert order == ["tests/test_b.py", "src/a.py", "docs_src/tutorial/a.py"]
+
+
+def test_a_docs_files_partners_still_lead_with_shipped_code():
+    order = _co_change_paths(
+        ["docs_src/tutorial/b.py", "src/a.py"], target_origin="docs_example"
+    )
+
+    assert order == ["src/a.py", "docs_src/tutorial/b.py"]
+
+
+def test_co_change_rank_reads_the_stored_origin_first():
+    order = _co_change_paths(["src/gen.py", "src/b.py"], origins={"src/gen.py": "generated"})
+
+    assert order == ["src/b.py", "src/gen.py"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("since", ["last week", "2024-13-01", "90", ""])
+async def test_get_risk_refuses_a_since_it_cannot_read(setup_mcp, since):
+    from repowise.server.mcp_server import get_risk
+
+    result = await get_risk(["src/auth/service.py"], since=since)
+
+    assert "since must be" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_get_risk_since_without_a_checkout_says_the_window_was_not_applied(setup_mcp):
+    """Stored partners stay, labelled as all history rather than passed off as recent."""
+    from repowise.server.mcp_server import get_risk
+
+    card = (await get_risk(["src/auth/service.py"], since="2024-01-01"))["targets"][
+        "src/auth/service.py"
+    ]
+
+    assert card["co_change_window"]["applied"] is False
+    assert "could not walk" in card["co_change_window"]["reason"]
+    assert card["co_change_window"]["since"] == "2024-01-01"
+    assert card["co_change_partners"]
+    assert " since " not in card["risk_summary"]
+
+
+@pytest.mark.asyncio
+async def test_get_risk_since_counts_partners_over_the_window(setup_mcp, tmp_path):
+    import os
+    import subprocess
+
+    from repowise.server.mcp_server import get_risk
+
+    def git(*args: str, date: str | None = None) -> None:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "A",
+            "GIT_AUTHOR_EMAIL": "a@example.com",
+            "GIT_COMMITTER_NAME": "A",
+            "GIT_COMMITTER_EMAIL": "a@example.com",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        if date:
+            env |= {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+        subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True, capture_output=True)
+
+    git("init", "-q")
+    for n, (files, day) in enumerate(
+        [
+            (["src/auth/service.py", "src/auth/middleware.py"], "2020-01-01"),
+            (["src/auth/service.py", "src/auth/middleware.py"], "2020-01-02"),
+            (["src/auth/service.py", "src/db/models.py"], "2025-01-01"),
+            (["src/auth/service.py", "src/db/models.py"], "2025-01-02"),
+        ]
+    ):
+        for path in files:
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            with (tmp_path / path).open("a", encoding="utf-8") as fh:
+                fh.write(f"v{n}\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", f"c{n}", date=f"{day}T12:00:00")
+
+    result = await get_risk(["src/auth/service.py"], since="2024-06-01")
+    card = result["targets"]["src/auth/service.py"]
+
+    assert card["co_change_window"] == {"since": "2024-06-01", "target_commits": 2}
+    assert [(p["file_path"], p["support"], p["conf_ab"]) for p in card["co_change_partners"]] == [
+        ("src/db/models.py", 2, 1.0)
+    ]
+    assert card["co_change_partners_total"] == 1
+    assert "1 co-change partners since 2024-06-01" in card["risk_summary"]
+
+    # The older pair is with src/auth/middleware.py, which has no git row in the
+    # fixture: a path the index does not hold is never a partner.
+    wide = (await get_risk(["src/auth/service.py"], since="2019-01-01"))["targets"][
+        "src/auth/service.py"
+    ]
+    assert wide["co_change_window"]["target_commits"] == 4
+    assert [(p["file_path"], p["support"]) for p in wide["co_change_partners"]] == [
+        ("src/db/models.py", 2)
+    ]
+
+
+def test_the_expanded_scale_band_agrees_with_reach():
+    """``include=["blast", "scales"]`` rebuilds the band; it reads the same floor."""
+    from repowise.server.mcp_server.tool_risk.directives import _trim_blast_lists
+    from repowise.server.mcp_server.tool_risk.directives_pr import reach_band
+
+    blast = {"structural_impact_score": 0.5, "transitive_affected": []}
+    scaled = _trim_blast_lists(blast, None, None, full_scale=True, dependents=201)
+    assert scaled["structural_impact_band"] == reach_band(0.5, 201) == "broad"

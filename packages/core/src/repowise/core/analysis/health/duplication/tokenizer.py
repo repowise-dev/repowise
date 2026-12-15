@@ -265,7 +265,7 @@ def tokenize_file_rows(language: str, source: bytes, path: str | None = None) ->
     (a ``.tsx`` file is tagged ``typescript`` and needs the JSX grammar) and
     gates Pascal's project-file sanitizer. Omitting it costs both.
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return []
     root, source = parsed
@@ -317,7 +317,7 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
     ``None`` when the file cannot be parsed, so a caller can tell "no
     decisions" from "not known".
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return None
     root, _source = parsed
@@ -335,7 +335,7 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
                 return frozenset(lines)
 
 
-def _parse(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
+def parse_source(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
     """The tree root and the buffer it was parsed from, or ``None``."""
     try:
         from tree_sitter import Parser

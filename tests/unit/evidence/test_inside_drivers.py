@@ -11,7 +11,7 @@ import json
 from repowise.core.evidence import parse_evidence
 from repowise.core.evidence.profile_convert import (
     convert_profile,
-    is_dependency_path,
+    is_library_frame,
     is_native_frame,
 )
 from repowise.core.evidence.profile_formats import profile_formats
@@ -262,20 +262,58 @@ def test_pprof_names_runtime_frames_native_and_module_cache_frames_library() -> 
             "leaf": {"name": "runtime.cgocall", "kind": "native", "share": 0.6},
         },
     ]
-    # The module cache is a dependency in the run's split; GOROOT stays with the caller.
-    assert (conv.libraries, conv.repo_self) == (60, 40)
+    # The run's split books a library the way ``inside`` names one: the module
+    # cache and GOROOT's strings.Index are libraries, the runtime stays with Find.
+    assert (conv.libraries, conv.repo_self) == (70, 30)
 
 
-def test_dependency_and_native_frames_by_path() -> None:
-    assert is_dependency_path(GORM)
-    assert is_dependency_path("/home/u/go/pkg/mod/github.com/gin-gonic/gin@v1.10.0/gin.go")
-    assert is_dependency_path("/venv/lib/python3.12/site-packages/sa/engine.py")
-    assert not is_dependency_path(f"{GOROOT}\\net\\http\\server.go")
-    assert not is_dependency_path("/srv/app/pkg/mod/notes.go")
+def _frame(path: str, name: str, language: str = "go") -> ProfileFrame:
+    return ProfileFrame(path=path, line=1, language=language, function=name)
 
-    def frame(path: str, name: str, language: str = "go") -> ProfileFrame:
-        return ProfileFrame(path=path, line=1, language=language, function=name)
 
+def test_library_frames_are_dependencies_and_the_standard_library() -> None:
+    def library(path: str, name: str, language: str = "go") -> bool:
+        return is_library_frame(_frame(path, name, language), "outside_root")
+
+    assert library(GORM, "gorm.io/gorm.(*DB).First")
+    assert library("/venv/lib/python3.12/site-packages/sa/engine.py", "execute", "python")
+    assert library(f"{GOROOT}\\net\\http\\server.go", "net/http.(*conn).serve")
+    toolchain = "/home/u/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.22.4.linux-amd64/src"
+    assert library(f"{toolchain}/net/http/server.go", "net/http.(*conn).serve")
+    assert library("C:\\Python312\\Lib\\json\\decoder.py", "JSONDecoder.decode", "python")
+    assert library("node:fs", "readFileSync", "javascript")
+    for jdk in (
+        "java/util/HashMap.get",
+        "java.util.HashMap.get",
+        "jdk.internal.misc.Unsafe.park",
+        "sun.nio.ch.SocketDispatcher.read",
+        "javax.crypto.Cipher.doFinal",
+    ):
+        assert library("", jdk, "unknown"), jdk
+    # The runtime, built-ins and import machinery (import time) are not; a frame
+    # the checkout maintains never is.
+    assert not library("<frozen importlib._bootstrap>", "_find_and_load", "python")
+    assert not library("node:internal/modules/cjs/loader", "Module._load", "javascript")
+    assert not library(f"{GOROOT}\\runtime\\cgocall.go", "runtime.cgocall")
+    assert not library("<built-in>", "posix.stat", "python")
+    assert not library("~", "<built-in method builtins.len>", "unknown")  # cProfile
+    # A pathless name places a frame only when it is the JDK's: an application's
+    # own frames in a collapsed JVM stack, or a pathless dependency, are not known.
+    assert not library("", "com/acme/App.run", "unknown")
+    assert not library("", "com.acme.App.run", "unknown")
+    assert not library("", "gorm.(*DB).First", "unknown")
+    # Code built at run time has a placeholder, not a file; a frozen module is the stdlib's.
+    assert not library("<string>", "__init__", "python")
+    assert not library("<stdin>", "work", "python")
+    assert library("<frozen os>", "walk", "python")
+    assert not library("", "(program)", "unknown")
+    assert is_library_frame(_frame("vendor/x/y.go", "y.F"), "vendored")
+    assert not is_library_frame(_frame("pkg/app.py", "App.run", "python"), "no_span")
+    assert not is_library_frame(_frame("pkg/app.py", "App.run", "python"), None)
+
+
+def test_native_frames_by_path() -> None:
+    frame = _frame
     assert is_native_frame(frame(f"{GOROOT}\\runtime\\cgocall.go", "runtime.cgocall"))
     assert is_native_frame(frame(f"{GOROOT}\\internal\\bytealg\\equal_amd64.s", "memeqbody"))
     assert is_native_frame(frame("", "(garbage collector)", "unknown"))
@@ -321,12 +359,6 @@ def test_cpuprofile_splits_node_internals_natives_and_dependencies() -> None:
         "share": round(7 / 8, 4),
         "leaf": {"name": "update", "kind": "native", "share": round(3 / 8, 4)},
     }
-
-
-def test_a_downloaded_go_toolchain_is_the_standard_library_not_a_dependency() -> None:
-    toolchain = "/home/u/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.22.4.linux-amd64/src"
-    assert not is_dependency_path(f"{toolchain}/net/http/server.go")
-    assert is_dependency_path("pkg/mod/gorm.io/gorm@v1.25.12/callbacks.go")
 
 
 def test_a_bare_library_name_in_a_collapsed_stack_is_a_library() -> None:
@@ -398,3 +430,193 @@ def test_a_dotted_bare_name_is_a_library_and_a_runtime_marker_is_native() -> Non
     assert not is_native_frame(frame("requests.get"))
     assert is_native_frame(frame("runtime.mallocgc"))
     assert is_native_frame(frame("(program)"))
+
+
+def test_a_pathless_frame_counts_as_a_library_in_the_split_only_when_it_is_the_jdks() -> None:
+    text = "\n".join(
+        [
+            f"App.run ({_APP}:10);java/util/HashMap.get 3",
+            f"App.run ({_APP}:10);com/acme/Helper.work 2",
+            "com/acme/Main.main;com/acme/Helper.work 5",
+        ]
+    )
+    conv = _convert("collapsed", text.encode())
+    # The JDK call is a library; the application's own pathless frames are not
+    # known to be, so run keeps them and the stack with no repo frame is neither.
+    assert (conv.libraries, conv.repo_self) == (3, 2)
+    inside = {i["name"]: i["kind"] for i in _entries(conv)["pkg.app.App.run"]["inside"]}
+    assert inside == {"java/util/HashMap.get": "library", "com/acme/Helper.work": "library"}
+
+
+# -- a nested def the index holds no symbol for (pyinstrument: co_name only) ---------
+
+_JOBS = "pkg/jobs.py"
+_JOBS_WIN = _JOBS.replace("/", "\\")
+_JOBS_SOURCE = (
+    ["def load_report():"]  # 1
+    + ["    x = 1"] * 2
+    + ["    async def _do():", "        return await fetch()"]  # 4-5
+    + ["    return run_async(_do())"]  # 6
+    + [""] * 3
+    + ["def fetch():", "    pass"]  # 10-11
+    + [""] * 3
+    + ["def run_async(coro):", "    async def _run():", "        return await coro"]  # 15-17
+    + ["    return asyncio.run(_run())"]  # 18
+    + [""]
+    + ["def deco(fn):", "    @wraps(fn)", "    def wrapper():", "        return fn()"]  # 20-23
+    + ["    return wrapper"]  # 24
+    + ["", "def main():", "    fetch()"]  # 26-27
+)
+_JOBS_SYMBOLS = {
+    _JOBS: [
+        _sym(_JOBS, "pkg.jobs.load_report", 1, 6, "function"),
+        _sym(_JOBS, "pkg.jobs.fetch", 10, 11, "function"),
+        _sym(_JOBS, "pkg.jobs.run_async", 15, 18, "function"),
+        _sym(_JOBS, "pkg.jobs.deco", 20, 24, "function"),
+        _sym(_JOBS, "pkg.jobs.main", 26, 27, "function"),
+    ]
+}
+NESTED = {
+    "$schema": "https://www.speedscope.app/file-format-schema.json",
+    "exporter": "pyinstrument@5.0.0",
+    "shared": {
+        "frames": [
+            {"name": "load_report", "file": _f(_JOBS_WIN), "line": 1},  # 0
+            {"name": "run_async", "file": _f(_JOBS_WIN), "line": 15},  # 1
+            {"name": "run", "file": "C:\\Python\\Lib\\asyncio\\runners.py", "line": 44},  # 2
+            {"name": "_run", "file": _f(_JOBS_WIN), "line": 16},  # 3
+            {"name": "_do", "file": _f(_JOBS_WIN), "line": 4},  # 4
+            {"name": "fetch", "file": _f(_JOBS_WIN), "line": 10},  # 5
+            {"name": "main", "file": _f(_JOBS_WIN), "line": 26},  # 6
+            {"name": "wrapper", "file": _f(_JOBS_WIN), "line": 21},  # 7
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [
+                [0, 1, 2, 3, 4, 5],  # load_report runs _do through run_async
+                [0, 1, 2, 3, 4],  # _do's own code
+                [6, 7, 5],  # a decorator's wrapper, its decorator long returned
+            ],
+            "weights": [4, 1, 5],
+        }
+    ],
+}
+
+
+def _nested(**kw):
+    return _entries(
+        _convert(
+            "speedscope",
+            _bytes(NESTED),
+            symbols=_JOBS_SYMBOLS,
+            read_lines=lambda _p: _JOBS_SOURCE,
+            **kw,
+        )
+    )
+
+
+def test_a_nested_def_drives_as_the_function_it_is_written_in() -> None:
+    got = _nested()
+    fetch = got["pkg.jobs.fetch"]
+    # Under run_async, fetch's caller is load_report, not the anonymous _do; under
+    # main the wrapper keeps its own name: deco is not on that stack.
+    assert fetch["drivers"] == [
+        {"function": "wrapper", "share": round(5 / 9, 4)},
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": round(4 / 9, 4)},
+    ]
+    # Rows stay as they were: _do has no row and charges no self time.
+    assert set(got) == {"pkg.jobs.load_report", "pkg.jobs.run_async", "pkg.jobs.fetch", "pkg.jobs.main"}
+    assert got["pkg.jobs.run_async"]["drivers"] == [
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": 1.0}
+    ]
+
+
+def test_a_nested_def_is_counted_under_its_own_reason() -> None:
+    conv = _convert(
+        "speedscope",
+        _bytes(NESTED),
+        symbols=_JOBS_SYMBOLS,
+        read_lines=lambda _p: _JOBS_SOURCE,
+    )
+    # _do, run_async's _run and the wrapper: each a def nested in an indexed function.
+    assert conv.document["skipped"]["nested_def"] == 3
+    assert "second_signal_mismatch" not in conv.document["skipped"]
+    assert conv.self_unattributed == {"nested_def": 1}
+
+
+def test_without_the_source_a_nested_def_stays_unjoined() -> None:
+    conv = _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    assert conv.document["skipped"]["second_signal_mismatch"] == 3
+    fetch = _entries(conv)["pkg.jobs.fetch"]
+    assert {d["function"] for d in fetch["drivers"]} == {"_do", "wrapper"}
+
+
+def test_a_nested_def_changes_only_the_drivers_below_it() -> None:
+    with_source, without = _nested(), _entries(
+        _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    )
+    assert with_source.keys() == without.keys()
+    for name, row in with_source.items():
+        changed = {k for k in row.keys() | without[name].keys() if row.get(k) != without[name].get(k)}
+        assert changed == ({"drivers"} if name == "pkg.jobs.fetch" else set()), name
+
+
+def test_a_frame_folded_into_the_function_is_not_the_function_running() -> None:
+    # A closure load_report returned runs later from main: load_report itself
+    # has returned, so the _do under it keeps its own name.
+    doc = json.loads(_bytes(NESTED))
+    frames = doc["shared"]["frames"]
+    frames.append({"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2})  # 8
+    doc["profiles"][0]["samples"] = [[6, 8, 4, 5]]
+    doc["profiles"][0]["weights"] = [3]
+    got = _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+    assert got["pkg.jobs.fetch"]["drivers"] == [{"function": "_do", "share": 1.0}]
+
+
+def _with_lambda(samples: list[list[int]], weights: list[int]) -> dict[str, dict]:
+    doc = json.loads(_bytes(NESTED))
+    doc["shared"]["frames"].append(
+        {"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2}  # 8
+    )
+    doc["profiles"][0]["samples"] = samples
+    doc["profiles"][0]["weights"] = weights
+    return _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+
+
+def test_time_a_closure_runs_after_its_function_returned_says_so() -> None:
+    # The lambda load_report returned runs from main (3 of 4); once inside
+    # load_report itself (1 of 4), which is load_report's own run.
+    got = _with_lambda([[6, 8, 5], [0, 8, 5]], [3, 1])
+
+    (item,) = got["pkg.jobs.load_report"]["inside"]
+    # A Python frame gives no start line, and a lambda has no name of its own.
+    assert item == {"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0, "closure": {"share": 0.75}}
+
+
+def test_a_closure_running_inside_its_function_is_that_functions_time() -> None:
+    got = _with_lambda([[0, 8, 5]], [1])
+
+    assert got["pkg.jobs.load_report"]["inside"] == [{"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0}]
+
+
+def test_a_goroutine_closure_names_its_start_line_and_no_compiler_name() -> None:
+    functions = {
+        1: ("example.com/svc/store.Find.func1", GO_FILE, 9),
+        2: ("strings.Index", f"{GOROOT}\\strings\\strings.go", 90),
+    }
+    locations = {1: [(1, 10)], 2: [(2, 95)]}
+    # The goroutine Find started runs on its own stack: Find is not on it.
+    run = profile_formats.get("pprof").read(_pprof([([2, 1], [4, 40])], locations, functions))
+    got = _entries(convert_profile(run, root=GO_ROOT, symbols_by_file=GO_SYMBOLS))
+
+    assert got["store.Find"]["inside"] == [
+        {"name": "strings.Index", "kind": "library", "share": 1.0,
+         "closure": {"line": 9, "share": 1.0}}
+    ]

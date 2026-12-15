@@ -15,19 +15,27 @@ from collections.abc import Iterable, Sequence
 
 from repowise.core.analysis.actions.model import RULE_RANK, fingerprint
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
+from repowise.core.analysis.security.paths import is_provider_key
 
 from .model import BASES, SECTIONS, SEVERITIES, Item, PromptRef, SectionBlock, item_id, locations
 
 #: Rules one fix covers, by family. A section's items in one family merge into
 #: one item, whose id is the family's (no path, no line), so it holds while
-#: files join or leave the group.
+#: files join or leave the group. A provider key format and a keyword match
+#: never share one: the first is rotated, the second checked first.
 RULE_FAMILIES: dict[str, str] = {
-    **dict.fromkeys(SECRET_KINDS, "credentials"),
+    **{k: "provider_keys" if is_provider_key(k) else "credentials" for k in SECRET_KINDS},
     PUBLIC_ENV_KIND: "public_env_secrets",
 }
 
 #: Items "Do these first" holds, at most one per section.
 TOP_ITEMS = 3
+
+#: Rules that state a standing condition rather than a job someone can finish:
+#: one person holding a component, the backlog of decisions to review. They
+#: keep their sections (and Overview's posture line) but never enter "Do these
+#: first", which lists work a person can mark done.
+STANDING_RULES: frozenset[str] = frozenset({"bus_factor", "stale_decision"})
 
 _BASIS = {b: i for i, b in enumerate(BASES)}
 _SEVERITY = {s: i for i, s in enumerate(SEVERITIES)}
@@ -103,8 +111,10 @@ def section_key(key: str) -> int:
 def top_items(sections: Sequence[SectionBlock], limit: int = TOP_ITEMS) -> tuple[str, ...]:
     """Every ``act_now`` item first, then the highest priority measured, then
     inferred, then declared; one per section, so the summary shows breadth.
+    Standing conditions (:data:`STANDING_RULES`) are left out.
 
-    *sections* are in report order with their items ranked.
+    *sections* are in report order with their items ranked. The living report
+    passes its open items only, so a closed item gives its place to the next.
     """
     picked: list[str] = []
     used: set[str] = set()
@@ -117,7 +127,7 @@ def top_items(sections: Sequence[SectionBlock], limit: int = TOP_ITEMS) -> tuple
                 picked.append(item.id)
                 used.add(item.section)
 
-    everything = [i for s in sections for i in s.items]
+    everything = [i for s in sections for i in s.items if i.rule not in STANDING_RULES]
     take(sorted((i for i in everything if i.severity == "act_now"), key=item_key))
     for basis in BASES:
         take(
@@ -131,6 +141,7 @@ def top_items(sections: Sequence[SectionBlock], limit: int = TOP_ITEMS) -> tuple
 
 __all__ = [
     "RULE_FAMILIES",
+    "STANDING_RULES",
     "TOP_ITEMS",
     "group_items",
     "item_key",

@@ -116,7 +116,10 @@ async def test_another_change_past_its_budget_is_busy_and_says_why(
     with pytest.raises(_test_selection.SelectionUnavailableError) as raised:
         await _test_selection.select_change_tests(tmp_path, None, _change("b.py"))
     assert raised.value.status == "busy"
-    assert "another change" in str(raised.value)
+    assert str(raised.value) == (
+        "A test selection for another change in this repository ran past "
+        "this call's 0 s budget; run `repowise impacted-tests` for this change."
+    )
     gate.set()
     assert (await first)[0] == {"for": "a.py"}
 
@@ -158,12 +161,16 @@ async def test_the_selection_is_cancelled_when_its_last_caller_leaves(
     second.cancel()
     await _settle()
     assert cancel.is_set()
-    # The same change, still stopping, is waited out and named as such.
+    # The same change, still stopping, is waited out and reported as one sentence.
     monkeypatch.setattr(_test_selection, "SELECTION_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(_test_selection.SelectionUnavailableError) as raised:
         await _test_selection.select_change_tests(tmp_path, None, _change("a.py"))
     assert raised.value.status == "busy"
-    assert "this change, still stopping" in str(raised.value)
+    reason = str(raised.value)
+    assert reason.startswith("An earlier test selection for this change is still stopping")
+    # The clause used to be spliced into the shared frame, leaving a fragment.
+    assert "this change, still stopping," not in reason
+    assert "`repowise impacted-tests` for this change" in reason
     gate.set()
     await _settle()
     assert _test_selection._IN_FLIGHT == {}

@@ -25,6 +25,9 @@ def install(tmp_path, monkeypatch):
     for script in ("repowise-augment", "repowise-rewrite"):
         (bindir / f"{script}{_SUFFIX}").write_text("", encoding="utf-8")
     monkeypatch.setattr(sys, "executable", str(bindir / "python"))
+    # A plain install, whatever manages the Python running the tests.
+    monkeypatch.setattr(sys, "prefix", str(bindir.parent))
+    monkeypatch.setattr(sys, "base_prefix", str(bindir.parent))
     monkeypatch.setattr(mcp_config, "_looks_transient", lambda _p: False)
     monkeypatch.setattr("shutil.which", lambda _name: None)
     return bindir
@@ -440,7 +443,10 @@ def test_a_plugin_hook_off_path_is_reported_with_the_path_fix(install, settings_
     missing = unresolved_hook_scripts()
     assert missing == [("repowise-augment", "the repowise Claude Code plugin")]
     # The plugin keeps the bare name, so the fix is PATH, not a repin.
-    assert unresolved_hooks_fix(missing) == (None, f"Add {install.resolve().as_posix()} to PATH.")
+    assert unresolved_hooks_fix(missing) == (
+        None,
+        f"To fix, add {install.resolve().as_posix()} to PATH.",
+    )
 
 
 def test_repo_local_hooks_off_path_are_reported(install, settings_path, tmp_path) -> None:
@@ -503,7 +509,7 @@ def test_doctor_and_init_name_each_place_and_the_fix(install, settings_path, tmp
     assert "~/.claude/settings.json" in row.detail
     # fix is one runnable command (the Setup page copies it); PATH goes in detail.
     assert row.fix == "repowise agents refresh"
-    assert row.detail.endswith(f"Add {install.resolve().as_posix()} to PATH.")
+    assert row.detail.endswith(f"To fix, add {install.resolve().as_posix()} to PATH.")
 
     console = MagicMock()
     warn_unresolved_hooks(console, [tmp_path])

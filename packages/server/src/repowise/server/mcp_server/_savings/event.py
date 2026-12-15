@@ -188,8 +188,9 @@ def event_payload(
     """The savings event for *interaction* and its delivered *result*, unwritten.
 
     What :func:`record` hands ``recorder.record_event``, for a host that writes
-    events to its own store. *scope* keys the idempotency key (the local
-    ledger uses the repository root). *pricing* is a frozen pricing snapshot,
+    events to its own store. *scope* is the event's ``repository_id`` and keys
+    its idempotency key (the local ledger uses the repository root, and its
+    recorder sets ``repository_id`` from the path it writes to). *pricing* is a frozen pricing snapshot,
     or ``None`` for an unpriced event. *delivered_input_tokens* is the size the
     agent received, when the host measured it on its own wire; by default it
     is read off *result* as the local server does. *host_session_id* keys the
@@ -206,6 +207,7 @@ def event_payload(
     inferred = baseline is not None
     return {
         "event_id": interaction.event_id,
+        "repository_id": scope,
         "idempotency_key": scoped_idempotency_key(scope, "mcp", interaction.event_id),
         "occurred_at": _now(),
         "surface": "mcp",

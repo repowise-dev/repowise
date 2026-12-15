@@ -27,11 +27,11 @@ def _workload(measure: Mapping[str, Any]) -> str:
 
 
 def _verdict_rule(measure: Mapping[str, Any]) -> str:
-    """How to report the timing: the verdict with its interval, never "faster" on inconclusive."""
+    """How to report the timing: the verdict with its interval, never "faster" on noise."""
     return (
-        "Report the verdict `perf measure` prints (improved, regressed or inconclusive) with "
-        "its ratio and interval. Call the change faster only when the verdict is improved: "
-        f"inconclusive means the {measure['metric']} did not move by more than "
+        "Report the verdict `perf measure` prints (faster, slower, noise or too cheap to time) "
+        "with its ratio and interval. Call the change faster only when the verdict is faster: "
+        f"noise means the interval of the {measure['metric']} ratio did not clear "
         f"{measure['tolerance']:.0%} or twice the measured noise. The timing informs; "
         "the tests decide."
     )
@@ -79,7 +79,7 @@ def render_fix_and_verify(check: Mapping[str, Any], flavor: str = "generic") -> 
             tests,
             f"4. Measure again against the baseline, from the same directory:\n\n"
             f"{_fence([measure['after']])}",
-            f"5. {_verdict_rule(measure)} If it regressed, say so and stop.",
+            f"5. {_verdict_rule(measure)} If it is slower, say so and stop.",
         ]
     )
 

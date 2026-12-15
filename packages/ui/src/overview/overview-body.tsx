@@ -1,47 +1,58 @@
 import * as React from "react";
+import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 import { formatNumber } from "../lib/format";
 import { fileEntityPath } from "../shared/entity";
 import { PageFrame } from "../shared/page-shell";
 import { AttentionSection, type AttentionSectionCopy } from "./attention-section";
 import type { CommitRow } from "./activity-lists";
-import { ChangeLine, type ChangeLineCopy } from "./change-line";
+import type { ChangeLineCopy } from "./change-line";
 import { ExploreCards } from "./explore-cards";
-import { HealthLede, type HealthLedeCopy } from "./health-lede";
+import type { HealthLedeCopy } from "./health-lede";
 import { HotspotTable } from "./hotspot-table";
 import {
-  buildChangeStats,
   buildExplore,
   buildExploreCards,
-  buildReads,
-  previousSnapshotAt,
   resolveOverviewRoutes,
   type OverviewModelCopy,
   type OverviewRoutes,
 } from "./overview-model";
-import { ReadsColumn } from "./reads-column";
 import { OverviewSection, SectionLink } from "./section";
+import { buildSnapshotFigures, Snapshot, type SnapshotCopy, type SnapshotPrompts } from "./snapshot";
+import { weekChange, WeekChangeLine, type WeekChangeCopy } from "./week-change";
 
 /** Hotspot rows shown before deferring to Code Health. */
 const HOTSPOT_ROWS = 5;
+
+/** Explore doors the snapshot already opens, left out of Explore so each page has one door. */
+const IN_SNAPSHOT = new Set(["code-health", "contributors", "tests"]);
 
 export interface OverviewBodySlots {
   /** The identity header. Each host builds its own: OSS carries reindex
    *  actions, hosted carries a snapshot chip, and neither is expressible as a
    *  prop of the other. */
   header?: React.ReactNode;
-  /** Under the reads column. Hosted puts its MCP connect card here. */
+  /** Under the setup step, above the ask box. Hosted puts its MCP connect card here. */
   afterReads?: React.ReactNode;
-  /** A section after Do next and recent wins. Hosted's index-coverage
-   *  panel, OSS's publish panel. */
+  /** @deprecated Ignored: ownership is a snapshot figure. */
+  posture?: React.ReactNode;
+  /** @deprecated Ignored: the report's Start here stays on the report page;
+   *  "Do next" is the Overview's one work list. */
+  startHere?: React.ReactNode;
+  /** The one next setup step (connect an agent, write docs with a model),
+   *  directly under the change line. The host renders nothing once every
+   *  step is done. */
+  nextStep?: React.ReactNode;
+  /** A section after the work list. Hosted's index-coverage panel, OSS's
+   *  publish panel. */
   beforeExplore?: React.ReactNode;
-  /** The ask box, full width under the health lede. Omitted where the host
-   *  routes to a chat page from Explore instead. */
+  /** The ask box, under the setup step. Omitted where the host routes to a
+   *  chat page from Explore instead. */
   ask?: React.ReactNode;
-  /** The "Do next" list, bound to the host's routes and write path. When
-   *  present it leads the page and the per-detector areas fold into an
+  /** The "Do next" list, bound to the host's routes and write path: the
+   *  page's one work list. When present the per-detector areas fold into an
    *  inventory lower down; when absent (a host not yet serving actions) the
-   *  areas keep their old place. */
+   *  areas take its place. */
   actions?: React.ReactNode;
   /** What got better recently, directly under "Do next". Omitted, nothing
    *  renders in its place. */
@@ -51,6 +62,23 @@ export interface OverviewBodySlots {
 export interface OverviewBodyProps {
   summary: OverviewSummaryResponse;
   routes: OverviewRoutes;
+  /**
+   * The commit health summary for the last seven days (the Commits page's
+   * `/commits/health-summary` for the same window), for the change line's
+   * findings resolved and added. Omitted, the line reports the health trend
+   * alone.
+   */
+  week?: PeriodHealthSummaryResponse | null | undefined;
+  /** The same window's wins (`/wins`), for the change line's named cleanup. */
+  weekWins?: WinsResponse | null | undefined;
+  /** Optional setup steps shown on the figure each would fill. */
+  snapshotPrompts?: SnapshotPrompts | undefined;
+  /**
+   * The clock the seven-day window is measured from. Defaults to the newest
+   * health snapshot, so a render cached and hydrated later reads the same
+   * window; a host fetching `week` for "now" passes the same clock here.
+   */
+  now?: Date | undefined;
   /** @deprecated Ignored; recent commits live on the Commits page. */
   commits?: CommitRow[];
   /** @deprecated Ignored; size figures live on the Stats page. */
@@ -65,11 +93,22 @@ export interface OverviewBodyCopy {
   exploreTitle: string;
   exploreMore: string;
   /** Forwarded to the children; each falls back to its own English. */
+  snapshot?: Partial<SnapshotCopy> | undefined;
+  week?: Partial<WeekChangeCopy> | undefined;
+  /** @deprecated Ignored: the snapshot replaced the health lede. */
   healthLede?: Partial<HealthLedeCopy> | undefined;
+  /** @deprecated Ignored: the seven-day line replaced the change line. */
   changeLine?: Partial<ChangeLineCopy> | undefined;
-  /** Rows the model builds: reads, explore cards and further doors. */
+  /** Rows the model builds: explore cards and further doors. */
   model?: Partial<OverviewModelCopy> | undefined;
   attention?: Partial<AttentionSectionCopy> | undefined;
+}
+
+/** The newest health snapshot's time, or the epoch when there is none (the line then reads as a first week). */
+function newestSnapshot(summary: OverviewSummaryResponse): Date {
+  const times = summary.health.history.map((p) => (p.taken_at ? Date.parse(p.taken_at) : NaN));
+  const newest = Math.max(0, ...times.filter(Number.isFinite));
+  return new Date(newest);
 }
 
 export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
@@ -88,17 +127,19 @@ export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
  * token), so anything that fetches cannot be shared, and anything that does
  * not fetch can.
  *
- * Short and action-first: the health reading, the ask box, doors into the
- * pages that own each subject, then what to do now and what got better. Anything
- * a deeper page already shows in full (commit lists, decisions, size and
- * language figures) is a link from Explore rather than a copy here.
- *
- * When the host supplies actions, "Do next" leads and the per-detector areas
- * fold into an inventory below it.
+ * In reading order: where the codebase stands (the snapshot), what moved in
+ * the last seven days, the next setup step while one is open, the ask box,
+ * the one work list ("Do next"), and doors into the pages that own each
+ * subject. Anything a deeper page already shows in full is a link rather than
+ * a copy here.
  */
 export function OverviewBody({
   summary,
   routes,
+  week,
+  weekWins,
+  snapshotPrompts,
+  now,
   LinkComponent,
   slots = {},
   copy,
@@ -106,46 +147,46 @@ export function OverviewBody({
   const c = { ...OVERVIEW_BODY_COPY, ...copy };
   const resolved = resolveOverviewRoutes(routes);
   const { base } = resolved;
-  const { stats, health } = summary;
+  const { stats } = summary;
 
-  const reads = buildReads(summary, routes, c.model);
-  const cards = buildExploreCards(summary, routes, c.model);
+  const figures = buildSnapshotFigures(
+    summary,
+    { base, tests: resolved.tests, security: resolved.security },
+    c.snapshot,
+    snapshotPrompts,
+  );
+  const cards = buildExploreCards(summary, routes, c.model).filter((card) => !IN_SNAPSHOT.has(card.key));
   const carded = new Set(cards.map((card) => card.key));
-  const moreDoors = buildExplore(summary, routes, c.model).filter((e) => !carded.has(e.key));
-  const changeStats = buildChangeStats(summary, c.model);
+  const moreDoors = buildExplore(summary, routes, c.model).filter(
+    (e) => !carded.has(e.key) && !IN_SNAPSHOT.has(e.key),
+  );
 
   return (
     <PageFrame>
       {slots.header}
 
-      <ChangeLine since={previousSnapshotAt(summary)} stats={changeStats} copy={c.changeLine} />
-
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-12">
-        <HealthLede
-          score={health.average_health}
-          hotspotHealth={health.hotspot_health}
-          hotspotCount={stats.hotspot_count}
-          fileCount={stats.file_count}
-          href={`${base}/code-health`}
+      <div className="flex flex-col gap-4">
+        <Snapshot
+          summary={summary}
+          figures={figures}
+          healthHref={`${base}/code-health`}
+          reportHref={resolved.report}
           LinkComponent={LinkComponent}
-          copy={c.healthLede}
+          copy={c.snapshot}
         />
-        <div className="flex flex-col gap-6">
-          <ReadsColumn items={reads} LinkComponent={LinkComponent} />
-          {slots.afterReads}
-        </div>
+        <WeekChangeLine
+          change={weekChange(summary, week, weekWins, now ?? newestSnapshot(summary))}
+          winHref={(sha) => `${base}/commits?commit=${sha}`}
+          LinkComponent={LinkComponent}
+          copy={c.week}
+        />
       </div>
 
-      {slots.ask}
+      {slots.nextStep}
 
-      <OverviewSection title={c.exploreTitle}>
-        <ExploreCards
-          cards={cards}
-          more={moreDoors}
-          moreLabel={c.exploreMore}
-          LinkComponent={LinkComponent}
-        />
-      </OverviewSection>
+      {slots.afterReads}
+
+      {slots.ask}
 
       {slots.actions ?? (
         <AttentionSection
@@ -182,8 +223,8 @@ export function OverviewBody({
 
       {slots.beforeExplore}
 
-      {/* The areas as the inventory behind "Do next", folded at the bottom
-          because the list above already says what to do. */}
+      {/* The areas as the inventory behind "Do next", folded because the list
+          above already says what to do. */}
       {slots.actions && (
         <AttentionSection
           summary={summary}
@@ -193,6 +234,15 @@ export function OverviewBody({
           copy={c.attention}
         />
       )}
+
+      <OverviewSection title={c.exploreTitle}>
+        <ExploreCards
+          cards={cards}
+          more={moreDoors}
+          moreLabel={c.exploreMore}
+          LinkComponent={LinkComponent}
+        />
+      </OverviewSection>
     </PageFrame>
   );
 }

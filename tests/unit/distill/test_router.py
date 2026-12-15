@@ -42,6 +42,9 @@ def test_normalize_command(raw: str, expected: str) -> None:
         ("go test ./...", "test_output"),
         ("npm test", "test_output"),
         ("npm run build", "build_output"),
+        ("npm run build:web", "build_output"),
+        ("pipx install ruff", "install_output"),
+        ("helm upgrade prod ./chart --dry-run", "infra_plan"),
         ("tsc --noEmit", "build_output"),
         ("cargo build --release", "build_output"),
         ("cargo check", "build_output"),
@@ -83,6 +86,10 @@ def test_select_filter_by_command(command: str, filter_name: str) -> None:
         "lsof -i :8000",  # 'ls' must not greedily match
         "git statuses",  # word boundary
         "ruff format .",  # formatter, not a linter
+        "pip uninstall -y requests",
+        "npm run backup-prod",
+        "./gradlew publish",
+        "helm upgrade prod ./chart",
     ],
 )
 def test_unrelated_commands_do_not_match(command: str) -> None:

@@ -164,14 +164,31 @@ def test_a_build_file_change_runs_everything_and_says_why(repo) -> None:
     assert "Dockerfile changed: build or test configuration can change any test." in _err(result)
 
 
-def test_a_new_untested_file_runs_everything(repo) -> None:
+def test_a_new_file_runs_the_tests_reaching_the_code_beside_it(repo) -> None:
     _write(repo, {"src/c.py": "C = 1\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "new")
     result = _run(repo, "main...feat", "--format", "json")
     data = json.loads(result.stdout)
+    assert data["run_all"] is False and data["args"] == ["tests/test_a.py"]
+    assert data["selected"]["basis"]["src/c.py"] == "new-file"
+    assert any(
+        r.startswith("src/c.py changed: it is new in this change, beside 2 existing code file(s)")
+        for r in data["reasons"]
+    )
+
+
+def test_a_new_file_nothing_names_or_sits_beside_runs_everything(repo) -> None:
+    _write(repo, {"lone/c.py": "C = 1\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "new")
+    result = _run(repo, "main...feat", "--format", "json")
+    data = json.loads(result.stdout)
     assert data["run_all"] is True and data["args"] == [":all"]
-    assert data["reasons"][0].startswith("src/c.py: no coverage")
+    assert data["reasons"][0] == (
+        "lone/c.py changed: it is new in this change, no changed file names it and no "
+        "existing code sits beside it."
+    )
 
 
 def test_no_index_runs_everything(repo) -> None:
@@ -358,6 +375,36 @@ def test_a_doc_named_by_code_no_test_reaches_runs_everything(repo) -> None:
     result = _run(repo, "main...feat", "--format", "args")
     assert result.stdout == ":all\n"
     assert "README.md is named by src/b.py, and no test is known to reach it." in _err(result)
+
+
+def _commit_on_branch(repo, branch: str, files: dict[str, str]) -> None:
+    _git(repo, "switch", "-qc", branch, "main")
+    _write(repo, files)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", branch)
+
+
+@pytest.mark.parametrize("doc", ["docs/running.adoc", "docs/guide.md", "content/docs/intro.mdx"])
+def test_a_docs_only_change_does_not_say_run_the_full_suite(repo, doc: str) -> None:
+    _commit_on_branch(repo, "docs-only", {doc: "words\n"})
+    report = json.loads(_run(repo, "main...docs-only", "--format", "json").stdout)
+    assert report["run_all"] is False
+    assert report["selected"]["basis"] == {doc: "no-tests-needed"}
+    assert report["unknown_files"] == []
+    for fmt in ("table", "list"):
+        result = _run(repo, "main...docs-only", "--format", fmt)
+        assert result.exit_code == 0, result.output
+        assert "full suite" not in " ".join(result.stdout.split()) + _err(result)
+
+
+def test_an_unknown_file_beside_a_doc_still_says_run_the_full_suite(repo) -> None:
+    _commit_on_branch(repo, "mixed", {"docs/guide.md": "words\n", "tools/gen.sh": "echo\n"})
+    report = json.loads(_run(repo, "main...mixed", "--format", "json").stdout)
+    assert report["unknown_files"] == ["tools/gen.sh"]
+    table = " ".join(_run(repo, "main...mixed").stdout.split())
+    assert "1 changed file(s) have no per-test coverage" in table
+    assert "tools/gen.sh" in table
+    assert "docs/guide.md" not in table
 
 
 def test_tests_the_graph_cannot_see_run_and_production_modules_do_not(repo) -> None:
@@ -731,3 +778,23 @@ def test_inferred_candidates_say_no_per_test_coverage(capsys) -> None:
     assert "1 candidate(s) for 1 file(s)" in output
     assert "with no per-test coverage" in output
     assert "with no coverage." not in output
+
+
+def test_an_unreadable_index_cannot_evaluate(repo, monkeypatch) -> None:
+    # A store that cannot answer used to end in a raw traceback (#3284).
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.cli.commands import impacted_tests_cmd
+
+    async def broken(*_args, **_kwargs):
+        raise OperationalError("SELECT", {}, Exception("no such table: health_file_metrics"))
+
+    monkeypatch.setattr(impacted_tests_cmd, "_collect", broken)
+
+    result = _run(repo, "main...feat", "--format", "json")
+
+    assert result.exit_code == 2
+    data = json.loads(result.stdout)
+    assert data["error"] == "index_unreadable"
+    assert "repowise update" in data["message"]
+    assert "SELECT" not in data["message"]

@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import CallReceiver, FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
@@ -60,6 +62,167 @@ def _edges(
 
 def _chained(edges: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
     return [e for e in edges if e[3].startswith("receiver_chain_")]
+
+
+class TestJavaChainedFieldCalls:
+    @pytest.mark.parametrize(
+        ("field", "parameter", "local", "receiver"),
+        [
+            ("", "El el", "", "el.attributes"),
+            ("", "", "El el = new El();", "el.attributes"),
+            ("El el;", "", "", "el.attributes"),
+            ("El el;", "", "", "this.el.attributes"),
+            ("", "El el", "", "el . attributes"),
+        ],
+    )
+    def test_a_declared_head_and_each_field_type_the_receiver(
+        self, tmp_path: Path, field: str, parameter: str, local: str, receiver: str
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class El {\n  Attrs attributes;\n}\n"
+            "class Other {\n  String get(String k) { return k; }\n}\n"
+            f"class U {{\n  {field}\n  String u({parameter}) {{\n"
+            f'    {local}\n    return {receiver}.get("x");\n  }}\n}}\n'
+        )
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        call = next(
+            c for c in parsed["A.java"].calls
+            if c.caller_symbol_id == "A.java::U::u" and c.target_name == "get"
+        )
+        assert call.receiver_name == "".join(receiver.split())
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert [e for e in edges if e[0] == "A.java::U::u" and e[1].endswith("::get")] == [
+            ("A.java::U::u", "A.java::Attrs::get", 0.93, "receiver_chain_same_file")
+        ]
+
+    def test_each_hop_reads_the_imports_of_its_declaring_file(self, tmp_path: Path) -> None:
+        files = {
+            "use/U.java": (
+                "java",
+                "package use;\nimport model.El;\nclass U {\n"
+                '  String u(El el) { return el.attributes.get("x"); }\n}\n',
+            ),
+            "model/El.java": (
+                "java",
+                "package model;\nimport attrs.Attrs;\npublic class El {\n"
+                "  public Attrs attributes;\n}\n",
+            ),
+            "attrs/Attrs.java": (
+                "java",
+                "package attrs;\npublic class Attrs {\n"
+                "  public String get(String k) { return k; }\n}\n",
+            ),
+        }
+        links = {
+            "use/U.java": {"model.El": "model/El.java"},
+            "model/El.java": {"attrs.Attrs": "attrs/Attrs.java"},
+        }
+        edges = _edges(tmp_path, files, links)
+        assert [e for e in edges if e[0] == "use/U.java::U::u"] == [
+            ("use/U.java::U::u", "attrs/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+        ]
+
+    def test_same_package_hops_resolve_without_imports(self, tmp_path: Path) -> None:
+        files = {
+            "p/U.java": (
+                "java",
+                'package p;\nclass U {\n  String u(El el) { return el.attributes.get("x"); }\n}\n',
+            ),
+            "p/El.java": (
+                "java",
+                "package p;\nclass El {\n  Attrs attributes;\n}\n",
+            ),
+            "p/Attrs.java": (
+                "java",
+                "package p;\nclass Attrs {\n  String get(String k) { return k; }\n}\n",
+            ),
+        }
+        edges = _edges(tmp_path, files)
+        assert [e for e in edges if e[0] == "p/U.java::U::u"] == [
+            ("p/U.java::U::u", "p/Attrs.java::Attrs::get", 0.88, "receiver_chain_import")
+        ]
+
+    def test_an_unresolved_qualified_type_does_not_fall_back_to_a_bare_class(
+        self, tmp_path: Path
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class Outer {}\n"
+            "class El {\n  Outer.Attrs attributes;\n}\n"
+            "class U {\n"
+            '  String u(El el) { return el.attributes.get("x"); }\n}\n'
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize("type_name", ["External", "T"])
+    def test_an_unknown_or_type_parameter_hop_does_not_bind_by_name(
+        self, tmp_path: Path, type_name: str
+    ) -> None:
+        source = (
+            "class Other {\n  String get(String k) { return k; }\n}\n"
+            f"class El<T> {{\n  {type_name} attributes;\n}}\n"
+            "class U {\n"
+            '  String u(El el) { return el.attributes.get("x"); }\n}\n'
+        )
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert not [e for e in edges if e[0] == "A.java::U::u"]
+
+    def test_a_local_does_not_use_the_shadowed_field_type(self, tmp_path: Path) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class El {\n  Attrs attributes;\n}\n"
+            "class U {\n  El el;\n  String u(External el) {\n"
+            '    return el.attributes.get("x");\n  }\n}\n'
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize(
+        "owner",
+        [
+            "class U<T> {\n  String u(T el) { return el.attributes.get(\"x\"); }\n}\n",
+            "class El<T> {\n  T attributes;\n}\n"
+            "class U {\n  String u(El el) { return el.attributes.attributes.get(\"x\"); }\n}\n",
+            "class U<Item> {\n  String u(Item el) { return el.attributes.get(\"x\"); }\n}\n",
+            "class El<Attrs> {\n  Attrs attributes;\n}\n"
+            "class U {\n  String u(El el) { return el.attributes.get(\"x\"); }\n}\n",
+        ],
+        ids=["head", "field", "multi-letter-head", "multi-letter-field"],
+    )
+    def test_a_type_parameter_does_not_mean_a_same_named_class(
+        self, tmp_path: Path, owner: str
+    ) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class T {\n  Attrs attributes;\n}\n"
+            "class Item {\n  Attrs attributes;\n}\n" + owner
+        )
+        assert not _edges(tmp_path, {"A.java": ("java", source)})
+
+    @pytest.mark.parametrize(
+        "receiver", ["make().el.attributes", "els[0].attributes", "((El) obj).attributes"]
+    )
+    def test_non_path_receivers_stay_bare(self, tmp_path: Path, receiver: str) -> None:
+        source = f'class U {{\n  String u() {{ return {receiver}.get("x"); }}\n}}\n'
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        calls = [c for c in parsed["A.java"].calls if c.target_name == "get"]
+        assert len(calls) == 1
+        assert calls[0].receiver_name is None
+        assert calls[0].receiver_call is None
+
+    def test_single_own_field_and_member_type_receivers_keep_their_shape(self, tmp_path: Path) -> None:
+        source = (
+            "class Attrs {\n  String get(String k) { return k; }\n}\n"
+            "class Outer {\n  static class Inner {\n"
+            "    static String get(String k) { return k; }\n  }\n}\n"
+            "class U {\n  Attrs attributes;\n  String u() {\n"
+            '    this.attributes.get("x");\n    return Outer.Inner.get("x");\n  }\n}\n'
+        )
+        parsed = _parse_all(tmp_path, {"A.java": ("java", source)})
+        assert [c.receiver_name for c in parsed["A.java"].calls] == ["attributes", "Outer.Inner"]
+        edges = _edges(tmp_path, {"A.java": ("java", source)})
+        assert {e[1] for e in edges} == {"A.java::Attrs::get", "A.java::Inner::get"}
+        assert not _chained(edges)
 
 
 # --- ts_chained_field_calls --------------------------------------------------
@@ -620,6 +783,54 @@ class TestGoChainedFieldCalls:
         body = "func run() {\n\tconfig.Cmd.DiffFilesCh()\n}\n"
         assert self._edges(tmp_path, body) == []
 
+    def test_a_field_type_declared_in_another_file_of_the_package(self, tmp_path: Path) -> None:
+        """Go's package is its directory: ``GitCmd`` in a sibling file still types the hop."""
+        files = {
+            "cmd/git.go": (
+                "go",
+                "package cmd\n\ntype GitCmd struct{}\n\nfunc (g *GitCmd) DiffFilesCh() {}\n",
+            ),
+            "cmd/command.go": (
+                "go",
+                "package cmd\n\ntype Command struct {\n\tCmd *GitCmd\n}\n\n"
+                "func (c *Command) Run() {\n\tc.Cmd.DiffFilesCh()\n}\n",
+            ),
+        }
+        assert [(e[0], e[1], e[3]) for e in _chained(_edges(tmp_path, files))] == [
+            (
+                "cmd/command.go::Command::Run",
+                "cmd/git.go::GitCmd::DiffFilesCh",
+                "receiver_chain_import",
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "elsewhere",
+        [
+            # Another package's type of the name is not this one's.
+            ["other/git.go"],
+            # Two files of the package declaring it (build tags) refuse it.
+            ["cmd/git_a.go", "cmd/git_b.go"],
+        ],
+    )
+    def test_a_field_type_no_single_package_file_declares_yields_no_edge(
+        self, tmp_path: Path, elsewhere: list[str]
+    ) -> None:
+        files = {
+            path: (
+                "go",
+                f"package {path.split('/')[0]}\n\ntype GitCmd struct{{}}\n\n"
+                "func (g *GitCmd) DiffFilesCh() {}\n",
+            )
+            for path in elsewhere
+        }
+        files["cmd/command.go"] = (
+            "go",
+            "package cmd\n\ntype Command struct {\n\tCmd *GitCmd\n}\n\n"
+            "func (c *Command) Run() {\n\tc.Cmd.DiffFilesCh()\n}\n",
+        )
+        assert _chained(_edges(tmp_path, files)) == []
+
     def test_a_package_qualified_field_type_is_not_the_local_type(self, tmp_path: Path) -> None:
         """``fd *sftp.File`` wraps a foreign ``File``; its ``Write`` is not this file's."""
         source = (
@@ -629,3 +840,102 @@ class TestGoChainedFieldCalls:
             "func (f *File) WriteString(s string) {\n\tf.fd.Write([]byte(s))\n}\n"
         )
         assert _chained(_edges(tmp_path, {"sftpfs/file.go": ("go", source)})) == []
+
+
+class TestCsChainedFieldCalls:
+    @pytest.mark.parametrize(
+        ("parameter", "local", "receiver"),
+        [
+            ("", "", "this._s.Users"),
+            ("", "", "_s.Users"),
+            ("Store store", "", "store.Users"),
+            ("", "var store = new Store();", "store.Users"),
+        ],
+    )
+    @pytest.mark.parametrize("member", ["public U Users { get; }", "public U Users;", "public U Users => null;"])
+    def test_fields_and_properties_type_each_hop(
+        self, tmp_path: Path, parameter: str, local: str, receiver: str, member: str
+    ) -> None:
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            f"class Store {{\n  {member}\n}}\n"
+            "class Other {\n  public void Get() {}\n}\n"
+            f"class C {{\n  Store _s;\n  void Run({parameter}) {{\n"
+            f"    {local}\n    {receiver}.Get();\n  }}\n}}\n"
+        )
+        parsed = _parse_all(tmp_path, {"A.cs": ("csharp", source)})
+        calls = [c for c in parsed["A.cs"].calls if c.target_name == "Get"]
+        assert [c.receiver_name for c in calls] == [receiver]
+        edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
+        assert [e for e in edges if e[0] == "A.cs::C::Run" and e[1].endswith("::Get")] == [
+            ("A.cs::C::Run", "A.cs::U::Get", 0.93, "receiver_chain_same_file")
+        ]
+
+    @pytest.mark.parametrize("receiver", ["this._s.Users", "_s.Users"])
+    def test_a_property_written_on_its_class_line_types_a_hop(
+        self, tmp_path: Path, receiver: str
+    ) -> None:
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            "class S { public U Users { get; } }\n"
+            f"class C {{\n  S _s;\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
+        )
+        edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
+        assert [e[:2] for e in _chained(edges)] == [("A.cs::C::Run", "A.cs::U::Get")]
+
+    def test_an_external_hop_does_not_use_another_types_method(self, tmp_path: Path) -> None:
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            "class S {\n  public External Users { get; }\n}\n"
+            "class C {\n  S _s;\n  void Run() { this._s.Users.Get(); }\n}\n"
+        )
+        parsed = _parse_all(tmp_path, {"A.cs": ("csharp", source)})
+        assert [c.receiver_name for c in parsed["A.cs"].calls] == ["this._s.Users"]
+        assert not _edges(tmp_path, {"A.cs": ("csharp", source)})
+
+    def test_a_type_parameter_is_not_a_same_named_nominal_type(self, tmp_path: Path) -> None:
+        source = (
+            "class T {\n  public void Get() {}\n}\n"
+            "class C<T> {\n  public T Users { get; }\n"
+            "  void Run() { this.Users.Get(); }\n}\n"
+        )
+        assert not _edges(tmp_path, {"A.cs": ("csharp", source)})
+
+    def test_a_qualified_external_type_is_not_a_same_named_local_type(self, tmp_path: Path) -> None:
+        source = (
+            "class Users {\n  public void Get() {}\n}\n"
+            "class Store {\n  public External.Users Users { get; }\n}\n"
+            "class C {\n  Store _s;\n  void Run() { this._s.Users.Get(); }\n}\n"
+        )
+        assert not _edges(tmp_path, {"A.cs": ("csharp", source)})
+
+    def test_a_qualified_head_field_is_not_a_same_named_local_type(self, tmp_path: Path) -> None:
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            "class Store {\n  public U Users { get; }\n}\n"
+            "class C {\n  External.Store _s;\n  void Run() {\n    _s.Users.Get();\n  }\n}\n"
+        )
+        edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
+        assert not [e for e in edges if e[0] == "A.cs::C::Run"]
+
+    @pytest.mark.parametrize(
+        "receiver", ["items[0].Users", "Make().Users", "((S) obj).Users", "store?.Users"]
+    )
+    def test_non_path_receivers_mint_no_member_site(self, tmp_path: Path, receiver: str) -> None:
+        source = f"class C {{\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
+        parsed = _parse_all(tmp_path, {"A.cs": ("csharp", source)})
+        assert not [c for c in parsed["A.cs"].calls if c.target_name == "Get"]
+
+    @pytest.mark.parametrize("receiver", ["_root.A.B.Leaf", "this._root.A.B.Leaf"])
+    def test_the_three_field_depth_limit_applies(self, tmp_path: Path, receiver: str) -> None:
+        source = (
+            "class Leaf {\n  public void Get() {}\n}\n"
+            "class B {\n  public Leaf Leaf { get; }\n}\n"
+            "class A {\n  public B B { get; }\n}\n"
+            "class Root {\n  public A A { get; }\n}\n"
+            "class C {\n  Root _root;\n"
+            f"  void Run() {{ {receiver}.Get(); }}\n}}\n"
+        )
+        edges = _chained(_edges(tmp_path, {"A.cs": ("csharp", source)}))
+        expected = [] if receiver.startswith("this.") else [("A.cs::C::Run", "A.cs::Leaf::Get")]
+        assert [e[:2] for e in edges] == expected

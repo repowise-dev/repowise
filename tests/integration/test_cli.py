@@ -1581,9 +1581,9 @@ class TestInitSeedFrom:
             assert r1.exit_code == 0, r1.output
             assert "to catch it up" in r1.output
 
-            # Copied config.yaml and the vector db directory (lancedb).
+            # Copied config.yaml and the vector store directory.
             assert (worktree_dir / ".repowise" / "config.yaml").exists()
-            assert (worktree_dir / ".repowise" / "lancedb").exists()
+            assert (worktree_dir / ".repowise" / "vectors").exists()
 
             # The seeded repository row must be adopted by the worktree: one
             # row, pointing at the worktree, with the seeded pages under it.

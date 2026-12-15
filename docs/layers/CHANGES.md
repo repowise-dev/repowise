@@ -1,8 +1,10 @@
 # Change Records
 
-A Change Record is one merged change (a pull request, a merge request, or a lone
-commit) read back from git: what landed, from which commits, touching which files,
-with what provenance. `repowise init` builds the records and every `repowise update`
+Use Change Records to see what landed in your repository change by change, and
+to find which recent change most likely caused a bug. A Change Record is one
+merged change (a pull request, a merge request, or a lone commit) read back from
+git: what landed, from which commits, touching which files, with what
+provenance. `repowise init` builds the records and every `repowise update`
 extends them. No forge API is called.
 
 ## Quick start
@@ -21,6 +23,7 @@ From an agent:
 ```python
 get_context(targets=["change:pr-123"])     # a change card
 get_context(targets=["src/billing/invoice.py"], include=["changes"])
+get_context(targets=["src/billing/invoice.py::total"], include=["changes"])  # that function's changes
 ```
 
 In the dashboard, open the Commits page and switch to the "By change" view.
@@ -38,15 +41,12 @@ first-parent commit becomes one change:
 | A squash commit naming a PR or MR | `squash` | The squash commit | That commit's diff |
 | Any other commit | `commit` | The commit itself | That commit's diff |
 
-- A merge that names no change of its own (`Merge branch 'main' of ...`, a release
-  branch merged back) gives up the named squash commits and PR merges inside it as
-  their own changes. It keeps the rest, and is dropped when nothing is left.
+- A merge that names no change of its own (a release branch merged back) gives
+  up the named squash commits and PR merges inside it as their own changes.
 - Rebase merges leave no grouping in git, so each rebased commit is its own change.
-- A merge's title comes from its body when the subject is boilerplate (`Merge pull
-  request #12 from ...`). Its author is the author of the branch's oldest commit.
-- The window is the repository's `commit_limit` first-parent commits. An update reads
-  only what landed after the newest stored change, and rebuilds after a rebase or
-  branch switch.
+- A merge's title comes from its body when the subject is boilerplate. Its author
+  is the author of the branch's oldest commit.
+- The window is the repository's `commit_limit` first-parent commits.
 
 ### Identity
 
@@ -54,13 +54,14 @@ The first that applies:
 
 | Order | Source | Id |
 |---|---|---|
-| 1 | A PR or MR number the message names, read per forge (GitHub, GitLab, Bitbucket, Azure DevOps) | `pr-123` |
-| 2 | A Gerrit `Change-Id:` trailer | `change-I<40 hex>` |
-| 3 | The merge commit | `merge-<sha>` |
-| 4 | The commit | `commit-<sha>` |
+| 1 | The Perforce changelist a git-p4 or p4-fusion mirror writes into the message (`[git-p4: ... change = 12345]`); the ref reads `CL 12345` | `cl-12345` |
+| 2 | A PR or MR number the message names, read per forge (GitHub, GitLab, Bitbucket, Azure DevOps) | `pr-123` |
+| 3 | A Gerrit `Change-Id:` trailer | `change-I<40 hex>` |
+| 4 | The merge commit | `merge-<sha>` |
+| 5 | The commit | `commit-<sha>` |
 
-A number that appears twice (a PR cherry-picked onto the main line) gets a suffixed id,
-and the change that holds the plain id keeps it across runs.
+A number that appears twice (a PR cherry-picked onto the main line) gets a
+suffixed id.
 
 ### Provenance
 
@@ -85,19 +86,45 @@ rolled up over its commits, with the counts and coverage behind it:
 
 With `attribution.enabled: false` the block is `null`.
 
+### Category
+
+Each change gets one category (`feature`, `fix`, `refactor`, `docs`, `test`, `deps`,
+`chore`, `other`). The project's own signals decide first, then the title:
+
+1. **Changelog fragment.** A towncrier-style file the change adds under a
+   `changes/`, `changelog/`, `changelog.d/`, `newsfragments/`, `news/` or
+   `fragments/` directory, named `<id>.<type>[.<n>][.<ext>]`. `bugfix` reads
+   `fix`, `feature` reads `feature`, `doc` reads `docs`, and other types read
+   `other`.
+2. **Forge label**, when the metadata source reads labels: `bug`, `type: bug` and
+   `kind/bug` read `fix`, and `enhancement` reads `feature`.
+3. **Title**: the fix keyword rule, then a conventional-commit type, then keywords.
+
+When one change carries several kinds, a fix wins. The record's
+`category_basis` names the deciding signal and the fragment path or label
+(`{"signal": "changelog_fragment", "value": "CHANGES/13743.bugfix.rst"}`).
+Per-file fix counts and `prior_defect` still read commit subjects. See
+[Bug history](BUG_HISTORY.md).
+
 ### Metadata
 
-Reviewers, approvals, labels and linked issues come through the
-`ChangeMetadataSource` seam. The default source, `git`, reads only what history
-holds: the `Approved-by:` trailers GitLab writes on merge commits, and the issues a
-message closes (`Fixes #12`). A field it cannot read is `null`, which means unknown.
+Reviewers, approvals, labels and linked issues come from a metadata source. The
+default source, `git`, reads only what history holds: the `Approved-by:` trailers
+GitLab writes on merge commits, and the issues a message closes (`Fixes #12`). A
+field it cannot read is `null`, which means unknown.
+
+When an [issue source](../reference/PLUGINS_REFERENCE.md#writing-an-issue-source) has
+stored links, the change card in `get_context`, `repowise changes show` and the
+change page print each linked issue with what the tracker says, for example
+`#12 (bug, Closed): Login loops after logout`, and add issues stored on the
+change's commits, such as `ENG-42`. A key with nothing stored stays as it is.
 
 ### The record and its in-toto export
 
 Every surface serves one versioned JSON shape (`schema_version: 1`): id, identity,
 shape, forge reference, title, merge time, head sha, author, commits, files with
-added and deleted lines, category, provenance and metadata. Each record keeps up to
-1,000 files; `files_changed` carries the full count.
+added and deleted lines, category and its basis, provenance and metadata. Each
+record keeps up to 1,000 files, and `files_changed` carries the full count.
 
 `--format in-toto` wraps the same record as the predicate of an
 [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
@@ -112,7 +139,7 @@ repowise suspects --symptom TEXT [--files F] [--trace FILE] [--since D] [--until
 
 - Ranks the changes merged in a window against what was seen. The window defaults to the 14 days before `--until`, and `--until` to now.
 - `--limit` defaults to 10 (1 to 200). At most 20,000 characters of symptom and 50 `--files`. Give at least one of `--symptom`, `--files` or `--trace`.
-- Five signals rank the candidates: text match, import distance from the files the symptom names, co-change, recency and stack-trace hits. They are fused by reciprocal rank.
+- Five signals rank the candidates: text match, import distance from the files the symptom names, co-change, recency and stack-trace hits.
 - Each row lists the signals that fired and their evidence. The order says where to start reading, not what caused it.
 
 The same ranking is served in four places:
@@ -147,13 +174,13 @@ git bisect reset
 
 ## Tuning
 
-- The window is the repository's `commit_limit` first-parent commits; re-index with a
-  larger `--commit-limit` to read further back.
+- The window is the repository's `commit_limit` first-parent commits. Re-index
+  with a larger `--commit-limit` to read further back.
 - With `attribution.enabled: false` the provenance block is `null`
   ([ATTRIBUTION.md](ATTRIBUTION.md)).
 - Metadata sources: a plugin registers another source under
   `SeamRegistry("change-metadata")`, selected with `REPOWISE_SEAM_CHANGE_METADATA`. See
-  [the plugin author guide](../reference/PLUGINS.md).
+  [Write your own plugin](../reference/PLUGINS.md#write-your-own-plugin).
 
 ## Accuracy and limits
 
@@ -169,8 +196,8 @@ as correct when its file set matches the forge's:
 | fd | GitHub | 98.9% |
 | gitlab-dangerfiles | GitLab | 100% |
 
-- Reviewers and labels stay `null` with the default source; git does not record them.
-- A partial clone (`--filter`) gets no Change Records: reading file stats there would fetch blobs.
+- Reviewers and labels stay `null` with the default source, because git does not record them.
+- A partial clone (`--filter`) gets no Change Records, because reading file stats there would fetch blobs.
 - Changes before the `commit_limit` window are not read, so suspects only rank changes inside it.
 
 ## Where it shows up
@@ -186,6 +213,7 @@ as correct when its file set matches the forge's:
 | REST detail | `GET /api/repos/{id}/changes/{change_id}`; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
 | MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files |
 | MCP | `get_context(include=["changes"])` and `get_risk(include=["changes"])` on a file: its 5 newest changes, with `recent_changes_total` when there are more |
+| MCP | `get_context(include=["changes"])` on a symbol (`path::Class.method`): the changes that edited its lines, `changes_scope: "symbol"`; the file's changes with `changes_scope: "file"` and the reason when git cannot walk them |
 | MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on |
 | MCP | `get_change_risk(include=["evidence"])`: the checklist for a revspec, the kept one when the revspec names a stored change |
 | Chat | Charts of changes by category, by week and by provenance, from the `get_overview` block |

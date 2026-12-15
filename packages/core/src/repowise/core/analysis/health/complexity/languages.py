@@ -47,6 +47,11 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from ....ingestion.cpp_export_macros import misread_scope_keyword
+from ....ingestion.extractors.tcl import (
+    is_tcl_switch_arm,
+    is_tcl_switch_arm_body,
+    tcl_switch_arm_bodies,
+)
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,15 @@ class LanguageNodeMap:
     binding_kinds: frozenset[str] = frozenset()
     identifier_kinds: frozenset[str] = frozenset()
     nested_type_kinds: frozenset[str] = frozenset()
+    # Identifiers differ only by case in the language (Pascal): a bare name
+    # matches a declared member whatever its spelling, and a parameter shadows
+    # a field in any spelling.
+    case_insensitive_names: bool = False
+    # Class-body declarations of a named alias for a field or method: a
+    # property whose ``getter`` / ``setter`` fields name its targets. A
+    # reference to the property is a reference to those targets, and the
+    # property is never state of its own.
+    property_kinds: frozenset[str] = frozenset()
     # Count only cohesion components that hold state (two or more fields), as
     # implicit-receiver languages always do. For an explicit-receiver language
     # whose methods routinely touch one field or none: Rust setters, getters
@@ -395,6 +409,15 @@ class LanguageNodeMap:
     #     function-kind node is a function.
     local_value: Callable[[Node], object] | None = None
 
+    # -- Extra function units ------------------------------------------------
+    #   * ``extra_unit_kinds`` / ``extra_unit_name`` -- block/call node types
+    #     that are NOT in ``function_kinds`` or ``lambda_kinds`` (because most
+    #     occurrences roll up into the enclosing function, like Ruby ``do_block``
+    #     / ``block``), yet name a function unit when ``extra_unit_name``
+    #     returns a method name (Ruby ``define_method(:name) do ... end``).
+    extra_unit_kinds: frozenset[str] = frozenset()
+    extra_unit_name: Callable[[Node], str | None] | None = None
+
     # -- Early-exit guards (``complexity/dispatch.py``) -----------------------
     #   * ``plain_guard_kinds`` -- conditionals that, with one condition, no
     #     ``else`` and a body that only leaves (``if (!buf) return -1;``, Ruby
@@ -411,6 +434,16 @@ class LanguageNodeMap:
     #     ScalaTest matcher or Spark ``Column`` method (``be > 1 and be < 5``),
     #     Pascal bitwise ``Flags and $FF``. None means every match is logic.
     logical_operator: Callable[[Node], object] | None = None
+
+    # -- Command-named control flow ------------------------------------------
+    #   * ``command_kind`` -- for a grammar that parses some control flow as a
+    #     generic command (Tcl ``for`` / ``switch`` and its arms), the node kind
+    #     such a node stands for: a name in ``loop_kinds``, ``switch_kinds`` or
+    #     ``case_kinds``. None (or a None result) means the node type says it all.
+    #   * ``case_children`` -- the arms of a ``switch_kinds`` node whose grammar
+    #     nests them deeper than ``_collect_case_children`` looks.
+    command_kind: Callable[[Node], str | None] | None = None
+    case_children: Callable[[Node], list[Node]] | None = None
 
 
 
@@ -1279,6 +1312,43 @@ _SCALA = LanguageNodeMap(
 )
 
 
+def _ruby_static_method_name(arg: Node) -> str | None:
+    """Extract a static symbol or string name from a ``define_method`` argument."""
+    if arg.type == "simple_symbol":
+        text = (arg.text or b"").decode("utf-8", errors="replace")
+        return text[1:] if text.startswith(":") and len(text) > 1 else None
+    if arg.type not in ("string", "delimited_symbol"):
+        return None
+    if any(child.type != "string_content" for child in arg.named_children):
+        return None
+    name = "".join(
+        (child.text or b"").decode("utf-8", errors="replace") for child in arg.named_children
+    )
+    return name or None
+
+
+def _ruby_define_method_name(node: Node) -> str | None:
+    """Method name for a Ruby ``define_method(:name) do ... end`` block, or ``None``."""
+    call = node.parent
+    if call is None or call.type != "call":
+        return None
+    block = call.child_by_field_name("block")
+    method = call.child_by_field_name("method")
+    receiver = call.child_by_field_name("receiver")
+    if (
+        block is None
+        or block.id != node.id
+        or method is None
+        or method.text != b"define_method"
+        or (receiver is not None and receiver.type != "self")
+    ):
+        return None
+    args = call.child_by_field_name("arguments")
+    if args is None or not args.named_children:
+        return None
+    return _ruby_static_method_name(args.named_children[0])
+
+
 _RUBY = LanguageNodeMap(
     ctor_names=frozenset({"initialize"}),
     # NB (grammar-wide): tree-sitter-ruby names keyword tokens after their
@@ -1286,6 +1356,8 @@ _RUBY = LanguageNodeMap(
     # ``"if"``); the walkers' ``is_named`` guards keep those tokens from
     # double-counting.
     function_kinds=frozenset({"method", "singleton_method"}),
+    extra_unit_kinds=frozenset({"do_block", "block"}),
+    extra_unit_name=_ruby_define_method_name,
     # Only the ``->`` literal is a closure-shaped entry. ``block`` /
     # ``do_block`` are deliberately NOT lambda kinds: Ruby code is block-heavy
     # and every ``items.each do … end`` would otherwise read as a nested
@@ -1464,6 +1536,66 @@ _PERL = LanguageNodeMap(
 )
 
 
+# Commands the Tcl grammar leaves generic that iterate (EDA shells add
+# ``foreach_in_collection``); ``dict for`` / ``dict map`` are matched below.
+_TCL_LOOP_COMMANDS = frozenset({b"for", b"foreach_in_collection", b"lmap"})
+_TCL_DICT_LOOPS = frozenset({b"for", b"map"})
+
+
+def _tcl_command_name(node: Node) -> bytes | None:
+    if node.type != "command":
+        return None
+    name = node.child_by_field_name("name")
+    return name.text if name is not None and name.type == "simple_word" else None
+
+
+def _tcl_command_kind(node: Node) -> str | None:
+    """The loop / switch / arm a generic Tcl node stands for."""
+    if is_tcl_switch_arm_body(node):
+        return "tcl_switch_arm"
+    name = _tcl_command_name(node)
+    # A switch arm's pattern parses as a command named by the pattern.
+    if name is None or is_tcl_switch_arm(node):
+        return None
+    if name in _TCL_LOOP_COMMANDS:
+        return "tcl_loop"
+    if name == b"switch":
+        return "tcl_switch"
+    if name == b"dict":
+        words = node.child_by_field_name("arguments")
+        first = words.named_children[0] if words is not None and words.named_children else None
+        if first is not None and first.text in _TCL_DICT_LOOPS:
+            return "tcl_loop"
+    return None
+
+
+_TCL = LanguageNodeMap(
+    function_kinds=frozenset({"procedure"}),
+    lambda_kinds=frozenset(),
+    # ``elseif`` is its own node (a chain continuation); ``else`` is not a
+    # decision. ``ternary_expr`` sits inside ``expr``.
+    branch_kinds=frozenset({"if", "elseif", "ternary_expr"}),
+    # ``for`` / ``foreach_in_collection`` / ``lmap`` / ``dict for`` are
+    # generic commands, mapped to ``tcl_loop`` by ``command_kind``.
+    loop_kinds=frozenset({"foreach", "while", "tcl_loop"}),
+    foreach_kinds=frozenset({"foreach"}),
+    # ``catch {script}`` mostly swallows an error; the ``if`` testing its
+    # result is the branch. ``try``'s ``on`` / ``trap`` handlers have no node
+    # of their own, so no catch is counted rather than one guessed.
+    try_kinds=frozenset({"try", "catch"}),
+    catch_kinds=frozenset(),
+    switch_kinds=frozenset({"tcl_switch"}),
+    case_kinds=frozenset({"tcl_switch_arm"}),
+    boolean_operator_kinds=frozenset(),
+    # ``&&`` / ``||`` sit in ``binop_expr`` as operator tokens.
+    boolean_operator_text_kinds=frozenset({"binop_expr"}),
+    command_kind=_tcl_command_kind,
+    case_children=tcl_switch_arm_bodies,
+    # A switch arm whose pattern is ``proc`` parses as a ``procedure``.
+    local_value=is_tcl_switch_arm,
+)
+
+
 _PASCAL = LanguageNodeMap(
     # ``defProc`` pairs a signature (``header: declProc``) with a ``body``
     # block field -- the interface-only ``declProc`` forward/interface
@@ -1515,16 +1647,19 @@ _PASCAL = LanguageNodeMap(
     # a node literally named ``expression_statement`` the way most grammars
     # this pass serves spell it.
     expr_stmt_kinds=frozenset({"statement"}),
-    # No class-level metrics: Pascal splits a class into an interface-only
-    # ``declClass`` (method SIGNATURES only, via ``declProc`` -- no bodies)
-    # and a fully separate implementation section where each qualified
-    # method (``TFoo.Bar``) is its own top-level ``defProc``. There is no
-    # single node that groups a type's method BODIES the way
-    # ``_collect_class_methods`` expects (``declClass``'s children are
-    # forward declarations only), so mapping ``class_kinds`` here would
-    # silently emit a ``ClassComplexity`` with ``method_count == 0`` for
-    # every class. Same posture as Go (external-receiver methods): left
-    # unmapped rather than emitting a misleading zero-method class.
+    # Pascal declares a class's members (``declField``, ``declProc`` without
+    # a body) in ``declClass`` and implements each method as a separate
+    # top-level ``defProc TFoo.Bar``; ``class_analysis`` pairs the two by
+    # the qualified name. Members are reached bare or through ``Self``.
+    # ``declProp`` is not a field: it only forwards to one.
+    class_kinds=frozenset({"declClass"}),
+    self_identifiers=frozenset({"Self", "self", "SELF"}),
+    member_access_kinds=frozenset({"exprDot"}),
+    field_decl_kinds=frozenset({"declField"}),
+    binding_kinds=frozenset({"declArg", "declVar"}),
+    identifier_kinds=frozenset({"identifier"}),
+    case_insensitive_names=True,
+    property_kinds=frozenset({"declProp"}),
     if_kinds=frozenset({"if", "ifElse"}),
     # ``block`` is the ``begin ... end`` container; ``statements`` is the
     # grammar's OTHER flat statement-list node, used for a ``try``'s guarded
@@ -1557,8 +1692,6 @@ _PASCAL = LanguageNodeMap(
     # assignment, so no statement is a local declaration.
     assignment_kinds=frozenset({"assignment"}),
     local_decl_kinds=frozenset(),
-    self_identifiers=frozenset({"Self"}),
-    member_access_kinds=frozenset({"exprDot"}),
     # ``Exit`` / ``Exit(X)``, ``Halt``, ``Abort``, ``Break`` and ``Continue``
     # are ordinary identifiers and calls, so they are named here: a span
     # holding one is never lifted out, whose helper would jump from itself.
@@ -1754,6 +1887,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "svelte": _TS,
     "vue": _TS,
     "astro": _TS,
+    "arkts": _TS,
     # Razor reaches the walker as a C# buffer (its ``@code`` / ``@{ }``
     # regions projected by the same sfc_source seam), so the C# node map
     # applies verbatim.
@@ -1773,6 +1907,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "ruby": _RUBY,
     "shell": _SHELL,
     "perl": _PERL,
+    "tcl": _TCL,
     "pascal": _PASCAL,
     # No "elixir" entry on purpose. See the note above ``_FSHARP``.
     "fsharp": _FSHARP,
