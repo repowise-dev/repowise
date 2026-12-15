@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: code-health
     description: Code health, complexity, tech debt, risky files, coverage gaps and what to refactor next.
+pi:
+  dir: code-health
+  frontmatter: |
+    name: code-health
+    description: Code health, complexity, tech debt, risky files, coverage gaps and what to refactor next.
 ---
 
 # Code Health with Repowise
@@ -42,7 +47,7 @@ not just *bigger*.
 
 `include` adds blocks; `only=[...]` subtracts them.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 - **Dashboard**: `repowise health`: the ranked list of what to fix first, then
   repo-level KPIs and the lowest-scoring files. Start here for "how healthy is
   this codebase?" or "what should we clean up?".
@@ -67,7 +72,7 @@ not just *bigger*.
    an item with `get_health(fix_id=...)` for its steps and the tests to run,
    and present the plan, not just the scores.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 1. For "what should I refactor?" → dashboard mode, lead with what to fix first;
    `repowise health --refactoring-targets` ranks the queue and
    `repowise health --plan <ID>` prints one plan's steps. Present the plan, not
@@ -82,7 +87,7 @@ not just *bigger*.
 5. Before editing a flagged file → cross-check `get_risk(targets=[...])`; a file
    that is both low-health *and* a churn hotspot deserves the most care.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 4. Check a file was scored at all before calling it clean; one the index does
    not have yet needs `repowise update`.
 5. Before editing a flagged file → cross-check `repowise risk --target <path>`;
@@ -102,10 +107,10 @@ not just *bigger*.
 - `repowise coverage add <file>` — ingest coverage, light up untested-hotspot
 
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 {{end}}
 ## Error handling
 
-If {{only:claude-code}}`get_health`{{end}}{{only:codex}}`repowise health`{{end}} reports no repository, suggest `{{cmd:init}}`. Code health is
+If {{only:claude-code}}`get_health`{{end}}{{only:codex,pi}}`repowise health`{{end}} reports no repository, suggest `{{cmd:init}}`. Code health is
 computed even with a template-rendered wiki (no LLM needed), so it should be available
 whenever the repo is indexed.

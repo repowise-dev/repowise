@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: architectural-decisions
     description: Why code is built this way, design tradeoffs, ADRs and decision records in this repo.
+pi:
+  dir: architectural-decisions
+  frontmatter: |
+    name: architectural-decisions
+    description: Why code is built this way, design tradeoffs, ADRs and decision records in this repo.
 ---
 
 # Architectural Decisions with Repowise

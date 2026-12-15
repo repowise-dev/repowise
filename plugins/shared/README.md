@@ -1,10 +1,10 @@
 # Shared plugin content
 
-The single source for the skills and slash commands both agent plugins ship.
+The single source for the skills and slash commands for Claude Code, Codex, and Pi.
 
 Everything under `plugins/claude-code/skills/`, `plugins/claude-code/commands/`,
-`plugins/codex/skills/` and `packages/cli/.../agent_targets/_data/codex_prompts/`
-is **generated from here**. Edit those files and the next test run fails; edit
+`plugins/codex/skills/`, `packages/cli/.../agent_targets/_data/codex_prompts/`,
+and the skills and prompts under `plugins/pi/` is **generated from here**. Edit those files and the next test run fails; edit
 these and regenerate:
 
 ```
@@ -41,10 +41,12 @@ does not define (Codex prompt frontmatter is `description` and `argument-hint`;
 `allowed-tools` is Claude Code's).
 
 Write a slash-command reference as `{{cmd:risk}}`. Claude Code renders
-`/repowise:risk`, Codex renders `/prompts:repowise-risk`.
+`/repowise:risk`, Codex renders `/prompts:repowise-risk`, and Pi renders
+`/repowise-risk`.
 
 Text only one host should read goes between `{{only:codex}}` and `{{end}}` (or
-`{{only:claude-code}}`), inline or on lines of their own. Codex is listed the
+`{{only:claude-code}}`), inline or on lines of their own. Use a comma-separated
+list for a block shared by several hosts, such as `{{only:codex,pi}}`. Codex is listed the
 core MCP tools by default, so where a skill names another tool, the Codex
 text gives its `repowise` CLI form, or says how to list the tool.
 

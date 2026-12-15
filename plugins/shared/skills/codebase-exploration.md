@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: codebase-exploration
     description: Explore this codebase, its architecture, where code lives and how a module works.
+pi:
+  dir: codebase-exploration
+  frontmatter: |
+    name: codebase-exploration
+    description: Explore this codebase, its architecture, where code lives and how a module works.
 ---
 
 # Codebase Exploration with Repowise
@@ -28,7 +33,7 @@ structure that plain file reads don't, usually in one round-trip instead of many
 {{only:claude-code}}
 | First orientation in an unfamiliar repo | `get_overview()`: architecture summary, key modules, entry points, git health, knowledge map. Skip it once you have the map. |
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 | First orientation in an unfamiliar repo | `get_answer(question="what are the main modules and entry points?")`. For the full map (architecture, git health, knowledge map), add `+get_overview` to `mcp.tools` in `.repowise/config.yaml` and restart the MCP server. |
 {{end}}
 | How X works or flows end to end | `get_answer(question="how does …")`, one question per call: synthesised answer with citations + one `confidence` trust signal. Collapses the search → read → reason loop. |
@@ -36,14 +41,14 @@ structure that plain file reads don't, usually in one round-trip instead of many
 {{only:claude-code}}
 | What breaks if X changes | `get_risk(targets=["<file>"])`. |
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 | What breaks if X changes | `repowise risk --target <file>`. |
 {{end}}
 | Why X is shaped this way, before changing a pattern | `get_why(query="why …", targets=["<file>"])`. |
 {{only:claude-code}}
 | Before finishing a multi-file change | `get_change_risk(revspec="<base>..HEAD")`, then `get_health(targets=["<files you touched>"])`. |
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 | Before finishing a multi-file change | `repowise risk <base>..HEAD`, then `repowise health --score <file you touched> --against <base>`. |
 {{end}}
 | A fuzzy concept, or symbol ids and line bounds to feed `get_symbol` | `search_codebase(query="…")`: hybrid search. `mode="auto"` routes an identifier to indexed symbol hits (`symbol_id`/line bounds → pipe into `get_symbol`), a path to file pages (→ `get_context`), and prose to semantic wiki search (each hit's `sources` lists what matched it: `fts`, `symbol` or `vector`). Force a branch with `mode=symbol\|path\|concept\|hybrid`; narrow symbols with `symbol_kind`. |
@@ -55,7 +60,7 @@ structure that plain file reads don't, usually in one round-trip instead of many
 {{only:claude-code}}
 1. New area you don't know → `get_overview()` once.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 1. New area you don't know → one orientation `get_answer` call.
 {{end}}
 2. A specific question → `get_answer(question=…)` first.
@@ -67,7 +72,7 @@ structure that plain file reads don't, usually in one round-trip instead of many
    you need its callers, risk or history, pass it to `get_context`, `get_risk`
    or `get_why` instead.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 3. A named symbol or a path you only need to find → Grep, Glob or Read. When
    you need its callers or history, pass it to `get_context` or `get_why`
    instead; for its risk, `repowise risk --target <path>`.

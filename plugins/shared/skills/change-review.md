@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: change-review
     description: Review a PR, branch diff or local changes for risk and blast radius before merge.
+pi:
+  dir: change-review
+  frontmatter: |
+    name: change-review
+    description: Review a PR, branch diff or local changes for risk and blast radius before merge.
 ---
 
 # Change Review with Repowise
@@ -39,7 +44,7 @@ Two complementary risk signals, use both:
 - **`get_risk(changed_files=…)` (MCP)** works *per file* and returns the
   `directive` block, the specific things to check inside the diff.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 - **`repowise risk <revspec>`** scores the *whole change as one unit* (a commit
   or a `base..head` range). No LLM, no network. It reports `risk_percentile`
   (this change ranked against sampled recent commits by diff size and spread,
@@ -70,7 +75,7 @@ matched no files, so an all-zero score there is not a clean bill of health. The
 equivalent from a terminal is `repowise risk <revspec>` (add `--ext .py,.ts` or
 `--format json`).
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 ```
 repowise risk main..HEAD            # HEAD, a commit SHA, or base..head
 repowise health check main...HEAD   # the findings the change introduced
@@ -96,7 +101,7 @@ get_risk(targets=<changed files>, changed_files=<same changed files>)
 The response carries its own `directive` block, per file rather than per change
 (distinct from `get_change_risk`'s) — read it first, it's a few short lists:
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 Run the per-file report in **PR mode** by passing each changed file twice:
 
 ```
@@ -131,7 +136,7 @@ change — read it first, it's a few short lists:
 `tests_to_run` and `why`. `include=["blast"]` on `get_risk` adds
 `pr_blast_radius`, the fuller dossier behind the directive's lists.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 The same JSON carries `pr_blast_radius`, the fuller dossier behind the
 directive's lists.
 {{end}}
@@ -154,7 +159,7 @@ and a brand-new file is "unknown, run the full suite", never "no tests needed".
 3. **Who should review?** `get_risk` ownership + co-change signals suggest the
    people with the most context on the touched code.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 2. **Did the change make health worse?** `repowise health --score <changed file>
    --against main` (repeat `--score` per file) scores each file now and at the
    base — call out new complexity, deep nesting, or duplication the diff
@@ -186,7 +191,7 @@ If `get_risk` errors or returns nothing, the MCP server may be down or the repo
 unindexed — say so and review from the raw diff, noting that Repowise context was
 unavailable. Suggest `{{cmd:init}}` if the repo isn't indexed.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 If `repowise risk --target` errors or returns nothing, the repo may be
 unindexed — say so and review from the raw diff, noting that Repowise context was
 unavailable. Suggest `{{cmd:init}}` if the repo isn't indexed.

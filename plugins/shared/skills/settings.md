@@ -8,6 +8,10 @@ codex:
   frontmatter: |
     name: settings
     description: What Repowise can be configured to do, what each option costs, and changing an option.
+pi:
+  frontmatter: |
+    name: settings
+    description: What Repowise can be configured to do, what each option costs, and changing an option.
 ---
 
 # Repowise Settings
