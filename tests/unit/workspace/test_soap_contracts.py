@@ -266,6 +266,11 @@ public class Client {
         contracts = SoapExtractor().extract(
             Path("."), "wcf_client", files=[("src/Client.cs", ".cs", src)]
         )
+        providers = [c for c in contracts if c.role == "provider"]
+        assert {c.contract_id for c in providers} == {
+            "soap::http://shop.com/stock/getprice",
+            "soap::http://shop.com/billing/charge",
+        }
         consumers = [c for c in contracts if c.role == "consumer"]
         assert len(consumers) == 2
         assert all(c.contract_id == "soap::http://shop.com/billing/charge" for c in consumers)

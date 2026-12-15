@@ -49,10 +49,11 @@ def _extract_operation_contracts(
     sc_m: re.Match[str],
     ns: str,
     iface_name: str,
+    end_pos: int,
 ) -> list[Contract]:
     out: list[Contract] = []
     for op_m in code_matches(ctx, _OPERATION_CONTRACT_RE):
-        if op_m.start() < sc_m.start():
+        if not (sc_m.start() <= op_m.start() < end_pos):
             continue
         op_name = op_m.group("name")
         op_args = op_m.group("args") or ""
@@ -76,13 +77,15 @@ def _extract_operation_contracts(
 def _extract_providers(ctx: ScanContext) -> tuple[list[Contract], dict[str, str]]:
     out: list[Contract] = []
     contracts_by_iface: dict[str, str] = {}
-    for sc_m in code_matches(ctx, _SERVICE_CONTRACT_RE):
+    sc_matches = list(code_matches(ctx, _SERVICE_CONTRACT_RE))
+    for i, sc_m in enumerate(sc_matches):
+        end_pos = sc_matches[i + 1].start() if i + 1 < len(sc_matches) else len(ctx.content)
         args = sc_m.group("args") or ""
         ns_m = _NAMESPACE_ARG_RE.search(args)
         ns = ns_m.group(1) if ns_m else "http://tempuri.org/"
         iface_name = sc_m.group("name")
         contracts_by_iface[iface_name] = ns
-        out.extend(_extract_operation_contracts(ctx, sc_m, ns, iface_name))
+        out.extend(_extract_operation_contracts(ctx, sc_m, ns, iface_name, end_pos))
     return out, contracts_by_iface
 
 

@@ -193,7 +193,7 @@ def _extract_consumers(ctx: ScanContext, default_ns: str) -> list[Contract]:
 class JaxWsDialect:
     name = "jaxws"
     extensions = JAVA
-    requires = ("jakarta.jws", "javax.jws", "javax.xml.ws")
+    requires = ("jakarta.jws", "javax.jws", "jakarta.xml.ws", "javax.xml.ws")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         pkg_m = _PACKAGE_RE.search(ctx.content)
