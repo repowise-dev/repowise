@@ -818,3 +818,13 @@ def test_mysql_digest_is_stored_in_full(indexed) -> None:
     _runs, _routes, rows = _stored_production(root)
     (row,) = rows
     assert (row.statement_fp, row.calls, row.total_ms) == ("a1" * 32, 6, 15)
+
+
+def test_mysql_digest_retains_timing_when_rows_sent_is_unreadable() -> None:
+    data = _fixture("mysql_digest.tsv").replace(b"3000000000\t3", b"3000000000\tbroken")
+    v1 = profile_formats.get("mysql-digest").to_v1(data)
+    doc = parse_evidence(json.dumps(v1))
+    (entry,) = doc.entries
+    assert entry["rows"] is None
+    assert (entry["calls"], entry["total_ms"]) == (6, 15)
+    assert doc.skipped == {"unreadable_row": 1, "unreadable_rows_sent": 1}

@@ -47,12 +47,12 @@ def _query(text: str) -> str | None:
     return query if "`" not in query else None
 
 
-def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
+def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> str | None:
     digest = row["digest"].lower()
     calls = _counter(row["count_star"])
     picoseconds = _counter(row["sum_timer_wait"])
     if not _DIGEST.fullmatch(digest) or calls is None or picoseconds is None:
-        return False
+        return "unreadable_row"
     query = _query(row["digest_text"])
     entry = totals.setdefault(
         digest,
@@ -66,14 +66,22 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     )
     entry["calls"] += calls
     entry["_picoseconds"] += picoseconds
-    if (rows := _counter(row.get("sum_rows_sent"))) is not None:
-        entry["rows"] = (entry["rows"] or 0) + rows
     if entry["query"] != query:
         entry["query"] = None
-    return True
+    if "sum_rows_sent" not in row:
+        return None
+    rows = _counter(row["sum_rows_sent"])
+    if rows is None:
+        entry["_unknown_rows"] = True
+        entry["rows"] = None
+        return "unreadable_rows_sent"
+    if not entry.get("_unknown_rows"):
+        entry["rows"] = (entry["rows"] or 0) + rows
+    return None
 
 
 def _finish(entry: dict[str, Any]) -> dict[str, Any]:
+    entry.pop("_unknown_rows", None)
     total_ms = entry.pop("_picoseconds") / _PS_PER_MS
     entry["total_ms"] = total_ms
     entry["mean_ms"] = total_ms / entry["calls"] if entry["calls"] else None
@@ -92,7 +100,7 @@ def to_v1(data: bytes) -> dict[str, Any]:
             "The MySQL statement digest export is not UTF-8.", _HINT
         ) from None
     totals: dict[str, dict[str, Any]] = {}
-    skipped = 0
+    skipped: dict[str, int] = {}
     starts: list[str] = []
     ends: list[str] = []
     for line in lines:
@@ -100,8 +108,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
             continue
         cells = line.removesuffix("\r").split("\t")
         row = dict(zip(columns, cells, strict=True)) if len(cells) == len(columns) else None
-        if row is None or not _add_row(totals, row):
-            skipped += 1
+        reason = "unreadable_row" if row is None else _add_row(totals, row)
+        if reason:
+            skipped[reason] = skipped.get(reason, 0) + 1
+        if row is None or reason == "unreadable_row":
             continue
         if seen := _instant(row.get("first_seen")):
             starts.append(seen)
@@ -114,7 +124,7 @@ def to_v1(data: bytes) -> dict[str, Any]:
         "statements": [_finish(entry) for entry in totals.values()],
     }
     if skipped:
-        result["skipped"] = {"unreadable_row": skipped}
+        result["skipped"] = skipped
     if (window := _window(starts, ends)) is not None:
         result["window"] = window
     return result
