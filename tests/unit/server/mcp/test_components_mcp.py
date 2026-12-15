@@ -60,6 +60,40 @@ async def test_overview_lists_derived_components_only_when_asked(setup_mcp):
 
 
 @pytest.mark.asyncio
+async def test_component_file_counts_leave_out_import_targets(setup_mcp, session):
+    """A path an edge names but the index never parsed is not a component file."""
+    from repowise.core.persistence.models import GraphNode
+    from repowise.server.mcp_server import get_overview
+
+    session.add_all(
+        [
+            GraphNode(
+                repository_id="repo1",
+                node_id="src/auth/schema.gen.ts",
+                node_type="file",
+                language="unknown",
+            ),
+            GraphNode(
+                repository_id="repo1",
+                node_id="external:requests",
+                node_type="file",
+                language="external",
+            ),
+        ]
+    )
+    await session.commit()
+
+    block = (await get_overview(include=["components"]))["components"]
+    assert block["items"][0] == {
+        "name": "auth",
+        "source": "derived",
+        "derived_from": "module",
+        "file_count": 2,
+    }
+    assert block["unassigned_files"] == 1
+
+
+@pytest.mark.asyncio
 async def test_overview_merges_declared_components_over_derived(setup_mcp, tmp_path):
     from repowise.server.mcp_server import get_overview
 
@@ -204,7 +238,9 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
     )
     reads: list[int] = []
     runs: list[int] = []
+    dead_reads: list[int] = []
     real_rows, real_ran = store._rows_for, store.dead_code_ran
+    real_dead = store.shown_production_findings
 
     async def rows_for(*args, **kwargs):
         reads.append(1)
@@ -214,14 +250,19 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
         runs.append(1)
         return await real_ran(*args, **kwargs)
 
+    async def dead(*args, **kwargs):
+        dead_reads.append(1)
+        return await real_dead(*args, **kwargs)
+
     monkeypatch.setattr(store, "_rows_for", rows_for)
+    monkeypatch.setattr(store, "shown_production_findings", dead)
     monkeypatch.setattr(store, "dead_code_ran", ran)
     from repowise.server.mcp_server import get_context
 
     result = await get_context(targets=["component:auth", "component:db", "component:middleware"])
     assert all("facts" in result["targets"][t] for t in result["targets"])
     # git, health and dead-code rows once each, and the run status once, for three components.
-    assert (len(reads), len(runs)) == (3, 1)
+    assert (len(reads), len(dead_reads), len(runs)) == (2, 1, 1)
 
 
 _TEAMS = """\

@@ -1,10 +1,10 @@
 # Git hosts
 
-Repowise reads your repository from git, so indexing, the graph, health and
-the MCP tools work the same on any host. What depends on the host is smaller:
-recognising the remote URL, reading the CI job's target branch, finding the
-pull or merge request number in commit history, telling bots from people, and
-matching a webhook to a registered repository. This page says what works where.
+Check what Repowise supports on your git host and CI, and declare a
+self-managed host. Indexing, the graph, health and the MCP tools work the same
+on any host. What depends on the host is recognising the remote URL, reading
+the CI target branch, finding pull or merge request numbers in history,
+telling bots from people, and matching webhooks.
 
 <p>
   <strong>Hosts &nbsp;</strong>
@@ -25,22 +25,46 @@ matching a webhook to a registered repository. This page says what works where.
 
 ## Support
 
-| Host | Remote recognised | CI detected | PR / MR numbers from history | Webhook auto-sync |
-|------|-------------------|-------------|------------------------------|-------------------|
-| GitHub | Yes | GitHub Actions | Yes | `/api/webhooks/github` |
-| GitHub Enterprise | With a [host override](#self-managed-hosts) | GitHub Actions | Yes | `/api/webhooks/github` |
-| GitLab.com | Yes | GitLab CI | Yes | `/api/webhooks/gitlab` |
-| Self-managed GitLab | Yes when a host label is `gitlab` (`gitlab.corp.com`), else with an override | GitLab CI | Yes | `/api/webhooks/gitlab` |
-| Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`, `*.visualstudio.com`) | Yes, all three URL forms as one repo | Azure Pipelines | Yes | No |
-| Bitbucket Cloud | Yes | Bitbucket Pipelines | Yes | No |
-| Bitbucket Data Center | With an override | Jenkins or another [listed CI](#ci-systems) | Yes | No |
-| Gitea / Forgejo | As a generic host | Any [listed CI](#ci-systems) | Yes | `/api/webhooks/gitea` |
-| Other git hosts (cgit, plain ssh) | As a generic host | Any [listed CI](#ci-systems) | Yes | No |
+| Host | Remote recognised | CI detected | PR / MR numbers from history | Webhook auto-sync | Gate summary on the PR / MR | [Issue links](#issue-links) |
+|------|-------------------|-------------|------------------------------|-------------------|-----------------------------|-----------------------------|
+| GitHub | Yes | GitHub Actions | Yes | `/api/webhooks/github` | Comment ([Action](CI.md#github-actions)) | Yes |
+| GitHub Enterprise | With a [host override](#self-managed-hosts) | GitHub Actions | Yes | `/api/webhooks/github` | Comment ([Action](CI.md#github-actions)) | Yes |
+| GitLab.com | Yes | GitLab CI | Yes | `/api/webhooks/gitlab` | Note ([template](CI.md#gitlab)) | Yes |
+| Self-managed GitLab | Yes when a host label is `gitlab` (`gitlab.corp.com`), else with an override | GitLab CI | Yes | `/api/webhooks/gitlab` | Note ([template](CI.md#gitlab)) | Yes |
+| Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`, `*.visualstudio.com`) | Yes, all three URL forms as one repo | Azure Pipelines | Yes | No | No | No |
+| Bitbucket Cloud | Yes | Bitbucket Pipelines | Yes | No | No | No |
+| Bitbucket Data Center | With an override | Jenkins or another [listed CI](#ci-systems) | Yes | No | No | No |
+| Gitea / Forgejo | As a generic host | Any [listed CI](#ci-systems) | Yes | `/api/webhooks/gitea` | No | No |
+| Other git hosts (cgit, plain ssh) | As a generic host | Any [listed CI](#ci-systems) | Yes | No | No | No |
 
 Azure DevOps Server needs an override too. Bot accounts and noreply addresses
 from every host are recognised on every repository, since history can predate
 a move between hosts. Remote URLs shown in the dashboard and returned by the
 server have their credentials removed.
+
+A Perforce depot is read through a git-p4 or p4-fusion mirror; see
+[PERFORCE.md](PERFORCE.md).
+
+## Issue links
+
+repowise can read which issues each commit closed from GitHub and GitLab, so
+a commit linked to a bug counts as a fix even when its message does not say
+so. This is the built-in `forge` issue source. It runs only once you set a
+read token:
+
+```bash
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN
+repowise sources sync --source forge
+```
+
+After that, `repowise update` syncs it first. GitHub Enterprise and
+self-managed GitLab work once their host is declared in `REPOWISE_FORGE_HOSTS`
+(below). The token goes only to github.com, gitlab.com and hosts declared in
+that variable, never to a host named only in the repository's
+`forges.hosts`. Azure Boards
+(`AB#12`) and Bitbucket issues are not read. Details, including which labels
+count as bugs, are in
+[the plugin reference](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
 
 ## Self-managed hosts
 
@@ -98,35 +122,24 @@ it is that change:
 | Azure DevOps | Subject `Merged PR 12: ...` or `Merge pull request 12 from ...` |
 | Bitbucket | A subject ending `(pull request #12)`; subject `Merge pull request #12 in PROJ/repo ...` |
 
-Every host's forms are read on every repository, the repository's own host
-first. A bare `#12` never sets a number: it names an issue as often as a pull
-request, and a wrong number is worse than none. Azure Boards links (`AB#12`)
-and links to a pull request name some other change, so they do not count
-either. A `revert:` commit that names a change (`#12`, a pull URL or `!12`) is
-linked to it only when exactly one commit's merge message is that change.
+Every host's forms are read on every repository. A bare `#12` or an Azure
+Boards link (`AB#12`) never sets a number, since it names an issue as often as
+a pull request.
 
-Authors fold and bots drop out the same way on every host:
-
-- GitHub noreply addresses (`123+login@users.noreply.github.com` and
-  `login@users.noreply.github.com`) fold to one person. GitLab noreply
-  addresses keep their account id and stay as written.
-- Bots: names or emails with `[bot]`, names ending in `-bot`, `_bot` or ` bot`, common services
-  (Dependabot, Renovate, Snyk, Codecov, Mergify, pre-commit.ci and others),
-  `github-actions`, GitLab project and group access-token bots and
-  `Ghost User`, Azure `... Build Service (org)` accounts and
-  `bitbucket-pipelines`.
+On every host, GitHub noreply addresses fold to one person, and bots (names or
+emails with `[bot]`, names ending in `-bot`, common services such as
+Dependabot and Renovate, CI service accounts) are left out of ownership.
 
 ## Upgrading
 
-The first `repowise update` after upgrading to a release that changes these
-history rules re-reads the full git history once, so change numbers and
-authors are rewritten for every file, not only the changed ones. It
-regenerates no pages and makes no model calls. Later updates are incremental
-again.
+When a release changes these history rules, the first `repowise update`
+after upgrading re-reads the full git history once. It regenerates no pages
+and makes no model calls.
 
 ## See also
 
 - [CI.md](CI.md) for the gates and the GitHub Action and GitLab templates
+- [PERFORCE.md](PERFORCE.md) for a Perforce depot through a git mirror
 - [AUTO_SYNC.md](../scale/AUTO_SYNC.md) for webhook setup
 - [SECURITY.md](../layers/SECURITY.md) for the `gitlab_token`,
   `azure_devops_pat` and `git_url_credentials` secret kinds

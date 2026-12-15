@@ -93,16 +93,14 @@ def _source_set_verdict(rel: PurePosixPath, rule: _SourceSetRule) -> bool | None
             # Test source set: test, tests, it, testFixtures, or ending with Test/Tests
             # (e.g. commonTest, jvmTest, androidTest, integrationTest)
             if not rule.test_dirs and (
-                source_set_lower in _TEST_SOURCE_SETS
-                or source_set.endswith(("Test", "Tests"))
+                source_set_lower in _TEST_SOURCE_SETS or source_set.endswith(("Test", "Tests"))
             ):
                 return True
 
             # Main source set: main or ending with Main
             # (e.g. commonMain, jvmMain, jsMain, androidMain)
             if not rule.main_dirs and (
-                source_set_lower == "main"
-                or (source_set.endswith("Main") and source_set != "Main")
+                source_set_lower == "main" or (source_set.endswith("Main") and source_set != "Main")
             ):
                 return False
 
@@ -174,7 +172,9 @@ def _parse_gradle_build(text: str) -> _SourceSetRule:
         re.DOTALL,
     )
     if main_match:
-        for block in re.finditer(r"""\bsrcDirs?\s*(?:=|\(|\+=)?\s*\[?([^\]\)\n]+)""", main_match.group(1)):
+        for block in re.finditer(
+            r"""\bsrcDirs?\s*(?:=|\(|\+=)?\s*\[?([^\]\)\n]+)""", main_match.group(1)
+        ):
             for lit in re.findall(r"""['"]([^'"]+)['"]""", block.group(1)):
                 main_dirs.append(lit.strip("/").removeprefix("./"))
 
@@ -185,7 +185,9 @@ def _parse_gradle_build(text: str) -> _SourceSetRule:
         re.DOTALL,
     )
     if test_match:
-        for block in re.finditer(r"""\bsrcDirs?\s*(?:=|\(|\+=)?\s*\[?([^\]\)\n]+)""", test_match.group(1)):
+        for block in re.finditer(
+            r"""\bsrcDirs?\s*(?:=|\(|\+=)?\s*\[?([^\]\)\n]+)""", test_match.group(1)
+        ):
             for lit in re.findall(r"""['"]([^'"]+)['"]""", block.group(1)):
                 test_dirs.append(lit.strip("/").removeprefix("./"))
 

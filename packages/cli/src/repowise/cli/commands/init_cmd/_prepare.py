@@ -25,6 +25,7 @@ from repowise.cli.helpers import (
     resolve_max_file_pages,
     resolve_reasoning,
 )
+from repowise.cli.platform import telemetry
 from repowise.cli.providers import resolve_embedder_choice
 from repowise.cli.providers.embedders import embedder_was_requested as _embedder_was_requested
 from repowise.cli.ui import WARN, load_dotenv
@@ -84,6 +85,7 @@ def _start_run(opts: InitOptions, repo_path: Path, start: float) -> InitRun:
         yes=opts.yes,
         resume=opts.resume,
     )
+    telemetry.add_command_outcome(interactive=is_interactive)
 
     if opts.resume:
         console.print(
@@ -108,7 +110,11 @@ def _editor_options(run: InitRun) -> Any:
     """
     if run.editor_options is not None:
         return run.editor_options
-    opts = run.opts
+    return editor_options(run.opts)
+
+
+def editor_options(opts: InitOptions) -> Any:
+    """The editor files and integrations the flags alone select."""
     return resolve_editor_setup_options(
         disabled_project_files=get_default_disabled_project_files(
             no_claude_md=opts.no_claude_md,
@@ -139,19 +145,23 @@ def _resolve_settings(run: InitRun) -> None:
     run.exclude_patterns = list(config.get("exclude_patterns") or []) + list(opts.exclude)
 
     # Commit limit: CLI flag → config.yaml → default.
-    from repowise.core.ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
+    # The flag's range is checked by click; the file's value reads the way
+    # update reads it.
+    from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
+    from repowise.core.settings.model import flag
 
-    commit_limit = opts.commit_limit or config.get("commit_limit") or _DEFAULT_COMMIT_LIMIT
-    run.resolved_commit_limit = max(1, min(commit_limit, 10000))
     if opts.commit_limit is not None:
-        config["commit_limit"] = run.resolved_commit_limit
+        run.resolved_commit_limit = opts.commit_limit
+    else:
+        run.resolved_commit_limit = clamp_commit_limit(config.get("commit_limit"))
 
     # follow_renames: CLI flag → config.yaml.
-    run.resolved_follow_renames = opts.follow_renames or config.get("follow_renames", False)
-    if opts.follow_renames:
-        config["follow_renames"] = True
+    if opts.follow_renames is not None:
+        run.resolved_follow_renames = opts.follow_renames
+    else:
+        run.resolved_follow_renames = flag(config.get("follow_renames"), False)
 
-    run.embedder_name_resolved, run.embedder_reason = resolve_embedder_choice(opts.embedder_name)
+    run.embedder_name_resolved, run.embedder_reason = resolve_embedder_choice(opts.embedder_name, repo_path=run.repo_path)
     run.embedder_was_requested = _embedder_was_requested(opts.embedder_name, config.get("embedder"))
 
 
@@ -171,7 +181,8 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
     replaces content and stamps provider_name="template", keeping the old text
     only as a version snapshot. Fine when the user meant it, a bad surprise
     when they were reaching for a re-index, so ask. Non-interactive runs refuse
-    rather than guess. ``--yes`` and ``--force`` both mean "do not ask me".
+    instead of guessing. ``--yes`` and ``--force`` both mean "do not ask me";
+    ``--progress json`` alone does not, since it only turns the prompts off.
     """
     prior_state = load_state(run.repo_path)
     # Whether this repo has ever been indexed, captured before the run writes
@@ -183,14 +194,14 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
     if opts.run_mode == "fast":
         _announce_kept_documentation(run)
         return True
-    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.yes:
+    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.approve_spend:
         return True
     console.print(
         f"\n[{WARN}]This repo already has documentation written by a model.[/] "
         "Indexing without a model\nrebuilds every page from code; the "
         "written versions stay in page history."
     )
-    if not sys.stdin.isatty():
+    if not sys.stdin.isatty() or opts.progress == "json":
         raise reasoned_error(
             "Refusing to replace documentation written by a model with pages built "
             "from code. Re-run with --yes to confirm, or drop --no-prose.",

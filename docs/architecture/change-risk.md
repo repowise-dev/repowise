@@ -14,7 +14,8 @@ calibration.
 ## The model
 
 A plain L2-logistic over standardized, `log1p`-compressed Kamei change metrics
-(`la`, `ld`, `nf`, `nd`, `ns`, `entropy`, `exp`):
+(`la`, `ld`, `nf`, `nd`, `ns`, `entropy`, `exp`), with `la`/`ld` and the entropy
+counting each file's lines by its `code_origin` (`line_share` in `features.py`):
 `logit = intercept + sum(coef_i * z_i)`. Every feature's contribution is exact
 and reported as a driver. `exp` is optional; when the author cannot be
 resolved it is `null` and contributes zero, since `0` is a real value (first
@@ -77,7 +78,10 @@ reach_term = 2 * min(transitive_dependents / 20, 1) # 0-2
 score      = min(file_term + reach_term, 10)
 ```
 
-Bands: `localized` below 4, `moderate` 4 to below 7, `broad` 7 and up.
+Bands: `localized` below 4, `moderate` 4 to below 7, `broad` 7 and up. The
+reach term saturates at 20 dependents, so the non-test dependent count also
+floors the band: over 25 is at least `moderate`, over 200 is `broad` (the counts
+the review verdict calls small and wide).
 Deterministic and uncalibrated. Co-change evidence is reported beside it and
 never enters it. `overall_risk_score` is an exact deprecated alias, described
 by `overall_risk_score_compatibility`.
@@ -127,14 +131,18 @@ the full `risk_scales` dictionary) never varies, so MCP returns it only for
 ## Baseline sample
 
 `repowise risk` samples recent commits live; the web UI reads the indexed
-commit history. One walk is reused for every change scored against the same
-anchor and filters in a process, so a long-running MCP server pays for it once.
+commit history. The sample runs back from the change's parent (a range's
+merge-base, uncommitted work's `HEAD`), the same ref its fix history is read at.
+One walk is reused for every change scored against the same anchor and filters
+in a process, so a long-running MCP server pays for it once per anchor.
 
 ## Independent changes grouping
 
 A changed file is grouped only when it has a file node in the index, is not a
 test file, and is in a language whose resolver can emit an import edge. Docs,
-config, data and test files are never grouped and never bridge two groups.
+config, data and test files neither join nor bridge groups;
+`documents` edges are also dropped from the edge query, so a doc linking two
+files never joins them.
 
 ## Branch overlap scan
 

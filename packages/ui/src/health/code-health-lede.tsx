@@ -39,7 +39,7 @@ import { Info } from "lucide-react";
 
 /** The lede's two quiet toggles: "Breakdown" under the figure, "How it is scored" under the prose. */
 const DISCLOSURE =
-  "inline-flex cursor-pointer list-none items-center gap-1 rounded text-[11px] font-medium text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] [&::-webkit-details-marker]:hidden";
+  "inline-flex cursor-pointer list-none items-center gap-1 rounded text-[11px] font-medium text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] [&::-webkit-details-marker]:hidden";
 
 const HEALTH_HINT =
   "Fitted against real bug history to predict where defects appear. Built from " +
@@ -72,10 +72,18 @@ function performanceHint(causes: PerformanceCauses | null | undefined): string {
   return (
     "Performance causes worth fixing now, a count rather than a score: the " +
     "Performance view's default queue, where a database, network, filesystem or " +
-    "subprocess call inside a loop has a cost we can show." +
+    "subprocess call inside a loop has a cost we can show. A function a run " +
+    "measured hot with no rule naming the fix is counted to investigate instead." +
     context +
     " Never blended into the health score."
   );
+}
+
+/** "3 to investigate": measured hotspots with no next step, which Fix first
+ *  labels Investigate and "fix now" leaves out. Undefined with none. */
+function investigateText(causes: PerformanceCauses | null | undefined): string | undefined {
+  const n = causes?.investigate ?? 0;
+  return n > 0 ? `${formatNumber(n)} to investigate` : undefined;
 }
 
 /** For a summary that predates `performance_causes` and carries only the raw count. */
@@ -219,6 +227,7 @@ export function CodeHealthLede({
       : {
           label: "Performance, fix now",
           value: perf == null ? "" : formatNumber(perfCauses?.now ?? 0),
+          sub: perf == null ? undefined : investigateText(perfCauses),
           hint: performanceHint(perfCauses),
         },
     {
@@ -384,7 +393,7 @@ export function CodeHealthLede({
 
   return (
     <details className="group/lede">
-      <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2.5 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2.5 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] [&::-webkit-details-marker]:hidden">
         <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
           Code health
         </span>

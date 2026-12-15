@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.405">
+  <testsuite name="cart" errors="0" failures="0" skipped="0" timestamp="2026-12-05T17:42:14" time="0.241" tests="3">
+    <testcase classname="test/cart.test.js" name="cart adds an item" time="0.002">
+    </testcase>
+    <testcase classname="test/cart.test.js" name="cart totals sums" time="0.001">
+    </testcase>
+    <testcase classname="test/cart.test.js" name=" parse" time="0.001">
+    </testcase>
+  </testsuite>
+</testsuites>

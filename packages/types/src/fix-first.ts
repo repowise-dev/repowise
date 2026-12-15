@@ -9,7 +9,11 @@
 import type { ActionCommand } from "./actions.js";
 import type { QueueCounts } from "./queue.js";
 
-export type FixTier = "now" | "next" | "later";
+/**
+ * `investigate`: a measured hotspot no rule names a next step for. It ranks
+ * where its value tier puts it, is never due, and `get_health` leaves it out.
+ */
+export type FixTier = "now" | "next" | "later" | "investigate";
 
 export type FixKind = "refactor" | "perf_fix" | "finding";
 
@@ -37,6 +41,7 @@ export type FixExclusion =
   | "history_only"
   | "vendored"
   | "docs_example"
+  | "data"
   | "deprecated"
   | "gated_off"
   | "cold_path"
@@ -80,6 +85,8 @@ export interface FixStep {
   call?: string | null;
   /** The command that checks this step, when it differs from the item's. */
   command?: string | null;
+  /** What the helper's code cannot say: a type a guard narrows, a parameter object to declare. */
+  notes?: string[];
 }
 
 /** A due item's first edit, inline in the compact projection. */

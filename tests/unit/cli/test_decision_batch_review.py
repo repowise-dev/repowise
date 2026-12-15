@@ -107,12 +107,15 @@ def test_preview_reports_a_refusal_without_writing(review_repo: Path) -> None:
     assert _lanes(review_repo)["candidates"] == 3
 
 
-def test_one_id_keeps_the_transition_document(review_repo: Path) -> None:
+def test_one_id_returns_the_batch_document(review_repo: Path) -> None:
+    """One shape for one id or many, so an agent parses one document."""
     result = _run(review_repo, "confirm", "aaaa")
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload == {"id": _GOOD, "status": "active", "action": "accepted"}
+    assert (payload["succeeded"], payload["failed"]) == (1, 0)
+    (only,) = payload["results"]
+    assert (only["id"], only["status"], only["action"]) == (_GOOD, "active", "accepted")
 
 
 def test_batch_dismiss_reports_an_unknown_id_beside_the_rest(review_repo: Path) -> None:
@@ -153,10 +156,10 @@ def test_an_ambiguous_single_id_refuses_instead_of_crashing(tmp_path: Path) -> N
     result = _run(repo, "confirm", "dd")
 
     assert result.exit_code == 1, result.output
-    payload = json.loads(result.output)
-    assert payload["error"] == "ambiguous_id"
-    assert "decision_id" not in payload
-    assert "ambiguous" in payload["message"]
+    (only,) = json.loads(result.output)["results"]
+    assert only["error"] == "ambiguous_id"
+    assert "id" not in only
+    assert "ambiguous" in only["message"]
 
 
 def test_an_id_shaped_directory_stays_an_id(review_repo: Path, monkeypatch) -> None:
@@ -170,3 +173,27 @@ def test_an_id_shaped_directory_stays_an_id(review_repo: Path, monkeypatch) -> N
 
     payload = json.loads(result.output)
     assert [r["given"] for r in payload["results"]] == ["aaaa", "cccc"]
+
+
+@pytest.mark.parametrize(
+    ("errors", "reason"),
+    [
+        (["decision_not_found"], "decision_not_found"),
+        (["acceptance_refused", "acceptance_refused"], "acceptance_refused"),
+        (["acceptance_refused", "decision_not_found"], "decisions_refused"),
+    ],
+)
+def test_a_refused_run_exits_with_its_reason(capsys, errors: list[str], reason: str) -> None:
+    """One kind of refusal names the run's reason; a mix names the mix."""
+    import click
+
+    from repowise.cli.commands.decision_batch import _emit_batch
+
+    results = [
+        {"given": f"id{i}", "ok": False, "error": error, "message": "no"}
+        for i, error in enumerate(errors)
+    ]
+    with pytest.raises(click.exceptions.Exit) as exc:
+        _emit_batch(results, "accepted", "accept", False, "json")
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == reason

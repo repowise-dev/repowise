@@ -29,7 +29,10 @@ from repowise.core.upgrade.release import (
     DEFAULT_TTL_HOURS,
     fetch_latest_version,
     is_newer_version,
+    suggest_update_command,
+    upgrade_command_for,
 )
+from repowise.core.upgrade.release import editable_checkout as _editable_checkout
 
 __all__ = [
     "DEFAULT_TTL_HOURS",
@@ -37,6 +40,7 @@ __all__ = [
     "get_cli_update_check",
     "get_cli_update_check_cached",
     "is_newer_version",
+    "path_fix",
     "suggest_update_command",
     "windows_upgrade_caveat",
 ]
@@ -62,22 +66,47 @@ class UpdateCheck:
     error: str | None = None
 
 
-def suggest_update_command(executable: str | None, python: str) -> tuple[str, str]:
-    """Suggest an upgrade command and human-readable install hint.
+def path_fix(script: str = "repowise") -> str:
+    """How to put the running install's *script* on PATH, as a clause.
 
-    Heuristic, based on the resolved executable path. Returns
-    ``(command, hint)``. When the install method is unknown, falls back to a
-    safe ``<python> -m pip install -U repowise``.
+    Read from the running environment, not its path, so a custom
+    ``UV_TOOL_DIR`` is still a uv tool install. A uv tool or pipx environment
+    is private to that tool: the tool's own shim directory goes on PATH, and
+    the tool has one command that does it. A ``uvx`` run has no install to put
+    on PATH. A virtual environment is activated, or its scripts directory
+    added. Anything else names the scripts directory holding *script*.
     """
-    path = (executable or "").replace("\\", "/").lower()
+    import sysconfig
 
-    if "pipx" in path:
-        return ("pipx upgrade repowise", "pipx")
-    # uv tool installs live under a uv data dir, e.g.
-    # ~/.local/share/uv/tools/... or a uv-managed bin shim.
-    if "/uv/" in path or "uv/tools" in path or "/uv/tools/" in path:
-        return ("uv tool upgrade repowise", "uv tool")
-    return (f"{python} -m pip install -U repowise", "pip")
+    from repowise.cli.mcp_config import _looks_transient, resolve_repowise_command
+
+    prefix = Path(sys.prefix)
+    if (prefix / "uv-receipt.toml").is_file():
+        return "run `uv tool update-shell`, then restart your terminal and editor"
+    if (prefix / "pipx_metadata.json").is_file():
+        return "run `pipx ensurepath`, then restart your terminal and editor"
+    if _looks_transient(prefix):
+        return "install it with `uv tool install repowise`, then run `uv tool update-shell`"
+    pinned = resolve_repowise_command(script)
+    if pinned != script:
+        scripts = Path(pinned).parent
+    else:
+        # The interpreter's own directory may not hold it (a system Python on
+        # Windows, a `pip install --user`): look where pip puts scripts.
+        suffix = ".exe" if sys.platform == "win32" else ""
+        candidates = [Path(sysconfig.get_path("scripts"))]
+        with contextlib.suppress(KeyError, ValueError):
+            user = sysconfig.get_preferred_scheme("user")
+            candidates.append(Path(sysconfig.get_path("scripts", user)))
+        scripts = next(
+            (d for d in candidates if (d / f"{script}{suffix}").is_file()), candidates[0]
+        )
+    if sys.prefix != sys.base_prefix:
+        return (
+            f"activate the virtual environment at {prefix.as_posix()} before starting "
+            f"the editor, or add {scripts.as_posix()} to PATH"
+        )
+    return f"add {scripts.as_posix()} to PATH"
 
 
 def windows_upgrade_caveat() -> str | None:
@@ -89,25 +118,6 @@ def windows_upgrade_caveat() -> str | None:
         "`Repowise: Stop Server` only stops a server started by the VS Code extension; "
         "otherwise close the MCP client or stop the server in its terminal."
     )
-
-
-def _editable_checkout() -> Path | None:
-    """Return the repo root when ``repowise`` is running from a source checkout.
-
-    Detected by the package not living under ``site-packages``/``dist-packages``
-    while a parent directory carries both ``pyproject.toml`` and ``.git``.
-    """
-    try:
-        from repowise.cli import __file__ as cli_file
-    except Exception:
-        return None
-    pkg = Path(cli_file).resolve()
-    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
-        return None
-    for parent in pkg.parents:
-        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
-            return parent
-    return None
 
 
 def get_cli_update_check(timeout: float = 2.0) -> UpdateCheck:
@@ -124,12 +134,7 @@ def get_cli_update_check(timeout: float = 2.0) -> UpdateCheck:
     running = sys.argv[0] if sys.argv else ""
     python = sys.executable or "python"
 
-    checkout = _editable_checkout()
-    if checkout is not None:
-        suggested = f"cd {checkout} && git pull && {python} -m pip install -e ."
-        hint = "editable"
-    else:
-        suggested, hint = suggest_update_command(resolved or running, python)
+    suggested, hint = upgrade_command_for(resolved or running, python, _editable_checkout())
 
     latest, error = fetch_latest_version(timeout=timeout)
     if latest is None:
@@ -169,12 +174,7 @@ def _build_from_cached_latest(latest: str | None, error: str | None) -> UpdateCh
     resolved = shutil.which("repowise")
     running = sys.argv[0] if sys.argv else ""
     python = sys.executable or "python"
-    checkout = _editable_checkout()
-    if checkout is not None:
-        suggested = f"cd {checkout} && git pull && {python} -m pip install -e ."
-        hint = "editable"
-    else:
-        suggested, hint = suggest_update_command(resolved or running, python)
+    suggested, hint = upgrade_command_for(resolved or running, python, _editable_checkout())
     update_available = is_newer_version(latest, current) if latest else None
     return UpdateCheck(
         current_version=current,

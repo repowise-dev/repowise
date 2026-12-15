@@ -32,7 +32,8 @@ from repowise.core.analysis.health.counts import DEFAULT_COUNTS
 from repowise.core.analysis.health.counts import project as project_counts
 from repowise.core.analysis.health.perf.coverage import supported_perf_languages
 from repowise.core.analysis.health.perf.opportunity_rank import ACTIONABILITY_ORDER
-from repowise.core.analysis.health.scope import DEFAULT_SCOPE, parse_scope
+from repowise.core.analysis.health.rows import scored_rows
+from repowise.core.analysis.health.scope import DEFAULT_SCOPE, parse_scope, rows_in_scope
 from repowise.core.persistence import crud
 
 __all__ = [
@@ -71,6 +72,7 @@ _ORIGIN_TIER: dict[str, int] = {
     "build": 1,
     "test": 2,
     "docs_example": 3,
+    "data": 3,
     "vendored": 4,
     "generated": 4,
 }
@@ -163,8 +165,14 @@ class HealthMapService:
             # The area map's held origins (``hold=map``) leave the field before
             # any count, as they leave the area rollups beside it; the held set
             # then decides vendored and generated too, even when every group
-            # was brought back and the set is empty.
-            metrics = [m for m in metrics if stored_origin(m.code_origin, m.is_test) not in held]
+            # was brought back and the set is empty. The area rollups count
+            # scored files only, so a file health has no dialect for leaves the
+            # field too, or the map would load more files than its areas hold.
+            metrics = [
+                m
+                for m in scored_rows(metrics)
+                if stored_origin(m.code_origin, m.is_test) not in held
+            ]
             include_held = True
         languages = await crud.get_file_language_map(session, repo_id)
         # The same set ``hotspot_health`` averages over, so the hotspot lens
@@ -175,7 +183,7 @@ class HealthMapService:
 
         scope_narrowed = parse_scope(scope) == "production"
         if scope_narrowed:
-            metrics = [m for m in metrics if not m.is_test]
+            metrics = rows_in_scope(scope, metrics)
             kept = {m.file_path for m in metrics}
             rollups = [r for r in rollups if r.file_path in kept]
 

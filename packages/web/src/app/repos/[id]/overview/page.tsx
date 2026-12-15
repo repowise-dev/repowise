@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ReviewNudgeHost } from "@/components/review/review-nudge-host";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -7,25 +8,30 @@ import { ApiClientError } from "@/lib/api/client";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { getActions } from "@/lib/api/actions";
 import { getProviders } from "@/lib/api/providers";
+import { getCommitHealthSummary } from "@/lib/api/git";
+import { getWins } from "@/lib/api/history";
+import { NextStepHost } from "@/components/overview/next-step-host";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
 import { AskAnythingRow } from "@/components/overview/ask-anything-row";
 import { NextActionsPanel } from "@/components/overview/next-actions-panel";
 import { PublishOverviewSection } from "@/components/hosted/publish";
+import { WelcomeMoment } from "@/components/welcome/welcome-moment";
+import { welcomeFigures } from "@/lib/welcome-moment";
+import { overviewBodyCopy, overviewRelativeTime } from "./overview-copy";
 import {
   OverviewBody,
   OverviewSection,
   RepoIdentityHeader,
+
+  remoteWebUrl,
+  weekStart,
   type OverviewRoutes,
   type RepoIdentityMeta,
 } from "@repowise-dev/ui/overview";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
-import {
-  formatDateTime,
-  formatLOC,
-  formatRelativeTime,
-} from "@repowise-dev/ui/lib/format";
+import { formatDateTime, formatLOC } from "@repowise-dev/ui/lib/format";
 
 export const metadata: Metadata = { title: "Overview" };
 
@@ -41,23 +47,35 @@ async function safeFetch<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
-/** The header's chips: language, branch, head commit, size and last sync. */
+/**
+ * The header's chips: where the repository lives (its remote; the checkout's
+ * path only as a tooltip, so a screen share never shows a home directory),
+ * language, branch, head commit, size and last sync.
+ */
 function identityMeta(
   summary: OverviewSummaryResponse,
   totalNloc: number | null,
   lastActivityAt: string | null | undefined,
+  t: (key: string, values?: Record<string, string>) => string,
+  relativeTime: (iso: string) => string,
 ): RepoIdentityMeta[] {
   const meta: RepoIdentityMeta[] = [];
+  const remote = remoteWebUrl(summary.repo.remote_url);
+  meta.push(
+    remote
+      ? { label: remote.label, href: remote.href, title: summary.repo.local_path, mono: true }
+      : { label: t("identity.localOnly"), title: summary.repo.local_path },
+  );
   const primaryLanguage = summary.languages[0]?.language;
   if (primaryLanguage) meta.push({ label: primaryLanguage, dot: true });
   meta.push({ label: summary.repo.default_branch, mono: true });
   if (summary.repo.head_commit) meta.push({ label: summary.repo.head_commit.slice(0, 7), mono: true });
   if (totalNloc != null) {
-    meta.push({ label: `${formatLOC(totalNloc)} lines`, mono: true });
+    meta.push({ label: t("identity.lines", { lines: formatLOC(totalNloc) }), mono: true });
   }
   if (lastActivityAt) {
     meta.push({
-      label: `synced ${formatRelativeTime(lastActivityAt)}`,
+      label: t("identity.synced", { when: relativeTime(lastActivityAt) }),
       title: formatDateTime(lastActivityAt),
     });
   }
@@ -80,7 +98,9 @@ export default async function OverviewPage({ params }: Props) {
   // Every fetch the page needs, in one wave, on the server. Nothing below
   // renders client-side: this is a static read, so a hydration boundary would
   // only buy a slower first paint and worse indexability.
-  const [summary, providers, actions] = await Promise.all([
+  const now = new Date();
+  const since = new Date(weekStart(now)).toISOString();
+  const [summary, providers, actions, week, weekWins] = await Promise.all([
     // Only a 404 means the repo is gone; any other failure reaches the route
     // error boundary instead of reading as "not found".
     getOverviewSummary(id).catch((err: unknown) => {
@@ -89,6 +109,11 @@ export default async function OverviewPage({ params }: Props) {
     }),
     safeFetch(() => getProviders()),
     safeFetch(() => getActions(id)),
+    // The change line's findings: the Commits page's summary for
+    // its "week" window, the same window the line's health trend reads.
+    safeFetch(() => getCommitHealthSummary(id, { since })),
+    // Its biggest single cleanup, named as the Commits page names it.
+    safeFetch(() => getWins(id, { since, top: 1 })),
   ]);
   if (!summary) notFound();
 
@@ -100,7 +125,13 @@ export default async function OverviewPage({ params }: Props) {
   const lastActivityAt = sync.last_sync_at ?? sync.last_resync_at ?? health.last_indexed_at;
 
   // ── Identity ───────────────────────────────────────────────────────────
-  const meta = identityMeta(summary, totalNloc, lastActivityAt);
+  const meta = identityMeta(
+    summary,
+    totalNloc,
+    lastActivityAt,
+    tOverview,
+    await overviewRelativeTime(),
+  );
 
   // Priced by the server; no rates means the dialog shows no estimate.
   const active = providers?.active;
@@ -113,7 +144,6 @@ export default async function OverviewPage({ params }: Props) {
     <RepoIdentityHeader
       name={repo.name}
       owner={repo.owner}
-      description={repo.local_path}
       remoteUrl={repo.remote_url}
       meta={isFresh ? [] : meta}
       actions={
@@ -145,16 +175,62 @@ export default async function OverviewPage({ params }: Props) {
   // Coupling and the language graph take the shared defaults; `chat` is absent
   // because this app answers that need with the ask box below instead of a
   // route.
-  const routes: OverviewRoutes = { base, costs: `${base}/costs` };
+  const routes: OverviewRoutes = { base, costs: `${base}/costs`, report: `${base}/report` };
+  // Setup's open steps are this view's week `improve_signal` rows (the server
+  // builds Setup's list from the same actions view), so the docs step is read
+  // here. Waiting on /setup instead held the whole page on its CLI probe, which
+  // takes tens of seconds whenever its cache has expired.
+  const docsStepOpen = (actions?.horizons.week?.actions ?? []).some(
+    (a) => a.tier === "improve_signal" && a.rule === "docs_model_ready",
+  );
 
   return (
     <OverviewBody
       summary={summary}
       routes={routes}
+      week={week}
+      weekWins={weekWins}
+      snapshotPrompts={{
+        // Optional steps on the figure each would fill; Setup's rows carry their ids as anchors.
+        tests: { label: tOverview("snapshot.addCoverage"), href: `${base}/settings/setup#coverage` },
+        ...(docsStepOpen
+          ? {
+              docs: {
+                label: tOverview(stats.doc_prose_page_count ? "snapshot.writeRest" : "snapshot.writeDocs"),
+                href: `${base}/settings/setup#model`,
+              },
+            }
+          : {}),
+      }}
+      now={now}
       LinkComponent={Link}
+      copy={await overviewBodyCopy()}
       slots={{
-        header,
-        ask: <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />,
+        header: (
+          <>
+            {header}
+            {/* A dialog: renders in a portal, so its slot here is only a mount point. */}
+            <WelcomeMoment
+              repoId={id}
+              repoName={repo.name}
+              fileCount={stats.file_count}
+              figures={welcomeFigures(summary)}
+              hotspotPath={summary.top_hotspots[0]?.file_path ?? null}
+              worstPath={health.worst_performer_path}
+              decisionTitle={summary.recent_decisions[0]?.title ?? null}
+            />
+          </>
+        ),
+        // The ask box sits above the work list, with the "Your change" line after it.
+        ask: (
+          <>
+            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
+            <ReviewNudgeHost repoId={id} />
+          </>
+        ),
+        nextStep: (
+          <NextStepHost repoId={id} />
+        ),
         beforeExplore: <PublishOverviewSection repoId={id} />,
         // A server that predates actions returns 404; the page then keeps the
         // attention areas in their old place rather than showing an empty list.
