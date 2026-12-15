@@ -35,7 +35,9 @@ def _flow_id(pkg: str) -> str:
     return f"flow_page:{pkg}/entry.py::run_{pkg}"
 
 
-def _write_package(root: Path, pkg: str, helpers: int) -> None:
+def _write_package(
+    root: Path, pkg: str, helpers: int, *, route: str | None = None
+) -> None:
     """One root ``run_<pkg>`` whose reach grows with *helpers*."""
     folder = root / pkg
     folder.mkdir(parents=True, exist_ok=True)
@@ -48,8 +50,13 @@ def _write_package(root: Path, pkg: str, helpers: int) -> None:
         )
     imports = "\n".join(f"from {pkg}.part{i} import f_{pkg}_{i}" for i in range(helpers))
     body = "\n".join(f"    total += f_{pkg}_{i}()" for i in range(helpers))
+    decorator = ""
+    if route is not None:
+        prefix = f'prefix="/{pkg}"' if route else ""
+        imports = f"from fastapi import APIRouter\n{imports}\nrouter = APIRouter({prefix})"
+        decorator = f'@router.get("{route}")\n'
     (folder / "entry.py").write_text(
-        f"{imports}\n\n\ndef run_{pkg}():\n    total = 0\n{body}\n    return total\n"
+        f"{imports}\n\n\n{decorator}def run_{pkg}():\n    total = 0\n{body}\n    return total\n"
     )
 
 
@@ -239,19 +246,14 @@ def test_a_model_wiki_update_leaves_the_flow_pages_it_already_has(repo: Path) ->
 
 
 def _mounted_routes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int], mounted: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int], mounted: str,
+    *, route: str = "/list",
 ) -> tuple[Path, Path]:
     for var in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL", "REPOWISE_EMBEDDER"):
         monkeypatch.delenv(var, raising=False)
     repo = tmp_path.resolve()
     for pkg, helpers in sizes.items():
-        _write_package(repo, pkg, helpers)
-        entry = repo / pkg / "entry.py"
-        entry.write_text(
-            'from fastapi import APIRouter\n'
-            f'router = APIRouter(prefix="/{pkg}")\n'
-            + entry.read_text().replace("def run_", '@router.get("/list")\ndef run_')
-        )
+        _write_package(repo, pkg, helpers, route=route)
     mount = repo / "main.py"
     mount.write_text(
         f'from fastapi import FastAPI\nfrom {mounted}.entry import router\n'
@@ -319,12 +321,7 @@ def test_a_mount_edit_decays_a_model_page_even_when_the_route_loses_its_slot(tmp
 
 @pytest.mark.parametrize("remove", [True, False], ids=["unmounted", "ambiguous"])
 def test_an_empty_route_losing_its_only_public_path_decays_old_prose(tmp_path, monkeypatch, remove):
-    repo, mount = _mounted_routes(tmp_path, monkeypatch, {"alpha": 5, "bravo": 5}, "alpha")
-    for package in ("alpha", "bravo"):
-        entry = repo / package / "entry.py"
-        entry.write_text(
-            entry.read_text().replace(f'prefix="/{package}"', "").replace('get("/list")', 'get("")')
-        )
+    repo, mount = _mounted_routes(tmp_path, monkeypatch, {"alpha": 5, "bravo": 5}, "alpha", route="")
     before = _index(repo)
     affected, unaffected = _flow_id("alpha"), _flow_id("bravo")
     pages = _render(repo, before, {affected, unaffected}, [])

@@ -134,3 +134,21 @@ def test_an_unavailable_selection_still_checks_stored_step_files(run, monkeypatc
     assert stale_targets.stale_flow_pages(run) == 2
     assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
     assert run.degraded == ["Flow route titles: graph unavailable"]
+
+
+def test_flow_dry_run_counts_model_pages_without_persisting_decay(run):
+    from repowise.cli.commands.update_cmd.stale_targets import _decay_flow_pages
+
+    before = asyncio.run(_freshness(run.repo_path))
+    assert asyncio.run(_decay_flow_pages(run, {"b.py"}, dry_run=True)) == (
+        2, {"flow_page:a.py::run"}
+    )
+    assert asyncio.run(_freshness(run.repo_path)) == before
+
+
+def test_non_python_edits_skip_route_selection(run):
+    from repowise.cli.commands.update_cmd.stale_targets import _changed_routes
+
+    run.graph_builder = object()
+    assert _changed_routes(run, {"README.md", "main.js"}, {"flow_page:a.py::run": "old"}) == set()
+    assert run.degraded == []

@@ -21,15 +21,17 @@ def _graph(root: Path, files: dict[str, str]) -> nx.DiGraph:
     parser = ASTParser()
     builder = GraphBuilder(root)
     for path, source in files.items():
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(source, encoding="utf-8")
         builder.add_file(parser.parse_file(_make_file_info(path), source.encode()))
     return builder.build()
 
 
-def _routes(root: Path, graph: nx.DiGraph) -> dict[str, str]:
-    entries = declared_entries(graph, line_reader(root, None), repo_root=root)
+def _routes(
+    root: Path, files: dict[str, str], graph: nx.DiGraph | None = None
+) -> dict[str, str]:
+    if graph is None:
+        graph = _graph(root, files)
+    read = line_reader(None, {path: source.encode() for path, source in files.items()})
+    entries = declared_entries(graph, read, repo_root=root)
     return {entry.node: entry.public for entry in entries if entry.kind == ROUTE}
 
 
@@ -40,7 +42,7 @@ routes = APIRouter(prefix="/api/NAME")
 def stream(turn_id): pass
 '''
     files = {f"{name}.py": source.replace("NAME", name) for name in ("coach1", "coach2")}
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+    assert _routes(tmp_path, files) == {
         "coach1.py::stream": "/api/coach1/turns/{turn_id}/",
         "coach2.py::stream": "/api/coach2/turns/{turn_id}/",
     }
@@ -52,7 +54,7 @@ items = InferringRouter(prefix="/items")
 @items.get("/count")
 def count(): pass
 '''}
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {"items.py::count": "/items/count"}
+    assert _routes(tmp_path, files) == {"items.py::count": "/items/count"}
 
 
 @pytest.mark.parametrize(
@@ -76,7 +78,7 @@ from fastapi import APIRouter, FastAPI
 @routes.get("/list")
 def users(): pass
 '''}
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {"users.py::users": expected}
+    assert _routes(tmp_path, files) == {"users.py::users": expected}
 
 
 @pytest.mark.parametrize("body", ["pass", 'router = APIRouter(prefix="/private")'])
@@ -92,7 +94,7 @@ def make_admin_router():
     router: APIRouter = APIRouter(prefix="/admin")
     return router
 '''}
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {"api.py::status": "/v1/api/status"}
+    assert _routes(tmp_path, files) == {"api.py::status": "/v1/api/status"}
 
 
 def test_partial_mount_prefix_keeps_only_the_router_path(tmp_path):
@@ -108,7 +110,8 @@ app = FastAPI()
 app.include_router(users.router, prefix="/tenants/" + tenant())
 ''',
     }
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {"users.py::users": "/users/list"}
+    (tmp_path / "users.py").write_text(files["users.py"])
+    assert _routes(tmp_path, files) == {"users.py::users": "/users/list"}
 
 
 @pytest.mark.parametrize(
@@ -135,9 +138,12 @@ def users(): pass
         ),
     }
     graph = _graph(tmp_path, files)
+    # Import resolution only needs the target module on disk.
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/users.py").write_text(files["app/users.py"])
     # Mount collection must work from the file node alone.
     graph.remove_nodes_from(["app/main.py::__module__"])
-    assert _routes(tmp_path, graph) == {"app/users.py::users": expected}
+    assert _routes(tmp_path, files, graph) == {"app/users.py::users": expected}
 
 
 def test_unresolved_and_other_framework_routes_keep_the_literal(tmp_path):
@@ -163,7 +169,7 @@ def make_router():
     return app
 ''',
     }
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+    assert _routes(tmp_path, files) == {
         "api.py::cached": "/cached",
         "api.py::dynamic_route": "/dynamic",
         "api.py::health": "/health/",
@@ -182,7 +188,7 @@ def slash(): pass
 @plain.get("")
 def unnamed(): pass
 '''}
-    assert _routes(tmp_path, _graph(tmp_path, files)) == {
+    assert _routes(tmp_path, files) == {
         "api.py::collection": "/api",
         "api.py::slash": "/api/",
     }
@@ -202,7 +208,7 @@ def partial(): pass
 def fixed(): pass
 '''}
     graph = _graph(tmp_path, files)
-    assert _routes(tmp_path, graph) == {
+    assert _routes(tmp_path, files, graph) == {
         "items.py::collection": "/api",
         "items.py::fixed": "/api/fixed",
     }
