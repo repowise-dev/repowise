@@ -33,6 +33,8 @@ from .ast_utils import (
     _find_function_entry_name,
     _find_name,
     _node_text,
+    function_start_line,
+    is_extra_function_unit,
     is_function_node,
 )
 from .languages import LanguageNodeMap
@@ -660,6 +662,11 @@ class _Frame(NamedTuple):
     outer_iter: bool
     # The innermost data-dependent loop's header line, 0 outside one.
     loop_line: int
+    # The line of the comprehension whose element this node runs in once per
+    # item, with no statement loop around it; 0 outside one, -1 below one that
+    # may not run per item here. Only ``io_in_loop`` and the cross-function
+    # loop entries read it.
+    comp_line: int = 0
 
 
 _NO_LOOP: tuple[bool, None] = (False, None)
@@ -725,9 +732,14 @@ class _PerfWalk:
         self.do_runs_once = bool(dialect.statement_block_kinds) or _overrides(
             dialect, "runs_once_in_loop"
         )
+        self.comp_kinds = (
+            dialect.comprehension_kinds
+            if _overrides(dialect, "comprehension_header")
+            else frozenset()
+        )
         # Node kinds a loop, scope or call handler can apply to: one set test per node.
         self.loop_probe = self.loop_kinds | (self.call_kinds if self.do_block_loop else frozenset())
-        self.scope_probe = self.scope_kinds | self.async_fn_kinds
+        self.scope_probe = self.scope_kinds | self.async_fn_kinds | lmap.extra_unit_kinds
         self.call_probe = self.call_kinds | (
             self.bare_call_wrapper_kinds if self.do_bare_stmt_call else frozenset()
         )
@@ -761,6 +773,10 @@ class _PerfWalk:
         self.keyed_lines: dict[int, set[int]] = {}
         # func_start -> {call_line: loop header line} for the same targets.
         self.call_loop_lines: dict[int, dict[int, int]] = {}
+        # func_start -> {method: (call_line, comprehension line)}: helper calls a
+        # comprehension makes per item. A statement loop's call of the same name
+        # wins in ``_fn_facts``, so the findings it gave stay as they were.
+        self.comp_calls: dict[int, dict[str, tuple[int, int]]] = {}
         # ``(first_line, last_line, name)`` of each lambda with no named function
         # around it, so a hit inside one is named for it rather than left blank.
         self.lambda_spans: list[tuple[int, int, str]] = []
@@ -779,9 +795,7 @@ class _PerfWalk:
             self.sources[key] = self.dialect.loop_source(loop, self.probe) or LoopSource()
         return self.sources[key]
 
-    def sink_facts(
-        self, node: Node, loop: Node, sink: bool
-    ) -> tuple[BatchForm | None, str | None]:
+    def sink_facts(self, node: Node, loop: Node, sink: bool) -> tuple[BatchForm | None, str | None]:
         """``(batch, concurrency_bound)`` of *node* in *loop*; both ``None`` off a sink."""
         dialect = self.dialect
         batch = dialect.batch_form(node, loop, self.probe) if sink and self.do_batch else None
@@ -836,7 +850,7 @@ class _PerfWalk:
     def run(self) -> tuple[list[PerfHit], dict[str, str], list[PerfFnFacts]]:
         """The DFS over the file, then the per-line dedupe and per-function facts."""
         loop_probe, scope_probe = self.loop_probe, self.scope_probe
-        do_lock_io = self.do_lock_io
+        do_lock_io, comp_kinds = self.do_lock_io, self.comp_kinds
         stack: list[tuple[Node, _Frame]] = [(self.root, _Frame(0, False, None, 0, 0, True, 0))]
         while stack:
             node, cur = stack.pop()
@@ -850,6 +864,8 @@ class _PerfWalk:
                 self._push_loop_children(stack, node, cur, nxt, block_loop_body)
             elif do_lock_io and self._is_lock_entry(node):
                 _push_lock_children(stack, node, nxt)
+            elif t in comp_kinds:
+                self._push_comprehension_children(stack, node, nxt)
             else:
                 stack.extend([(c, nxt) for c in node.children])
         return _dedupe(self.hits, self.lambda_spans), self.io_names, self._fn_facts()
@@ -893,22 +909,27 @@ class _PerfWalk:
         place. An inline-invoked closure (an IIFE) is reset too: a recall ceiling.
         """
         dialect = self.dialect
-        entering_fn = t in self.scope_kinds
+        extra_unit = is_extra_function_unit(node, self.lmap)
+        entering_fn = t in self.scope_kinds or extra_unit
         is_async_fn = t in self.async_fn_kinds or (entering_fn and dialect.is_async_fn(node))
         next_async = True if is_async_fn else (False if entering_fn else cur.in_async)
         body_scope = entering_fn and (
             (self.do_block_loop and _is_block_loop_body_scope(node, dialect, self.call_kinds))
             or (self.do_in_place and dialect.runs_in_place(node))
         )
-        func, start = self._scope_owner(node, t, cur)
+        func, start = self._scope_owner(node, t, cur, extra_unit=extra_unit)
         if body_scope or not entering_fn:
             return cur._replace(in_async=next_async, func=func, start=start)
         return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0)
 
-    def _scope_owner(self, node: Node, t: str, cur: _Frame) -> tuple[str | None, int]:
+    def _scope_owner(
+        self, node: Node, t: str, cur: _Frame, *, extra_unit: bool = False
+    ) -> tuple[str | None, int]:
         """``(func, start)`` the hits under *node* key to; a top-level lambda's span is recorded."""
+        if extra_unit:
+            return _find_function_entry_name(node, self.lmap) or cur.func, function_start_line(node)
         if t in self.fn_kinds and is_function_node(node, self.lmap):
-            return _perf_func_name(node) or cur.func, node.start_point[0] + 1
+            return _perf_func_name(node) or cur.func, function_start_line(node)
         if t in self.lambda_kinds and cur.func is None:
             self.lambda_spans.append(
                 (
@@ -1018,6 +1039,8 @@ class _PerfWalk:
                 self._loop_sink_hits(call, kind, chain, cur, nxt)
         else:
             self._bare_sink_facts(call, kind, nxt)
+            if cur.comp_line > 0:
+                self._comprehension_sink_hit(call, kind, chain[0], cur, nxt)
         if self.do_lock_io and cur.lock_depth >= 1:
             # The round-trip runs under a held lock, serializing every thread.
             self.hits.append(
@@ -1046,10 +1069,40 @@ class _PerfWalk:
             kinds.append("nested_loop_with_io")
         self.hits.extend(
             PerfHit(
-                k, call.line, nxt.func, kind,
-                func_start=nxt.start, loop=facts, sink_call=sink_call,
+                k,
+                call.line,
+                nxt.func,
+                kind,
+                func_start=nxt.start,
+                loop=facts,
+                sink_call=sink_call,
             )
             for k in kinds
+        )
+
+    def _comprehension_sink_hit(
+        self, call: _Call, kind: str, chain_top: Node, cur: _Frame, nxt: _Frame
+    ) -> None:
+        """``io_in_loop`` for a sink a comprehension runs once per item.
+
+        Its function stays a bare-sink target too (:meth:`_on_sink`), so the
+        cross-function hits that reached it before still do. No loop facts: the
+        dialect already left out a constant or chunked iterable.
+        """
+        dialect = self.dialect
+        sink_call = _sink_call_text(chain_top, dialect.callee_method_name(chain_top) or "", dialect)
+        if chain_top is not call.node and not _quotable_chain(sink_call):
+            sink_call = _sink_call_text(call.node, call.method, dialect)
+        self.hits.append(
+            PerfHit(
+                "io_in_loop",
+                call.line,
+                nxt.func,
+                kind,
+                func_start=nxt.start,
+                loop_line=cur.comp_line,
+                sink_call=sink_call,
+            )
         )
 
     def _bare_sink_facts(self, call: _Call, kind: str, nxt: _Frame) -> None:
@@ -1076,6 +1129,8 @@ class _PerfWalk:
         """A non-sink call: a loop marker, or a reachability entry in a loop or under a lock."""
         if cur.loop_depth >= 1:
             self._on_loop_helper_call(call, cur, nxt)
+        elif cur.comp_line > 0 and call.method:
+            self._record_comprehension_call(call, cur, nxt)
         if self.do_lock_io and cur.lock_depth >= 1 and call.method:
             lock_targets = self._acc(nxt.start, nxt.func)[1]
             if call.method not in lock_targets:
@@ -1091,7 +1146,11 @@ class _PerfWalk:
             return
         self.hits.append(
             PerfHit(
-                marker, call.line, nxt.func, "", func_start=nxt.start,
+                marker,
+                call.line,
+                nxt.func,
+                "",
+                func_start=nxt.start,
                 loop=self.loop_facts(call.node, sink=False),
                 # ``arr.includes(x)``: the list is the receiver.
                 subject=call.root_name if marker == _MEMBERSHIP else "",
@@ -1153,6 +1212,14 @@ class _PerfWalk:
         else:
             bucket[line] = merged
 
+    def _record_comprehension_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
+        """A helper call a comprehension makes once per item: a loop entry of the
+        cross-function walk, with the comprehension's line and no loop facts."""
+        self._acc(nxt.start, nxt.func)
+        self.comp_calls.setdefault(nxt.start, {}).setdefault(
+            call.method, (call.line, cur.comp_line)
+        )
+
     def _on_statement(self, node: Node, cur: _Frame, nxt: _Frame) -> None:
         """Markers on a non-call node: a blocking member read, string concat, statement markers."""
         dialect = self.dialect
@@ -1177,9 +1244,7 @@ class _PerfWalk:
             self._on_loop_statement(node, nxt)
 
     def _on_string_concat(self, node: Node, nxt: _Frame) -> None:
-        if self._runs_once(node) or _grows_loop_variable(
-            node, self.loop_kinds, self.fn_kinds
-        ):
+        if self._runs_once(node) or _grows_loop_variable(node, self.loop_kinds, self.fn_kinds):
             return
         self.hits.append(
             PerfHit(
@@ -1256,6 +1321,29 @@ class _PerfWalk:
         # Node wrappers are not singletons: compare with ``==``, never ``is``.
         stack.extend((c, inside if c == body else header) for c in node.children)
 
+    def _push_comprehension_children(
+        self, stack: list[tuple[Node, _Frame]], node: Node, nxt: _Frame
+    ) -> None:
+        """Push a comprehension's children, its per-item ones with ``comp_line`` set.
+
+        Under a statement loop nothing changes: that loop's findings stand as
+        they were. Below one the dialect does not run per item here (a generator
+        handed on, a constant iterable) no comprehension is a loop
+        (``comp_line`` -1): a generator's body may never run. A recall ceiling
+        for a constant one around another, never a false hit.
+        """
+        if nxt.comp_line < 0:
+            stack.extend((c, nxt) for c in node.children)
+            return
+        header = None if nxt.loop_depth else self.dialect.comprehension_header(node)
+        if header is None:
+            off = nxt if nxt.loop_depth else nxt._replace(comp_line=-1)
+            stack.extend((c, off) for c in node.children)
+            return
+        inside = nxt._replace(comp_line=node.start_point[0] + 1)
+        # Node wrappers are not singletons: compare with ``==``, never ``is``.
+        stack.extend((c, nxt if c == header else inside) for c in node.children)
+
     def _fn_facts(self) -> list[PerfFnFacts]:
         """One :class:`PerfFnFacts` per function with a call target, a sink or a fact."""
         fn_facts = [
@@ -1269,13 +1357,37 @@ class _PerfWalk:
                 blocking_sink_kind=misc[1],
                 blocking_sink_line=misc[2],
                 loop_call_facts=tuple(sorted(self.call_facts.get(start, {}).items())),
-                loop_call_lines=tuple(sorted(self.call_loop_lines.get(start, {}).items())),
+                loop_call_lines=tuple(sorted(loop_lines.items())),
             )
-            for start, (name, loop_targets, lock_targets, sink, misc) in self.fn_acc.items()
-            if (loop_targets or lock_targets or sink[0] is not None or misc[0] or misc[1] is not None)
+            for start, (name, stmt_targets, lock_targets, sink, misc) in self.fn_acc.items()
+            for loop_targets, loop_lines in (self._loop_entries(start, stmt_targets),)
+            if (
+                loop_targets
+                or lock_targets
+                or sink[0] is not None
+                or misc[0]
+                or misc[1] is not None
+            )
         ]
         fn_facts.sort(key=lambda f: f.func_start)
         return fn_facts
+
+    def _loop_entries(
+        self, start: int, stmt_targets: dict[str, int]
+    ) -> tuple[dict[str, int], dict[int, int]]:
+        """``(targets, call line -> loop line)``: a statement loop's calls, then
+        the comprehension calls of a name no statement loop calls."""
+        lines = self.call_loop_lines.get(start, {})
+        comp = self.comp_calls.get(start)
+        if not comp:
+            return stmt_targets, lines
+        targets, lines = dict(stmt_targets), dict(lines)
+        for method, (line, comp_line) in comp.items():
+            if method not in targets:
+                targets[method] = line
+                # A statement loop's call on the same line keeps its loop line.
+                lines.setdefault(line, comp_line)
+        return targets, lines
 
 
 def _push_lock_children(stack: list[tuple[Node, _Frame]], node: Node, nxt: _Frame) -> None:

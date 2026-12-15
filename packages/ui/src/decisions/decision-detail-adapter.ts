@@ -58,6 +58,11 @@ export interface DecisionDetailAdapter {
   commitsHref(opts?: { commit?: string; sort?: string }): string;
   /** href to the hotspots/churn view for the affected areas. */
   hotspotsHref(): string;
+  /**
+   * href for a file reference (an evidence row's file and line). Optional: a
+   * host without a file view leaves the location as text.
+   */
+  fileHref?(path: string, line?: number | null): string;
 
   /** Link element for internal navigation. Defaults to `<a>`. */
   LinkComponent?: DecisionLinkComponent;
@@ -69,4 +74,14 @@ export interface DecisionDetailAdapter {
    * in place of the generic verification prompt.
    */
   reviewPrompt?(decision: DecisionRecord): string;
+  /**
+   * Pins or unpins this decision, as a person. Given, a decision in force
+   * offers Pin or Unpin.
+   */
+  setPinned?(pinned: boolean): Promise<void>;
+  /**
+   * This record's agent prompts (change it, veto it, pin or unpin it), shown
+   * in the agent actions of a decision in force.
+   */
+  renderRecordPrompts?(): ReactNode;
 }

@@ -690,7 +690,8 @@ async def test_canonical_emitter_reference_inventory(
                         min_confidence="low", finding_id=ref.value
                     )
                     assert resolved["resolved"] is True
-                    assert resolved["finding"] == ref.expected_object
+                    # The lookup carries every listed field, plus the detail.
+                    assert ref.expected_object.items() <= resolved["finding"].items()
                 elif target == "get_health" and ref.kind == "finding":
                     resolved = await get_health(finding_id=ref.value)
                     assert resolved["resolved"] is True
@@ -844,7 +845,7 @@ async def test_decision_and_evidence_ids_round_trip_through_get_why(
     [full] = evidence_result["evidence_refs"]
     assert _served_form_of(evidence, full)
 
-    archaeology = await get_why("src/legacy/old_auth.py")
+    archaeology = await get_why("src/legacy/old_auth.py", include=["history"])
     rationale = archaeology["code_rationale"][0]
     [rationale_ref] = rationale["evidence_refs"]
     from repowise.server.mcp_server import _why_evidence
@@ -906,7 +907,7 @@ async def test_finding_and_plan_ids_are_stable_and_resolve_in_one_call(
         min_confidence="low", finding_id=dead_finding["id"]
     )
     assert dead_lookup["resolved"] is True
-    assert dead_lookup["finding"] == dead_finding
+    assert dead_finding.items() <= dead_lookup["finding"].items()
 
     # Storage UUID replacement cannot move any public identifier.
     health_row = (await session.execute(select(HealthFinding))).scalars().first()

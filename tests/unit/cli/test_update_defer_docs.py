@@ -69,7 +69,7 @@ async def _pages(repo: Path) -> dict[str, tuple[str, str, str]]:
 
 
 def _vector_files(repo: Path) -> dict[str, str]:
-    root = repo / ".repowise" / "lancedb"
+    root = repo / ".repowise" / "vectors"
     return {
         str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in root.rglob("*")
@@ -78,10 +78,10 @@ def _vector_files(repo: Path) -> dict[str, str]:
 
 
 async def _seed_vectors(repo: Path) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
-    store = LanceDBVectorStore(str(repo / ".repowise" / "lancedb"), MockEmbedder())
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", MockEmbedder())
     try:
         await store.embed_and_upsert("file_page:foo.py", "Old body", {"target_path": "foo.py"})
     finally:
@@ -354,7 +354,7 @@ def test_model_docs_report_model_refresh_after_deferral(indexed_repo: Path):
     assert current.exit_code == 0, current.output + repr(current.exception)
     assert json.loads(current.stdout.splitlines()[-1])["outcome"] == "noop"
     notice = current.output + current.stderr
-    assert "repowise generate --stale" in notice
+    assert "repowise update --full" in notice
     assert "repowise update --index-only" not in notice
 
 

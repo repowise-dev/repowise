@@ -39,10 +39,12 @@ from .decision_identity import (  # noqa: F401
 )
 from .decision_ingest import bulk_upsert_decisions  # noqa: F401
 from .decision_repairs import (  # noqa: F401
+    note_deleted_decisions,
     purge_proposed_decisions_by_source,
     purge_proposed_decisions_outside_files,
     reconcile_decision_confidence,
     reconcile_source_ranks,
+    take_deleted_decision_vector_ids,
     unretire_auto_superseded,
 )
 from .decision_review_meta import _write_candidate_meta
@@ -474,6 +476,7 @@ async def update_decision_status(
     accepter: str = "",
     kind: str = "person",
     reason: str = "",
+    force: bool = False,
 ) -> DecisionRecord | None:
     """Move a decision record between statuses, recording authority changes.
 
@@ -486,7 +489,8 @@ async def update_decision_status(
     *reason* is the accepter's why, for an acceptance of a record that states
     none. Raises ValueError for an invalid status, and AcceptanceRefusedError
     (a ValueError) naming each gap for an acceptance the record cannot
-    support. Returns None if not found.
+    support. Returns None if not found. *force* lets a person retire a pinned
+    decision; see ``record_acceptance``.
     """
     if status not in _VALID_DECISION_STATUSES:
         raise ValueError(
@@ -524,6 +528,7 @@ async def update_decision_status(
             currency="superseded" if status == "superseded" else "dismissed",
             accepter=accepter or "unrecorded",
             kind=kind,
+            force=force,
         )
 
     rec.status = status
@@ -601,4 +606,5 @@ async def delete_decision(session: AsyncSession, decision_id: str) -> bool:
         return False
     await session.delete(rec)
     await session.flush()
+    note_deleted_decisions(session, [decision_id])
     return True

@@ -6,7 +6,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { DEFAULT_WIKI_STYLE, WIKI_STYLES } from "@repowise-dev/types";
 import type { RepoSettingsValue, WikiStyle } from "@repowise-dev/types/settings";
-import { SettingsRow, SettingsRows, useSaveState } from "./settings-primitives";
+import { CopyLine, SettingsRow, SettingsRows, useSaveState } from "./settings-primitives";
 
 const SUGGESTIONS = [
   "vendor/",
@@ -176,12 +176,12 @@ export function GeneralForm({
         </SettingsRow>
         {localPath && (
           <SettingsRow label="Local path" hint="Fixed once the repository is registered.">
-            <p className="break-all font-mono text-sm text-[var(--color-text-secondary)]">{localPath}</p>
+            <CopyLine plain value={localPath} copyLabel="local path" />
           </SettingsRow>
         )}
         {remoteUrl && (
           <SettingsRow label="Remote URL">
-            <p className="break-all font-mono text-sm text-[var(--color-text-secondary)]">{remoteUrl}</p>
+            <CopyLine plain value={remoteUrl} copyLabel="remote URL" />
           </SettingsRow>
         )}
         <SettingsRow
@@ -240,7 +240,10 @@ function ExcludedPaths({
   return (
     <div className="space-y-3">
       {patterns.length === 0 ? (
-        <p className="text-xs text-[var(--color-text-tertiary)]">No custom patterns.</p>
+        <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+          Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of
+          the index and the docs.
+        </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {patterns.map((p) => (
@@ -285,25 +288,39 @@ function ExcludedPaths({
               Add
             </Button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {SUGGESTIONS.map((suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                onClick={() => add(suggestion)}
-                disabled={patterns.includes(suggestion)}
-                className="rounded-full border border-[var(--color-border-default)] px-2.5 py-0.5 font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-inset)] hover:text-[var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                + {suggestion}
-              </button>
-            ))}
-          </div>
+          <Suggestions patterns={patterns} onAdd={add} />
         </>
       )}
     </div>
   );
 }
 
+/** Common patterns as quiet text buttons; one already added is left out. */
+function Suggestions({ patterns, onAdd }: { patterns: string[]; onAdd: (pattern: string) => void }) {
+  const left = SUGGESTIONS.filter((s) => !patterns.includes(s));
+  if (left.length === 0) return null;
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
+      <span>Common:</span>
+      {left.map((suggestion) => (
+        <button
+          key={suggestion}
+          type="button"
+          onClick={() => onAdd(suggestion)}
+          aria-label={`Add ${suggestion}`}
+          className="rounded-sm font-mono text-[var(--color-text-secondary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] transition-colors hover:text-[var(--color-text-primary)] hover:decoration-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        >
+          {suggestion}
+        </button>
+      ))}
+    </p>
+  );
+}
+
+/** The styles as a radio list in hairline rows; a card per option inside a
+ *  settings row was a box inside a box. Each option is a button with the
+ *  radio role, not a native radio: a native group changes (and so autosaves)
+ *  on every arrow key, writing each style passed on the way. */
 function StylePicker({
   value,
   readOnly,
@@ -314,7 +331,7 @@ function StylePicker({
   onChange: (next: WikiStyle) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label="Documentation style" className="grid gap-2">
+    <div role="radiogroup" aria-label="Documentation style" className="flex flex-col">
       {WIKI_STYLES.map((style) => {
         const selected = value === style.id;
         return (
@@ -325,14 +342,20 @@ function StylePicker({
             aria-checked={selected}
             disabled={readOnly}
             onClick={() => onChange(style.id)}
-            className={`rounded-md border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              selected
-                ? "border-[var(--color-border-accent)] bg-[var(--color-bg-inset)]"
-                : "border-[var(--color-border-default)] hover:bg-[var(--color-bg-inset)]"
-            }`}
+            className="flex items-start gap-3 border-b border-[var(--color-border-default)] py-2.5 text-left first:pt-0 last:border-b-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>
-            <span className="block text-xs text-[var(--color-text-secondary)]">{style.description}</span>
+            <span
+              aria-hidden
+              className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                selected ? "border-[var(--color-accent-primary)]" : "border-[var(--color-border-hover)]"
+              }`}
+            >
+              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>
+              <span className="block text-xs text-[var(--color-text-secondary)]">{style.description}</span>
+            </span>
           </button>
         );
       })}

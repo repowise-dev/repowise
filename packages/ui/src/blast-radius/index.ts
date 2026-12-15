@@ -1,4 +1,3 @@
-export * from "./risk-score-card";
 export * from "./blast-radius-header";
 export * from "./impact-graph";
 export * from "./table-section";
@@ -20,3 +19,5 @@ export * from "./review-status";
 export * from "./review-details";
 export * from "./affected-files";
 export * from "./review-nudge";
+export * from "./change-review";
+export * from "./change-review-model";

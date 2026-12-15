@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import inspect
 import json as _json
 import logging
 import math
@@ -25,6 +26,8 @@ from repowise.core.providers.llm.error_hints import describe_provider_error
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, resolve_reasoning
 from repowise.core.repo_config import load_repo_config
+from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._savings.interaction import note_provider_kind, timed_stage
 from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_MAX_TOKENS,
     _SYNTHESIS_MAX_TOKENS_ENV,
@@ -143,7 +146,13 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     returning None there made get_answer drop silently to retrieval-only mode
     while another provider's key sat in the environment. It falls through to
     auto-detection instead.
+
+    A host that injected a provider with ``serving(ctx, answer_provider=...)``
+    gets that one, and the repo's config is not read.
     """
+    injected = _state.answer_provider()
+    if injected is not None:
+        return injected
     try:
         from repowise.core.providers.llm.registry import (
             PROVIDER_AUTODETECT_ORDER,
@@ -363,6 +372,10 @@ async def _record_synthesis_cost(
     that did not normalise ``usage`` — it is *not* a free call, so it warns and
     writes nothing; a zero row would total up as free forever.
 
+    A host that set ``serving(ctx, on_usage=...)`` gets the counts instead of
+    the ledger row: it bills the call itself, so a local row would count it
+    twice. A call with no usage does not reach the hook either.
+
     Never raises: metering a call must not be able to fail an answer that
     already succeeded.
     """
@@ -379,6 +392,29 @@ async def _record_synthesis_cost(
             name,
             model,
         )
+        return
+
+    on_usage = _state.usage_hook()
+    if on_usage is not None:
+        try:
+            billed = on_usage(
+                {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "model": model,
+                    "provider": name,
+                }
+            )
+            if inspect.isawaitable(billed):
+                await billed
+        except Exception:
+            _log.warning(
+                "get_answer synthesis usage hook failed (provider=%s, model=%s)",
+                name,
+                model,
+                exc_info=True,
+            )
         return
 
     try:
@@ -529,6 +565,7 @@ async def _first_call(provider, prompts, configured, timeout_s, started):
     return (call, *await call(max_tokens=_SYNTHESIS_MAX_TOKENS, timeout_s=remaining_s))
 
 
+@timed_stage("synthesize")
 async def synthesize(
     provider,
     system_prompt: str,
@@ -557,6 +594,7 @@ async def synthesize(
     optional: with neither, the call is still priced and logged, just not
     persisted.
     """
+    note_provider_kind(provider)
     timeout_s = _synthesis_timeout(provider)
     max_tokens = _SYNTHESIS_MAX_TOKENS
     started = time.monotonic()

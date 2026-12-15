@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch, GitCommitHorizontal, GitPullRequest, Pencil } from "lucide-react";
 import type { ChangeCandidate, ChangeCandidateKind, ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -9,17 +9,18 @@ import { Segmented, type SegmentOption } from "../shared/segmented";
 import { formatNumber, formatRelativeTimeOrNull } from "../lib/format";
 import { cn } from "../lib/cn";
 
-/** In picker order: work in progress, then pull requests, branches, commits. */
+/** In picker order: work in progress, then merge or pull requests, branches, commits. */
 const KIND_LABEL: Record<ChangeCandidateKind, string> = {
   working_tree: "Working tree",
-  pull_request: "Pull requests",
+  // Never a tab today (a link opens one); the forge's own word names each one.
+  change_request: "Change requests",
   branch: "Branches",
   commit: "Commits",
 };
 
 const KIND_ICON: Record<ChangeCandidateKind, typeof GitBranch> = {
   working_tree: Pencil,
-  pull_request: GitPullRequest,
+  change_request: GitPullRequest,
   branch: GitBranch,
   commit: GitCommitHorizontal,
 };
@@ -35,7 +36,7 @@ function plural(n: number, word: string): string {
 export function changeMeta(c: ChangeCandidate): string {
   const parts: string[] = [];
   if (c.kind === "commit") parts.push(c.label);
-  if (c.kind === "pull_request" && c.author) parts.push(c.author);
+  if (c.kind === "change_request" && c.author) parts.push(c.author);
   if (c.kind === "branch" && c.ahead !== null) parts.push(`${plural(c.ahead, "commit")} ahead`);
   if (c.files_changed !== null) parts.push(plural(c.files_changed, "file"));
   const when = formatRelativeTimeOrNull(c.committed_at, "");
@@ -45,9 +46,9 @@ export function changeMeta(c: ChangeCandidate): string {
   return parts.join(", ");
 }
 
-/** A change's name: a commit by its subject, a pull request as "#123 title", anything else by its label. */
+/** A change's name: a commit by its subject, a merge or pull request as "!12 title", anything else by its label. */
 export function changeName(c: ChangeCandidate): string {
-  if (c.kind === "pull_request") return [c.number != null ? `#${c.number}` : c.label, c.title].filter(Boolean).join(" ");
+  if (c.kind === "change_request") return [c.label, c.title].filter(Boolean).join(" ");
   return c.kind === "commit" ? (c.title ?? c.label) : c.label;
 }
 
@@ -58,7 +59,47 @@ function isRecent(c: ChangeCandidate, now: number): boolean {
   return !Number.isNaN(at) && now - at < RECENT_MS;
 }
 
-function ChangeRow({ c, active, onSelect }: { c: ChangeCandidate; active: boolean; onSelect: () => void }) {
+/** Whether a host's slot renders anything: null, undefined and false leave the view's own content. */
+export function filled(slot: ReactNode): boolean {
+  return slot != null && slot !== false;
+}
+
+/**
+ * A host's mark for one change in the list (its own verdict, say); null for
+ * none. Text or a mark only: it sits inside the row's button, so never a link
+ * or another control.
+ */
+export type ChangeBadge = (change: ChangeCandidate) => ReactNode;
+
+function ChangeRow({
+  c,
+  active,
+  onSelect,
+  badge,
+}: {
+  c: ChangeCandidate;
+  active: boolean;
+  onSelect: () => void;
+  badge: ReactNode;
+}) {
+  const marked = filled(badge);
+  const text = (
+    <>
+      <span
+        className={cn(
+          "block truncate text-xs text-[var(--color-text-primary)]",
+          c.kind === "branch" ? "font-mono" : "font-medium",
+          active && "font-semibold",
+        )}
+      >
+        {changeName(c)}
+      </span>
+      {c.kind === "branch" && c.title && (
+        <span className="block truncate text-xs text-[var(--color-text-secondary)]">{c.title}</span>
+      )}
+      <span className="block truncate text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
+    </>
+  );
   return (
     <li>
       <button
@@ -69,21 +110,17 @@ function ChangeRow({ c, active, onSelect }: { c: ChangeCandidate; active: boolea
         className={cn(
           "w-full rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
           active ? "bg-[var(--color-bg-selected,var(--color-bg-elevated))]" : "hover:bg-[var(--color-bg-elevated)]",
+          marked && "flex items-start gap-3",
         )}
       >
-        <span
-          className={cn(
-            "block truncate text-xs text-[var(--color-text-primary)]",
-            c.kind === "branch" ? "font-mono" : "font-medium",
-            active && "font-semibold",
-          )}
-        >
-          {changeName(c)}
-        </span>
-        {c.kind === "branch" && c.title && (
-          <span className="block truncate text-xs text-[var(--color-text-secondary)]">{c.title}</span>
+        {marked ? (
+          <>
+            <span className="min-w-0 flex-1">{text}</span>
+            <span className="shrink-0 whitespace-nowrap text-xs text-[var(--color-text-secondary)]">{badge}</span>
+          </>
+        ) : (
+          text
         )}
-        <span className="block truncate text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
       </button>
     </li>
   );
@@ -93,10 +130,12 @@ function ChangeList({
   rows,
   selectedId,
   onSelect,
+  badge,
 }: {
   rows: ChangeCandidate[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  badge: ChangeBadge | undefined;
 }) {
   const [all, setAll] = useState(false);
   const now = Date.now();
@@ -110,7 +149,7 @@ function ChangeList({
     <>
       <ul className="max-h-72 space-y-0.5 overflow-y-auto">
         {shown.map((c) => (
-          <ChangeRow key={c.id} c={c} active={c.id === selectedId} onSelect={() => onSelect(c.id)} />
+          <ChangeRow key={c.id} c={c} active={c.id === selectedId} onSelect={() => onSelect(c.id)} badge={badge?.(c)} />
         ))}
       </ul>
       {hidden > 0 && (
@@ -128,12 +167,12 @@ function ChangeList({
 
 /**
  * The kinds worth a tab. A kind the host cannot offer at all is left out
- * rather than shown disabled: the working tree without a checkout, pull
- * requests where none are listed (a local server never lists them).
+ * rather than shown disabled: the working tree without a checkout, merge or
+ * pull requests where none are listed (a link opens one; none is listed).
  */
 function kindOptions(data: ChangeCandidatesResponse): SegmentOption<ChangeCandidateKind>[] {
   const offered = (Object.keys(KIND_LABEL) as ChangeCandidateKind[]).filter((kind) => {
-    if (kind === "pull_request") return data.changes.some((c) => c.kind === "pull_request");
+    if (kind === "change_request") return data.changes.some((c) => c.kind === "change_request");
     if (kind === "working_tree") return data.working_tree_supported;
     return true;
   });
@@ -160,12 +199,18 @@ export function ChangePicker({
   loading = false,
   selected,
   onSelect,
+  badge,
+  footer,
 }: {
   data: ChangeCandidatesResponse | undefined;
   loading?: boolean;
   /** The change under review, listed or read off a link. */
   selected: ChangeCandidate | undefined;
   onSelect: (id: string) => void;
+  /** A host's mark beside each listed change. */
+  badge?: ChangeBadge | undefined;
+  /** A host's line under the list (a link to every change it knows of). */
+  footer?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -203,7 +248,7 @@ export function ChangePicker({
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[min(26rem,calc(100vw-2rem))] space-y-2 p-2">
+      <PopoverContent align="start" aria-label="Changes to review" className="w-[min(26rem,calc(100vw-2rem))] space-y-2 p-2">
         {data ? (
           <>
             <Segmented label="Kind of change" value={activeKind} options={kindOptions(data)} onChange={setKind} />
@@ -223,10 +268,14 @@ export function ChangePicker({
                 setOpen(false);
                 onSelect(id);
               }}
+              badge={badge}
             />
           </>
         ) : (
           <p className="px-2 py-3 text-xs text-[var(--color-text-tertiary)]">Reading your branches and commits...</p>
+        )}
+        {filled(footer) && (
+          <div className="border-t border-[var(--color-border-default)] px-2 pt-2 text-xs">{footer}</div>
         )}
       </PopoverContent>
     </Popover>

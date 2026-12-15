@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 
@@ -12,22 +11,6 @@ from repowise.core.pipeline import timed
 
 from .options import DocsPass, UpdateOptions, UpdateRun
 from .stale_targets import structure_ids_to_render
-
-
-def _generation_warning_handler(
-    degraded: list[str], *, require_embedding_success: bool
-) -> Callable[[str], None]:
-    """Record generation warnings and make required embedding writes fatal."""
-
-    def _handle(message: str) -> None:
-        degraded.append(message)
-        if require_embedding_success:
-            raise RuntimeError(
-                "Configuration-triggered page embedding failed; the previous "
-                "fingerprint was retained so the next update retries."
-            )
-
-    return _handle
 
 
 class _PageProgress:
@@ -114,12 +97,11 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 git_meta_map=run.render_git_meta,
                 repo_path=repo_path,
                 on_page_ready=checkpointer.on_page_ready,
-                on_warning=_generation_warning_handler(
-                    run.degraded,
-                    require_embedding_success=(
-                        run.config.traversal_changed or run.config.generation_changed
-                    ),
-                ),
+                # A failed embed is counted in generator.embed_failed_pages and
+                # reported once the pages and state are saved, also when a
+                # config change asked for the re-render: the vectors are
+                # repaired by `repowise reindex`, not by failing every update.
+                on_warning=run.degraded.append,
             )
         finally:
             await checkpointer.close()

@@ -2,9 +2,18 @@
 
 import * as React from "react";
 
-import { DismissibleNotice } from "./dismissible-notice";
+import { DismissibleNotice, type NoticeTone } from "./dismissible-notice";
 
 const STORAGE_PREFIX = "repowise:hosted-nudge-dismissed:";
+
+/** Whether this browser dismissed the tip `id`; false when storage is blocked. */
+export function hostedNudgeDismissed(id: string): boolean {
+  try {
+    return window.localStorage.getItem(STORAGE_PREFIX + id) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export interface HostedNudgeProps {
   /** Remembers the dismissal, per browser. */
@@ -15,6 +24,8 @@ export interface HostedNudgeProps {
   href: string;
   /** The free next step, rendered before "See how". */
   action?: React.ReactNode;
+  /** `neutral` for a quiet line where the page's one point of attention is elsewhere: rule, icon and link all neutral. */
+  tone?: NoticeTone | undefined;
   className?: string;
 }
 
@@ -23,7 +34,7 @@ export interface HostedNudgeProps {
  * when storage is unavailable the tip still renders and a dismissal lasts
  * until the page reloads.
  */
-export function HostedNudge({ id, text, href, action, className }: HostedNudgeProps) {
+export function HostedNudge({ id, text, href, action, tone = "info", className }: HostedNudgeProps) {
   // Hidden until the mount effect reads storage, so SSR and the first client
   // render agree and a dismissed tip never flashes.
   const [dismissed, setDismissed] = React.useState(true);
@@ -49,7 +60,7 @@ export function HostedNudge({ id, text, href, action, className }: HostedNudgePr
 
   return (
     <DismissibleNotice
-      tone="info"
+      tone={tone}
       onDismiss={dismiss}
       dismissLabel="Dismiss this repowise.dev tip"
       {...(className ? { className } : {})}
@@ -60,7 +71,11 @@ export function HostedNudge({ id, text, href, action, className }: HostedNudgePr
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className={
+              tone === "neutral"
+                ? "text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)]"
+                : "text-[var(--color-accent-primary)] hover:underline"
+            }
           >
             See how
           </a>

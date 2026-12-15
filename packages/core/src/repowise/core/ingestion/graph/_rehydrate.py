@@ -24,6 +24,10 @@ from typing import Any
 
 import structlog
 
+from repowise.core.ingestion.symbol_identity import module_symbol_id
+
+from ...build_units import BuildUnitIndex
+
 log = structlog.get_logger(__name__)
 
 # Node-dict keys that map onto NetworkX node attributes. ``node_id`` is the key
@@ -54,8 +58,9 @@ _NODE_ATTR_KEYS = (
 # Symbol attributes ``graph_nodes`` has no column for. They come from the parse
 # alone, so a rehydrated graph takes them back from the re-parse
 # (:meth:`RehydrateMixin.restore_parse_only_attrs`); without them the
-# refactoring detectors lose the ``@Override`` / ``override`` exemptions.
-_PARSE_ONLY_SYMBOL_ATTRS = ("decorators", "modifiers")
+# refactoring detectors lose the ``@Override`` / ``override`` exemptions, and
+# override dispatch the trait a Rust ``impl Trait for Type`` method answers for.
+_PARSE_ONLY_SYMBOL_ATTRS = ("decorators", "modifiers", "explicit_interface")
 
 
 def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
@@ -65,7 +70,7 @@ def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
     rehydrated ``calls`` edge takes them back from the re-parse: the caller's
     spawned call to the callee's name at a line the edge already records.
     """
-    module = f"{parsed.file_info.path}::__module__"
+    module = module_symbol_id(parsed.file_info.path)
     for call in parsed.calls:
         caller = call.caller_symbol_id or module
         if not call.spawned or caller not in graph:
@@ -93,6 +98,7 @@ class RehydrateMixin:
         metrics: Mapping[str, Mapping[str, Any]] | None = None,
         *,
         repo_path: Path | str | None = None,
+        build_units: BuildUnitIndex | None = None,
     ) -> Any:
         """Rebuild a finalized builder from persisted nodes/edges/metrics.
 
@@ -100,6 +106,9 @@ class RehydrateMixin:
         ``persistence.get_all_graph_nodes`` / ``get_all_graph_edges``. *metrics*
         is the ``graph_metrics`` snapshot (``node_id → metrics``); when supplied
         it pre-fills the file-level metric caches so no centrality kernel runs.
+
+        *build_units* is the stored index (``crud.load_build_units``), carried
+        as the builder's ``build_units`` so nothing re-reads a manifest.
 
         The returned builder has ``_built = True`` — it is ready for traversal
         and generation; calling :meth:`build` again is neither needed nor done.
@@ -152,10 +161,15 @@ class RehydrateMixin:
                 edge_attrs["type_only"] = True
             if edge.get("deferred"):
                 edge_attrs["deferred"] = True
+            if edge.get("guarded"):
+                edge_attrs["guarded"] = True
+            if edge.get("module_form"):
+                edge_attrs["module_form"] = True
             graph.add_edge(source, target, **edge_attrs)
             edge_count += 1
 
         builder._built = True
+        builder.build_units = build_units
         if metrics:
             builder.load_metrics_from_sql(dict(metrics))
 

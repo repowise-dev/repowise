@@ -84,6 +84,28 @@
   )
 ) @symbol.def
 
+; Operator and destructor defined in place, in a class body or at namespace
+; scope: ``bool operator()(int x) const { }``, ``~Foo() { }``.
+(function_definition
+  declarator: (function_declarator
+    declarator: [
+      (operator_name)
+      (destructor_name)
+    ] @symbol.name
+    parameters: (parameter_list) @symbol.params
+  )
+) @symbol.def
+
+; Conversion operator defined in a class body: ``operator bool() const { }``.
+; The parser names it from the cast's type.
+(function_definition
+  declarator: (operator_cast
+    declarator: (abstract_function_declarator
+      parameters: (parameter_list) @symbol.params
+    )
+  ) @symbol.name
+) @symbol.def
+
 ; Qualified function definition: ReturnType ClassName::method(params) { }
 (function_definition
   declarator: (function_declarator
@@ -127,6 +149,7 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
     (pointer_declarator
@@ -138,6 +161,7 @@
             (qualified_identifier name: (identifier) @symbol.name)
             (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
             (qualified_identifier name: (operator_name) @symbol.name)
+            (operator_name) @symbol.name
           ]
           parameters: (parameter_list) @symbol.params)))
     (reference_declarator
@@ -148,6 +172,7 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
     (function_declarator
@@ -167,6 +192,17 @@
 ; Struct
 (struct_specifier
   name: (type_identifier) @symbol.name
+) @symbol.def
+
+; Specialization: template<typename C> struct formatter<std::tm, C> { ... }
+(class_specifier
+  name: (template_type) @symbol.name
+  body: (_)
+) @symbol.def
+
+(struct_specifier
+  name: (template_type) @symbol.name
+  body: (_)
 ) @symbol.def
 
 ; Enum (type_identifier is a direct child, not a named field in this grammar)
@@ -429,6 +465,47 @@
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
+
+; Constructions written without a call expression: ``new T(..)``, ``new T{..}``,
+; ``T{..}``, ``T v(..)``, ``T v{..}``. The type name is the target, so each binds
+; the way ``T(..)`` does (``call_cpp_constructions``). Only a plain or qualified
+; type name: a template, a builtin or ``auto`` is no capture. A declaration
+; must declare a plain variable, so ``T *p(x)`` is not one, and the function
+; declaration ``T v();`` is a ``function_declarator`` that never matches.
+(new_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  ; ``new T[n]{..}`` initialises n elements, not one constructor call.
+  !declarator
+  arguments: [(argument_list) (initializer_list)] @call.arguments
+) @call.site
+
+(compound_literal_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  value: (initializer_list) @call.arguments
+) @call.site
+
+(declaration
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  declarator: (init_declarator
+    declarator: (identifier)
+    value: [(argument_list) (initializer_list)] @call.arguments
+  ) @call.site
+)
 
 ; Chained call: obj.method1().method2(args)
 (call_expression

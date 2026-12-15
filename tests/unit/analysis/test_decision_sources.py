@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath, PureWindowsPath
+
 from repowise.core.analysis.decision_extractor import (
     SOURCE_NAMES,
     DecisionExtractor,
@@ -113,6 +115,35 @@ async def test_discover_adrs_in_nested_directories(tmp_path):
     titles = {d.title for d in decisions}
     assert "1. Use PostgreSQL for primary storage" in titles
     assert "Adopt gRPC for service-to-service calls" in titles
+    assert all("\\" not in d.evidence_file for d in decisions)
+    assert {d.evidence_file for d in decisions} == {
+        "dev/breeze/doc/adr/0001-record-architecture-decisions.md",
+        "go-sdk/adr/0002-use-grpc.md",
+    }
+
+
+def test_rel_path_normalizes_separators_to_posix(tmp_path):
+    win_extractor = DecisionExtractor(repo_path=tmp_path)
+    win_extractor._repo_path = PureWindowsPath(r"C:\repo")
+    assert (
+        win_extractor._rel_path(PureWindowsPath(r"C:\repo\docs\adr\0060.md"))
+        == "docs/adr/0060.md"
+    )
+    assert (
+        win_extractor._rel_path(PureWindowsPath(r"D:\outside\adr\0060.md"))
+        == "D:/outside/adr/0060.md"
+    )
+
+    posix_extractor = DecisionExtractor(repo_path=tmp_path)
+    posix_extractor._repo_path = PurePosixPath("/repo")
+    assert (
+        posix_extractor._rel_path(PurePosixPath("/repo/docs/adr/0060.md"))
+        == "docs/adr/0060.md"
+    )
+    assert (
+        posix_extractor._rel_path(PurePosixPath("/outside/adr/0060.md"))
+        == "/outside/adr/0060.md"
+    )
 
 
 async def test_nested_architecture_notes_folder_is_not_treated_as_adr(tmp_path):

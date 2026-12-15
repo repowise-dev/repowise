@@ -14,6 +14,7 @@ from pathlib import Path
 import click
 from rich.table import Table
 
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import console, get_db_url_for_repo
 from repowise.cli.output import emit_json, emit_refusal
 from repowise.core.agents.identity import is_agent_slug
@@ -36,9 +37,10 @@ async def _open_store(repo_path: Path):
         await init_db(engine)
         yield create_session_factory(engine)
     except OperationalError as exc:
-        raise click.ClickException(
+        raise reasoned_error(
             f"Could not use the index at {repo_path}: {exc.orig}. "
-            "If `repowise update` is running, retry once it finishes."
+            "If `repowise update` is running, retry once it finishes.",
+            reason="decision_store_busy",
         ) from exc
     finally:
         await engine.dispose()
@@ -51,45 +53,22 @@ async def _resolve_decision_id(session, decision_id: str) -> str | None:
     accepts a unique prefix. Returns None when nothing matches; raises on an
     ambiguous prefix.
     """
-    from repowise.core.persistence.models import (
-        SUPERSEDED_REASON,
-        DecisionAlias,
-        DecisionRecord,
+    from repowise.core.persistence.crud.authority import (
+        AmbiguousDecisionIdError,
+        resolve_decision_id_prefix,
     )
 
-    full_id = await _match_prefix(session, DecisionRecord.id, DecisionRecord.id, decision_id)
-    if full_id is not None:
-        return full_id
-    # Merging and re-keying retire ids that are already written down
-    # somewhere. Resolving through the alias keeps those working instead of
-    # reporting the decision as gone.
-    return await _match_prefix(
-        session,
-        DecisionAlias.decision_id,
-        DecisionAlias.alias_id,
-        decision_id,
-        # A pre-fix supersede pointer names the successor, not this id's record.
-        DecisionAlias.reason != SUPERSEDED_REASON,
-    )
+    try:
+        return await resolve_decision_id_prefix(session, decision_id)
+    except AmbiguousDecisionIdError as exc:
+        raise reasoned_error(str(exc), reason="ambiguous_id") from exc
 
 
-async def _match_prefix(session, selected, matched, prefix: str, *where) -> str | None:
-    """*selected* from the one row whose *matched* column starts with *prefix*."""
-    from sqlalchemy import select
-
-    from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
-
-    result = await session.execute(
-        select(selected)
-        .where(matched.like(f"{escape_like(prefix)}%", escape=LIKE_ESCAPE), *where)
-        .limit(2)
-    )
-    ids = [row[0] for row in result.all()]
-    if len(ids) > 1:
-        raise click.ClickException(
-            f"Decision id prefix {prefix!r} is ambiguous; use more characters."
-        )
-    return ids[0] if ids else None
+#: Where a decision id comes from, for a refusal of one that matched nothing.
+ID_REMEDY = (
+    "`repowise decision list` shows the ids of decisions in force, "
+    "`repowise decision candidates` the rest."
+)
 
 
 def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = "") -> None:
@@ -99,11 +78,13 @@ def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = ""
     typo'd id from a successful confirm when both returned 0.
     """
     if rec is None:
-        if fmt == "json":
-            emit_json({"error": "decision_not_found", "decision_id": decision_id})
-        else:
-            console.print(f"[red]Decision not found: {decision_id}[/red]")
-        raise click.exceptions.Exit(1)
+        emit_refusal(
+            "decision_not_found",
+            f"Decision not found: {decision_id}",
+            fmt,
+            decision_id=decision_id,
+            remedy=ID_REMEDY,
+        )
     if fmt == "json":
         emit_json({"id": rec.id, "status": rec.status, "action": action})
         return
@@ -150,7 +131,7 @@ def _require_ids(ids: list[str], verb: str, fmt: str) -> None:
             "no_decision_ids",
             f"Name the decision ids to {verb}.",
             fmt,
-            remedy="List candidates and their ids with `repowise decision candidates`.",
+            remedy="List records not in force and their ids with `repowise decision candidates`.",
         )
 
 
@@ -277,7 +258,9 @@ def _emit_batch(
     else:
         _print_batch(results, len(failed), action, verb, preview, remedy)
     if failed:
-        raise click.exceptions.Exit(1)
+        # One id's refusal names the run's reason; several different ones do not.
+        errors = {r["error"] for r in failed}
+        raise failed_exit(errors.pop() if len(errors) == 1 else "decisions_refused")
 
 
 def _print_batch(
@@ -289,6 +272,8 @@ def _print_batch(
         table.add_column(column)
     for result in results:
         outcome = "[green]ok[/green]" if result["ok"] else f"[red]{result['message']}[/red]"
+        if result.get("waits_for"):
+            outcome = f"[yellow]governs once it lands on {result['waits_for']}[/yellow]"
         table.add_row(result.get("id", result["given"])[:8], result.get("title", "")[:50], outcome)
     console.print(table)
     if preview:
@@ -352,18 +337,27 @@ def _signer(agent: str, agent_session: str, *, accepter: str = "") -> _Signer:
 
 def _check_agent_flag(agent: str, accepter: str) -> None:
     if agent and accepter:
-        raise click.ClickException("Pass --agent or --as, not both: they name different signers.")
+        raise reasoned_error(
+            "Pass --agent or --as, not both: they name different signers.", reason="invalid_args"
+        )
     if agent and not is_agent_slug(agent):
-        raise click.ClickException(
-            f"{agent!r} is not a well-formed agent slug (lowercase, digits and underscores)."
+        raise reasoned_error(
+            f"{agent!r} is not a well-formed agent slug. Use lowercase letters, digits "
+            "and underscores, e.g. --agent claude_code.",
+            reason="invalid_args",
         )
 
 
 def _check_session_flag(agent_session: str, agent: str) -> None:
     if agent_session and not agent:
-        raise click.ClickException("--session names the agent signing; pass --agent too.")
+        raise reasoned_error(
+            "--session names the agent signing; pass --agent too.", reason="invalid_args"
+        )
     if len(agent_session) > ACCEPTER_SESSION_MAX:
-        raise click.ClickException(f"--session is at most {ACCEPTER_SESSION_MAX} characters.")
+        raise reasoned_error(
+            f"--session is at most {ACCEPTER_SESSION_MAX} characters; pass a shorter id.",
+            reason="invalid_args",
+        )
 
 
 def _preview_option(command):

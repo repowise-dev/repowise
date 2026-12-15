@@ -2,6 +2,61 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
+## 0.64.0
+
+### Added
+- A `SubagentStart` hook steers each Claude Code subagent to repowise, once per subagent (#7099).
+- `/repowise:init` closes by offering the rest of setup once, through `repowise next --prompt setup`, and runs `repowise next --dismiss setup` when you decline (#7236, #7277).
+- The code-health skill covers `get_health(include=["errors"])`, the production error groups with the function each was raised in, and `"suspects"` for the changes to read (#7141).
+
+### Changed
+- The rewrite hook follows your Claude Code rules and permission mode. A read-only command is rewritten and allowed, a command your rules allow is rewritten and allowed, and anything else asks in the default mode (#7219, #7225, #7281).
+- The plugin description says what Claude gets, this repo's dependency graph, git history and recorded decisions (#7256).
+- The settings skill lists the evidence, performance, plugins and report areas (#7236).
+- `/repowise:reindex` names reindexing as the fix for an index whose only vectors are in a LanceDB store from before 0.63 (#7294).
+- `/repowise:search` lists the `concept`, `path` and `hybrid` modes, `--format json`, `--full` and the workspace flags. `/repowise:status` covers the workspace table, `--no-workspace` and `--format json`. `/repowise:dead-code` says what to do when the last index run did not finish the dead-code pass.
+
+## 0.63.0
+
+### Changed
+- `/repowise:init` installs with `python3 -m pip install repowise` (`python -m pip` on Windows), says LiteLLM is the `repowise[litellm]` extra, lists `copilot_cli` among the agents and names the project files `init` writes, with `.mcp.json` only when no user-level entry or plugin already serves it (#6508, #6765, #6768).
+- `/repowise:reindex` describes the vector store as `.repowise/vectors`, and reindexing as the fix when an old LanceDB store could not be converted (#6737).
+
+### Removed
+- Lens is no longer part of the plugin: the `hooks/lens/` mod, its `modules` entry in `hooks.json` and its six `lens_*` settings are gone. Its source moved to [repowise-dev/claude-lens](https://github.com/repowise-dev/claude-lens), an experimental project you can build and load yourself. The commands, skills, hooks and MCP server are unchanged.
+
+## 0.62.0
+
+### Added
+- `/repowise:coverage` routes "setup" to `repowise coverage setup`, which prints the test command with coverage per build unit and the exact `coverage add` line, and "export" to `repowise coverage export` (#5830, #5924).
+- `/repowise:reindex` and `/repowise:init` list the `fastembed` embedder: in-process semantic search with no key, after `pip install "repowise[local-embed]"` on Python 3.11 and 3.12 (#6168).
+
+### Changed
+- The `CLAUDE.md` block `repowise init` writes, and the session-start line, lead with a scoped "call Repowise first" rule: for a how, where or why question, or which files a task involves, call a Repowise tool before Grep or reading files, pass the rule to subagents and use what it returned (#6170).
+- `/repowise:init` asks only what a step needs (install, an optional docs model, the cost, the restart) and ends on who to restart and what to ask first (#5921, #5960).
+- `/repowise:search` describes `auto` as the default mode and the limit as the `search_codebase` default (#5898).
+
+### Fixed
+- The Lens bundle reads a savings report that carries no figures as zero (#5954).
+
+## 0.61.0
+
+### Added
+- A settings skill points the agent at `repowise config list`, `explain`, `set` and `reset`, and asks the user before changing a setting (#5522).
+- `/repowise:decision` and the architectural-decisions skill cover the decisions digest: decisions come into force when their commit lands, mined records are background, `repowise decision discover` hands them to the agent, pin, veto and `decisions.mode` (#5499, #5502, #5506, #5508, #5517).
+- `/repowise:init` mentions the discovery pass after indexing and full git history for large repositories (#5506, #5529).
+
+### Changed
+- Slash commands carry `disable-model-invocation: true`, so Claude Code lists them to people, not the model; `init` stays listed. Skills are trimmed to what the agent acts on (#5590).
+- The shell `PostToolUse` hook passes `git pull`, `merge`, `rebase` and `cherry-pick` to the stale-wiki check, not only `git commit` (#5382).
+- `/repowise:health` names every origin `--scope production` leaves out: tests, tooling, build, vendored, generated and docs examples (#5450).
+- `/repowise:impacted-tests` explains that `--format list` prints nothing when every test must run (#5619).
+
+### Fixed
+- The pre-modification skill's name matches its directory, and the generator enforces it (#5323).
+- The codebase-exploration skill reads search trust from each hit's `sources` (`fts`, `symbol`, `vector`), the field `search_codebase` returns.
+- The README and developer notes give Claude Code's default surface as ten tools, with `list_repos` added in a workspace.
+
 ## 0.60.0
 
 ### Added
@@ -117,8 +172,8 @@ All notable changes to the Repowise Claude Code plugin are documented here.
   `get_change_risk`, `get_why`, `get_answer`), and sends Claude nothing
   without a button press. Ask questions that do not start with "why" go to
   `get_answer`, which may use the model your repo configures. See
-  [docs/agent/LENS.md](../../docs/agent/LENS.md) and its
-  [footprint](../../docs/agent/LENS.md#footprint).
+  [the Lens guide](https://github.com/repowise-dev/claude-lens/blob/main/docs/GUIDE.md) and its
+  [footprint](https://github.com/repowise-dev/claude-lens/blob/main/docs/GUIDE.md#footprint).
 
 ### Changed
 - The `code-health` skill leads a "what should I refactor?" answer with the

@@ -8,6 +8,7 @@ are not re-indexed.
 
 from __future__ import annotations
 
+import json
 from itertools import zip_longest
 from pathlib import Path
 from types import SimpleNamespace
@@ -338,6 +339,49 @@ async def test_execute_job_uses_repository_vector_store(session_factory, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_execute_job_writes_fulltext_rows_to_repository_index(session_factory, tmp_path):
+    """A workspace job indexes pages in the repo's own FTS, which search reads (#5602)."""
+    job_id = await _seed_repo_and_job(session_factory, tmp_path)
+    async with session_factory() as session:
+        repo_id = (await get_generation_job(session, job_id)).repository_id
+    repo_fts = MagicMock(name="repo_fts")
+    app_state = SimpleNamespace(
+        session_factory=session_factory,
+        fts=MagicMock(name="primary_fts"),
+        vector_store=None,
+        workspace_fts={repo_id: repo_fts},
+    )
+    refresh_fts = AsyncMock()
+
+    with (
+        patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
+        patch("repowise.server.job_executor._refresh_fts", refresh_fts),
+        patch(
+            "repowise.server.provider_config.get_chat_provider_instance",
+            side_effect=RuntimeError("no provider"),
+        ),
+    ):
+        await execute_job(job_id, app_state)
+
+    refresh_fts.assert_awaited_once()
+    assert refresh_fts.await_args.args[0] is repo_fts
+
+
+def test_job_fts_skips_the_primary_index_for_a_member_without_its_own():
+    """A member DB whose FTS failed to open must not write into the primary's index."""
+    from repowise.server.job_executor import _resolve_job_fts
+
+    primary = MagicMock(name="primary_fts")
+    spec = SimpleNamespace(repo_id="member")
+    member_state = SimpleNamespace(fts=primary, workspace_fts={}, workspace_sessions={"member": object()})
+    single_state = SimpleNamespace(fts=primary)
+
+    assert _resolve_job_fts(member_state, spec) is None
+    assert _resolve_job_fts(single_state, spec) is primary
+
+
+@pytest.mark.asyncio
 async def test_incremental_page_regen_passes_repo_path(tmp_path):
     """Incremental regen must forward repo_path to generate_all.
 
@@ -624,6 +668,10 @@ async def test_initial_index_without_provider_writes_deterministic_docs_mode(
     persist_state.assert_called_once()
     assert persist_state.call_args.kwargs["docs_mode"] == "deterministic"
     assert persist_state.call_args.kwargs["llm_client"] is None
+    # The run summary says so too, so the dashboard calls it an index.
+    async with session_factory() as session:
+        job = await get_generation_job(session, job_id)
+    assert json.loads(job.config_json)["docs_mode"] == "deterministic"
 
 
 @pytest.mark.asyncio
@@ -651,6 +699,9 @@ async def test_initial_index_with_provider_uses_llm_mode(session_factory, tmp_pa
     assert run_pipeline_mock.await_args.kwargs["mode"] == OrchestratorMode.STANDARD
     assert run_pipeline_mock.await_args.kwargs["generate_docs"] is True
     assert persist_state.call_args.kwargs["docs_mode"] == "llm"
+    async with session_factory() as session:
+        job = await get_generation_job(session, job_id)
+    assert json.loads(job.config_json)["docs_mode"] == "llm"
 
 
 @pytest.mark.asyncio
@@ -984,22 +1035,24 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
 
 
 @pytest.mark.asyncio
-async def test_sync_job_does_not_run_while_a_cli_update_holds_the_lock(session_factory, tmp_path):
+@pytest.mark.parametrize("mode", ["sync", "generate"])
+async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factory, tmp_path, mode):
     from repowise.core.update_lock import (
         read_update_lock,
         release_update_lock,
         try_acquire_update_lock,
     )
 
-    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": "sync"})
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
     app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
     assert try_acquire_update_lock(tmp_path, "cli-target") is None
     run_pipeline_mock = AsyncMock(return_value=_fake_result())
+    run_generate_mock = AsyncMock()
     try:
         with (
             patch("repowise.server.job_executor.run_pipeline", run_pipeline_mock),
-            patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-            _no_provider(),
+            patch("repowise.server.job_executor._run_generate_job", run_generate_mock),
+            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
         ):
             await execute_job(job_id, app_state)
         # The CLI's lock is left in place for its owner.
@@ -1008,9 +1061,62 @@ async def test_sync_job_does_not_run_while_a_cli_update_holds_the_lock(session_f
         release_update_lock(tmp_path)
 
     run_pipeline_mock.assert_not_called()
+    run_generate_mock.assert_not_called()
     job = await _job_row(session_factory, job_id)
     assert job.status == "cancelled"
     assert "Another repowise update" in job.error_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "generate", "single_page"])
+async def test_job_recovers_pending_decision_vectors_before_writing(session_factory, tmp_path, mode):
+    import json
+    from uuid import uuid4
+
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+    from repowise.core.update_lock import read_update_lock
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
+    job = await _job_row(session_factory, job_id)
+    embedder = MockEmbedder()
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder)
+    key = "decision:fixture"
+    await store.upsert_vectors([(key, [0.25] * embedder.dimensions, {"title": "Original"})])
+    before = await store.snapshot_vectors({key})
+    journal = store.decision_vector_journal(job.repository_id)
+    journal.write_text(
+        json.dumps({"revision": uuid4().hex, "previous": None, "rows": before}),
+        encoding="utf-8",
+    )
+    await store.upsert_vectors([(key, [0.75] * embedder.dimensions, {"title": "Interrupted"})])
+    app_state = SimpleNamespace(
+        session_factory=None,
+        fts=None,
+        vector_store=None,
+        workspace_vector_stores={job.repository_id: store},
+    )
+
+    writes = []
+
+    async def writer(*args, **kwargs):
+        writes.append(
+            (read_update_lock(tmp_path) is not None, journal.exists(),
+             await store.snapshot_vectors({key}))
+        )
+        return _fake_result()
+
+    try:
+        with (
+            patch("repowise.server.job_executor.run_pipeline", side_effect=writer),
+            patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
+            patch("repowise.server.job_executor._run_generate_job", side_effect=writer),
+            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+        ):
+            await execute_job(job_id, app_state, session_factory_override=session_factory)
+        assert writes == [(True, False, before)]
+        assert read_update_lock(tmp_path) is None
+    finally:
+        await store.close()
 
 
 @pytest.mark.asyncio

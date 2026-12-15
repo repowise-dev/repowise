@@ -7,9 +7,10 @@ resolve differently, and re-resolving just the edited file reproduces a full
 rebuild. This module classifies an edit by comparing the file's parse before
 and after, taken from the parse cache.
 
-A documentation file can also be added or removed: it gives the graph only
-its own file node, so the patch is exact as long as no other file could
-resolve to it (:func:`_path_set_change_reason`).
+A documentation file can also be added or removed: it gives the graph its
+own file node and ``documents`` edges every build re-derives for every doc,
+so the patch is exact as long as no other file could resolve to it
+(:func:`_path_set_change_reason`).
 
 An edit that does change what other files see (a source file added or
 removed, a changed surface) is planned as a *refreshing* patch in the
@@ -30,9 +31,22 @@ from typing import Any
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift"})
+# Shell and Dockerfile resolve through no language pass of their own: their
+# imports (``source``, ``FROM``) and calls go through the shared resolvers,
+# and every other file sees only their surface (functions, ENTRYPOINT/EXPOSE,
+# imports), so an edit that leaves it unchanged re-resolves just the file.
+# Objective-C resolves through the shared tiers plus its includes, which the
+# include-reach check covers like C/C++; a surface change to it still rebuilds.
+# HTML gives other files only its path: its ``<script src>``/``<link href>``
+# imports resolve against the path set, and the only steps that read its text
+# (LWC and Salesforce flow framework edges) draw edges out of the page itself,
+# which the patch clears and re-derives. Template dialects (``{% extends %}``)
+# are not parsed, so no file resolves through one.
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html"})
 
-# Prose no parser extracts from and no build pass reads. ``.mdx`` is excluded
+# Prose no parser extracts from. Its only edges are ``documents`` links, which
+# the builder re-derives for every doc on every build and no resolver reads
+# back, so a doc edit cannot change how another file resolves. ``.mdx`` is excluded
 # because the TypeScript warmup reads its imports from disk. Config and data
 # files stay out: resolvers and warmups read manifests by name from disk
 # (package.json, tsconfig, pyproject, pubspec, ...). Upgrade path: admit a
@@ -41,8 +55,11 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 
 
 # Languages whose files may be added, removed or change their surface in a
-# patch. Each is covered by the patch-parity fixtures; expand together.
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript"})
+# patch. Each is covered by the patch-parity fixtures; expand together. C/C++
+# resolution also follows includes transitively, which names cannot bound:
+# the build checks afterwards that no file's include reach moved
+# (:mod:`.include_reach`).
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
 
 
 @dataclass(frozen=True)
@@ -57,6 +74,17 @@ class PatchPlan:
     or removed files), ``importers_of`` (files whose importers must be
     re-resolved) and ``module_imports_changed`` (edited files whose ``*`` or
     whole-module imports changed, so the names they pass on did).
+    ``include_only`` are the names among ``names`` that only C/C++ edits
+    touched: a file in another language reaches them only through a parsed
+    site that names them (the repo-wide name tiers), not through its text,
+    and only when the edit added or removed a symbol of that name
+    (``cross_names``). ``import_names`` are, per edited file, the names only
+    its own imports touched, which reach other files only if one imports it.
+    ``site_names`` are C/C++
+    namespaces an edit opened or closed, which reach only a C/C++ file whose
+    parsed sites name them. ``roots_changed`` are the repo's top-level names
+    an added or removed path created or retired; a package call into one of
+    them is judged afresh (:func:`~.affected.files_calling_roots`).
     """
 
     eligible: bool
@@ -68,14 +96,30 @@ class PatchPlan:
     stems: frozenset[str] = frozenset()
     importers_of: tuple[str, ...] = ()
     module_imports_changed: tuple[str, ...] = ()
+    include_only: frozenset[str] = frozenset()
+    site_names: frozenset[str] = frozenset()
+    cross_names: frozenset[str] = frozenset()
+    import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    roots_changed: frozenset[str] = frozenset()
 
 
 def is_inert(parsed: Any) -> bool:
-    """Whether *parsed* gives the graph nothing but its own file node."""
+    """Whether *parsed* gives other files nothing to resolve against.
+
+    Its file node plus ``documents`` out-edges, which every build re-derives
+    globally and no resolver reads back.
+    """
     return (
         parsed.file_info.language in _INERT_LANGUAGES
         and not parsed.file_info.path.lower().endswith(".mdx")
-        and not parsed.module_name
+        and parse_is_empty(parsed)
+    )
+
+
+def parse_is_empty(parsed: Any) -> bool:
+    """Whether *parsed* declares, imports and references nothing."""
+    return (
+        not parsed.module_name
         and not any(
             (
                 parsed.symbols,
@@ -295,10 +339,19 @@ def _removal_plan(
     return before, None
 
 
-def _edit_plan(path: str, parsed: Any, parse_cache: Any) -> tuple[Any | None, bool, str | None]:
-    """``(before, surface_changed, refusal)`` for an edited, previously parsed file."""
+def _edit_plan(
+    path: str, parsed: Any, parse_cache: Any, cleared: Collection[str] = ()
+) -> tuple[Any | None, bool, str | None]:
+    """``(before, surface_changed, refusal)`` for an edited, previously parsed file.
+
+    A path in *cleared* is a config or data file whose edit changed nothing the
+    build reads (:mod:`.config_inputs`); with an empty parse on both sides it
+    is planned like an inert edit.
+    """
     before = parse_cache.previous_entry(path, exclude_hash=parsed.content_hash)
     if before is not None and is_inert(before) and is_inert(parsed):
+        return before, False, None
+    if path in cleared and before is not None and parse_is_empty(before) and parse_is_empty(parsed):
         return before, False, None
     language = parsed.file_info.language
     if language not in PATCHABLE_LANGUAGES:
@@ -343,12 +396,16 @@ def _classify_removals(
 
 
 def _classify_changes(
-    edits: _EditSet, changed: dict[str, Any], previous_paths: Collection[str], parse_cache: Any
+    edits: _EditSet,
+    changed: dict[str, Any],
+    previous_paths: Collection[str],
+    parse_cache: Any,
+    cleared: Collection[str] = (),
 ) -> str | None:
     """File each changed or added path into *edits*; the reason to refuse, if any."""
     for path, parsed in sorted(changed.items()):
         if path in previous_paths:
-            before, surface_changed, refusal = _edit_plan(path, parsed, parse_cache)
+            before, surface_changed, refusal = _edit_plan(path, parsed, parse_cache, cleared)
             if refusal is not None:
                 return refusal
             if surface_changed:
@@ -369,6 +426,7 @@ def plan_patch(
     changed: dict[str, Any],
     traversed_paths: Collection[str] = (),
     seed_nodes: Iterable[tuple[str, Any]] = (),
+    cleared: Collection[str] = (),
     manifest_sources: Mapping[str, bytes] | None = None,
 ) -> PatchPlan:
     """Plan a patch for the files whose content changed since the last index.
@@ -378,6 +436,8 @@ def plan_patch(
     every file the walk found. The parse cache stands in for the previous
     run's manifest; *seed_nodes* are the snapshot's ``(node_id, attrs)`` rows;
     *manifest_sources* holds the bytes of the parsed JSON manifests.
+    *cleared* names edited config and data files proven not to change what
+    the build reads.
 
     An edit that only moved bodies (or documentation) is planned here in full.
     One that adds or removes source files or changes a file's surface comes
@@ -392,7 +452,7 @@ def plan_patch(
     removed = sorted(previous_paths - current)
     edits = _EditSet()
     refusal = _classify_removals(edits, removed, parse_cache, traversed_paths) or _classify_changes(
-        edits, changed, previous_paths, parse_cache
+        edits, changed, previous_paths, parse_cache, cleared
     )
     if refusal is not None:
         return PatchPlan(False, reason=refusal)
@@ -407,8 +467,11 @@ def plan_patch(
     if reason is not None:
         return PatchPlan(False, reason=reason)
     scope = tuple(sorted(changed))
+    from repowise.core.ingestion.call_external import repo_roots
+
+    roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
-        return PatchPlan(True, scope=scope, removed=tuple(removed))
+        return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
     from .surface_names import path_set_reason, surface_keys
 
     reason = path_set_reason(previous_paths, parsed_files, surface_edits)
@@ -424,4 +487,9 @@ def plan_patch(
         stems=keys.stems,
         importers_of=keys.importers_of,
         module_imports_changed=keys.module_imports_changed,
+        include_only=keys.include_only,
+        site_names=keys.site_names,
+        cross_names=keys.cross_names,
+        import_names=keys.import_names,
+        roots_changed=roots_changed,
     )

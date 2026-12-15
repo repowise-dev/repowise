@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 from typing import Any
 
@@ -10,15 +11,43 @@ from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 from ._common import LogFn, _noop_log, logger
 
 
+def _with_macro_reparsed(
+    changed_paths: set[str] | None, macro_reparsed: set[str]
+) -> set[str] | None:
+    """*changed_paths* plus the multi-arm files whose parse changed with the facts, not their bytes."""
+    if changed_paths is None or not macro_reparsed:
+        return changed_paths
+    return set(changed_paths) | macro_reparsed
+
+
+def persisted_paths(file_diffs: list, graph_builder: Any) -> list[str]:
+    """The diffed paths, plus each multi-arm file the update re-parsed for new macro facts.
+
+    Such a file's ``#define`` arm can move with an edit to another header or to
+    the compilation database, so its stored symbols are rewritten with the diff's.
+    """
+    paths = [fd.path for fd in file_diffs]
+    moved = getattr(graph_builder, "macro_reparsed_paths", frozenset()) - set(paths)
+    return paths + sorted(moved)
+
+
 def build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:
     """Extract paths from file_diffs, filtering out excluded patterns."""
     paths = [fd.path for fd in file_diffs]
     if not exclude_patterns:
         return paths
+    excluded = _excluded_path_filter(exclude_patterns)
+    return [p for p in paths if not excluded(p)]
+
+
+def _excluded_path_filter(exclude_patterns: list[str]):
+    """A membership predicate for the walk's exclude patterns; never matches when empty."""
+    if not exclude_patterns:
+        return lambda _path: False
     import pathspec
 
     spec = pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns)
-    return [p for p in paths if not spec.match_file(p)]
+    return lambda path: spec.match_file(path)
 
 
 def _record_structural_episodes(repo_path: Any, traverser: Any) -> None:
@@ -31,12 +60,32 @@ def _record_structural_episodes(repo_path: Any, traverser: Any) -> None:
         pass
 
 
+def _report_unavailable_grammars(to_parse: list, log: LogFn) -> None:
+    """Name each runtime grammar the misses need that will not load, once, before the pool.
+
+    Loading here also fills the grammar cache before the parse workers start.
+    Best-effort: a reporting failure must not stop an update.
+    """
+    from collections import Counter
+
+    try:
+        from repowise.core.ingestion.parser import unavailable_runtime_grammars
+        from repowise.core.ingestion.parser.grammars import runtime_grammar_warning
+
+        counts = Counter(item[0].language for _idx, item, _hash in to_parse)
+        for tag, reason in unavailable_runtime_grammars(counts):
+            log(f"[yellow]{runtime_grammar_warning(tag, reason, counts[tag])}[/yellow]")
+    except Exception:
+        logger.debug("update_grammar_preflight_failed", exc_info=True)
+
+
 def _parse_misses(
     cached_hits: dict[int, Any],
     to_parse: list,
     parse_cache: Any,
     timings: PhaseTimings | None,
     log: LogFn = _noop_log,
+    macro_facts: Any = None,
 ) -> dict[int, Any]:
     """Parse the parse-cache misses and merge them over the cached hits by index.
 
@@ -51,8 +100,9 @@ def _parse_misses(
     )
 
     merged: dict[int, Any] = dict(cached_hits)
+    _report_unavailable_grammars(to_parse, log)
     with timed(timings, "rebuild.parse"):
-        results = parse_guarded(to_parse)
+        results = parse_guarded(to_parse, macro_facts=macro_facts)
     for (idx, _item, content_hash), parsed in zip(to_parse, results, strict=True):
         if isinstance(parsed, tuple | BaseException):
             continue
@@ -120,7 +170,7 @@ def _add_synthetic_edges(
     # init path reports, or an index degrades differently depending on how it
     # was built and nothing says which.
     try:
-        from repowise.core.generation.editor_files.tech_stack import detect_tech_stack
+        from repowise.core.ingestion.tech_stack import detect_tech_stack
 
         with timed(timings, "rebuild.framework"):
             tech_items = detect_tech_stack(repo_path)
@@ -148,6 +198,7 @@ def _add_synthetic_edges(
                 dotnet_index=graph_builder.dotnet_index,
                 file_paths=[fi.path for fi in file_infos],
                 source_map=source_map or None,
+                cache_dir=getattr(graph_builder, "_cache_dir", None),
             )
             graph_builder.add_dynamic_edges(dynamic_edges)
         if dynamic_edges:
@@ -175,25 +226,23 @@ def _plan_graph_patch(
     changed_paths: set[str] | None,
     traversed_paths: set[str],
     manifest_sources: dict[str, bytes],
+    presence_changed: set[str] | None = None,
+    current_inputs: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, tuple] | None]:
     """Return the safe patch plan and restored-import cache, if eligible."""
+    from .resolution_cache import load_cache
     from .surface import PatchPlan, plan_patch
 
     if not patch_requested:
         return PatchPlan(False, reason="feature disabled"), None
     if seed_edges is None:
         return PatchPlan(False, reason="no valid persisted graph snapshot"), None
+    if parse_cache is None:
+        return PatchPlan(False, reason="no parse cache"), None
 
-    changed = {
-        fi.path: merged[idx] for idx, (fi, _source), _hash in to_parse if idx in merged
-    }
-    detected_changes = set(changed) if changed_paths is None else changed_paths
-    # A deleted file has no parse; plan_patch decides whether its removal is safe.
-    if parse_cache is not None:
-        detected_changes = detected_changes - (
-            parse_cache.known_paths() - {pf.file_info.path for pf in parsed_files}
-        )
-    if detected_changes != set(changed):
+    changed = _fresh_changes(parse_cache, merged, to_parse)
+    unparsed = _unparsed_changes(parse_cache, parsed_files, changed, changed_paths, traversed_paths)
+    if unparsed is None:
         return (
             PatchPlan(
                 False,
@@ -201,6 +250,26 @@ def _plan_graph_patch(
             ),
             None,
         )
+    resolutions, record = load_cache(Path(repo_path) / ".repowise")
+    # Whether the walk indexes other files than the last build did, beyond
+    # the ones the diff added, deleted or renamed.
+    indexed = {pf.file_info.path for pf in parsed_files}
+    index_moved = presence_changed is None or bool(
+        (indexed ^ parse_cache.known_paths()) - presence_changed
+    )
+    refusal, cleared = _checked_non_source(
+        repo_path,
+        graph_builder,
+        unparsed,
+        changed,
+        parse_cache,
+        presence_changed,
+        current_inputs=current_inputs,
+        record=record,
+        index_moved=index_moved,
+    )
+    if refusal is not None:
+        return PatchPlan(False, reason=refusal), None
 
     patch_plan = plan_patch(
         parse_cache=parse_cache,
@@ -208,13 +277,125 @@ def _plan_graph_patch(
         changed=changed,
         traversed_paths=traversed_paths,
         seed_nodes=seed_edges.get("nodes", ()),
+        cleared=cleared,
         manifest_sources=manifest_sources,
     )
     if not patch_plan.eligible:
         return patch_plan, None
 
-    return _plan_with_resolutions(
-        repo_path, graph_builder, patch_plan, parsed_files=parsed_files, seed_edges=seed_edges
+    patch_plan, kept = _plan_with_resolutions(
+        graph_builder,
+        patch_plan,
+        resolutions,
+        parsed_files=parsed_files,
+        seed_edges=seed_edges,
+    )
+    return _refreshed_for_non_source(patch_plan, bool(unparsed or cleared)), kept
+
+
+def _fresh_changes(
+    parse_cache: Any, merged: dict[int, Any], to_parse: list[tuple[int, tuple, str]]
+) -> dict[str, Any]:
+    """The parse-cache misses whose parse differs from the last run's, by path.
+
+    A file whose grammar is unavailable misses on every run so that it parses
+    properly once the grammar loads. While it still has none and its bytes
+    are those the last run saw, its parse is the last run's: not a change.
+    """
+    changed: dict[str, Any] = {}
+    for idx, (fi, _source), content_hash in to_parse:
+        parsed = merged.get(idx)
+        if parsed is None:
+            continue
+        if parsed.grammar_missing and parse_cache.was_unparsed(fi.path, content_hash):
+            continue
+        changed[fi.path] = parsed
+    return changed
+
+
+def _unparsed_changes(
+    parse_cache: Any,
+    parsed_files: list[Any],
+    changed: dict[str, Any],
+    changed_paths: set[str] | None,
+    traversed_paths: set[str],
+) -> set[str] | None:
+    """Detected changes the walk did not index now or before; ``None`` on a mismatch.
+
+    A mismatch is a parse miss the diff did not report, or a detected change
+    to an indexed file that has no fresh parse.
+    """
+    known = parse_cache.known_paths()
+    detected = set(changed) if changed_paths is None else set(changed_paths)
+    # A deleted file has no parse; plan_patch decides whether its removal is safe.
+    detected -= known - {pf.file_info.path for pf in parsed_files}
+    unparsed = detected - set(changed)
+    if set(changed) - detected or unparsed & (traversed_paths | known):
+        return None
+    return unparsed
+
+
+def _checked_non_source(*args: Any, **kwargs: Any) -> tuple[str | None, frozenset[str]]:
+    """:func:`_plan_non_source`, where a checker bug costs a full build, not the update."""
+    try:
+        return _plan_non_source(*args, **kwargs)
+    except Exception as exc:
+        logger.warning("graph_patch_config_check_failed", error=str(exc))
+        return f"config check failed: {exc}", frozenset()
+
+
+def _refreshed_for_non_source(patch_plan: Any, non_source: bool) -> Any:
+    """*patch_plan*, refreshing when the update cleared config, data or unindexed files.
+
+    The framework and dynamic-hint edges are then re-derived over the whole
+    graph rather than trusted from the seed: a config reader the gate does
+    not know of costs a slower patch, not a stale edge.
+    """
+    from dataclasses import replace
+
+    if not (patch_plan.eligible and non_source) or patch_plan.refresh:
+        return patch_plan
+    return replace(patch_plan, refresh=True)
+
+
+def _plan_non_source(
+    repo_path: Any,
+    graph_builder: Any,
+    unparsed: set[str],
+    changed: dict[str, Any],
+    parse_cache: Any,
+    presence_changed: set[str] | None,
+    *,
+    current_inputs: dict[str, Any] | None,
+    record: dict[str, Any] | None,
+    index_moved: bool = True,
+) -> tuple[str | None, frozenset[str]]:
+    """Check the update's config, data and unindexed files (:mod:`.config_inputs`)."""
+    from .config_inputs import html_config_refusal, plan_non_source_changes
+
+    root = Path(repo_path)
+    resolver = getattr(graph_builder, "_tsconfig_resolver", None)
+    config_reads = set()
+    for path in getattr(resolver, "read_paths", ()):
+        try:
+            config_reads.add(Path(path).resolve().relative_to(root.resolve()).as_posix())
+        except ValueError:
+            continue
+    refusal = html_config_refusal(changed, config_reads, root)
+    if refusal is not None:
+        return refusal, frozenset()
+    return plan_non_source_changes(
+        unparsed=unparsed,
+        changed=changed,
+        previous_parse=lambda path, parsed: parse_cache.previous_entry(
+            path, exclude_hash=parsed.content_hash
+        ),
+        presence_changed=presence_changed,
+        config_reads=config_reads,
+        current=current_inputs,
+        record=record,
+        index_moved=index_moved,
+        root=root,
     )
 
 
@@ -230,17 +411,25 @@ def _with_field_changes(graph_builder: Any, patch_plan: Any, resolutions: dict) 
     from .affected import changed_field_names
     from .surface import PatchPlan
 
-    names = changed_field_names(
-        graph_builder._parsed_files,
-        graph_builder._source_map,
-        (*patch_plan.scope, *patch_plan.removed),
-        resolutions,
+    parsed_files = graph_builder._parsed_files
+    paths = (*patch_plan.scope, *patch_plan.removed)
+    c_paths = [p for p in paths if p in parsed_files and parsed_files[p].file_info.language in ("c", "cpp")]
+    names = changed_field_names(parsed_files, graph_builder._source_map, c_paths, resolutions)
+    others = changed_field_names(
+        parsed_files, graph_builder._source_map, [p for p in paths if p not in c_paths], resolutions
     )
-    if names is None:
-        return PatchPlan(False, reason="an edited file has no field record to compare")
-    if not names:
+    if names is None or others is None:
+        return PatchPlan(
+            False, reason="an edited file's field record cannot be compared or scoped by name"
+        )
+    if not names and not others:
         return patch_plan
-    return replace(patch_plan, refresh=True, names=patch_plan.names | names)
+    # A C/C++ file's fields and facts are read through source text only by
+    # C/C++ files (see ``PatchPlan.include_only``).
+    include_only = (patch_plan.include_only | names) - others - (patch_plan.names - patch_plan.include_only)
+    return replace(
+        patch_plan, refresh=True, names=patch_plan.names | names | others, include_only=include_only
+    )
 
 
 def _refined_plan(
@@ -248,26 +437,28 @@ def _refined_plan(
 ) -> Any:
     """*patch_plan* checked for retyped fields and, when refreshing, widened to its reach.
 
+    Either way it is then widened to the files whose package calls a changed
+    set of top-level names reaches.
+
     A failure here is a planner bug: it costs a full build, not the update.
     """
+    from .affected import expand_scope, with_root_changes
     from .surface import PatchPlan
 
     try:
         patch_plan = _with_field_changes(graph_builder, patch_plan, resolutions)
-        if not patch_plan.refresh:
-            return patch_plan
-        from .affected import expand_scope
-
-        return expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        if patch_plan.refresh:
+            patch_plan = expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        return with_root_changes(graph_builder, patch_plan, resolutions)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")
 
 
 def _plan_with_resolutions(
-    repo_path: Any,
     graph_builder: Any,
     patch_plan: Any,
+    resolutions: dict[str, tuple] | None,
     *,
     parsed_files: list[Any],
     seed_edges: Any,
@@ -276,10 +467,8 @@ def _plan_with_resolutions(
 
     A refreshing plan is then widened to every file its edit reaches.
     """
-    from .resolution_cache import covers, load_resolutions
+    from .resolution_cache import covers
     from .surface import PatchPlan
-
-    resolutions = load_resolutions(Path(repo_path) / ".repowise")
     if covers(resolutions, parsed_files, patch_plan.scope):
         patch_plan = _refined_plan(graph_builder, patch_plan, seed_edges, resolutions)
         return patch_plan, (resolutions if patch_plan.eligible else None)
@@ -360,6 +549,40 @@ def _build_graph_with_plan(
         graph_builder.build()
 
 
+def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> Any:
+    """What a patched graph needs to equal a full build (:mod:`.include_reach`).
+
+    A checker failure is a refusal: it costs a full build, not a wrong graph.
+    """
+    from .affected import _scope_refusal
+    from .include_reach import ReachVerdict, include_reach_verdict
+
+    parsed_files = graph_builder._parsed_files
+    try:
+        verdict = include_reach_verdict(graph_builder._graph, seed_edges, parsed_files, scope)
+        too_wide = verdict.widen and _scope_refusal({*scope, *verdict.widen}, parsed_files)
+        return ReachVerdict(too_wide) if too_wide else verdict
+    except Exception as exc:
+        logger.warning("graph_patch_reach_check_failed", error=str(exc))
+        return ReachVerdict(f"include reach check failed: {exc}")
+
+
+def _next_graph_attempt(
+    verdict: Any, widen: frozenset[str], log: LogFn
+) -> tuple[str | None, frozenset[str]] | None:
+    """``(refusal, widen)`` for the next build after *verdict*, or ``None`` when done.
+
+    A moved include reach is answered by one wider patch, else a full build.
+    """
+    if verdict is None or (verdict.refusal is None and not verdict.widen):
+        return None
+    if verdict.refusal is None and not widen:
+        count = len(verdict.widen)
+        log(f"Re-patching with {count} file(s) that resolve into a file whose includes moved")
+        return None, verdict.widen
+    return verdict.refusal or "include reach moved again after widening the patch", widen
+
+
 def _traverse_repo(
     repo_path: Any,
     exclude_patterns: list[str],
@@ -367,8 +590,11 @@ def _traverse_repo(
     include_submodules: bool,
     include_nested_repos: bool,
     timings: PhaseTimings | None,
-) -> tuple[Any, list[Any], Any]:
-    """Walk once, build file metadata in parallel, and derive repo structure."""
+) -> tuple[Any, list[Any], Any, list[str]]:
+    """Walk once, build file metadata in parallel, and derive repo structure.
+
+    Also returns every walked path, indexed or not, relative to the repo.
+    """
     import os
     from concurrent.futures import ThreadPoolExecutor
 
@@ -387,7 +613,11 @@ def _traverse_repo(
             maybe_infos = list(pool.map(traverser._build_file_info, all_paths))
         file_infos = [file_info for file_info in maybe_infos if file_info is not None]
         repo_structure = traverser.get_repo_structure(file_infos)
-    return traverser, file_infos, repo_structure
+    # ``_walk`` joins every path onto the root, so slicing the root off is
+    # ``relative_to`` without building a Path per walked file.
+    cut = len(str(traverser.repo_root).rstrip(os.sep)) + 1
+    walked = [str(path)[cut:].replace(os.sep, "/") for path in all_paths]
+    return traverser, file_infos, repo_structure, walked
 
 
 def _read_and_parse_misses(
@@ -409,20 +639,36 @@ def _read_and_parse_misses(
         _skipped_source_line,
         _split_cached,
         drop_skipped_documents,
+        macro_facts_of,
+        write_skipped_files_report,
     )
 
     with timed(timings, "rebuild.read"):
         file_bytes = _read_sources(file_infos, None)
+        # The same facts init computes: a change re-keys exactly the files that read them.
+        macro_facts = macro_facts_of(Path(repo_path), file_bytes)
         parse_cache, cached_hits, to_parse, skipped = _split_cached(
-            Path(repo_path), file_bytes, None, write_cache=not read_only
+            Path(repo_path), file_bytes, None, write_cache=not read_only, macro_facts=macro_facts
         )
     drop_skipped_documents(file_infos, stats, skipped)
     for record in skipped:
         log(f"[yellow]{_skipped_source_line(record).strip()}[/yellow]")
     if read_only:
         parse_cache = None
-    merged = _parse_misses(cached_hits, to_parse, parse_cache, timings, log)
-    return parse_cache, file_bytes, merged, to_parse
+    else:
+        write_skipped_files_report(Path(repo_path), stats)
+    merged = _parse_misses(
+        cached_hits, to_parse, parse_cache, timings, log, macro_facts=macro_facts
+    )
+    # A multi-arm file that missed the cache (new bytes or new facts) re-picked its arm.
+    facts_files = macro_facts.files if macro_facts is not None else frozenset()
+    macro_reparsed = {
+        fi.path
+        for _idx, (fi, _source), content_hash in to_parse
+        if fi.path in facts_files
+        or (parse_cache is not None and parse_cache.keyed_on_facts_before(fi.path, content_hash))
+    }
+    return parse_cache, file_bytes, merged, to_parse, macro_reparsed
 
 
 def _new_update_graph_builder(
@@ -468,12 +714,30 @@ def _build_update_graph(
     patch_requested: bool,
     seed_edges: Any | None,
     changed_paths: set[str] | None,
+    presence_changed: set[str] | None,
+    current_inputs: dict[str, Any] | None,
     timings: PhaseTimings | None,
     log: LogFn,
-) -> tuple[list[Any], dict[str, bytes], int]:
-    """Parse/build/resolve one update graph, preserving the patch/full timings."""
+    refusal: str | None = None,
+    widen: frozenset[str] = frozenset(),
+) -> tuple[list[Any], dict[str, bytes], int, Any]:
+    """Parse/build/resolve one update graph, preserving the patch/full timings.
+
+    *refusal* skips the patch planning and builds in full for that reason;
+    *widen* adds files to an eligible patch's scope. The last value returned
+    is what a patched graph needs to equal a full build after all
+    (:class:`~.include_reach.ReachVerdict`), or ``None`` for a full build.
+    """
     if timings is not None:
         timings.start("rebuild.graph")
+    # The cyclic collector is off for the build. What it allocates (nodes,
+    # edges, resolver indexes) lives past it, and every full collection its
+    # allocations trigger walks the seed snapshot and every parse again: 13-15 s
+    # of a 60-75 s patch on a 62k-file repository, with no cycle to free.
+    # Ceiling: cyclic garbage made during the build waits for the next
+    # collection after it; reference counting still frees everything else.
+    collecting = gc.isenabled()
+    gc.disable()
     try:
         parsed_files, source_map, unparsed = _add_parsed_files(
             graph_builder, file_bytes, merged, collect_sources
@@ -488,19 +752,30 @@ def _build_update_graph(
             source_map=source_map,
             pytest_roots=traverser.pytest_roots,
         )
-        patch_plan, resolutions = _plan_graph_patch(
-            repo_path,
-            graph_builder,
-            patch_requested=patch_requested,
-            seed_edges=seed_edges,
-            parse_cache=parse_cache,
-            parsed_files=parsed_files,
-            merged=merged,
-            to_parse=to_parse,
-            changed_paths=changed_paths,
-            traversed_paths=graph_builder.traversed_file_paths,
-            manifest_sources=_manifest_sources(file_bytes, merged),
-        )
+        if refusal is None:
+            patch_plan, resolutions = _plan_graph_patch(
+                repo_path,
+                graph_builder,
+                patch_requested=patch_requested,
+                seed_edges=seed_edges,
+                parse_cache=parse_cache,
+                parsed_files=parsed_files,
+                merged=merged,
+                to_parse=to_parse,
+                changed_paths=changed_paths,
+                traversed_paths=graph_builder.traversed_file_paths,
+                presence_changed=presence_changed,
+                current_inputs=current_inputs,
+                manifest_sources=_manifest_sources(file_bytes, merged),
+            )
+            if widen and patch_plan.eligible:
+                from dataclasses import replace
+
+                patch_plan = replace(patch_plan, scope=tuple(sorted({*patch_plan.scope, *widen})))
+        else:
+            from .surface import PatchPlan
+
+            patch_plan, resolutions = PatchPlan(False, reason=refusal), None
         graph_builder.patch_plan = patch_plan
         _build_graph_with_plan(
             graph_builder,
@@ -511,8 +786,15 @@ def _build_update_graph(
             timings=timings,
             log=log,
         )
-        return parsed_files, source_map, unparsed
+        verdict = (
+            _include_reach_verdict(graph_builder, seed_edges, patch_plan.scope)
+            if patch_plan.eligible
+            else None
+        )
+        return parsed_files, source_map, unparsed, verdict
     finally:
+        if collecting:
+            gc.enable()
         if timings is not None:
             timings.stop("rebuild.graph")
 
@@ -531,6 +813,7 @@ def build_repo_graph(
     changed_paths: set[str] | None = None,
     patch_requested: bool = False,
     cache_resolutions: bool = False,
+    presence_changed: set[str] | None = None,
 ) -> tuple[list, dict[str, bytes], Any, Any, int]:
     """Traverse + parse the repo and build the graph (+ framework-aware edges).
 
@@ -554,7 +837,10 @@ pass reads the sources.
     complete source/config diff from the update detector; deleted files aside,
     it must exactly match the parsed cache misses before a patch is considered.
     This also catches changed manifests or excluded/unparsed files, which the
-    parse cache alone cannot see. If the changed files' cross-file surface is untouched
+    parse cache alone cannot see; ``presence_changed`` names its added, deleted
+    and renamed paths (``None``: unknown), which an unindexed file must not be
+    among for its edit to patch (:mod:`.config_inputs`). If the changed files'
+    cross-file surface is untouched
     (:func:`~.surface.plan_patch`), only those files are re-resolved; otherwise
     the full build runs. The decision is left on ``graph_builder.patch_plan``.
 
@@ -566,13 +852,25 @@ pass reads the sources.
     """
     log = log or _noop_log
 
-    traverser, file_infos, repo_structure = _traverse_repo(
+    traverser, file_infos, repo_structure, walked = _traverse_repo(
         repo_path,
         exclude_patterns,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
         timings=timings,
     )
+
+    # What the build is about to read from its manifests, taken before it reads
+    # them: an edit racing the build then leaves the record older, not newer.
+    current_inputs = None
+    if not read_only and (patch_requested or cache_resolutions):
+        from .config_inputs import record_inputs
+
+        current_inputs = record_inputs(
+            Path(repo_path),
+            walked,
+            prune_nested_git=not (include_submodules or include_nested_repos),
+        )
 
     # Structural episodes, minus the formatter check: this path is the hot one
     # (every update, plus the config-triggered re-score), so it derives only
@@ -583,7 +881,7 @@ pass reads the sources.
     # Thread-pool source reads + content-hash parse cache split, shared with
     # the init parse phase: only changed files need a tree-sitter parse.
     # Cache failures degrade to all-miss (full parse), as before.
-    parse_cache, fi_and_bytes, merged, to_parse = _read_and_parse_misses(
+    parse_cache, fi_and_bytes, merged, to_parse, macro_reparsed = _read_and_parse_misses(
         repo_path,
         file_infos,
         traverser.stats,
@@ -591,36 +889,47 @@ pass reads the sources.
         timings=timings,
         log=log,
     )
-    # Built after the read, which can still drop a document from file_infos.
-    graph_builder = _new_update_graph_builder(
-        repo_path,
-        exclude_patterns,
-        read_only=read_only,
-        include_submodules=include_submodules,
-        include_nested_repos=include_nested_repos,
-        traverser=traverser,
-        file_infos=file_infos,
-    )
-
-    skipped = len(file_infos) - len(fi_and_bytes)
-    parsed_files, source_map, unparsed = _build_update_graph(
-        repo_path,
-        graph_builder,
-        traverser,
-        fi_and_bytes,
-        merged,
-        to_parse,
-        collect_sources=collect_sources,
-        include_submodules=include_submodules,
-        include_nested_repos=include_nested_repos,
-        parse_cache=parse_cache,
-        patch_requested=patch_requested,
-        seed_edges=seed_edges,
-        changed_paths=changed_paths,
-        timings=timings,
-        log=log,
-    )
-    skipped += unparsed
+    changed_paths = _with_macro_reparsed(changed_paths, macro_reparsed)
+    refusal, widen = None, frozenset()
+    while True:
+        # Built after the read, which can still drop a document from file_infos.
+        graph_builder = _new_update_graph_builder(
+            repo_path,
+            exclude_patterns,
+            read_only=read_only,
+            include_submodules=include_submodules,
+            include_nested_repos=include_nested_repos,
+            traverser=traverser,
+            file_infos=file_infos,
+        )
+        parsed_files, source_map, unparsed, verdict = _build_update_graph(
+            repo_path,
+            graph_builder,
+            traverser,
+            fi_and_bytes,
+            merged,
+            to_parse,
+            collect_sources=collect_sources,
+            include_submodules=include_submodules,
+            include_nested_repos=include_nested_repos,
+            parse_cache=parse_cache,
+            patch_requested=patch_requested,
+            seed_edges=seed_edges,
+            changed_paths=changed_paths,
+            presence_changed=presence_changed,
+            current_inputs=current_inputs,
+            timings=timings,
+            log=log,
+            refusal=refusal,
+            widen=widen,
+        )
+        retry = _next_graph_attempt(verdict, widen, log)
+        if retry is None:
+            break
+        refusal, widen = retry
+    # The update persists these files' symbols beside the diffed ones.
+    graph_builder.macro_reparsed_paths = frozenset(macro_reparsed)
+    skipped = len(file_infos) - len(fi_and_bytes) + unparsed
     if not read_only and cache_resolutions:
         from .resolution_cache import save_resolutions
 
@@ -629,6 +938,7 @@ pass reads the sources.
             parsed_files,
             graph_builder.import_resolutions,
             source_map,
+            config_inputs=current_inputs,
         )
     if parse_cache is not None:
         with timed(timings, "rebuild.cache_save"):
@@ -669,6 +979,7 @@ async def _index_git_metadata(
     """Reindex changed-file history and restore complete co-change graph edges."""
     from repowise.core.ingestion.git_indexer import GitIndexer
     from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
+    from repowise.core.issues.sync import stored_tracker_fixes
     from repowise.core.pipeline.phases.git import label_co_change_structure
 
     git_meta_map: dict[str, dict] = {}
@@ -685,6 +996,7 @@ async def _index_git_metadata(
             follow_renames=cfg.get("follow_renames", False),
             exclude_patterns=exclude_patterns or None,
             tier=tier,
+            tracker_fixes=await stored_tracker_fixes(repo_path),
         )
         if force_full_git:
             summary, updated_meta = await git_indexer.index_repo(
@@ -802,10 +1114,14 @@ async def _load_update_seed(
     enabled: bool,
     timings: PhaseTimings | None,
     log: LogFn,
-) -> tuple[Any | None, Any | None]:
-    """Load and invalidate the optional seed before any update write that uses it."""
+) -> tuple[Any | None, Any | None, bool]:
+    """Load and invalidate the optional seed before any update write that uses it.
+
+    The last value says whether the loaded snapshot was set aside for the save
+    to put back (:func:`~.graph_seed.invalidate_seed_edge_cache`).
+    """
     if not enabled:
-        return None, None
+        return None, None, False
     from .graph_seed import (
         invalidate_seed_edge_cache,
         load_seed_edges,
@@ -817,8 +1133,10 @@ async def _load_update_seed(
         previous_seed_edges = seed_edges or await load_seed_edges_for_reconciliation(repo_path)
     if seed_edges is None:
         log("[yellow]Full graph rebuild: no valid persisted edge snapshot[/yellow]")
-    invalidate_seed_edge_cache(repo_path)
-    return seed_edges, previous_seed_edges
+    # A valid snapshot is set aside, not deleted: if the graph comes out equal
+    # to it, the save puts it back instead of writing it again.
+    kept = invalidate_seed_edge_cache(repo_path, keep=seed_edges is not None)
+    return seed_edges, previous_seed_edges, kept
 
 
 async def _prime_graph_metrics(
@@ -830,6 +1148,36 @@ async def _prime_graph_metrics(
             await graph_builder.compute_metrics_parallel()
     except Exception as exc:
         log(f"[yellow]Metric pre-computation skipped: {exc}[/yellow]")
+
+
+def _replay_graph_metrics(
+    repo_path: Any, graph_builder: Any, timings: PhaseTimings | None, log: LogFn
+) -> bool:
+    """Prime the metrics from the snapshot's memo when the graph came out the same.
+
+    Every metric is a function of the graph, so an unchanged graph replays the
+    values the last run computed and stored, and the node rows need no write
+    (``graph_metrics_reused``). A full re-score always computes afresh, and
+    any error here only costs the shortcut.
+    """
+    from .graph_seed import confirm_kept_snapshot
+
+    graph_builder.graph_metrics_reused = False
+    try:
+        with timed(timings, "rebuild.snapshot_match"):
+            memo = confirm_kept_snapshot(repo_path, graph_builder)
+        if memo is None or graph_builder.fresh_communities:
+            return False
+        restore = getattr(graph_builder, "restore_metric_memo", None)
+        if restore is None or not restore(memo):
+            return False
+    except Exception as exc:
+        graph_builder.kept_snapshot_match = False
+        log(f"[yellow]Graph metrics recomputed: the snapshot check failed: {exc}[/yellow]")
+        return False
+    graph_builder.graph_metrics_reused = True
+    log("Graph unchanged: reusing the last run's graph metrics")
+    return True
 
 
 async def rebuild_graph_and_git(
@@ -847,6 +1195,7 @@ async def rebuild_graph_and_git(
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
     patch_graph: bool = False,
+    fresh_communities: bool = False,
 ) -> tuple[list, dict[str, bytes], Any, Any, int, dict[str, dict]]:
     """Re-traverse + parse the repo, rebuild the graph (+ framework edges), and
     re-index git metadata for the changed files.
@@ -888,9 +1237,15 @@ async def rebuild_graph_and_git(
     if timings is not None:
         timings.start("rebuild")
 
-    seed_edges, previous_seed_edges = await _load_update_seed(
+    seed_edges, previous_seed_edges, seed_kept = await _load_update_seed(
         repo_path, enabled=patch_graph, timings=timings, log=log
     )
+
+    # Excluded paths are dropped before the patch gate (#5944): an
+    # add/delete/rename of a path the walk never indexes would otherwise
+    # read as "an unindexed file was added or removed" and force a full
+    # graph rebuild on almost every commit.
+    _excluded = _excluded_path_filter(exclude_patterns)
 
     # Full re-ingest for graph (needed for cascade analysis)
     parsed_files, source_map, graph_builder, repo_structure, file_count = build_repo_graph(
@@ -908,9 +1263,19 @@ async def rebuild_graph_and_git(
             path
             for fd in file_diffs
             for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
-            if path
+            if path and not _excluded(path)
+        },
+        # Only a plain in-place edit proves the file existed before and after.
+        presence_changed={
+            path
+            for fd in file_diffs
+            if getattr(fd, "status", None) != "modified"
+            or getattr(fd, "old_path", None) not in (None, getattr(fd, "path", None))
+            for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
+            if path and not _excluded(path)
         },
     )
+    graph_builder.seed_snapshot_kept = seed_kept
     if previous_seed_edges is not None:
         graph_builder.previous_seed_edges = previous_seed_edges
         if not getattr(getattr(graph_builder, "patch_plan", None), "eligible", False):
@@ -940,13 +1305,23 @@ async def rebuild_graph_and_git(
 
     # Global metrics must reflect the patched graph; the persistence upsert gate
     # avoids rewriting unchanged rows, but the metric values must still be fresh.
-    await _prime_graph_metrics(graph_builder, timings, log)
+    # A full re-score detects communities afresh rather than reusing a drifted partition.
+    graph_builder.fresh_communities = fresh_communities
+    reused = _replay_graph_metrics(repo_path, graph_builder, timings, log)
+    if not reused:
+        await _prime_graph_metrics(graph_builder, timings, log)
+    # Nothing after this point changes the graph, so the metrics describe the
+    # graph the snapshot will hold (init primes them before its co-change
+    # edges go in, and so never stores a memo).
+    graph_builder.metrics_on_final_graph = True
 
     graph_builder.incremental_graph_decision = _graph_update_decision(
         enabled=patch_graph,
         seed_edges=seed_edges,
         patch_plan=getattr(graph_builder, "patch_plan", None),
     )
+    if reused:
+        graph_builder.incremental_graph_decision["metrics"] = "reused"
 
     if timings is not None:
         timings.stop("rebuild")

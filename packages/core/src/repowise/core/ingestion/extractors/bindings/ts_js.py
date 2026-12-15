@@ -396,6 +396,12 @@ def declarator_binds_callable(declarator: Node, src: str) -> str | None:
     while value is not None and value.type in _VALUE_WRAPPER_NODE_TYPES:
         value = value.named_children[0] if value.named_children else None
     if value is None:
+        # Ambient typed declaration (e.g. ``export const render: (...) => ArrayBuffer;``
+        # in a ``.d.ts`` N-API header): classify as ``"function"`` when the declared
+        # type is a ``function_type``.
+        type_ann = declarator.child_by_field_name("type")
+        if type_ann is not None and any(c.type == "function_type" for c in type_ann.named_children):
+            return "function"
         return None
 
     if value.type == "class":

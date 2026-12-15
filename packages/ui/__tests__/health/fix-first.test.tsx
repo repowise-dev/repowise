@@ -183,9 +183,25 @@ describe("Fix first items", () => {
     expect(screen.queryByText(later.action.steps[0]!.text)).toBeNull();
   });
 
+  it("labels a measured hotspot with no next step Investigate, not Now", () => {
+    const investigate: FixItem = { ...PERF, tier: "investigate" };
+    renderList({ queue: { ...FIX_FIRST_QUEUE, items: [investigate], lead: investigate } });
+    expect(screen.getByText("Investigate")).toBeTruthy();
+    expect(screen.queryByText("Now")).toBeNull();
+  });
+
+  it("leads an investigate row with what to look at, not a first step", () => {
+    const investigate: FixItem = { ...PERF, tier: "investigate" };
+    renderList({ queue: { ...FIX_FIRST_QUEUE, items: [investigate], lead: investigate } });
+    expect(screen.getByText(/Look first/)).toBeTruthy();
+    expect(screen.queryByText(/First step/)).toBeNull();
+  });
+
   it("names the plan by its unit, and offers none for a bare finding", () => {
     expect(fixPlanLabel(REFACTOR)).toBe("Open the refactoring plan");
     expect(fixPlanLabel(PERF)).toBe("Open the performance fix");
+    // An investigate item has no fix a rule names: no plan link to the generic one.
+    expect(fixPlanLabel({ ...PERF, tier: "investigate" })).toBeNull();
     expect(fixPlanLabel(FINDING)).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: [] } })).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: ["refac2_big"] } })).toBe(

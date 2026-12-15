@@ -19,6 +19,7 @@ from repowise.core.analysis.dead_code.file_reachability import (
 )
 from repowise.core.analysis.execution_flows import rank_by_importance
 from repowise.core.ids import file_path_of, is_external
+from repowise.core.ingestion.languages.registry import REGISTRY as _LANGUAGES
 from repowise.core.ingestion.models import ParsedFile, RepoStructure, Symbol
 from repowise.core.ingestion.package_roots import (
     module_for,
@@ -26,11 +27,16 @@ from repowise.core.ingestion.package_roots import (
     scan_package_roots,
 )
 from repowise.core.ingestion.special_handlers import iter_docker_stages
+from repowise.core.ingestion.symbol_identity import is_type_forward_declaration
 from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbol_use_edges
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
 from ..categories import file_category
-from ..entry_points import orientation_entry_points, rank_entry_point_paths
+from ..entry_points import (
+    orientation_entry_points,
+    orientation_entry_points_view,
+    rank_entry_point_paths,
+)
 from ..models import GenerationConfig
 from ..public_api import is_public_api
 from .contexts import (
@@ -49,6 +55,7 @@ from .graph_intelligence import (
     extract_community_meta,
     extract_heritage,
 )
+from .include_guard import mark_include_guard
 from .module_excerpts import module_excerpts
 from .module_facts import (
     ModuleBudget,
@@ -363,9 +370,10 @@ class ContextAssembler:
         # Always include: path + language tag overhead
         used += self._estimate_tokens(path) + 5
 
-        # Separate public and private symbols
-        public_syms = [s for s in parsed.symbols if s.visibility == "public"]
-        private_syms = [s for s in parsed.symbols if s.visibility != "public"]
+        # Separate public and private symbols; ``class Env;`` is not one of them.
+        own_syms = [s for s in parsed.symbols if not is_type_forward_declaration(vars(s))]
+        public_syms = [s for s in own_syms if s.visibility == "public"]
+        private_syms = [s for s in own_syms if s.visibility != "public"]
 
         # Build symbol dicts — public first, then private (documented before
         # undocumented), each added only while the running budget allows.
@@ -383,7 +391,7 @@ class ContextAssembler:
         ]
 
         # Imports (truncate to _MAX_IMPORTS)
-        raw_imports = [imp.raw_statement for imp in parsed.imports]
+        raw_imports = list(dict.fromkeys(imp.raw_statement for imp in parsed.imports))
         import_list = raw_imports[:_MAX_IMPORTS]
         imports_text = "\n".join(import_list)
         imports_tokens = self._estimate_tokens(imports_text)
@@ -393,8 +401,11 @@ class ContextAssembler:
             import_list = []
 
         # Structural file dependencies only. The full graph also contains
-        # file→symbol containment and historical co-change edges.
-        in_edges = file_dependency_neighbors(graph, path, incoming=True)
+        # file→symbol containment and historical co-change edges. Importers
+        # are sorted: a graph patch re-adds re-resolved files' edges after the
+        # seeded ones, so in-edge order differs from a full build's, and the
+        # page lists (and caps at 25) importers in this order.
+        in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
 
         # Decoded to derive the vocabulary below, and deliberately not carried on
@@ -407,6 +418,9 @@ class ContextAssembler:
         # exhausted memory on large repositories (issue #1394). ``source_text``
         # is local, so it is freed as soon as this function returns.
         source_text = source_bytes.decode("utf-8", errors="replace")
+        # A header's include guard stays a symbol, but it is not what the
+        # header offers; flag it so the API listings leave it out.
+        mark_include_guard(sym_dicts, parsed.file_info.language, source_text)
 
         # Dependency summaries from already-completed pages
         dep_summaries: dict[str, str] = {}
@@ -540,6 +554,7 @@ class ContextAssembler:
         execution_flows: Sequence[Any] = (),
         target_path: str | None = None,
         full_material: bool = False,
+        symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
     ) -> ModulePageContext:
         """Assemble context for the module_page template.
 
@@ -681,7 +696,7 @@ class ContextAssembler:
             [fc.file_path for fc in by_rank],
             source_map or {},
             budget._replace(excerpt_tokens=max(0, budget.excerpt_tokens - api_cost)),
-            symbol_weight(graph, own, execution_flows),
+            symbol_weight(graph, own, execution_flows, symbol_index),
         )
 
         ctx = ModulePageContext(
@@ -855,7 +870,7 @@ class ContextAssembler:
     ) -> SccPageContext:
         """Assemble context for the scc_page template."""
         cycle_parts = " → ".join(scc_files)
-        cycle_description = f"Circular dependency cycle: {cycle_parts}"
+        cycle_description = f"Static import cycle: {cycle_parts}"
         total_symbols = sum(len(fc.symbols) for fc in file_contexts)
 
         scc_set = set(scc_files)
@@ -968,6 +983,7 @@ class ContextAssembler:
                     # three passes over the node ids of a graph that can reach
                     # 175k nodes.
                     flow_rescues = ReachabilityRescues(
+                        repo_root=self._repo_path,
                         package_files=build_package_file_map(flow_graph) if ranked else None
                     )
                     kept = [
@@ -1012,14 +1028,17 @@ class ContextAssembler:
             repo_name=repo_name or getattr(repo_structure, "name", None) or "this repository",
             is_monorepo=repo_structure.is_monorepo,
             packages=repo_structure.packages,
-            language_distribution=repo_structure.root_language_distribution,
+            language_distribution=_code_language_share(repo_structure.root_language_distribution),
             total_files=repo_structure.total_files,
             total_loc=repo_structure.total_loc,
             # Ranked, not filtered, and ranked by the helper every other
             # orientation surface now calls so they cannot name different
             # front doors. Why it is ranked at all is on
-            # ``orientation_entry_points``.
-            entry_points=orientation_entry_points(repo_structure),
+            # ``orientation_entry_points``. The production view is the one
+            # get_overview's own list passes, so the essay and the list agree.
+            entry_points=orientation_entry_points_view(
+                orientation_entry_points(repo_structure, graph_builder=graph_builder)
+            ),
             top_files_by_pagerank=top_files,
             circular_dependency_count=circular_count,
             communities=communities_list,
@@ -1239,3 +1258,14 @@ def _resolved_call_sites(symbol: Symbol, graph: Any) -> list[dict]:
     # count matches what ``symbol_use`` ranked the symbol by.
     scored.sort(key=lambda s: (-s[0], s[1]["caller_file"], s[1]["caller"]))
     return [site for _, site in scored]
+
+
+def _code_language_share(distribution: dict[str, float]) -> dict[str, float]:
+    """The share of each code language, or the whole distribution when there is none.
+
+    The summary names the first language as what the repository is written in,
+    and a project with more docs than source is still a project in its code
+    language, not "a markdown codebase".
+    """
+    code = _LANGUAGES.code_languages()
+    return {k: v for k, v in distribution.items() if k in code} or distribution

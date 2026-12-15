@@ -17,11 +17,15 @@ It also records every file each import resolved to, which a patch that adds or
 removes files compares against to find the unchanged files it re-routes, and
 the field types each file's classes declare, which another file's chained
 calls read from its source (``obj.field.method()``): an edit that changes them
-reaches every file that spells the field.
+reaches every file that spells the field. A Go named container type's
+container is recorded beside them. A C/C++ file's record also holds
+the other facts resolving another file reads from its source
+(:mod:`repowise.core.ingestion.cpp_cross_file_facts`).
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
@@ -33,7 +37,7 @@ from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 3
+_VERSION = 5
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -41,38 +45,67 @@ _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 FieldTypes = dict[str, dict[str, str | None]]
 
 
+def _resolver_text(source: bytes) -> str:
+    """*source* decoded the way the resolver reads a file (``Path.read_text``)."""
+    return source.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+
+
+#: The pseudo-field a Go named container type's record keeps its container
+#: under (``type methodTrees []methodTree``); no real field spells it.
+GO_CONTAINER_FIELD = "<container>"
+
+
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
-    """The field types *parsed*'s classes declare, or ``None`` without its source."""
-    from repowise.core.ingestion.call_receiver_typing import class_field_types
+    """The field types *parsed*'s classes declare, or ``None`` without its source.
+
+    A Go named container type records its container under
+    :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
+    """
+    from repowise.core.ingestion.call_receiver_typing import (
+        class_field_types,
+        go_named_containers,
+    )
 
     if source is None:
         return None
-    # Decoded the way the resolver reads a file (``Path.read_text``).
-    text = source.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
-    return class_field_types(parsed, text)
+    text = _resolver_text(source)
+    out: FieldTypes = class_field_types(parsed, text)
+    for type_id, container in go_named_containers(parsed, text).items():
+        out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
+    return out
+
+
+def cpp_facts(parsed: Any, source: bytes | None) -> Any:
+    """A C/C++ file's cross-file text facts; ``None`` without its source or for another language."""
+    from repowise.core.ingestion.cpp_cross_file_facts import cpp_cross_file_facts
+
+    if source is None:
+        return None
+    return cpp_cross_file_facts(parsed, _resolver_text(source))
 
 
 def _snapshot(
-    parsed: Any, targets: list[tuple[str, ...]], fields: FieldTypes | None
-) -> tuple[str, list[_Entry], FieldTypes | None]:
+    parsed: Any, targets: list[tuple[str, ...]], record: tuple[FieldTypes | None, Any]
+) -> tuple[str, list[_Entry], FieldTypes | None, Any]:
     return (
         parsed.content_hash,
         [
             (imp.resolved_file, tuple(b.source_file for b in imp.bindings), tuple(found))
             for imp, found in zip(parsed.imports, targets, strict=True)
         ],
-        fields,
+        *record,
     )
 
 
-def _fields_for(
+def _text_record_for(
     parsed: Any, source_map: dict[str, bytes], previous: dict[str, tuple] | None
-) -> FieldTypes | None:
-    """Field types for one file, reused from *previous* when its content is unchanged."""
+) -> tuple[FieldTypes | None, Any]:
+    """``(field types, C/C++ facts)`` for one file, reused while its content is unchanged."""
     entry = (previous or {}).get(parsed.file_info.path)
     if entry is not None and entry[0] == parsed.content_hash and entry[2] is not None:
-        return entry[2]
-    return field_types(parsed, source_map.get(parsed.file_info.path))
+        return entry[2], entry[3]
+    source = source_map.get(parsed.file_info.path)
+    return field_types(parsed, source), cpp_facts(parsed, source)
 
 
 def save_resolutions(
@@ -80,8 +113,13 @@ def save_resolutions(
     parsed_files: Iterable[Any],
     import_targets: dict[str, list[tuple[str, ...]]],
     source_map: dict[str, bytes] | None = None,
+    config_inputs: dict[str, Any] | None = None,
 ) -> None:
     """Write the resolved imports and class field types of every built file. Best effort.
+
+    *config_inputs* is what the build read from its manifests
+    (:func:`~.config_inputs.record_inputs`), saved with the rest so the two
+    always describe the same build.
 
     *import_targets* is the build's ``{path: targets of each import}``; a
     file missing from it is left out, so the next patch falls back for it.
@@ -96,20 +134,23 @@ def save_resolutions(
         for pf in parsed_files:
             targets = import_targets.get(pf.file_info.path)
             if targets is not None and len(targets) == len(pf.imports):
-                fields = _fields_for(pf, source_map or {}, previous)
-                files[pf.file_info.path] = _snapshot(pf, targets, fields)
+                record = _text_record_for(pf, source_map or {}, previous)
+                files[pf.file_info.path] = _snapshot(pf, targets, record)
         payload = {
             "version": _VERSION,
             "fingerprint": parser_fingerprint(),
             "files": files,
+            "config_inputs": config_inputs,
         }
         dump_sealed_pickle(Path(index_dir) / _FILENAME, payload, domain=_FILENAME)
     except Exception as exc:
         log.debug("resolved_imports_save_failed", error=str(exc))
+        # An older payload would pair its record with this build's snapshot.
+        with contextlib.suppress(OSError):
+            (Path(index_dir) / _FILENAME).unlink(missing_ok=True)
 
 
-def load_resolutions(index_dir: Path) -> dict[str, tuple] | None:
-    """The saved snapshot, or ``None`` when absent, stale or unverifiable."""
+def _load_payload(index_dir: Path) -> dict[str, Any] | None:
     from repowise.core.ingestion.parse_cache import parser_fingerprint
 
     try:
@@ -118,7 +159,26 @@ def load_resolutions(index_dir: Path) -> dict[str, tuple] | None:
         return None
     if payload.get("version") != _VERSION or payload.get("fingerprint") != parser_fingerprint():
         return None
-    return payload.get("files")
+    return payload
+
+
+def load_resolutions(index_dir: Path) -> dict[str, tuple] | None:
+    """The saved snapshot, or ``None`` when absent, stale or unverifiable."""
+    payload = _load_payload(index_dir)
+    return None if payload is None else payload.get("files")
+
+
+def load_config_inputs(index_dir: Path) -> dict[str, Any] | None:
+    """What the last build read from its manifests, or ``None`` when unrecorded."""
+    return load_cache(index_dir)[1]
+
+
+def load_cache(index_dir: Path) -> tuple[dict[str, tuple] | None, dict[str, Any] | None]:
+    """``(resolutions, config inputs)`` from one read of the saved payload."""
+    payload = _load_payload(index_dir)
+    if payload is None:
+        return None, None
+    return payload.get("files"), payload.get("config_inputs")
 
 
 def covers(saved: dict[str, tuple] | None, parsed_files: Iterable[Any], skip: Collection[str]) -> bool:

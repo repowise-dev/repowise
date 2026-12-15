@@ -29,6 +29,7 @@ from ..architecture_mermaid import (
     embed_system_map,
     naming_payload,
     split_names,
+    system_map_data,
     system_map_section,
 )
 from ..context.assembler import build_concept_index
@@ -147,6 +148,9 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
 #: Page metadata key holding the model's names for the system map, so a reused
 #: or fallback page recompiles the current structure without another call.
 SYSTEM_MAP_NAMES = "system_map_names"
+#: Page metadata key holding the drawn map as data (``system_map_data``), so a
+#: reader takes the structure from here instead of parsing the mermaid back.
+SYSTEM_MAP = "system_map"
 
 
 def _with_system_map(
@@ -164,7 +168,9 @@ def _with_system_map(
     """
     section = None
     if system_map:
-        section = system_map_section(apply_names(system_map, names), repo_name)
+        named = apply_names(system_map, names)
+        section = system_map_section(named, repo_name)
+        page.metadata[SYSTEM_MAP] = system_map_data(named, repo_name)
         if names:
             page.metadata[SYSTEM_MAP_NAMES] = names
     page.content = embed_system_map(page.content, section)
@@ -288,6 +294,7 @@ class PerTypeGenerationMixin:
         parsed_files: dict[str, Any] | None = None,
         source_map: dict[str, bytes] | None = None,
         execution_flows: Sequence[Any] = (),
+        symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
     ) -> GeneratedPage:
         ctx = self._assembler.assemble_module_page(
             title,
@@ -311,6 +318,7 @@ class PerTypeGenerationMixin:
             execution_flows=execution_flows,
             target_path=target_path,
             full_material=self._style.name == DEFAULT_STYLE,
+            symbol_index=symbol_index,
         )
         module_git_summary = None
         if git_meta_map:

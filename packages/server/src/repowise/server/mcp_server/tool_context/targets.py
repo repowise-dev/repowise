@@ -24,6 +24,7 @@ from repowise.core.ingestion.models import (
     NON_DEPENDENCY_EDGE_TYPES,
     SYMBOL_USE_EDGE_TYPES,
 )
+from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
 from repowise.core.persistence.models import (
     GraphEdge,
@@ -40,10 +41,18 @@ from repowise.server.mcp_server._helpers import (
     escape_like,
     filter_dicts_by_key,
     filter_path_list,
+    is_excluded,
+    no_source_field,
+    serves_no_source,
 )
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
-from repowise.server.mcp_server._symbol_lookup import spotlight_owners
+from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
+from repowise.server.mcp_server._symbol_lookup import (
+    is_header_declaration,
+    match_note,
+    spotlight_owners,
+)
 from repowise.server.mcp_server.tool_context.enrichment import _MIN_CALL_CONFIDENCE
 from repowise.server.mcp_server.tool_context.files import files_section
 from repowise.server.mcp_server.tool_context.preview import (  # noqa: F401  (re-exported)
@@ -71,7 +80,6 @@ from repowise.server.mcp_server.tool_context.sections import (  # noqa: F401  (r
     CardSection,
     CardState,
     _agent_provenance,
-    _as_utc,
     _call_graph_section,
     _changes_section,
     _community_section,
@@ -149,7 +157,7 @@ async def _compact_symbol_rows(
             "line": s.start_line,
         }
         sid = symbol_identity(s.symbol_id)
-        if sid != f"{path}::{s.name}":
+        if sid != make_symbol_id(path, s.name):
             row["symbol_id"] = sid
         scored.append(
             ((_kind_rank(s.kind), -rank.get(s.symbol_id, 0.0), s.start_line or 0), row)
@@ -196,6 +204,7 @@ async def _resolve_one_target(
     repo_root: Any = None,
     collector: OmissionCollector | None = None,
     as_of_ts: datetime | None = None,
+    rename_to: str | None = None,
 ) -> dict:
     """Resolve a single target and return its full context."""
     query = TargetQuery(
@@ -208,6 +217,7 @@ async def _resolve_one_target(
         repo_root=repo_root,
         collector=collector,
         as_of_ts=as_of_ts,
+        rename_to=rename_to,
     )
     resolved = await resolve_target(query)
     if isinstance(resolved, dict):
@@ -351,6 +361,9 @@ async def _file_importers_and_community(card: CardState, docs: dict[str, Any]) -
 
 
 async def _attach_file_preview(card: CardState, docs: dict[str, Any]) -> None:
+    if serves_no_source():
+        docs["file_preview"] = no_source_field(card.target)
+        return
     preview = await _file_preview_async(card.query.repo_root, card.target)
     if preview is not None:
         docs["file_preview"] = preview
@@ -485,6 +498,16 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
     if card.wants("full_doc"):
         await _symbol_documentation(card, sym, sym_page, docs)
     await _symbol_used_by(card, sym, docs)
+    # Opt in: get_symbol carries them by default; the card stays its default size.
+    sym_node_id = getattr(sym, "symbol_id", None) or getattr(sym, "node_id", None)
+    if card.wants("facts") and sym_node_id:
+        docs.update(
+            await symbol_card_facts(
+                card.session, card.repo_id, sym_node_id, card.query.exclude_spec
+            )
+        )
+    if sym_matches:
+        await _match_fields(card, sym, len(sym_matches), docs)
     # Candidates
     if len(sym_matches) > 1:
         docs["candidates"] = filter_dicts_by_key(
@@ -500,6 +523,48 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
             "file_path",
             card.query.exclude_spec,
         )
+
+
+async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str, Any]) -> None:
+    """``match_note`` when *sym* is not the exact unique match, and a header
+    declaration's ``definition``."""
+    if note := match_note(card.query.target, sym, matches):
+        docs["match_note"] = note
+    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
+        definition := await _source_definition(card, sym)
+    ):
+        docs["definition"] = definition
+
+
+async def _source_definition(card: CardState, sym: Any) -> str | None:
+    """The id of the C/C++ source definition a header declaration *sym* names.
+
+    The call graph attaches callers to the definition, so the declaration's own
+    callers read empty; this points at the symbol that holds them.
+    """
+    res = await card.session.execute(
+        select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
+        .where(
+            WikiSymbol.repository_id == card.repo_id,
+            WikiSymbol.name == sym.name,
+            WikiSymbol.parent_name.is_(None)
+            if sym.parent_name is None
+            else WikiSymbol.parent_name == sym.parent_name,
+            WikiSymbol.language.in_(("c", "cpp")),
+        )
+        .order_by(WikiSymbol.file_path, WikiSymbol.symbol_id)
+    )
+    found = [
+        symbol_id
+        for symbol_id, path, kind, language in res.all()
+        if kind == sym.kind
+        and not is_header_declaration(path, kind, language)
+        and not is_excluded(path, card.query.exclude_spec)
+    ]
+    # Several bodies (platform variants, same-named statics, overloads) are
+    # not one definition; the candidates list already serves those. Ceiling:
+    # a lone body of another overload links too; parameter types would tell.
+    return symbol_identity(found[0]) if len(found) == 1 else None
 
 
 async def _symbol_documentation(
@@ -592,7 +657,12 @@ async def _symbol_user_files(
     row per file, unlike symbol-grained ``callers``.
     """
     res = await card.session.execute(
-        select(GraphEdge.source_node_id, GraphNode.file_path, GraphEdge.confidence)
+        select(
+            GraphEdge.source_node_id,
+            GraphNode.file_path,
+            GraphEdge.confidence,
+            GraphEdge.resolution_origin,
+        )
         .outerjoin(
             GraphNode,
             (GraphNode.repository_id == GraphEdge.repository_id)
@@ -612,8 +682,10 @@ async def _symbol_user_files(
     # by the confidence floor include=["callers"] serves (a recursive call is
     # not a user), so an empty list can say so.
     same_file_users: set[str] = set()
-    for source_node_id, file_path, confidence in res.all():
-        path = file_path or source_node_id.split("::", 1)[0]
+    for source_node_id, file_path, confidence, origin in res.all():
+        if not shows_call_origin(origin, sym.file_path):
+            continue
+        path = file_path or file_of_symbol(source_node_id)
         user_files.add(path)
         if (
             path == sym.file_path

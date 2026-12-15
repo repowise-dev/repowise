@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +19,7 @@ import structlog
 from repowise.core.ids import is_external
 from repowise.core.ingestion.package_roots import package_roots_from_paths
 
-from ...analysis.public_api import compute_public_api
+from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
 from ..concept_tree.grouping import package_file_counts
 from ..context_assembler import FilePageContext
@@ -60,11 +61,16 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     # ---- Level 1: symbol_spotlight (allow-set filtered) ----
     parsed_by_path: dict[str, Any] = {p.file_info.path: p for p in run.parsed_files}
     top_symbols: list[tuple[Any, Any]] = []
+    chosen_ids = getattr(run.selection, "spotlight_symbol_ids", None) or {}
     for file_path, sym_name in run.selection.symbol_spotlights:
         pf = parsed_by_path.get(file_path)
         if pf is None:
             continue
-        sym = next((s for s in pf.symbols if s.name == sym_name), None)
+        # A file can declare the name more than once, so prefer the symbol that
+        # won the ranking over whichever comes first in the file.
+        same_name = [s for s in pf.symbols if s.name == sym_name]
+        chosen_id = chosen_ids.get((file_path, sym_name))
+        sym = next((s for s in same_name if s.id == chosen_id), None) or next(iter(same_name), None)
         if sym is not None:
             top_symbols.append((sym, pf))
 
@@ -115,10 +121,49 @@ def _topo_order_code_files(run: _GenerationRun) -> None:
         pass  # Keep existing priority order on any failure
 
 
+async def _earlier_summaries(
+    run: _GenerationRun,
+    paths: list[str],
+    page_type: str,
+    on_store_error: Callable[[Exception], None],
+) -> dict[str, str]:
+    """``path -> summary`` of pages this run did not write: the store's, else the database's.
+
+    The store holds one only where a run embedded the page. A keyless run that
+    builds docs from code embeds nothing, so a later model run regenerating a
+    few pages finds the rest only in the database: the stored ``summary`` of
+    the prior pages loaded from it. A store that cannot answer is reported to
+    *on_store_error* and the database still answers. Never raises.
+    """
+    out: dict[str, str] = {}
+    if run.vector_store is not None and paths:
+        try:
+            batch = await run.vector_store.get_page_summaries_by_paths(paths)
+        except Exception as exc:
+            on_store_error(exc)
+            batch = {}
+        out = {
+            path: summary
+            for path, payload in batch.items()
+            if (summary := (payload or {}).get("summary"))
+        }
+    prior_pages = getattr(run.gen, "_prior_pages", None) or {}
+    for path in paths:
+        if path in out:
+            continue
+        prior = prior_pages.get(compute_page_id(page_type, path))
+        if prior is None or getattr(prior, "freshness_status", "") == "tombstone":
+            continue
+        summary = getattr(prior, "summary", "") or _extract_summary(
+            getattr(prior, "content", "") or "", skip_metadata=True
+        )
+        if summary:
+            out[path] = summary
+    return out
+
+
 async def _prefetch_dependency_summaries(run: _GenerationRun) -> None:
-    """Batch-prefetch dependency summaries from the vector store in one call."""
-    if run.vector_store is None:
-        return
+    """Batch-prefetch dependency summaries of pages this run did not write."""
     needed_deps: set[str] = set()
     for p in run.code_files:
         path_ = p.file_info.path
@@ -132,14 +177,13 @@ async def _prefetch_dependency_summaries(run: _GenerationRun) -> None:
             needed_deps.add(dep)
     if not needed_deps:
         return
-    try:
-        batch = await run.vector_store.get_page_summaries_by_paths(list(needed_deps))
-        for dep_path, payload in batch.items():
-            summary = payload.get("summary") if payload else None
-            if summary:
-                run.completed_page_summaries[dep_path] = summary
-    except Exception as exc:
+
+    def _store_failed(exc: Exception) -> None:
         log.debug("rag.batch_dep_prefetch_failed", error=str(exc))
+
+    run.completed_page_summaries.update(
+        await _earlier_summaries(run, sorted(needed_deps), "file_page", _store_failed)
+    )
 
 
 async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
@@ -316,13 +360,40 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
     return rows
 
 
-def _is_empty_module(file_contexts: list[Any], has_parts: bool) -> bool:
+def _is_empty_module(file_has_material: list[bool], has_parts: bool) -> bool:
     """Nothing to write about: no parts, and no file defines or imports anything.
 
     A 0-byte ``__init__.py`` grouped on its own got a page of sentences saying
     there was nothing to say. Any symbol or import keeps the page.
     """
-    return not has_parts and all(not fc.symbols and not fc.dependencies for fc in file_contexts)
+    return not has_parts and not any(file_has_material)
+
+
+def _group_material(group: Any) -> Any:
+    # A chapter's prose is about its whole subsystem, while ``file_paths`` is
+    # the narrower, disjoint claim on who documents what. They are the same
+    # list for every leaf.
+    return getattr(group, "context_paths", ()) or group.file_paths
+
+
+def _has_parts(group: Any, groups: list[Any], heads: set[str]) -> bool:
+    return bool(getattr(group, "is_rollup", False)) or bool(_part_pages(group, groups, heads))
+
+
+def written_module_groups(groups: list[Any], file_has_material: dict[str, bool]) -> list[Any]:
+    """The groups level 4 writes a page for, by the rules :func:`build_level4_coros` applies.
+
+    *file_has_material* maps every file that gets a code context to whether it
+    defines or imports anything. The generation plan counts module pages with
+    this, so the plan and the run skip the same groups.
+    """
+    heads = _heads(groups)
+    written = []
+    for mg in groups:
+        flags = [file_has_material[fp] for fp in _group_material(mg) if fp in file_has_material]
+        if flags and not _is_empty_module(flags, _has_parts(mg, groups, heads)):
+            written.append(mg)
+    return written
 
 
 def module_waves(groups: list[Any]) -> list[list[Any]]:
@@ -350,19 +421,28 @@ def _execution_flows(graph_builder: Any) -> list[Any]:
         return []
 
 
+def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resolver, dict]:
+    """The whole-repo lookups every module page reads, built once per call, not per page."""
+    from ..context.graph_intelligence import build_symbol_index
+
+    parsed_by_path = indexed_parsed_files(run.graph_builder, run.parsed_files)
+    return (
+        parsed_by_path,
+        package_roots_from_paths(set(parsed_by_path)),
+        _Resolver(parsed_by_path),
+        build_symbol_index(run.graph),
+    )
+
+
 def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> list[tuple[str, Any]]:
     """Level 4 (module_page) for *groups* (default: every selected group), allow-set filtered."""
     gen = run.gen
     coros: list[tuple[str, Any]] = []
-    parsed_by_path = indexed_parsed_files(run.graph_builder, run.parsed_files)
-    package_roots = package_roots_from_paths(set(parsed_by_path))
+    parsed_by_path, package_roots, api_resolver, symbol_index = _repo_indexes(run)
     flows = _execution_flows(run.graph_builder)
     heads = _heads(run.sel_module_groups)
     for mg in run.sel_module_groups if groups is None else groups:
-        # Read from the wider set: a chapter's prose is about its whole
-        # subsystem, while ``file_paths`` is the narrower, disjoint claim on who
-        # documents what. They are the same list for every leaf.
-        material = getattr(mg, "context_paths", ()) or mg.file_paths
+        material = _group_material(mg)
         fcs = [run.file_page_contexts[fp] for fp in material if fp in run.file_page_contexts]
         if not fcs:
             # A concept group whose files all failed to build a context. The
@@ -380,7 +460,7 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
-        if _is_empty_module(fcs, is_rollup or bool(parts)):
+        if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
             continue
         coros.append(
@@ -422,10 +502,13 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
                         {"path": path, "files": count}
                         for path, count in package_file_counts(mg.file_paths, mg.packages)
                     ],
-                    public_api=compute_public_api(material, parsed_by_path, package_roots),
+                    public_api=compute_public_api(
+                        material, parsed_by_path, package_roots, resolver=api_resolver
+                    ),
                     parsed_files=parsed_by_path,
                     source_map=run.source_map,
                     execution_flows=flows,
+                    symbol_index=symbol_index,
                 ),
             )
         )
@@ -478,7 +561,7 @@ async def _module_summaries(run: _GenerationRun) -> dict[str, str]:
         if run.completed_page_summaries.get(mg.key)
     }
     missing = [mg.key for mg in groups if mg.key not in summaries]
-    if missing and run.vector_store is not None:
+    if missing:
         summaries.update(await _stored_summaries(run, missing))
 
     log.info(
@@ -492,10 +575,9 @@ async def _module_summaries(run: _GenerationRun) -> dict[str, str]:
 
 
 async def _stored_summaries(run: _GenerationRun, missing: list[str]) -> dict[str, str]:
-    """Summaries the store holds for pages this run did not write. Never raises."""
-    try:
-        batch = await run.vector_store.get_page_summaries_by_paths(missing)
-    except Exception as exc:
+    """Summaries of module pages this run did not write (store, else database). Never raises."""
+
+    def _store_failed(exc: Exception) -> None:
         # Reach, not correctness. Said out loud because a quietly thinner
         # corpus reads downstream as "the structure does not name this".
         log.warning(
@@ -504,12 +586,8 @@ async def _stored_summaries(run: _GenerationRun, missing: list[str]) -> dict[str
             wanted=len(missing),
             error=str(exc),
         )
-        return {}
-    return {
-        path: summary
-        for path, payload in batch.items()
-        if (summary := (payload or {}).get("summary"))
-    }
+
+    return await _earlier_summaries(run, missing, "module_page", _store_failed)
 
 
 def _doc_sources(run: _GenerationRun) -> dict[str, bytes]:

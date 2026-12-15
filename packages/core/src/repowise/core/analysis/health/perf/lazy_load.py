@@ -1,7 +1,9 @@
 """A lazy relationship attribute read inside a loop over model rows.
 
 Typed against the cross-file model index (:mod:`orm_models`): the loop's
-iterable must resolve to one SQLAlchemy/Django model, and the accessed
+iterable must resolve to one SQLAlchemy/Django model (a SQLAlchemy one through
+the loop module's own names and imports, so two classes of one name stay
+apart), and the accessed
 attribute must be a ``lazy=True`` relation of it, not already eager-loaded on
 the producer or a refinement. Python only.
 """
@@ -17,7 +19,7 @@ import structlog
 from ..complexity.ast_utils import _collect_function_nodes, _find_function_entry_name, _node_text
 from ..complexity.models import PerfHit
 from .dialects import PERF_DIALECTS
-from .io_boundaries import collect_io_names
+from .io_boundaries import collect_io_names, walked_io_names
 from .loop_facts import LoopFacts
 from .orm_models import (
     ModelIndex,
@@ -65,6 +67,14 @@ _DJANGO_CHAIN_METHODS = frozenset(
         "select_for_update",
     }
 )
+# Manager calls that run a query of their own: ``prefetch_related("rel")`` fills a
+# cache they do not read, a ``Prefetch`` with that query and a ``to_attr`` does.
+_DJANGO_REFINERS = frozenset({"filter", "exclude", "get", "order_by"})
+# Manager calls no prefetch serves: ``values`` rows (``Prefetch`` rejects them) and
+# ``iterator()``, which skips the prefetch cache.
+_DJANGO_UNPREFETCHABLE = frozenset({"values", "values_list", "iterator"})
+# A producer filtered on these keys loads one row.
+_DJANGO_PK_KEYS = frozenset({"pk", "id", "pk__exact", "id__exact"})
 _DJANGO_WRITE_METHODS = frozenset(
     {
         "add", "remove", "set", "clear", "create", "get_or_create", "update_or_create",
@@ -90,7 +100,31 @@ class _FileScan:
     dialect: BasePerfDialect
     io_names: dict[str, str]
     has_db_import: bool
+    types: _Types
+
+
+@dataclass(frozen=True, slots=True)
+class _Types:
+    """The model a name spells in one file: a SQLAlchemy model by where it is
+    declared (``path::Class``), a Django model by its class name."""
+
     index: ModelIndex
+    path: str
+
+    def sqlalchemy(self, name: str | None) -> str | None:
+        """The model's key; None for a name that is not its class name (an
+        ``import ... as`` alias): the fix names the class as the file spells it."""
+        key = self.index.sqlalchemy_model(self.path, name) if name else None
+        return key if key is not None and key.rsplit("::", 1)[-1] == name else None
+
+    def django(self, name: str | None) -> str | None:
+        typed = name in self.index.models and name not in self.index.custom_managers
+        return name if typed else None
+
+    def relations(self, model: str, orm: str) -> dict[str, Relation]:
+        if orm == "sqlalchemy":
+            return self.index.sqlalchemy_relations(model)
+        return self.index.relations.get(model, {})
 
 
 def collect_lazy_loads(
@@ -109,7 +143,7 @@ def collect_lazy_loads(
         index = build_model_index(parsed_files, reader)
     for pf, fcx in walked:
         try:
-            fcx.perf_hits.extend(_file_hits(pf, reader, index))
+            fcx.perf_hits.extend(_file_hits(pf, reader, index, walked_io_names(fcx)))
         except Exception as exc:
             log.debug("lazy_load_failed", path=pf.file_info.abs_path, error=str(exc))
     collect_repository_loops(walked, parsed_files, reader)
@@ -122,7 +156,9 @@ def _disk_read(abs_path: str) -> bytes | None:
         return None
 
 
-def _file_hits(pf: Any, read_source: SourceReader, index: ModelIndex) -> list[PerfHit]:
+def _file_hits(
+    pf: Any, read_source: SourceReader, index: ModelIndex, io_names: dict[str, str] | None = None
+) -> list[PerfHit]:
     info = pf.file_info
     if info.language != "python":
         return []
@@ -138,12 +174,13 @@ def _file_hits(pf: Any, read_source: SourceReader, index: ModelIndex) -> list[Pe
     dialect = PERF_DIALECTS.get("python")
     if dialect is None:
         return []
-    io_names = collect_io_names(root, "python")
+    if io_names is None:
+        io_names = collect_io_names(root, "python")
     scan = _FileScan(
         dialect=dialect,
         io_names=io_names,
         has_db_import=any(v == "db" for v in io_names.values()),
-        index=index,
+        types=_Types(index, info.path),
     )
     functions = _collect_function_nodes(root, lmap)
     named = [(fn, _find_function_entry_name(fn, lmap)) for fn in functions]
@@ -236,15 +273,14 @@ def _target_reassigned(nodes: list[Node], target: str) -> bool:
 # -- typing: resolving the iterable to one model -----------------------------------
 
 
-def _single_model_arg(call: Node, index: ModelIndex) -> str | None:
+def _single_model_arg(call: Node, index: _Types) -> str | None:
     positional, _kwargs = _call_args(call)
     if len(positional) != 1:
         return None
-    name = _target_name(positional[0])
-    return name if name in index.models else None
+    return index.sqlalchemy(_target_name(positional[0]))
 
 
-def _match_select_chain(expr: Node, index: ModelIndex) -> str | None:
+def _match_select_chain(expr: Node, index: _Types) -> str | None:
     """``select(M)<chain>`` -> ``M``, walking the SQLAlchemy chain allowlist."""
     if expr.type != "call":
         return None
@@ -261,7 +297,7 @@ def _match_select_chain(expr: Node, index: ModelIndex) -> str | None:
     return None
 
 
-def _select_model(arg: Node | None, fn: Node, index: ModelIndex) -> str | None:
+def _select_model(arg: Node | None, fn: Node, index: _Types) -> str | None:
     if arg is None:
         return None
     if arg.type == "identifier":
@@ -273,7 +309,7 @@ def _select_model(arg: Node | None, fn: Node, index: ModelIndex) -> str | None:
 def _match_producer(
     expr: Node | None,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None = None,
     self_value: tuple[str, str] | None = None,
 ) -> tuple[str, str] | None:
@@ -305,7 +341,7 @@ def _match_self_producer(
 def _match_slice_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -313,13 +349,26 @@ def _match_slice_producer(
     value = expr.child_by_field_name("value")
     if piece is None or piece.type != "slice" or value is None:
         return None
+    if _one_row_slice(piece):
+        return None  # one row: a lazy read on it runs once
     return _match_producer(value, fn, index, self_name, self_value)
+
+
+def _one_row_slice(piece: Node) -> bool:
+    """``[:1]``, ``[4:5]``: a literal slice one row wide."""
+    bounds = "".join((_node_text(piece) or "").split()).split(":")
+    if len(bounds) != 2:
+        return False
+    start, stop = bounds
+    if not (start or "0").isdigit() or not stop.isdigit():
+        return False
+    return int(stop) - int(start or "0") == 1
 
 
 def _match_attribute_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -328,12 +377,11 @@ def _match_attribute_producer(
     if obj is None:
         return None
     if method == "query":
-        model = ident(obj)
-        return (model, "sqlalchemy") if model in index.models else None
+        model = index.sqlalchemy(ident(obj))
+        return (model, "sqlalchemy") if model else None
     if method == "objects":
-        model = ident(obj)
-        typed = model in index.models and model not in index.custom_managers
-        return (model, "django") if typed else None
+        model = index.django(ident(obj))
+        return (model, "django") if model else None
     if method == "items" and obj.type == "call":
         inner_fn = obj.child_by_field_name("function")
         if inner_fn is not None and field_text(inner_fn, "attribute") == "paginate":
@@ -344,7 +392,7 @@ def _match_attribute_producer(
 def _match_call_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -359,12 +407,16 @@ def _match_call_producer(
     if method == "scalars":
         return _match_scalars_producer(expr, fn, index, receiver)
     if receiver is not None:
-        return _match_chain_producer(method, receiver, fn, index, self_name, self_value)
+        typed = _match_chain_producer(method, receiver, fn, index, self_name, self_value)
+        one_row = method == "filter" and bool(_DJANGO_PK_KEYS & set(_call_args(expr)[1]))
+        if typed is not None and typed[1] == "django" and one_row:
+            return None  # filtered on the key: one row
+        return typed
     return None
 
 
 def _match_scalars_producer(
-    expr: Node, fn: Node, index: ModelIndex, receiver: Node | None
+    expr: Node, fn: Node, index: _Types, receiver: Node | None
 ) -> tuple[str, str] | None:
     positional, _kw = _call_args(expr)
     if len(positional) == 1:
@@ -384,7 +436,7 @@ def _match_chain_producer(
     method: str,
     receiver: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -452,7 +504,7 @@ def _assignments_before(fn: Node, name: str, before: int) -> list[Node]:
 
 
 def _model_of_iterable(
-    iterable: Node, loop: Node, fn: Node, index: ModelIndex
+    iterable: Node, loop: Node, fn: Node, index: _Types
 ) -> tuple[str, str] | None:
     if iterable.type != "identifier":
         return _match_producer(iterable, fn, index)
@@ -607,6 +659,80 @@ def _writes_through_manager(node: Node) -> bool:
     return False
 
 
+def _manager_query(node: Node, row_names: set[str]) -> str | None:
+    """How a Django manager read (``row.rel...``) queries: ``None`` when a plain
+    ``prefetch_related`` cache serves it, ``"refined"`` for a :data:`_DJANGO_REFINERS`
+    call, ``"get"`` when the first one is a ``get``, ``"drop"`` when no one prefetch
+    serves it: a refiner whose arguments read *row_names* (the row, or a name the
+    loop binds), or a :data:`_DJANGO_UNPREFETCHABLE` call."""
+    found: str | None = None
+    cur = node
+    while cur.parent is not None and cur.parent.type == "attribute":
+        parent = cur.parent
+        call = parent.parent
+        if parent.child_by_field_name("object") != cur or call is None or call.type != "call":
+            break
+        method = field_text(parent, "attribute")
+        if method in _DJANGO_UNPREFETCHABLE:
+            return "drop"
+        if method in _DJANGO_REFINERS:
+            args = call.child_by_field_name("arguments")
+            if args is not None and _reads_any(args, row_names):
+                return "drop"
+            found = found or ("get" if method == "get" else "refined")
+        cur = call
+    return found
+
+
+def _loop_names(loop: Node, scan_nodes: list[Node], target: str) -> set[str]:
+    """The row and every name bound in the loop header or body (precision first:
+    any of them may carry the row)."""
+    names = {target} | _pattern_names(loop.child_by_field_name("left"))
+    for root in scan_nodes:
+        for n in walk(root, _SCOPES):
+            if n.type in ("assignment", "augmented_assignment", "for_statement"):
+                names |= _pattern_names(n.child_by_field_name("left"))
+            elif n.type == "named_expression":
+                names |= _pattern_names(n.child_by_field_name("name"))
+            elif n.type == "as_pattern":
+                named = [c for c in n.children if c.is_named]
+                names |= _pattern_names(named[-1] if len(named) >= 2 else None)
+    return names
+
+
+def _reads_any(node: Node, names: set[str]) -> bool:
+    """Whether *node* reads a variable in *names*: a keyword's name (``order=``) or
+    an attribute's (``x.order``) is not a read of it."""
+    for n in walk(node, _SCOPES):
+        if ident(n) not in names or n.parent is None:
+            continue
+        parent = n.parent
+        if parent.type == "keyword_argument" and parent.child_by_field_name("name") == n:
+            continue
+        if parent.type == "attribute" and parent.child_by_field_name("attribute") == n:
+            continue
+        return True
+    return False
+
+
+def _unsafe_parent(nodes: list[Node], kind: str) -> bool:
+    """A Django producer the named eager load breaks: for ``select_related`` (an
+    ``object`` relation), ``only``/``defer``, since a deferred key cannot be
+    traversed; for ``prefetch_related``, ``iterator()`` with no ``chunk_size``,
+    which recent Django refuses with it."""
+    for root in nodes:
+        for n in walk(root, _SCOPES):
+            callee = n.child_by_field_name("function") if n.type == "call" else None
+            if callee is None or callee.type != "attribute":
+                continue
+            method = field_text(callee, "attribute")
+            if kind == "object" and method in ("only", "defer"):
+                return True
+            if kind == "collection" and method == "iterator" and not any(_call_args(n)):
+                return True
+    return False
+
+
 def _is_lazy_access(
     node: Node,
     target: str,
@@ -651,12 +777,22 @@ def _find_access(
     return (best[0], best[1]) if best is not None else None
 
 
-def _fix_text(model: str, attr: str, relation: Relation) -> tuple[str, str]:
-    subject = f"{model}.{attr}"
+def _fix_text(model: str, attr: str, relation: Relation, query: str | None) -> tuple[str, str]:
+    subject = f"{model.rsplit('::', 1)[-1]}.{attr}"
     if relation.orm == "sqlalchemy":
         return subject, f"selectinload({subject})"
     if relation.kind == "object":
         return subject, f'select_related("{attr}")'
+    if query == "get":
+        return subject, (
+            f'prefetch_related(Prefetch("{attr}", queryset=<a filter with the get() '
+            'arguments>, to_attr="<name>")), then take the row from that list in the loop'
+        )
+    if query == "refined":
+        return subject, (
+            f'prefetch_related(Prefetch("{attr}", queryset=<the query in the loop>, '
+            'to_attr="<name>")), then read that list in the loop'
+        )
     return subject, f'prefetch_related("{attr}")'
 
 
@@ -701,11 +837,11 @@ def _loop_hit(
     if target_info is None:
         return None
     target, iterable_expr = target_info
-    typed = _model_of_iterable(iterable_expr, loop, fn, scan.index)
+    typed = _model_of_iterable(iterable_expr, loop, fn, scan.types)
     if typed is None:
         return None
     model, orm = typed
-    relations = scan.index.relations.get(model, {})
+    relations = scan.types.relations(model, orm)
     if not relations:
         return None
     scan_nodes = _scan_scope(loop)
@@ -717,7 +853,14 @@ def _loop_hit(
         return None
     node, attr = access
     relation = relations[attr]
-    subject, fix = _fix_text(model, attr, relation)
+    if relation.orm == "django" and _unsafe_parent(eager_nodes, relation.kind):
+        return None
+    manager = relation.orm == "django" and relation.kind == "collection"
+    names = _loop_names(loop, scan_nodes, target) if manager else set()
+    query = _manager_query(node, names) if manager else None
+    if query == "drop":
+        return None  # no one eager load serves this read
+    subject, fix = _fix_text(model, attr, relation, query)
     loop_facts = _loop_facts(loop, scan) if is_for else None
     return PerfHit(
         _KIND,

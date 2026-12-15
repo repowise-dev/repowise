@@ -237,6 +237,31 @@ class ChangeDetector:
 
         return results
 
+    def get_content_changes(
+        self, baseline: dict[str, str], current: dict[str, str]
+    ) -> list[FileDiff]:
+        """FileDiffs between two content snapshots (see :mod:`.content_baseline`).
+
+        There is no old blob to parse, so a modified file's symbols all read
+        as added and no rename is detected: its pages regenerate in full.
+        """
+        diffs: list[FileDiff] = []
+        for path, fingerprint in sorted(current.items()):
+            previous = baseline.get(path)
+            if previous == fingerprint:
+                continue
+            status: Literal["added", "modified"] = "added" if previous is None else "modified"
+            diffs.append(
+                self._unindexable_as_deleted(
+                    self._added_from_disk(path, self.repo_path / path, status=status)
+                )
+            )
+        diffs.extend(
+            FileDiff(path, "deleted", path, None, None, None)
+            for path in sorted(baseline.keys() - current.keys())
+        )
+        return diffs
+
     def stale_working_tree_diffs(
         self,
         previous_paths: Iterable[str],
@@ -512,33 +537,37 @@ class ChangeDetector:
                 decay_only=[],
             )
 
+        from .graph._metrics import without_non_code_edges
+
+        # A doc link or co-change partner is not an importer: no cascade, no rank.
+        code_graph = without_non_code_edges(graph)
+
         # 1-hop cascade: files that import changed files
         one_hop: set[str] = set()
         for changed in directly_changed:
-            if changed in graph:
-                one_hop.update(graph.predecessors(changed))  # files that import this
+            if changed in code_graph:
+                one_hop.update(code_graph.predecessors(changed))  # files that import this
         one_hop -= directly_changed
 
-        # Co-change partner staleness: include co-change partners in decay
+        # Co-change partner staleness: decay only. The edge is stored once in path
+        # order, so a partner is a successor or a predecessor depending on how it sorts.
         co_change_decay: set[str] = set()
         for changed in directly_changed:
             if changed in graph:
-                for neighbor in graph.neighbors(changed):
-                    edge_data = graph[changed][neighbor]
-                    if edge_data.get("edge_type") == "co_changes":
-                        co_change_decay.add(neighbor)
-                for pred in graph.predecessors(changed):
-                    edge_data = graph[pred][changed]
-                    if edge_data.get("edge_type") == "co_changes":
-                        co_change_decay.add(pred)
+                co_change_decay.update(
+                    v for _, v, t in graph.out_edges(changed, data="edge_type") if t == "co_changes"
+                )
+                co_change_decay.update(
+                    u for u, _, t in graph.in_edges(changed, data="edge_type") if t == "co_changes"
+                )
         co_change_decay -= directly_changed | one_hop
 
         # 2-hop (weak) cascade for rename candidates
         two_hop: set[str] = set()
         for changed in rename_candidates:
-            if changed in graph:
-                for pred in graph.predecessors(changed):
-                    two_hop.update(graph.predecessors(pred))
+            if changed in code_graph:
+                for pred in code_graph.predecessors(changed):
+                    two_hop.update(code_graph.predecessors(pred))
         two_hop -= directly_changed | one_hop | co_change_decay
 
         # Apply cascade budget sorted by PageRank (highest priority first)
@@ -546,7 +575,9 @@ class ChangeDetector:
             pr = pagerank
         else:
             try:
-                pr = nx.pagerank(graph)
+                from repowise.core.ingestion.graph._pagerank import pagerank as _pagerank
+
+                pr = _pagerank(code_graph)
             except Exception:
                 pr = {}
 

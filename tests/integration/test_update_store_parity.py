@@ -243,6 +243,99 @@ def test_update_store_matches_init_at_the_same_commit(
     actual = _store(incremental)
     bad = [table for table, rows in expected.items() if actual[table] != rows]
     assert not bad, bad
+    _assert_centrality_matches(control, incremental)
+    assert _views(incremental) == _views(control)
+
+
+def _views(repo: Path) -> dict[str, object]:
+    """The graph and C4 views a reader of this store is served, repo id masked."""
+    import asyncio
+    from dataclasses import asdict
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from repowise.core.persistence import Repository
+    from repowise.server.services import c4_builder
+    from repowise.server.services.c4_builder.serialize import build_architecture_view_response
+    from repowise.server.services.graph_views import (
+        Population,
+        build_architecture_graph,
+        build_community_slice,
+    )
+
+    everything = Population(include_tests=True, include_examples=True, include_docs=True)
+
+    async def read() -> dict[str, object]:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+        try:
+            async with async_sessionmaker(engine, class_=AsyncSession)() as session:
+                repo_id = (await session.execute(select(Repository.id))).scalar_one()
+                arch = await build_architecture_graph(session, repo_id, population=everything)
+                l2 = await c4_builder.build_l2(session, repo_id)
+                views: dict[str, object] = {
+                    "architecture": arch.model_dump(mode="json"),
+                    "slices": [
+                        (
+                            await build_community_slice(
+                                session, repo_id, node.community_id, population=everything
+                            )
+                        ).model_dump(mode="json")
+                        for node in arch.nodes
+                    ],
+                    "l1": asdict(await c4_builder.build_l1(session, repo_id)),
+                    "l2": asdict(l2),
+                    "l3": [
+                        asdict(await c4_builder.build_l3(session, repo_id, c.id))
+                        for c in l2.containers
+                    ],
+                    "view": (
+                        await build_architecture_view_response(
+                            session, repo_id, include_symbols=False
+                        )
+                    ).model_dump(mode="json"),
+                }
+        finally:
+            await engine.dispose()
+        masked = json.loads(json.dumps(views, default=str).replace(repo_id, "<repo>"))
+        # The architecture view lists nodes and edges in row order, which follows
+        # the order the rows were written in, not what they hold.
+        for key in ("nodes", "edges"):
+            masked["view"][key] = sorted(masked["view"][key], key=json.dumps)
+        return masked
+
+    return asyncio.run(read())
+
+
+def _centrality(repo: Path) -> dict[str, dict[str, tuple]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        return {
+            table: {
+                row[0]: row[1:]
+                for row in conn.execute(f"SELECT node_id, pagerank, betweenness FROM {table}")
+            }
+            for table in ("graph_nodes", "graph_metrics")
+        }
+
+
+def _assert_centrality_matches(control: Path, incremental: Path) -> None:
+    """Centrality equals init's within the persist gate's float tolerance.
+
+    The update writes these through the gate, which keeps a stored value that
+    differs from the fresh one by no more than ``_CENTRALITY_ATOL``.
+    """
+    from repowise.core.persistence.crud.graph import _CENTRALITY_ATOL
+
+    expected = _centrality(control)
+    actual = _centrality(incremental)
+    for table, rows in expected.items():
+        assert rows.keys() == actual[table].keys(), table
+        assert any(value[0] for value in rows.values()), f"{table} must carry pagerank"
+        for node_id, values in rows.items():
+            assert actual[table][node_id] == pytest.approx(values, rel=0, abs=_CENTRALITY_ATOL), (
+                table,
+                node_id,
+            )
 
 
 def _kg_graph(repo: Path) -> tuple[str, list[str]]:
@@ -280,3 +373,198 @@ def test_same_shape_edit_refreshes_the_changed_file_nodes(tmp_path: Path, monkey
     assert expected_fingerprint == fingerprint, "fixture must keep the graph's shape"
     assert expected != before, "fixture must move the changed file's node"
     assert _kg_graph(incremental) == (fingerprint, expected)
+
+
+def test_update_after_a_force_push_matches_init(tmp_path: Path, monkeypatch) -> None:
+    """History rewritten under a warm commit cache: the update still writes
+    what a fresh init at the new head writes. A commit limit of 2 sends the
+    walk below the window, so the deep-region cache is exercised too."""
+    incremental = tmp_path / "incremental" / "repo"
+    _seed(incremental)
+    _advance(incremental)
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT, "--commit-limit", "2")
+    assert (incremental / ".repowise" / "commit_deep_cache.json").is_file()
+
+    # Force push: drop the last two commits and land a different one.
+    _git(incremental, "reset", "-q", "--hard", "HEAD~2")
+    _write(incremental, {"src/app/caller.py": _A["src/app/caller.py"] + "\n# rewritten\n"})
+    _commit(incremental, "fix: caller rewritten after the force push")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT, "--commit-limit", "2")
+
+    expected, actual = _store(control), _store(incremental)
+    bad = [table for table, rows in expected.items() if actual[table] != rows]
+    assert not bad, bad
+
+
+_REGISTRAR = {
+    "src/app/__init__.py": "",
+    "src/app/registry.py": (
+        "_RULES = []\n\n\ndef rule(fn):\n    _RULES.append(fn)\n    return fn\n\n\n"
+        "def run(value):\n    return [check(value) for check in _RULES]\n"
+    ),
+    "src/app/checks_a.py": (
+        "from app.registry import rule\n\n\n@rule\ndef check_a(value):\n    return value + 1\n"
+    ),
+    "src/app/checks_b.py": (
+        "from app.registry import rule\nfrom app.util import helper\n\n\n"
+        "@rule\ndef check_b(value):\n    return helper(value)\n"
+    ),
+    "src/app/util.py": "def helper(value):\n    return value + 1\n",
+    "pyproject.toml": "[project]\nname = 'registrar'\n",
+    ".gitignore": ".repowise/\n",
+}
+
+
+def _graph_update(repo: Path) -> dict:
+    state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    return state["graph_update"]
+
+
+def test_editing_one_decorated_file_keeps_the_graph_patchable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A decorator that registers two files' functions: an update that
+    reconciles one of them keeps the decorator's edge into the other, so the
+    store matches the graph and the next update patches from its snapshot."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _write(incremental, _REGISTRAR)
+    _git(incremental, "init", "-q")
+    _commit(incremental, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+
+    # A util.py edit reconciles its caller check_b but not the decorator's file;
+    # a checks_a.py edit reconciles the decorator's file but not check_b.
+    util = _REGISTRAR["src/app/util.py"]
+    edits = [
+        ("src/app/util.py", util.replace("+ 1", "+ 2")),
+        ("src/app/checks_a.py", _REGISTRAR["src/app/checks_a.py"].replace("+ 1", "+ 5")),
+        ("src/app/util.py", util.replace("+ 1", "+ 3")),
+    ]
+    for path, text in edits:
+        _write(incremental, {path: text})
+        _commit(incremental, f"chore: edit {path}")
+        _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+        assert _graph_update(incremental)["mode"] == "patch", (path, _graph_update(incremental))
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+
+    expected = _store(control)["graph_edges"]
+    registrations = {
+        edge[:2] for edge in expected if edge[5] == "decorator_registration"
+    }
+    assert registrations == {
+        ("src/app/registry.py::rule", "src/app/checks_a.py::check_a"),
+        ("src/app/registry.py::rule", "src/app/checks_b.py::check_b"),
+    }, "fixture must register both checks"
+    assert _store(incremental)["graph_edges"] == expected
+
+
+def _timings(repo: Path) -> dict[str, float]:
+    state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    return state["phase_timings"]
+
+
+def _node_rows(repo: Path) -> dict[str, list[tuple]]:
+    """Every column of the node tables, write stamps included."""
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        return {
+            table: _rows(conn, f"SELECT * FROM {table}")
+            for table in ("graph_nodes", "graph_metrics", "graph_node_membership")
+        }
+
+
+def _assert_store_matches_init(tmp_path: Path, monkeypatch, incremental: Path, name: str) -> None:
+    runner = CliRunner()
+    control = tmp_path / name / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    expected, actual = _store(control), _store(incremental)
+    bad = [table for table, rows in expected.items() if actual[table] != rows]
+    assert not bad, bad
+    _assert_centrality_matches(control, incremental)
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+
+
+def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An edit no graph step reads replays the last update's graph metrics,
+    writes no graph node row, leaves the snapshot file as it was, and the
+    store ends as init's. An edge change computes the metrics afresh."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _write(incremental, {**_REGISTRAR, "NOTES.txt": "first\n"})
+    _git(incremental, "init", "-q")
+    _commit(incremental, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    snapshot = incremental / ".repowise" / "graph_seed_edges.pkl"
+
+    # Init primes its metrics before the co-change edges go in, so the first
+    # update computes them on the final graph and stores them with the snapshot.
+    _write(incremental, {"NOTES.txt": "second\n"})
+    _commit(incremental, "docs: notes")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
+    assert "metrics" not in _graph_update(incremental)
+    assert "rebuild.metrics" in _timings(incremental)
+    before = (snapshot.read_bytes(), snapshot.stat().st_mtime_ns)
+    rows = _node_rows(incremental)
+    assert rows["graph_nodes"] and rows["graph_metrics"]
+
+    _write(incremental, {"NOTES.txt": "third\n"})
+    _commit(incremental, "docs: more notes")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
+    assert _graph_update(incremental)["metrics"] == "reused"
+    timings = _timings(incremental)
+    assert "rebuild.metrics" not in timings
+    assert "persist.graph_nodes.upsert" not in timings
+    assert _node_rows(incremental) == rows
+    assert (snapshot.read_bytes(), snapshot.stat().st_mtime_ns) == before
+    assert not snapshot.with_name("graph_seed_edges.pkl.kept").exists()
+    _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-unchanged")
+
+    # An edge change computes afresh, rewrites the snapshot, and the update
+    # still patches from the kept file.
+    util = "def helper(value):\n    return value + 2\n\n\ndef other():\n    return helper(1)\n"
+    _write(incremental, {"src/app/util.py": util})
+    _commit(incremental, "feat: other")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
+    assert "metrics" not in _graph_update(incremental)
+    assert "rebuild.metrics" in _timings(incremental)
+    assert snapshot.read_bytes() != before[0]
+    _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")

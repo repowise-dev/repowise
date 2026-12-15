@@ -12,13 +12,20 @@ import { formatNumber } from "../lib/format";
 import type { Commit } from "@repowise-dev/types/git";
 import type { HealthDeltaLabels } from "./health-delta-mark";
 import { commitColumns } from "./commit-columns";
+import {
+  COMMITS_FILTER_LABEL,
+  HIGH_SIZE_AND_SPREAD_LABEL,
+  SIZE_AND_SPREAD_LABEL,
+} from "./risk-copy";
 
 export type CommitSort = "risk" | "date";
 export type CommitAuthorship = "all" | "human" | "agent" | "unknown";
 export type CommitKind = "all" | "high" | "fixes";
 
 /** Review priority and fixes, server-driven. `counts` are repo-wide: pass
- *  them only when nothing else narrows the list. */
+ *  them only when nothing else narrows the list. `counts.high` is optional:
+ *  the top size tercile is a third of commits by construction, so a host may
+ *  leave it out and the chip then shows no count. */
 export function CommitKindControl({
   value,
   onChange,
@@ -26,15 +33,15 @@ export function CommitKindControl({
 }: {
   value: CommitKind;
   onChange: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
 }) {
   return (
     <Segmented<CommitKind>
-      label="Review priority and fixes"
+      label={COMMITS_FILTER_LABEL}
       value={value}
       options={[
         { value: "all", label: "All", count: counts && formatNumber(counts.all) },
-        { value: "high", label: "High priority", count: counts && formatNumber(counts.high) },
+        { value: "high", label: HIGH_SIZE_AND_SPREAD_LABEL, count: counts?.high != null ? formatNumber(counts.high) : undefined },
         { value: "fixes", label: "Fixes", count: counts && formatNumber(counts.fixes) },
       ]}
       onChange={onChange}
@@ -56,7 +63,7 @@ export function CommitSortControl({
       value={value}
       options={[
         { value: "date", label: "Most recent" },
-        { value: "risk", label: "Review priority" },
+        { value: "risk", label: SIZE_AND_SPREAD_LABEL },
       ]}
       onChange={onChange}
     />
@@ -190,7 +197,7 @@ export interface CommitTableProps extends Omit<CommitListProps, "search" | "narr
   /** Server-driven review-priority / fixes filter. */
   kind?: CommitKind;
   onKindChange?: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
   narrowed?: boolean | undefined;
 }
 

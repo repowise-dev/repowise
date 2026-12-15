@@ -45,12 +45,14 @@ def _seed_wiki_db(repo_root: Path, decisions: list[dict]) -> None:
                         context=spec.get("context", "forced by Z"),
                         status=spec.get("status", "active"),
                         source=spec.get("source", "cli"),
+                        kind=spec.get("kind"),
                         confidence=spec.get("confidence", 0.9),
                         staleness_score=spec.get("staleness", 0.0),
                         affected_files_json=json.dumps(
                             spec.get("affected_files", ["src/app.py"])
                         ),
                         evidence_file=spec["id"],
+                        evidence_commits_json=json.dumps(spec.get("evidence_commits", [])),
                     )
                 )
             await session.commit()
@@ -620,7 +622,7 @@ def test_decision_health_prints_summary(indexed_repo: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "Decision Health" in result.output
     assert "Active decisions" in result.output
-    assert "Proposed (needs review)" in result.output
+    assert "Background (not in force)" in result.output
 
 
 def test_decision_health_lists_print_the_whole_title(indexed_repo: Path) -> None:
@@ -877,7 +879,94 @@ def test_decision_add_stays_silent_when_the_repo_has_no_real_embedder(tmp_path, 
     asyncio.run(decision_cmd._embed_decision(tmp_path, "abc123", "t", "d", None))
 
     assert built == [], "no store should be built without a real embedder"
-    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert not (tmp_path / ".repowise" / "vectors").exists()
+
+
+def test_decision_add_reports_embedding_deferred_by_an_update(indexed_repo, monkeypatch):
+    import subprocess
+    import sys
+
+    from repowise.cli.providers import embedders
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    monkeypatch.setattr(embedders, "resolve_embedder_for_repo", lambda _path: "test")
+    monkeypatch.setattr(embedders, "build_embedder", lambda _name, _path: MockEmbedder())
+    hold_lock = """
+import sys
+from pathlib import Path
+from repowise.core.update_lock import holding_update_lock
+
+with holding_update_lock(Path(sys.argv[1])) as locked:
+    print("ready" if locked else "contended", flush=True)
+    sys.stdin.read()
+"""
+    args = [
+        "decision", "add", str(indexed_repo), "--title", "Use one cache",
+        "--decision", "Use the shared cache", "--rationale", "Keep one source of truth",
+        "--format", "json",
+    ]
+    with subprocess.Popen(
+        [sys.executable, "-c", hold_lock, str(indexed_repo)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as writer:
+        try:
+            assert writer.stdout.readline().strip() == "ready"
+            result = CliRunner().invoke(cli, args)
+        finally:
+            writer.communicate(timeout=10)
+
+    assert result.exit_code == 0, result.output
+    recorded = json.loads(result.output)["decision"]
+    assert recorded["warnings"] == [
+        "Search indexing was deferred by a running update. "
+        "Repeat this decision add command when the update finishes."
+    ]
+    assert _stored_column(indexed_repo, recorded["id"], "title") == "Use one cache"
+
+
+def test_embed_decision_recovers_interrupted_rekey_and_skips_a_stale_record(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from repowise.cli.commands import decision_cmd
+    from repowise.cli.providers import embedders
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    _seed_wiki_db(tmp_path, [{"id": "current", "title": "Current decision", "decision": "Use one path"}])
+    embedder = MockEmbedder()
+    monkeypatch.setattr(embedders, "build_embedder", lambda *_: embedder)
+    monkeypatch.setattr(embedders, "resolve_embedder_for_repo", lambda *_: "mock")
+
+    async def run():
+        store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder)
+        old_key = "decision:retained"
+        abandoned_key = "decision:abandoned"
+        await store.upsert_vectors([(old_key, [0.25] * 8, {"title": "Retained"})])
+        before = await store.snapshot_vectors({old_key, abandoned_key})
+        store.decision_vector_journal(_REPO_ID).write_text(
+            json.dumps({"revision": uuid4().hex, "previous": None, "rows": before}),
+            encoding="utf-8",
+        )
+        await store.copy_vectors({old_key: abandoned_key})
+        await store.delete(old_key)
+        await store.close()
+
+        await decision_cmd._embed_decision(
+            tmp_path, "abandoned", "Obsolete entry", "Write a stale vector", None,
+            repository_id=_REPO_ID,
+        )
+        assert await store.snapshot_vectors({old_key, abandoned_key}) == before
+        assert not store.decision_rekey_pending()
+
+        await decision_cmd._embed_decision(
+            tmp_path, "current", "Current decision", "Use one path", "current",
+            repository_id=_REPO_ID,
+        )
+        await store.refresh_vector_snapshot()
+        assert await store.list_page_ids() == {old_key, "decision:current"}
+        await store.close()
+
+    asyncio.run(run())
 
 
 # -- index routing: worktrees and unindexed checkouts --------------------------
@@ -1085,3 +1174,187 @@ def test_a_decision_write_leaves_the_actions_view_to_the_next_reader(
         kinds = {kind for (kind,) in conn.execute("SELECT kind FROM read_snapshots")}
     assert "actions" not in kinds
     assert "fix_first" in kinds
+
+
+def test_decision_add_json_reports_blockers_and_next(indexed_repo: Path) -> None:
+    # Adding via an agent without evidence leaves it blocked
+    result = CliRunner().invoke(
+        cli,
+        [
+            "decision",
+            "add",
+            "--agent",
+            "probe",
+            "--title",
+            "Use cobra flags",
+            "--decision",
+            "Use pflag",
+            "--rationale",
+            "flag parsing",
+            "--affects",
+            "command.go",
+            "--format",
+            "json",
+            str(indexed_repo),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)["decision"]
+    assert "blockers" in payload
+    assert any("evidence" in b for b in payload["blockers"])
+    assert "next" in payload
+    assert "confirm " in payload["next"]
+    assert "--evidence" in payload["next"]
+    assert "--agent probe" in payload["next"]
+
+    # Adding with evidence-commit has no blockers
+    result_ok = CliRunner().invoke(
+        cli,
+        [
+            "decision",
+            "add",
+            "--agent",
+            "probe",
+            "--title",
+            "Use cobra flags with evidence",
+            "--decision",
+            "Use pflag",
+            "--rationale",
+            "flag parsing",
+            "--affects",
+            "command.go",
+            "--evidence-commit",
+            "a" * 40,
+            "--format",
+            "json",
+            str(indexed_repo),
+        ],
+    )
+    assert result_ok.exit_code == 0, result_ok.output
+    payload_ok = json.loads(result_ok.output)["decision"]
+    assert "blockers" not in payload_ok
+    assert "next" not in payload_ok
+
+    # Adding without scope and evidence includes both flags in next command
+    result_multi = CliRunner().invoke(
+        cli,
+        [
+            "decision",
+            "add",
+            "--agent",
+            "probe",
+            "--title",
+            "Use cobra flags no scope",
+            "--decision",
+            "Use pflag",
+            "--rationale",
+            "flag parsing",
+            "--format",
+            "json",
+            str(indexed_repo),
+        ],
+    )
+    assert result_multi.exit_code == 0, result_multi.output
+    payload_multi = json.loads(result_multi.output)["decision"]
+    assert "blockers" in payload_multi
+    assert any("scope" in b for b in payload_multi["blockers"])
+    assert any("evidence" in b for b in payload_multi["blockers"])
+    assert "--scope <path>" in payload_multi["next"]
+    assert "--evidence <commit|file>" in payload_multi["next"]
+
+
+
+def test_decision_add_derives_the_title_when_none_is_given(indexed_repo: Path) -> None:
+    """A title is not part of what puts a decision in force; one flag fewer to ask for."""
+    result = CliRunner().invoke(
+        cli,
+        [
+            "decision", "add",
+            "--decision", "Escape % and _ before interpolating. Unescaped patterns scan.",
+            "--agent", "claude_code",
+            "--format", "json",
+            str(indexed_repo),
+        ],
+        input="",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["decision"]["title"] == (
+        "Escape % and _ before interpolating. Unescaped patterns scan"
+    )
+
+
+def test_a_person_with_no_title_is_still_asked_for_it(indexed_repo: Path) -> None:
+    result = CliRunner().invoke(
+        cli,
+        ["decision", "add", "--decision", "Escape LIKE patterns", "--format", "json", str(indexed_repo)],
+        input="",
+    )
+
+    assert result.exit_code != 0
+    assert "--title" in result.output
+
+
+def _ledger_rows(repo_root: Path, rows: list[tuple[str, str, str, str, float]]) -> None:
+    """``(session, key, node_id, surface, shown_at)`` hook-ledger rows, category edit_notice."""
+    from repowise.core.sessions.staging import SessionStagingStore
+
+    store = SessionStagingStore.open_default(repo_root)
+    try:
+        for session_id, key, node_id, surface, shown_at in rows:
+            store.add_settled_row(
+                session_id=session_id,
+                key=key,
+                node_id=node_id,
+                surface=surface,
+                category="edit_notice" if surface == "decision" else "served",
+                shown_at=shown_at,
+            )
+        store.commit()
+    finally:
+        store.close()
+
+
+def test_show_and_list_say_how_often_agents_were_shown_a_decision(indexed_repo: Path) -> None:
+    live, retired, quiet = "a" * 32, "e" * 32, "b" * 32
+    _seed_wiki_db(
+        indexed_repo,
+        [{"id": live, "title": "Prefer SQLite locally"}, {"id": quiet, "title": "Quiet one"}],
+    )
+    _seed_aliases(indexed_repo, [(retired, live, "rekeyed")])
+    _ledger_rows(
+        indexed_repo,
+        [
+            ("s1", retired, "src/app.py", "decision", 1_762_000_000.0),
+            ("s2", live, "src/app.py", "decision", 1_762_100_000.0),
+            ("mcp:c1", f"why:{live}", live, "why", 1_762_200_000.0),
+        ],
+    )
+
+    shown = CliRunner().invoke(cli, ["decision", "show", "aaaaaaaa", str(indexed_repo)])
+    assert shown.exit_code == 0, shown.output
+    assert "Shown to agents: 3 times, last 2025-11-03" in shown.output
+
+    data = json.loads(
+        CliRunner()
+        .invoke(cli, ["decision", "show", "aaaaaaaa", str(indexed_repo), "--format", "json"])
+        .output
+    )["decision"]
+    assert data["delivered_count"] == 3
+    assert data["last_delivered_at"].startswith("2025-11-03")
+
+    listed = {d["id"]: d for d in _list_json(indexed_repo)["decisions"]}
+    assert listed[live]["delivered_count"] == 3
+    # Recorded and never shown is a real zero.
+    assert (listed[quiet]["delivered_count"], listed[quiet]["last_delivered_at"]) == (0, None)
+
+
+def test_without_a_ledger_the_count_is_unknown_not_zero(indexed_repo: Path) -> None:
+    _seed_wiki_db(indexed_repo, [{"id": "a" * 32, "title": "Prefer SQLite locally"}])
+
+    shown = CliRunner().invoke(cli, ["decision", "show", "aaaaaaaa", str(indexed_repo)])
+    assert shown.exit_code == 0, shown.output
+    assert "Shown to agents" not in shown.output
+
+    listed = _list_json(indexed_repo)["decisions"][0]
+    assert (listed["delivered_count"], listed["last_delivered_at"]) == (None, None)
