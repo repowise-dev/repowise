@@ -20,7 +20,7 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import { ListTree } from "lucide-react";
 import { CodeGraphTree } from "@repowise-dev/ui/graph/code-graph-tree";
-import { GraphTruncationBanner } from "@repowise-dev/ui/graph/graph-truncation-banner";
+import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
   GraphScopeSwitcher,
   type GraphScope,
@@ -29,6 +29,7 @@ import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { useGraph } from "@/lib/hooks/use-graph";
+import { useGraphMapCopy } from "@/components/graph/use-graph-map-copy";
 
 export function CodeGraphTreeView({
   repoId,
@@ -43,6 +44,7 @@ export function CodeGraphTreeView({
 }) {
   const [graphLimit, setGraphLimit] = useState<number | undefined>(undefined);
   const { graph, error, isLoading, mutate } = useGraph(repoId, graphLimit);
+  const mapCopy = useGraphMapCopy();
 
   const fileHref = useCallback(
     (path: string) => fileEntityPath(`/repos/${repoId}`, path),
@@ -75,16 +77,16 @@ export function CodeGraphTreeView({
           </p>
         </div>
         <div className="shrink-0">
-          <GraphScopeSwitcher scope={scope} onScopeChange={onScopeChange} />
+          <GraphScopeSwitcher scope={scope} onScopeChange={onScopeChange} copy={mapCopy.scope} />
         </div>
       </div>
 
       {graph?.truncated && graph.total_node_count != null && (
         <GraphTruncationBanner
-          shown={graph.nodes.length}
-          total={graph.total_node_count}
+          {...truncationFigures(graph)}
           limit={graphLimit ?? graph.nodes.length}
           onLoadMore={(nextLimit) => setGraphLimit(nextLimit)}
+          copy={mapCopy.truncation}
         />
       )}
 

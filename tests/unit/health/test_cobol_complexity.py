@@ -7,11 +7,8 @@ import pytest
 from repowise.core.analysis.health.complexity import walk_file
 from repowise.core.analysis.health.complexity.languages import has_health_dialect
 
-grammar_pack = pytest.importorskip("tree_sitter_language_pack")
-try:
-    grammar_pack.get_language("cobol")
-except Exception as exc:  # pragma: no cover - depends on first-use grammar cache/network
-    pytest.skip(f"COBOL grammar unavailable: {exc}", allow_module_level=True)
+# A fixture, not a module-level skip: every xdist worker collects the same tests.
+pytestmark = pytest.mark.usefixtures("cobol_grammar")
 
 
 def _program(*procedure: str) -> bytes:
@@ -188,3 +185,187 @@ def test_stacked_when_selections_each_count() -> None:
     )
     # Two stacked selections (the literal 'WHEN' is not one) and WHEN OTHER.
     assert rows["P1"][2] == 4
+
+
+def test_a_handler_body_nests_like_an_if_body() -> None:
+    in_handler = _rows(
+        _program(
+            "       READ-P.",
+            "           READ F",
+            "             AT END",
+            "               IF WS-A = 1",
+            "                 MOVE 2 TO WS-A",
+            "               END-IF",
+            "           END-READ.",
+        )
+    )
+    in_if = _rows(
+        _program(
+            "       READ-P.",
+            "           IF WS-A = 0",
+            "               IF WS-A = 1",
+            "                 MOVE 2 TO WS-A",
+            "               END-IF",
+            "           END-IF.",
+        )
+    )
+    # The handler keeps its +1 CCN and flat +1 cognitive; the IF in it is one
+    # level down, as it is inside the outer IF.
+    assert in_handler["READ-P"][2:5] == (3, 2, 3)
+    assert in_if["READ-P"][2:5] == (3, 2, 3)
+
+
+def test_a_not_side_replaces_its_handler_and_the_terminator_closes_it() -> None:
+    rows = _rows(
+        _program(
+            "       P1.",
+            "           WRITE R",
+            "             INVALID KEY",
+            "               IF WS-A = 1 MOVE 2 TO WS-A END-IF",
+            "             NOT INVALID KEY",
+            "               IF WS-A = 2 MOVE 3 TO WS-A END-IF",
+            "           END-WRITE",
+            "           IF WS-A = 3 MOVE 4 TO WS-A END-IF.",
+        )
+    )
+    # INVALID KEY (+1, flat); each IF under a side is at depth 1; NOT INVALID
+    # KEY adds nothing; after END-WRITE the last IF is back at depth 0.
+    assert rows["P1"][2:5] == (5, 2, 1 + 2 + 2 + 1)
+
+
+def test_nested_handlers_close_in_order_and_a_period_closes_all() -> None:
+    rows = _rows(
+        _program(
+            "       P1.",
+            "           READ F",
+            "             AT END",
+            "               COMPUTE WS-A = WS-A + 1",
+            "                 ON SIZE ERROR",
+            "                   IF WS-A = 1 MOVE 0 TO WS-A END-IF",
+            "               END-COMPUTE",
+            "               IF WS-A = 2 MOVE 0 TO WS-A END-IF",
+            "           END-READ",
+            "           CALL 'X' ON EXCEPTION MOVE 1 TO WS-A.",
+            "       P2.",
+            "           IF WS-A = 3 MOVE 0 TO WS-A END-IF.",
+        )
+    )
+    # AT END 1, ON SIZE ERROR 1, IF at depth 2 (3), IF at depth 1 (2),
+    # ON EXCEPTION 1: depth three at the deepest IF.
+    assert rows["P1"][2:5] == (6, 3, 1 + 1 + 3 + 2 + 1)
+    assert rows["P2"][2:5] == (2, 1, 1)
+
+
+def test_another_verbs_terminator_leaves_the_handler_open() -> None:
+    rows = _rows(
+        _program(
+            "       P1.",
+            "           READ F",
+            "             AT END",
+            "               ADD 1 TO WS-A END-ADD",
+            "               IF WS-A = 1 MOVE 0 TO WS-A END-IF",
+            "           END-READ",
+            "           IF WS-A = 2 MOVE 0 TO WS-A END-IF.",
+        )
+    )
+    # END-ADD closes nothing (the ADD has no handler), so the first IF is still
+    # inside AT END at depth 1 (2); END-READ closes it and the last IF is at 0.
+    assert rows["P1"][2:5] == (4, 2, 1 + 2 + 1)
+
+
+def test_an_unterminated_handler_ends_with_its_when_arm() -> None:
+    fn = walk_file(
+        "DEMO.cbl",
+        "cobol",
+        _program(
+            "       P1.",
+            "           EVALUATE WS-A",
+            "              WHEN 1 READ F AT END MOVE 1 TO WS-A",
+            "              WHEN 2 DISPLAY 'B'",
+            "              WHEN 3 DISPLAY 'C'",
+            "              WHEN OTHER",
+            "                 IF WS-A = 3 DISPLAY 'D' END-IF",
+            "           END-EVALUATE.",
+        ),
+    ).functions[0]
+    # The AT END (no END-READ) closes at WHEN 2, so every arm sits at depth 1
+    # and the IF under WHEN OTHER at depth 2: EVALUATE 1, arms 2 each, AT END 1,
+    # IF 3. All four arms count for the dispatch.
+    assert (fn.ccn, fn.max_nesting, fn.cognitive) == (7, 3, 1 + 2 + 1 + 2 + 2 + 2 + 3)
+    assert (fn.dispatch_share, fn.dispatch_arm) == (1.0, 1)
+
+
+def test_else_closes_a_handler_left_open_in_the_then_branch() -> None:
+    fn = walk_file(
+        "DEMO.cbl",
+        "cobol",
+        _program(
+            "       P1.",
+            "           IF WS-A = 1",
+            "              CALL 'X'",
+            "              ON EXCEPTION",
+            "                 MOVE 1 TO WS-B",
+            "           ELSE",
+            "              MOVE 0 TO WS-Z",
+            "              IF WS-C = 1",
+            "                 MOVE 2 TO WS-B",
+            "              END-IF",
+            "           END-IF.",
+        ),
+    ).functions[0]
+    # The ON EXCEPTION (no END-CALL) ends at ELSE, so the inner IF sits at
+    # depth 2, as it does with END-CALL written out.
+    assert fn.max_nesting == 2
+
+
+def test_else_if_closes_a_handler_left_open_in_the_then_branch() -> None:
+    fn = walk_file(
+        "DEMO.cbl",
+        "cobol",
+        _program(
+            "       P1.",
+            "           IF WS-A = 1",
+            "              CALL 'X'",
+            "              ON EXCEPTION",
+            "                 MOVE 1 TO WS-B",
+            "           ELSE IF WS-A = 2",
+            "              IF WS-C = 1",
+            "                 MOVE 2 TO WS-B",
+            "              END-IF",
+            "           END-IF.",
+        ),
+    ).functions[0]
+    assert fn.max_nesting == 2
+
+
+def test_multi_target_goto() -> None:
+    rows = _rows(
+        _program(
+            "       MAIN-P.",
+            "           GO TO P1 P2 P3 DEPENDING ON WS-A.",
+        )
+    )
+    # 3 targets add 3 CCN points to the initial 1, then CCN should be 4, cognitive complexity receives flat +1.
+    assert rows["MAIN-P"][2:5] == (4, 0, 1)     # (ccn, max_nesting, cognitive)
+
+
+def test_single_target_goto_depending_on() -> None:
+    rows = _rows(
+        _program(
+            "       MAIN-P.",
+            "           GO TO P1 DEPENDING ON WS-A.",
+        )
+    )
+    # DEPENDING ON with one target still branches: base 1 plus 1.
+    assert rows["MAIN-P"][2:5] == (2, 0, 1)
+
+
+def test_single_target_goto() -> None:
+    rows = _rows(
+        _program(
+            "       MAIN-P.",
+            "           GO TO P1.",
+        )
+    )
+    # Single target GO TO stays at base CCN 1.
+    assert rows["MAIN-P"][2:5] == (1, 0, 1)

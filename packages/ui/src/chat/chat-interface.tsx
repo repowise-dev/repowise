@@ -54,12 +54,6 @@ const DEFAULT_SUGGESTIONS: readonly ChatSuggestion[] = EMPTY_CHAT_SUGGESTIONS.ma
   (text) => ({ text, source: "static" as const }),
 );
 
-// Radix wraps viewport content in an inline `display: table` div that grows
-// to its widest child, so one wide table or code line widened the whole
-// transcript past a phone screen. As a block it holds the column width and
-// wide content scrolls inside its own container.
-const VIEWPORT_BLOCK = "[&>div]:block!";
-
 export interface ChatInterfaceProps {
   /** Identifier forwarded to `ChatMessage` for source-citation hrefs. */
   repoId: string;
@@ -85,6 +79,8 @@ export interface ChatInterfaceProps {
    * wrapper that owns its providers SWR.
    */
   modelSelectorSlot?: ReactNode;
+  /** One muted line under the composer, such as a cost or accuracy note. */
+  composerNote?: ReactNode;
   /**
    * Slot rendered in the left side of the active-conversation header bar AND
    * in the empty-state composer footer. Typically a `<ConversationHistory />`
@@ -149,6 +145,7 @@ export function ChatInterface({
   onSend,
   onCancel,
   modelSelectorSlot,
+  composerNote,
   historySlot,
   buildCitationHref,
   linkPrefix,
@@ -369,7 +366,7 @@ export function ChatInterface({
         {isEmpty ? (
           // Top-anchored rather than centred: vertical centring would need a
           // height Radix's `display:table` viewport wrapper does not pass down.
-          <ScrollArea className="h-full" viewportRef={viewportRef} viewportClassName={VIEWPORT_BLOCK}>
+          <ScrollArea className="h-full" viewportRef={viewportRef}>
             <div ref={contentRef} className={cn(column, "flex flex-col", dock ? "gap-5 py-6" : "gap-8 pb-8 pt-[12vh]")}>
               <div className="space-y-2">
                 <h2 className={cn("font-semibold text-[var(--color-text-primary)]", dock ? "text-lg" : "text-[22px]")}>
@@ -399,7 +396,7 @@ export function ChatInterface({
           <ScrollArea
             className="h-full print:h-auto print:overflow-visible"
             viewportRef={viewportRef}
-            viewportClassName={cn(VIEWPORT_BLOCK, "[overflow-anchor:auto] print:h-auto print:overflow-visible!")}
+            viewportClassName="[overflow-anchor:auto] print:h-auto print:overflow-visible!"
           >
             <div
               ref={contentRef}
@@ -481,12 +478,6 @@ export function ChatInterface({
         )}
       >
         <div className={cn(column, dock && "px-3")}>
-          {showContext && context && (
-            <ChatContextIndicator
-              context={context}
-              {...(onContextRemove ? { onRemove: onContextRemove } : {})}
-            />
-          )}
           <ChatComposer
             value={input}
             onValueChange={setInput}
@@ -500,6 +491,18 @@ export function ChatInterface({
             autoFocus={autoFocus}
             textareaRef={textareaRef}
             {...(modelSelectorSlot ? { footer: modelSelectorSlot } : {})}
+            {...(composerNote ? { note: composerNote } : {})}
+            {...(showContext && context
+              ? {
+                  header: (
+                    <ChatContextIndicator
+                      context={context}
+                      className="px-0 pb-1"
+                      {...(onContextRemove ? { onRemove: onContextRemove } : {})}
+                    />
+                  ),
+                }
+              : {})}
           />
         </div>
       </div>

@@ -18,25 +18,34 @@ def _data() -> EditorFileData:
     )
 
 
-def test_agents_md_renders_repowise_workflows() -> None:
+def test_agents_md_routes_tasks_to_tools() -> None:
     rendered = AgentsMdGenerator().render(_data())
 
-    assert "get_overview()" in rendered
-    assert "search_codebase" in rendered
-    assert "get_context" in rendered
-    assert "get_risk" in rendered
-    assert "get_why" in rendered
-    assert "get_dead_code" in rendered
+    assert "Grep, Glob and Read are faster" not in rendered
+    assert "call a Repowise tool first (get_answer for how/where/why questions" in rendered
+    assert 'get_context(targets=["<symbol>"], include=["references"])' in rendered
+    assert 'get_why(targets=["<file>"])' in rendered
+    # AGENTS.md readers load schemas up front and get the core tools by default.
+    assert "get_risk" not in rendered
+    assert "get_change_risk" not in rendered
+    # Codex and other AGENTS.md readers name tools their own way.
+    assert "mcp__" not in rendered
+    assert "| Tool | When and why |" not in rendered
 
 
 def test_agents_md_renders_the_full_shared_tool_table() -> None:
-    # AGENTS.md must reach the same tool surface as CLAUDE.md: both render the
-    # single shared table from tool_table.py. Asserting the whole rendered table
-    # is embedded means a future tool added to the registry (and therefore to
-    # TOOL_TABLE_ROWS, which test_tool_table_drift pins to the registry) fails CI
-    # here if AGENTS.md ever stops rendering it. This is the AGENTS.md twin of
-    # the CLAUDE.md guard so the two can never drift apart again.
-    rendered = AgentsMdGenerator().render(_data())
+    # With every default tool listed, AGENTS.md reaches the same tool surface as
+    # CLAUDE.md: both render the single shared table from tool_table.py.
+    # Asserting the whole rendered table is embedded means a future tool added
+    # to the registry (and therefore to TOOL_TABLE_ROWS, which
+    # test_tool_table_drift pins to the registry) fails CI here if AGENTS.md
+    # ever stops rendering it.
+    import dataclasses
+
+    data = dataclasses.replace(
+        _data(), sections=_data().sections | {"tools"}, mcp_tools="standard"
+    )
+    rendered = AgentsMdGenerator().render(data)
 
     assert render_tool_table() in rendered
     for signature, _row in TOOL_TABLE_ROWS.values():
@@ -82,3 +91,40 @@ def test_agents_md_replaces_only_managed_section(tmp_path) -> None:
     assert "Keep this." in content
     assert "old managed text" not in content
     assert "demo-repo" in content
+
+
+def test_a_write_with_nothing_new_leaves_the_file_alone(tmp_path) -> None:
+    generator = AgentsMdGenerator()
+    target = generator.write(tmp_path, _data())
+    first = target.stat().st_mtime_ns
+    import os
+
+    os.utime(target, ns=(first - 10_000_000_000, first - 10_000_000_000))
+    old = target.stat().st_mtime_ns
+
+    generator.write(tmp_path, _data())
+
+    assert target.stat().st_mtime_ns == old
+
+
+def test_agents_md_says_updated_only_when_the_file_changed(tmp_path, monkeypatch) -> None:
+    import io
+
+    from rich.console import Console
+
+    from repowise.cli.editor_integrations import codex
+
+    async def write(repo_path):
+        AgentsMdGenerator().write(repo_path, _data())
+
+    monkeypatch.setattr(codex, "_write_agents_md_async", write)
+    out = io.StringIO()
+    console = Console(file=out, width=120)
+
+    codex.maybe_generate_agents_md(console, tmp_path, agents_md=True)
+    assert "AGENTS.md updated" in out.getvalue()
+
+    out.truncate(0)
+    out.seek(0)
+    codex.maybe_generate_agents_md(console, tmp_path, agents_md=True)
+    assert "updated" not in out.getvalue()

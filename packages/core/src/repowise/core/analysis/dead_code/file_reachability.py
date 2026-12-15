@@ -39,7 +39,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.entry_candidacy import is_reachability_root
@@ -47,15 +47,16 @@ from repowise.core.ids import SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
 from ...ingestion.cohesion import records_no_use
+from ...ingestion.models import NON_CODE_EDGE_TYPES
 from .constants import never_flag_path
 from .cpp_reachability import build_cpp_package_files, is_cpp_file_reachable, is_cpp_path
 from .go_reachability import build_go_package_files, is_go_file_reachable
 from .jvm_reachability import build_jvm_package_files, is_jvm_file_reachable
 
 #: Edge types that record association rather than dependency. A co-change edge
-#: says two files were committed together, which is not a path any code can
-#: take, so it must not answer "does anything import this".
-_NON_DEPENDENCY_EDGES: frozenset[str] = frozenset({"co_changes"})
+#: says two files were committed together and a doc link says prose names a
+#: file; neither is a path any code can take, so neither answers "does anything import this".
+_NON_DEPENDENCY_EDGES: frozenset[str] = NON_CODE_EDGE_TYPES
 
 _JVM_SUFFIXES: tuple[str, ...] = (".java", ".kt")
 
@@ -146,6 +147,8 @@ class ReachabilityRescues:
     #: Apex files a root or a live file reaches (see :mod:`apex_reachability`).
     #: ``None`` is "not checked" and resolves an Apex file to reachable.
     apex_live_files: AbstractSet[str] | None = None
+    #: Checkout used to distinguish licensed libraries from first-party C/C++ code.
+    repo_root: Path | None = None
 
 
 #: Prefix of an :class:`repowise.core.ids.ExternalId`, matched textually rather
@@ -290,7 +293,7 @@ def is_file_reachable(
     # routes, migration scripts. Reached from outside the import graph the same
     # way an entry point is, so this belongs to the question, not to the
     # analyzer that used to own the matcher.
-    if never_flag_path(path):
+    if never_flag_path(path, rescues.repo_root):
         return True
     if path in rescues.whitelist:
         return True

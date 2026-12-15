@@ -6,13 +6,13 @@ Backends
 --------
 SQLite (default)
     Uses ``aiosqlite`` for async I/O and SQLite FTS5 for full-text search.
-    Vector embeddings are stored in :class:`InMemoryVectorStore` by default
-    or :class:`LanceDBVectorStore` when the ``search`` extra is installed.
+    Vector embeddings are stored in :class:`NumpyVectorStore`
+    (``.repowise/vectors``), or :class:`InMemoryVectorStore` for tests.
 
 PostgreSQL
     Uses ``asyncpg``.  Install the ``postgres`` extra:
-    ``pip install "repowise[postgres]"``.  Semantic search still uses
-    LanceDB on this backend; the ``wiki_pages.embedding`` pgvector column
+    ``pip install "repowise[postgres]"``.  Semantic search still uses the
+    local vector store on this backend; the ``wiki_pages.embedding`` pgvector column
     added by the migration is not read or written yet (see #3090).
 
 ``Embedder`` and ``MockEmbedder`` are imported eagerly; every other name loads
@@ -29,6 +29,7 @@ from repowise.core.providers.embedding.base import Embedder, MockEmbedder
 
 #: Submodule -> the names it exports lazily from this package.
 _LAZY_BY_MODULE = {
+    "pr_history": ("load_mined_pr_shas",),
     "crud": (
         "batch_upsert_graph_edges",
         "batch_upsert_graph_metrics",
@@ -168,7 +169,7 @@ _LAZY_BY_MODULE = {
     ),
     "vector_store": (
         "InMemoryVectorStore",
-        "LanceDBVectorStore",
+        "NumpyVectorStore",
         "PgVectorStore",
         "VectorStore",
     ),
@@ -226,8 +227,8 @@ __all__ = [
     "KnowledgeGraphNodeMeta",
     "KnowledgeGraphProjectMeta",
     "KnowledgeGraphTourStep",
-    "LanceDBVectorStore",
     "MockEmbedder",
+    "NumpyVectorStore",
     "Page",
     "PageVersion",
     "PgVectorStore",
@@ -314,6 +315,7 @@ __all__ = [
     "list_external_systems",
     "list_page_ids",
     "list_pages",
+    "load_mined_pr_shas",
     "load_prior_pages",
     "load_stale_structural_file_paths",
     "load_stale_update_targets",

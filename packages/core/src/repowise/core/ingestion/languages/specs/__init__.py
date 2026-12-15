@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from ..spec import LanguageSpec
 from .apex import SPEC as _APEX
+from .arkts import SPEC as _ARKTS
 from .asciidoc import SPEC as _ASCIIDOC
 from .astro import SPEC as _ASTRO
 from .aura import SPEC as _AURA
@@ -51,6 +52,8 @@ from .objectivec import SPEC as _OBJECTIVEC
 from .ocaml import SPEC as _OCAML
 from .openapi import SPEC as _OPENAPI
 from .pascal import SPEC as _PASCAL
+from .pascal_form import SPEC as _PASCAL_FORM
+from .perl import SPEC as _PERL
 from .php import SPEC as _PHP
 from .proto import SPEC as _PROTO
 from .python import SPEC as _PYTHON
@@ -67,6 +70,7 @@ from .soql import SPEC as _SOQL
 from .sql import SPEC as _SQL
 from .svelte import SPEC as _SVELTE
 from .swift import SPEC as _SWIFT
+from .tcl import SPEC as _TCL
 from .terraform import SPEC as _TERRAFORM
 from .toml import SPEC as _TOML
 from .typescript import SPEC as _TYPESCRIPT
@@ -91,6 +95,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _SVELTE,
     _VUE,
     _ASTRO,
+    _ARKTS,
     _GO,
     _RUST,
     _JAVA,
@@ -116,10 +121,15 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _SCALA,
     _DART,
     _PASCAL,
+    # Delphi / FireMonkey / Lazarus forms: no grammar, read by the
+    # ``pascal_forms`` framework handler, which links each to its unit.
+    _PASCAL_FORM,
     _COBOL,
     _GDSCRIPT,
     _VBNET,
     _APEX,
+    _PERL,
+    _TCL,
     # -----------------------------------------------------------------
     # Config / data / markup languages (passthrough — no AST)
     # -----------------------------------------------------------------

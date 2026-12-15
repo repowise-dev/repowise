@@ -164,6 +164,12 @@ def chain_receiver(content: str, dot: int) -> str | None:
     Parentheses are matched backwards without reading strings, which is enough
     for the argument lists of a registration chain.
     """
+    head = chain_head(content, dot)
+    return head[0] if head is not None else None
+
+
+def chain_head(content: str, dot: int) -> tuple[str, int] | None:
+    """The name a call chain ending at the ``.`` at *dot* starts from, and its offset."""
     i = _back_over_space(content, dot - 1)
     for _ in range(64):
         if i < 0:
@@ -176,7 +182,7 @@ def chain_receiver(content: str, dot: int) -> str | None:
             return None
         before = _back_over_space(content, m.start() - 1)
         if before < 0 or content[before] != ".":
-            return m.group()
+            return m.group(), m.start()
         i = _back_over_space(content, before - 1)
     return None
 

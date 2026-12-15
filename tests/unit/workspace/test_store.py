@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -298,6 +299,26 @@ async def test_member_stats_written_after_the_refresh_are_not_served(tmp_path):
     touch_state(root / "api")
     await refresh_workspace_store(config, root)
     assert read_member_stats(path, wanted)["api"]["symbol_count"] == 3
+
+
+async def test_member_stats_stored_by_an_earlier_version_are_read_again(tmp_path):
+    """A row whose figures an earlier release computed (its stamp carries no
+    version, or another one) is not served, and the next refresh rewrites it
+    although the repo's index has not moved."""
+    config, root = await make_workspace(tmp_path)
+    path = await refresh_workspace_store(config, root)
+    wanted = resolved(config, root)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "UPDATE repos SET stats_stamp = ? WHERE alias = 'api'",
+            (db_stamp(repo_db_path(wanted["api"])),),
+        )
+
+    assert set(read_member_stats(path, wanted)) == {"web"}
+    await refresh_workspace_store(config, root)
+    assert read_member_stats(path, wanted) == {
+        a: member_stats(repo_db_path(r)) for a, r in wanted.items()
+    }
 
 
 async def test_member_stats_of_an_unindexed_or_absent_store_are_empty(tmp_path):

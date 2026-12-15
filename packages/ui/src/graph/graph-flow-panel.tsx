@@ -83,7 +83,7 @@ export const GraphFlowPanel = memo(function GraphFlowPanel({
         </span>
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] text-[var(--color-text-tertiary)] tabular-nums">
-            {flows.flows.length} entry points
+            {flows.flows.length} {flows.flows.length === 1 ? "entry point" : "entry points"}
           </span>
           {/* Same close affordance as the Path Finder panel above. */}
           <button

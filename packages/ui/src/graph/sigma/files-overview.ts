@@ -15,7 +15,7 @@
  * as 1,900 individual chords.
  */
 import type Graph from "graphology";
-import { isExternal } from "@repowise-dev/types";
+import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphLink, GraphNode } from "@repowise-dev/types/graph";
 import type { SigmaNodeAttributes, SigmaEdgeAttributes } from "./types";
 import { isStructuralLink } from "./graphology-adapter";
@@ -58,8 +58,15 @@ export function filterOverviewData(
       if (n.node_id !== pinned && isExternal(n.node_id)) external.add(n.node_id);
     }
   }
+  // A path an import names that the index never read (often a directory) is
+  // neither a file nor third-party: not drawn, and in no count, so the key's
+  // files and unlinked files add up to the files the truncation banner counts.
   const present = new Set<string>();
-  for (const n of data.nodes) if (!external.has(n.node_id)) present.add(n.node_id);
+  for (const n of data.nodes) {
+    if (external.has(n.node_id)) continue;
+    if (n.node_id !== pinned && !isExternal(n.node_id) && !isIndexedFile(n)) continue;
+    present.add(n.node_id);
+  }
 
   const linked = new Set<string>();
   if (pinned && present.has(pinned)) linked.add(pinned);

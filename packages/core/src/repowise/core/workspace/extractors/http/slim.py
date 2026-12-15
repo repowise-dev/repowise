@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from ..base import line_at
 from ..langs import PHP
-from ..strings import match_paren
+from ..strings import call_arguments, match_paren
 from .dialect import build_provider_contract
 from .mounts import compose_prefix
 
@@ -49,11 +49,15 @@ def _resolve_route_path(
     close_paren = match_paren(content, open_paren)
     if close_paren < 0:
         return None
-    args_text = content[open_paren + 1 : close_paren]
-    pm = _PATH_LITERAL_RE.search(args_text)
+    args = call_arguments(content, open_paren)
+    if not args or len(args) < 2:
+        return None
+    pm = _PATH_LITERAL_RE.match(args[0].strip())
     if not pm:
         return None
     route_path = pm.group(1)
+    if not route_path.startswith("/"):
+        return None
 
     enclosing = [g for g in groups if g[0] < m.start() < g[1]]
     full_path = ""

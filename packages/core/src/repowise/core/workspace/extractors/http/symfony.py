@@ -22,10 +22,9 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 _ROUTE_ANNOT_RE = re.compile(r"(?:@|#\[\s*)Route\s*\((.*?)\)", re.DOTALL)
-_PATH_ARG_RE = re.compile(r"(?:path\s*[:=]\s*)?[\"']([^\"']+)[\"']")
-_METHODS_ARG_RE = re.compile(
-    r"methods\s*[:=]\s*(?:\{([^}]*)\}|\[([^\]]*)\]|[\"']([^\"']+)[\"'])"
-)
+_NAMED_PATH_RE = re.compile(r"\bpath\s*[:=]\s*[\"']([^\"']+)[\"']")
+_POSITIONAL_PATH_RE = re.compile(r"^\s*[\"']([^\"']+)[\"']")
+_METHODS_ARG_RE = re.compile(r"methods\s*[:=]\s*(?:\{([^}]*)\}|\[([^\]]*)\]|[\"']([^\"']+)[\"'])")
 _CLASS_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
 _FUNC_RE = re.compile(
     r"\b(?:(?:public|protected|private|static|final|abstract)\s+)*function\s+([A-Za-z_]\w*)\s*\("
@@ -48,7 +47,7 @@ def _parse_route(annot_text: str) -> tuple[str, list[str]] | None:
     if not m:
         return None
     args = m.group(1).strip()
-    pm = _PATH_ARG_RE.search(args)
+    pm = _NAMED_PATH_RE.search(args) or _POSITIONAL_PATH_RE.match(args)
     if not pm:
         return None
     return pm.group(1), _parse_methods(args)

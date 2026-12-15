@@ -201,6 +201,7 @@ def screen(monkeypatch: Any):
     monkeypatch.setattr(provider_selection, "_detect_provider_status", lambda _r: {})
     monkeypatch.setattr(module, "outside_lines", lambda _p: ())
     monkeypatch.setattr("repowise.cli.editor_setup.planned_agents", lambda *_a: ("Claude Code",))
+    monkeypatch.setattr("repowise.cli.editor_setup.unplanned_agents", lambda *_a: ())
     monkeypatch.setattr(
         "repowise.cli.editor_setup.is_editor_setup_disabled", lambda _flag=False: False
     )
@@ -292,3 +293,10 @@ def test_e_does_not_ask_file_pages_a_workspace_would_ignore(screen: Any, monkeyp
     plan = screen.drive(EDIT, START)
     assert plan.sync is False
     assert plan.answers.index_only is True
+
+
+def test_the_screen_opens_on_the_default_primary(screen: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(screen.module, "default_primary", lambda repos: "service-2")
+    plan = screen.drive(START)
+    assert plan.primary_alias == "service-2"
+    assert plan.primary_default == "service-2"

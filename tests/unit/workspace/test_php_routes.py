@@ -63,6 +63,26 @@ class ProductController
             "http::DELETE::/catalog/items/{param}",
         }
 
+    def test_named_path_after_methods_is_used(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/Controller/RateController.php",
+            """<?php
+use Symfony\\Component\\Routing\\Annotation\\Route;
+
+class RateController
+{
+    /**
+     * @Route(methods={"PUT"}, path="/rate/{sku}")
+     */
+    public function rate() {}
+}
+""",
+        )
+        providers = _providers(tmp_path)
+        assert "http::PUT::/rate/{param}" in providers
+        assert "http::PUT::PUT" not in providers
+
 
 class TestSlimRoutes:
     def test_slim_routes_and_groups(self, tmp_path: Path) -> None:
@@ -98,3 +118,37 @@ $app->group('/api/v1', function ($group) {
             "http::DELETE::/api/v1/users/{param}",
         }
         assert providers["http::GET::/health"] == ContractOrigin.ROUTE_REGISTRATION
+
+    def test_container_get_is_not_treated_as_slim_route(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "public/index.php",
+            """<?php
+use Slim\\Factory\\AppFactory;
+
+$app = AppFactory::create();
+$settings = $container->get('settings');
+$app->get('/ping', function ($req, $res) { return $res; });
+""",
+        )
+        providers = _providers(tmp_path)
+        assert set(providers.keys()) == {"http::GET::/ping"}
+
+    def test_guzzle_rooted_url_replaces_base_uri_path(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/Client.php",
+            """<?php
+use GuzzleHttp\\Client;
+
+$client = new Client(['base_uri' => 'http://ratings:8080/api']);
+$client->get('/items');
+$client->get('scores');
+""",
+        )
+        consumers = {
+            c.contract_id for c in HttpExtractor().extract(tmp_path, "web") if c.role == "consumer"
+        }
+        assert "http::GET::/items" in consumers
+        assert "http::GET::/api/scores" in consumers
+        assert "http::GET::/api/items" not in consumers

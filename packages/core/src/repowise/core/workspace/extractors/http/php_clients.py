@@ -100,12 +100,16 @@ def _apply_base_uri(
     constants: dict[str, str] | None,
     default_origin: ContractOrigin,
 ) -> tuple[str, ContractOrigin]:
+    from urllib.parse import urljoin
+
     if not bases or recv not in bases:
         return url_arg, default_origin
     resolved_rel = resolve_string(url_arg, PHP_SYNTAX, constants)
     if resolved_rel and _is_relative_url(resolved_rel):
         base = bases[recv]
-        return f"'{base}/{resolved_rel.lstrip('/')}'", ContractOrigin.INSTANCE_BASE
+        if resolved_rel.startswith("/"):
+            return f"'{urljoin(base, resolved_rel)}'", ContractOrigin.INSTANCE_BASE
+        return f"'{base.rstrip('/')}/{resolved_rel}'", ContractOrigin.INSTANCE_BASE
     return url_arg, default_origin
 
 
