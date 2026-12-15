@@ -440,9 +440,7 @@ async def finalize_refactoring_opportunities(
         for recommendation in ranked:
             if recommendation.id not in public_by_storage:
                 continue
-            public_id = public_by_storage.get(
-                getattr(recommendation.suggestion, "id", None)
-            )
+            public_id = public_by_storage.get(getattr(recommendation.suggestion, "id", None))
             # The file's size and reach, which hydration has already computed
             # here and which nothing else on the read path can answer cheaply.
             # Recorded per file so the structural field can plot one mark per
@@ -463,19 +461,20 @@ async def finalize_refactoring_opportunities(
     statuses = {
         item.opportunity_id: opportunity_status(item, plan_status) for item in opportunities
     }
-    opp_paths = {item.file_path for item in opportunities}
+    opp_paths = sorted({item.file_path for item in opportunities})
     is_test_by_path: dict[str, bool] = {}
-    if opp_paths:
+    for start in range(0, len(opp_paths), 500):
+        chunk = opp_paths[start : start + 500]
         node_rows = (
             await session.execute(
                 select(GraphNode.node_id, GraphNode.is_test).where(
                     GraphNode.repository_id == repository_id,
                     GraphNode.node_type == "file",
-                    GraphNode.node_id.in_(opp_paths),
+                    GraphNode.node_id.in_(chunk),
                 )
             )
         ).all()
-        is_test_by_path = {node_id: is_test for node_id, is_test in node_rows}
+        is_test_by_path.update(node_rows)
 
     queue_order = _diversified_order(opportunities, is_test_by_path=is_test_by_path)
     finding_ids = _finding_ids_by_file(findings)
@@ -565,8 +564,7 @@ async def _reconcile_opportunities(
                     # Rows an older model minted can never be composed again;
                     # they are retired below without being read, so this read
                     # does not grow for the life of the repository.
-                    RefactoringOpportunity.refactoring_model_version
-                    == REFACTORING_MODEL_VERSION,
+                    RefactoringOpportunity.refactoring_model_version == REFACTORING_MODEL_VERSION,
                 )
             )
         )
