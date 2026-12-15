@@ -106,7 +106,7 @@ MQTT = TopicDialect(
             requires=_HIVEMQ_CLIENT,
         ),
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?topicFilter\s*\("),
+            head=re.compile(r"(?:[\w$]+\s*\.\s*)?\btopicFilter\s*\("),
             role="consumer",
             label="mqtt.topicFilter",
             extensions=JAVA,
@@ -116,7 +116,7 @@ MQTT = TopicDialect(
             requires=_HIVEMQ_CLIENT,
         ),
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?topic\s*\("),
+            head=re.compile(r"(?:[\w$]+\s*\.\s*)?\btopic\s*\("),
             role="provider",
             label="mqtt.topic",
             extensions=JAVA,

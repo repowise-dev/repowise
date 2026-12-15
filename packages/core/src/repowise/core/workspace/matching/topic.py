@@ -100,7 +100,7 @@ def pattern_matches(syntax: str, pattern: str, name: str) -> bool:
         return _words_match(tuple(words), tuple(name.split(".")))
     if syntax == TOPIC_PATTERN_MQTT:
         words = [w if w != "+" else "*" for w in pattern.lower().split("/")]
-        return _words_match(tuple(words), tuple(name.lower().split("/")))
+        return _words_match(tuple(words), tuple(name.split("/")))
     if syntax == TOPIC_PATTERN_GLOB:
         return fnmatchcase(name, pattern.lower())
     if syntax == TOPIC_PATTERN_REGEX:
