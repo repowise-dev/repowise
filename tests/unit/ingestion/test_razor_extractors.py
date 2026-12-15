@@ -162,15 +162,24 @@ class TestCalls:
         content = b"""@page "/test"
 <button once="Nope" online="Ghost" onclick="RealClick">Click</button>
 <div @oncustom="CustomEvent"></div>
+<button @onclick="BlazorClick">Click</button>
+<button onclick="@ExplicitClick">Click</button>
+<button onclick="@@EscapedClick">Click</button>
+<Child OnClickCallback="ComponentClick" />
 @code {
     void RealClick() {}
     void CustomEvent() {}
+    void BlazorClick() {}
+    void ExplicitClick() {}
+    void EscapedClick() {}
+    void ComponentClick() {}
 }
 """
         parsed = parser.parse_file(_file("Pages/Test.razor"), content)
         targets = {c.target_name for c in parsed.calls}
-        assert "RealClick" in targets
-        assert "CustomEvent" in targets
+        assert {"BlazorClick", "ExplicitClick", "CustomEvent", "ComponentClick"} <= targets
+        assert "RealClick" not in targets
+        assert "EscapedClick" not in targets
         assert "Nope" not in targets
         assert "Ghost" not in targets
 

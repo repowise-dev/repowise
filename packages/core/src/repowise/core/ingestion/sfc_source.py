@@ -622,6 +622,8 @@ def _scan_tag_event_handlers(
     line: int,
     line_pos: int,
     tags: list[tuple[str, int]],
+    *,
+    is_component: bool,
 ) -> tuple[int, int]:
     tag_content = source[tag_start:tag_end]
     for match in _ATTR_PATTERN.finditer(tag_content):
@@ -630,6 +632,11 @@ def _scan_tag_event_handlers(
             continue
         raw_val = match.group(2) if match.group(2) is not None else match.group(3)
         if not raw_val:
+            continue
+        value = raw_val.lstrip()
+        if not (is_component or attr_name.startswith(b"@") or value.startswith(b"@")):
+            continue
+        if value.startswith(b"@@"):
             continue
         attr_offset = tag_start + match.start()
         line += source.count(b"\n", line_pos, attr_offset)
@@ -674,7 +681,7 @@ def _byte_scan_tags(
 
         if scan_event_handlers:
             line, line_pos = _scan_tag_event_handlers(
-                source, tag.start(), tag_end, line, line_pos, state["tags"]
+                source, tag.start(), tag_end, line, line_pos, state["tags"], is_component=bool(name)
             )
 
         pos = tag_end
