@@ -198,9 +198,12 @@ def web_bundle_source(version: str) -> str:
     if not override:
         return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
     if "://" in override:
-        if urlsplit(override).path.endswith(".tar.gz"):
+        parsed = urlsplit(override)
+        if parsed.path.endswith(".tar.gz"):
             return override
-        return f"{override.rstrip('/')}/{WEB_TARBALL}"
+
+        path = f"{parsed.path.rstrip('/')}/{WEB_TARBALL}"
+        return parsed._replace(path=path).geturl()
     path = Path(override).expanduser()
     return str(path / WEB_TARBALL if path.is_dir() else path)
 
