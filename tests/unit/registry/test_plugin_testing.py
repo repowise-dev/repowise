@@ -158,6 +158,43 @@ def test_seam_rules_past_the_shape_are_checked():
     assert "invalid extension 'pdf'" in ext.rule
 
 
+def test_a_report_section_collect_takes_the_context_and_may_be_an_async_callable():
+    async def no_ctx():
+        return None
+
+    class Collector:
+        async def __call__(self, ctx):
+            return None
+
+    [failure] = check_implementation("report-section", Section("t", "s", no_ctx))
+    assert failure.rule == "collect does not take the report context"
+    assert check_implementation("report-section", Section("t", "s", Collector())) == []
+
+
+def test_a_plugin_mcp_tool_named_like_another_is_never_served(monkeypatch):
+    from repowise.core.plugin_testing import _check_mcp_tool
+    from repowise.core.registry import mcp_tool_registry
+    from repowise.core.registry.mcp_tool_registry import MCPToolRegistry
+
+    registry = MCPToolRegistry()
+    monkeypatch.setattr(mcp_tool_registry, "_entries", registry._entries)
+
+    async def kit_twin(name: str) -> dict:
+        """First."""
+        return {}
+
+    first = kit_twin
+
+    async def kit_twin(name: str) -> dict:
+        """Second."""
+        return {}
+
+    registry.register(default=False)(first)
+    registry.register(default=False)(kit_twin)
+    [failure] = _check_mcp_tool("kit_twin")
+    assert failure.rule.startswith("another tool is already named kit_twin")
+
+
 def test_a_dataclass_seam_is_checked_by_its_type():
     async def collect(ctx):
         return None

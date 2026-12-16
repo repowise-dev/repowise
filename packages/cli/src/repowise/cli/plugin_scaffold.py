@@ -218,7 +218,7 @@ async def ${tool}(name: str) -> dict:
     base = os.environ.get(URL.key)
     if not base:
         return {"error": f"{URL.key} is not set where repowise runs"}
-    url = f"{base}/api/services/{urllib.parse.quote(name)}"
+    url = f"{base}/api/services/{urllib.parse.quote(name, safe='')}"
     try:
         return await asyncio.to_thread(_get, url)
     except urllib.error.HTTPError as exc:
@@ -296,7 +296,7 @@ export ${url_key}=https://example.com/hooks/repowise
 
 ```yaml
 events:
-  sinks: [jsonl, ${plugin}]
+  sinks: [jsonl, "${plugin}"]
 ```
 
 `repowise update` then delivers each run's component events to it.
@@ -498,7 +498,7 @@ repowise events --since 1d --format json
 """,
         done="""\
 - After `repowise update`, the receiver has the events `repowise events
-  --since 1d` lists, matched by `id`.
+  --since 1d --format json` lists, matched by `id`.
 """,
     ),
     "mcp-tool": SeamTemplate(
@@ -512,7 +512,8 @@ repowise events --since 1d --format json
 2. Return a dict. Return `{"error": ...}` rather than raising, so the agent
    reads what went wrong. Keep `async def`: the MCP server awaits every tool.
 3. The tool is opt-in (`default=False`). Pass `safety="mutating"` to
-   `register` if it changes anything, so clients ask before calling it.
+   `register` if it changes anything. It marks the tool destructive, and
+   a client that honours the hint asks before calling it.
 4. `${url_key}` is the service's address. `destination=True` reads it from
    the process environment only, so a repository's files never choose it.""",
         fetches=False,
@@ -675,7 +676,7 @@ repowise plugins check
 pytest
 ```
 
-`repowise plugins check` must list `pass` for `${seam}:${plugin}`. A
+`repowise plugins check` must list `pass` for `${seam}:${registered}`. A
 `fail` line names the rule that broke and how to fix it. `skipped` next to a
 setting only means it has no value yet. Add
 `--format json` to either `repowise plugins` command for output a script can
@@ -851,6 +852,7 @@ def _values(seam: str, plugin: str) -> dict[str, str]:
         "token_env": token.key,
         "set_url": f"export {url.key}=https://example.com",
         "tool": tool_name(plugin),
+        "registered": tool_name(plugin) if seam == "mcp-tool" else plugin,
     }
     for key in ("finish", "verify", "use"):
         values[key] = _fill(getattr(spec, key), values)

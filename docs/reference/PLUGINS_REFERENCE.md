@@ -273,7 +273,7 @@ async def catalog_lookup(name: str) -> dict:
     base = os.environ.get(URL.key)
     if not base:
         return {"error": f"{URL.key} is not set where repowise runs"}
-    url = f"{base}/api/services/{urllib.parse.quote(name)}"
+    url = f"{base}/api/services/{urllib.parse.quote(name, safe='')}"
     try:
         return await asyncio.to_thread(_get, url)
     except urllib.error.HTTPError as exc:
@@ -437,7 +437,7 @@ def register():
     event_sinks.register("alerts", PostSink())
 ```
 
-A repository turns it on with `events: {sinks: [jsonl, alerts]}` in
+A repository turns it on with `events: {sinks: [jsonl, "alerts"]}` in
 `.repowise/config.yaml`.
 
 A report section returns its items built with `check()`, or `None` when it

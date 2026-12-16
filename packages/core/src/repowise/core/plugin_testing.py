@@ -334,6 +334,14 @@ def _check_mcp_tool(name: str) -> list[ContractFailure]:
     if not found:
         return []
     fn, problems = found[-1], []
+    if any(other is not fn for other in found):
+        # The server keeps the first tool registered under a name.
+        problems.append(
+            (
+                f"another tool is already named {name}, so the server never serves this one",
+                "give the function a name of its own",
+            )
+        )
     if not inspect.iscoroutinefunction(fn):
         problems.append(
             (f"{name} is not async", f"make `{name}` an `async def`: the MCP server awaits it")
@@ -350,8 +358,19 @@ def _check_mcp_tool(name: str) -> list[ContractFailure]:
 
 def _report_section(impl: Any) -> list[tuple[str, str]]:
     collect = getattr(impl, "collect", None)
-    if callable(collect) and not inspect.iscoroutinefunction(collect):
+    if not callable(collect):
+        return []  # the type check above already names it
+    call = collect if inspect.isroutine(collect) else type(collect).__call__
+    if not inspect.iscoroutinefunction(call):
         return [("collect is not async", "make `collect` an `async def`: the report awaits it")]
+    one = inspect.Parameter("ctx", inspect.Parameter.POSITIONAL_ONLY)
+    if not _accepts(collect, [one]):
+        return [
+            (
+                "collect does not take the report context",
+                "give it the signature `async def collect(ctx)`",
+            )
+        ]
     return []
 
 

@@ -154,7 +154,7 @@ def test_agents_md_runs_update_then_checks_the_effect_for_a_fetching_seam(seam, 
 @pytest.mark.parametrize(
     ("seam", "use"),
     [
-        ("event-sink", "sinks: [jsonl, pg]"),
+        ("event-sink", 'sinks: [jsonl, "pg"]'),
         ("mcp-tool", 'tools: ["+pg_lookup"]'),
         ("report-section", "repowise report assessment --sections pg --format json"),
     ],
