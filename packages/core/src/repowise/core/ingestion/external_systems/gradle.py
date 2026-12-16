@@ -514,13 +514,9 @@ class DeclaredJvmVersions:
         classpath, so it counts only with *unapplied* (the root's version).
         """
         props = _properties(project_dir, self.repo_root, self._props)
-        applies = False
-        for m in _BOOT_PLUGIN_RE.finditer(text):
-            if m.group(2) and not unapplied:
-                continue
-            applies = True
-            if m.group(1) and (version := _resolve_version(m.group(1), props)):
-                found.setdefault("spring-boot", DeclaredVersion("spring-boot", version, file, _line(text, m.start())))
+        applies, plugin_version = _boot_plugin(text, file, props, unapplied)
+        if plugin_version is not None:
+            found.setdefault("spring-boot", plugin_version)
         for m in _ALIAS_RE.finditer(text):
             plugin = self._catalog_plugins().get(_accessor_key(m.group(1)))
             if plugin is not None and (unapplied or not m.group(2)):
@@ -547,6 +543,20 @@ class DeclaredJvmVersions:
                     self._frameworks(text, name, self.repo_root, found, unapplied=True)
             self._root_boot = found.get("spring-boot")
         return self._root_boot
+
+
+def _boot_plugin(
+    text: str, file: str, props: dict[str, str], unapplied: bool
+) -> tuple[bool, DeclaredVersion | None]:
+    """Whether *text* applies the Boot plugin by id, and the first version it gives it."""
+    applies, found = False, None
+    for m in _BOOT_PLUGIN_RE.finditer(text):
+        if m.group(2) and not unapplied:
+            continue
+        applies = True
+        if found is None and m.group(1) and (version := _resolve_version(m.group(1), props)):
+            found = DeclaredVersion("spring-boot", version, file, _line(text, m.start()))
+    return applies, found
 
 
 def _coordinate_versions(text: str, file: str, props: dict[str, str]) -> list[tuple[str, DeclaredVersion]]:
