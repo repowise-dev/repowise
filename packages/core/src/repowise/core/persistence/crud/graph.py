@@ -543,24 +543,12 @@ async def get_static_only_scc_ids(
     return {scc_id for scc_id, found in edges.items() if is_static_only_cycle(found)}
 
 
-async def _drop_excluded_edges_from_degrees(
+async def _excluded_edge_pairs(
     session: AsyncSession,
     repository_id: str,
     exclude_spec: Any,
-    metrics: dict[str, dict],
-) -> None:
-    """Subtract edges touching excluded files from stored in/out degrees.
-
-    The snapshot counts distinct file-level code edges — the NetworkX file
-    subgraph: file/external nodes, no self-loops, no ``co_changes`` /
-    ``documents`` edges — so the adjustment counts the same pairs: distinct
-    ``(source, target)`` rows with both ends file-level, minus self-loops and
-    non-code edges. A pair with one excluded end decrements the kept end's
-    degree; a pair between two excluded files touches no returned row, and a
-    pair between two kept files changes nothing. Nothing is subtracted when
-    the spec excludes no file node, so a repo with no exclusions reads
-    exactly the stored snapshot.
-    """
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """The excluded file nodes, and the distinct code-edge pairs touching one."""
     from repowise.core.exclusion import node_is_excluded
     from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
 
@@ -577,8 +565,6 @@ async def _drop_excluded_edges_from_degrees(
         .all()
     )
     excluded = {n for n in node_ids if node_is_excluded(n, exclude_spec)}
-    if not excluded:
-        return
     pairs: list[tuple[str, str]] = []
     ordered = sorted(excluded)
     for i in range(0, len(ordered), _BATCH_SIZE):
@@ -598,13 +584,36 @@ async def _drop_excluded_edges_from_degrees(
             )
         ).all()
         pairs.extend((row[0], row[1]) for row in rows)
+    return excluded, pairs
+
+
+async def _drop_excluded_edges_from_degrees(
+    session: AsyncSession,
+    repository_id: str,
+    exclude_spec: Any,
+    metrics: dict[str, dict],
+) -> None:
+    """Subtract edges touching excluded files from stored in/out degrees.
+
+    The snapshot counts distinct file-level code edges — the NetworkX file
+    subgraph: file/external nodes, no self-loops, no ``co_changes`` /
+    ``documents`` edges — so the adjustment counts the same pairs: distinct
+    ``(source, target)`` rows with both ends file-level, minus self-loops and
+    non-code edges. A pair with one excluded end decrements the kept end's
+    degree; a pair between two excluded files touches no returned row, and a
+    pair between two kept files changes nothing. Nothing is subtracted when
+    the spec excludes no file node, so a repo with no exclusions reads
+    exactly the stored snapshot.
+    """
+    excluded, pairs = await _excluded_edge_pairs(session, repository_id, exclude_spec)
     for source, target in pairs:
         if source == target or "::" in source or "::" in target:
             continue
-        if source in excluded and target not in excluded and target in metrics:
-            metrics[target]["in_degree"] = max(0, metrics[target]["in_degree"] - 1)
-        elif target in excluded and source not in excluded and source in metrics:
-            metrics[source]["out_degree"] = max(0, metrics[source]["out_degree"] - 1)
+        if (source in excluded) == (target in excluded):
+            continue
+        kept, degree = (target, "in_degree") if source in excluded else (source, "out_degree")
+        if kept in metrics:
+            metrics[kept][degree] = max(0, metrics[kept][degree] - 1)
 
 
 async def get_graph_metrics(
