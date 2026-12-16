@@ -27,8 +27,8 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.model import ReportContext
-from repowise.core.report.remediation.model import unit_id, validate
 from repowise.core.report.remediation.finding_precision import family_of, load_finding_precision
+from repowise.core.report.remediation.model import unit_id, validate
 from repowise.core.report.remediation.units import collect_units, semver_distance, size
 from tests.unit.persistence.helpers import insert_repo
 
