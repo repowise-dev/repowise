@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from repowise.core.code_origin import (
@@ -1923,6 +1925,9 @@ def test_a_folder_whose_readme_says_it_is_a_copy_is_vendored(tmp_path, sentence:
         "Each attempt starts from a fresh copy of the source.",
         "Values are copied from the parent order.",
         "Run `cp` to make a copy of the settings file.",
+        "The defaults are copied from production.",
+        "This configuration is copied from the deployment guide.",
+        "Copied from the old wiki page.",
     ],
 )
 def test_a_readme_that_only_mentions_copying_stays_production(tmp_path, sentence: str) -> None:
@@ -1987,7 +1992,9 @@ def test_a_contributors_file_where_every_file_carries_the_text_stays_production(
 
 
 def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
-    theirs = "/**\n * Copyright (c) 2014, FinancialForce.com, inc\n */\n"
+    grant = "Redistribution and use in source and binary forms"
+    theirs = f"/**\n * Copyright (c) 2014, FinancialForce.com, inc\n * {grant}\n */\n"
+    colleague = "/**\n * Copyright (c) 2024, Jane Employee\n */\n"
     own = "/**\n * Copyright (c) 2013, Andrew Example\n */\n"
     root = _repo(
         tmp_path,
@@ -1997,6 +2004,7 @@ def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
             "app/libs/common/classes/Domain.cls": theirs + "public class Domain {}",
             "app/libs/common/classes/IDomain.cls": "public interface IDomain {}",
             "app/libs/shared/classes/Ours.cls": own + "public class Ours {}",
+            "app/libs/billing/classes/Pricing.cls": colleague + "public class Pricing {}",
             "app/libs/mixed/classes/Theirs.cls": theirs + "public class Theirs {}",
             "app/libs/mixed/classes/Ours.cls": own + "public class Ours {}",
         },
@@ -2005,6 +2013,8 @@ def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
     assert _origin_in(root, "app/libs/common/classes/IDomain.cls") == "vendored"
     assert _origin_in(root, "app/libs/shared/classes/Ours.cls") == "production"
     assert _origin_in(root, "app/libs/mixed/classes/Theirs.cls") == "production"
+    assert _origin_in(root, "app/libs/mixed/classes/Ours.cls") == "production"
+    assert _origin_in(root, "app/libs/billing/classes/Pricing.cls") == "production"
 
 
 def test_a_repository_that_lives_under_lib_is_not_a_shelf(tmp_path) -> None:
@@ -2038,6 +2048,47 @@ def test_unminified_bundles_are_generated() -> None:
     assert code_origin("web/viewer/viewer.js", webpack) == "generated"
     mention = 'const helper = "var __defProp = Object.defineProperty;";\n'
     assert code_origin("web/src/print.js", mention) == "production"
+    docstring = '"""\nvar __defProp = Object.defineProperty;\n"""\n'
+    assert code_origin("src/page.py", docstring) == "production"
+    template = "const t = `\nvar __defProp = Object.defineProperty;\n`;\n"
+    assert code_origin("web/src/template.js", template) == "production"
+
+
+def test_a_workspace_packages_own_banner_stays_production() -> None:
+    banner = "/*! SSO Widget 1.2.3 | Copyright Example Corp | MIT license */\n"
+    assert code_origin("packages/sso/src/login.js", banner, project="acme") == "production"
+
+
+def test_python_beside_robot_framework_suites_is_test(tmp_path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "robot/Shop/tests/cart.robot": "*** Test Cases ***",
+            "robot/Shop/resources/CartPageObject.py": "class Cart: ...",
+            "robot/arm/resources/control.py": "def move(): ...",
+        },
+    )
+    assert _origin_in(root, "robot/Shop/resources/CartPageObject.py") == "test"
+    assert _origin_in(root, "robot/arm/resources/control.py") == "production"
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "# Copyright 2020" + " " * 4000 + "!",
+        "# Copyright 2024 Alice" + " " * 4000 + "Example",
+        "/*! Widget" + " " * 4000 + "*/",
+        "# Copyright " + "2020, " * 600 + "!",
+    ],
+)
+def test_a_padded_head_is_read_in_linear_time(tmp_path, head: str) -> None:
+    started = time.perf_counter()
+    code_origin("src/widget.js", head, project="acme", repo_root=tmp_path)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_an_embedded_nul_in_a_path_does_not_raise(tmp_path) -> None:
+    assert code_origin("lib/foo\x00/bar.py", "x = 1", repo_root=tmp_path) == "production"
 
 
 def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:
@@ -2045,7 +2096,8 @@ def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:
         "pluginManagement {\n"
         '    includeBuild("build-plugin")\n'
         '    includeBuild("gradle-plugin")\n'
-        '    // includeBuild("old-plugin")\n'
+        '    gradlePluginPortal() // includeBuild("old-plugin")\n'
+        '    maven { url = uri("https://repo.example.com") }\n'
         '    repositories { google { content { includeGroup("a") } } }\n'
         "}\n"
         'includeBuild("components")\n'

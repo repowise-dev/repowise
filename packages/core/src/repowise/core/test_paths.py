@@ -165,12 +165,6 @@ _JVM_SUPPORT_MODULE_WORDS: frozenset[str] = frozenset(
     {"utilities", "utils", "util", "support", "fixtures", "helpers", "harness"}
 )
 
-# CumulusCI keeps a project's Robot Framework suites in ``robot/<project>/tests/``
-# and the Python keywords and page objects they load in
-# ``robot/<project>/resources/``.
-_ROBOT_DIR = "robot"
-_ROBOT_RESOURCES_DIR = "resources"
-
 # The separators a directory segment splits into words on.
 _SEGMENT_WORD_SEPARATORS = re.compile(r"[-_.]+")
 
@@ -733,7 +727,7 @@ def _classify_with_context(
     ):
         return "support"
 
-    if not named_test and _is_suite_helper(segments, filename):
+    if not named_test and _in_jvm_support_module(segments):
         return "support"
 
     # ``.github/`` holds CI workflows, actions, issue templates and agent
@@ -769,16 +763,10 @@ def _classify_with_context(
     return "test"
 
 
-def _is_suite_helper(segments: list[str], filename: str) -> bool:
-    """A shared test-helper module's source, or a Robot Framework suite's Python."""
-    if (
-        segments[:1] == [_ROBOT_DIR]
-        and segments[2:3] == [_ROBOT_RESOURCES_DIR]
-        and filename.lower().endswith(".py")
-    ):
-        return True
+def _in_jvm_support_module(segments: list[str]) -> bool:
+    """Whether the file is in a shared test-helper module's main source set."""
     return any(
-        segments[i + 1] == "src"
+        segments[i + 1 : i + 3] == ["src", "main"]
         and segments[i + 3] in _JVM_SOURCE_ROOTS
         and len(words := _words(seg)) > 2
         and words[-2] == "test"

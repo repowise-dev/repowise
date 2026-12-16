@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import PurePosixPath
 
 __all__ = ["comment_text", "holds_copied_notice", "in_copied_package", "in_readme_copy", "squash"]
@@ -27,6 +28,8 @@ __all__ = ["comment_text", "holds_copied_notice", "in_copied_package", "in_readm
 _COMMENT_PREFIXES: tuple[str, ...] = ("<!--", "//", "/*", "--", "#", "*", ";")
 _PREAMBLE_PREFIXES = ("package ", "import ", "from ", "using ", "<?php", "@file:")
 _HEAD_BYTES = 4096
+# A notice fits well inside this; a longer line is data.
+_LINE_CHARS = 300
 
 
 def squash(text: str) -> str:
@@ -79,8 +82,26 @@ _LICENSE_TEXTS = (
 )
 
 
+# "Dual licensed under the MIT license or GPLv3": a grant on a library's own file.
+# Each license is paired with words its text has and a repository's license file
+# under another license does not.
+_GRANT_RE = re.compile(
+    r"\blicen[cs]ed under (?:the |an? )?(mit|apache|bsd|gnu|gpl|lgpl|mpl|mozilla)\b"
+)
+_GRANT_TEXTS = {
+    "mit": "permissionisherebygranted",
+    "apache": "apachelicense",
+    "bsd": "redistributionanduseinsource",
+    "gnu": "gnu",
+    "gpl": "gnu",
+    "lgpl": "gnu",
+    "mpl": "mozillapublic",
+    "mozilla": "mozillapublic",
+}
 # This repository's own file, crediting what it started from.
-_DERIVED_RE = re.compile(r"\b(?:based (?:(?:in part|partly|loosely|heavily) )?(?:up)?on|inspired by)\b")
+_DERIVED_RE = re.compile(
+    r"\b(?:based (?:(?:in part|partly|loosely|heavily) )?(?:up)?on|inspired by)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -88,17 +109,18 @@ class _Notice:
     holders: frozenset[str]
     project_holders: frozenset[str]
     license_text: str | None
+    grant: str | None
     derived: bool
 
 
-_NO_NOTICE = _Notice(frozenset(), frozenset(), None, False)
+_NO_NOTICE = _Notice(frozenset(), frozenset(), None, None, False)
 
 
 def _leading_comments(head: str) -> Iterator[str]:
     """The comment lines above a file's first line of code."""
     in_block = False
     for raw in head.lstrip("\ufeff").splitlines():
-        line = raw.strip()
+        line = " ".join(raw[:_LINE_CHARS].split())
         if not line:
             continue
         text = line if in_block else comment_text(line)
@@ -121,10 +143,12 @@ def _notice(head: str) -> _Notice:
         if match:
             names.add(_HOLDER_END_RE.split(match.group("holder"), maxsplit=1)[0].strip(" .*/"))
     words = " ".join(" ".join(line.strip("* ") for line in lines).lower().split())
+    grant = _GRANT_RE.search(words)
     return _Notice(
         frozenset(key for n in names if (key := squash(n)) not in _NOT_HOLDERS),
         frozenset(squash(n) for n in names if _PROJECT_HOLDER_RE.match(n)),
         next((name for name, phrase in _LICENSE_TEXTS if phrase in words), None),
+        grant.group(1) if grant else None,
         bool(_DERIVED_RE.search(words)),
     )
 
@@ -162,17 +186,31 @@ class _Survey:
     has_shelves: bool
     license_texts: frozenset[str]
     license_files: str
+    names: frozenset[str]
 
     def owns(self, holder: str, *, off_shelf: bool = False) -> bool:
         own = self.own_off_shelf if off_shelf else self.own
-        return holder in own or holder in self.license_files
+        return (
+            holder in own
+            or holder in self.license_files
+            or any(name in holder for name in self.names)
+        )
+
+    def licensed_apart(self, notice: _Notice) -> bool:
+        """Whether the notice licenses its own file: it carries a license text, or
+        grants a license the repository's is not."""
+        if notice.license_text:
+            return True
+        return bool(notice.grant) and _GRANT_TEXTS[notice.grant] not in self.license_files
 
 
 def _read_head(path: str) -> str:
     try:
+        if not os.path.isfile(path):
+            return ""
         with open(path, "rb") as fh:
             return fh.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
-    except OSError:
+    except (OSError, ValueError):
         return ""
 
 
@@ -181,6 +219,7 @@ def _read_head(path: str) -> str:
 @lru_cache(maxsize=64)
 def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
     from .fs_walk import INDEX_BLOCKED_DIRS, walk_repo
+    from .git_refs import remote_name
 
     files = sorted(
         os.path.join(folder, name)
@@ -207,6 +246,7 @@ def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
         off_shelf_files > len(sample) * _SHELVED_SHARE,
         frozenset(t for t, n in texts.items() if n > len(sample) * _TEXT_SHARE),
         _license_files(root),
+        frozenset(filter(None, (squash(os.path.basename(root)), squash(remote_name(root))))),
     )
 
 
@@ -228,16 +268,14 @@ def _license_files(root: str) -> str:
     )
 
 
-def _foreign(notice: _Notice, survey: _Survey, project: str, *, off_shelf: bool = False) -> bool:
+def _foreign(notice: _Notice, survey: _Survey, *, off_shelf: bool = False) -> bool:
     """Whether the notice names holders and none of them is the repository's."""
     return bool(notice.holders) and not any(
-        survey.owns(h, off_shelf=off_shelf) or (project and project in h) for h in notice.holders
+        survey.owns(h, off_shelf=off_shelf) for h in notice.holders
     )
 
 
-def holds_copied_notice(
-    head: str, root: str, project: str | None, suffixes: tuple[str, ...]
-) -> bool:
+def holds_copied_notice(head: str, root: str, suffixes: tuple[str, ...]) -> bool:
     """Whether the notice at the file's top names another project.
 
     Either its holder is a project that is not this one ("The Android Open
@@ -250,7 +288,7 @@ def holds_copied_notice(
     if notice.derived or not (notice.project_holders or notice.license_text):
         return False
     survey = _survey(root, suffixes)
-    if not _foreign(notice, survey, squash(project or os.path.basename(root))):
+    if not _foreign(notice, survey):
         return False
     return bool(notice.project_holders) or notice.license_text not in survey.license_texts
 
@@ -265,37 +303,43 @@ _PACKAGE_FILES = 200
 _NOTICED_SHARE = 2 / 3
 
 
-def in_copied_package(
-    normalized: str, root: str, project: str | None, suffixes: tuple[str, ...]
-) -> bool:
+def in_copied_package(normalized: str, root: str, suffixes: tuple[str, ...]) -> bool:
     """Whether a folder between a library shelf and the file is a copied library."""
     parts = normalized.split("/")[:-1]
     shelf = _shelf_index(parts)
-    if shelf is None:
-        return False
-    name = squash(project or os.path.basename(root))
-    return any(
-        _is_copied_package(os.path.join(root, *parts[: i + 1]), root, name, suffixes)
+    return shelf is not None and any(
+        _is_copied_package(os.path.join(root, *parts[: i + 1]), root, suffixes)
         for i in range(shelf + 1, len(parts))
     )
 
 
-@lru_cache(maxsize=4096)
-def _is_copied_package(folder: str, root: str, project: str, suffixes: tuple[str, ...]) -> bool:
-    """Whether the notices in *folder* cover most of it and none is the repository's."""
+def _source_files(folder: str, suffixes: tuple[str, ...]) -> Iterator[str]:
     from .fs_walk import walk_repo
 
-    files = [
-        os.path.join(here, name)
-        for here, _subdirs, names in walk_repo(folder)
-        for name in names
-        if name.lower().endswith(suffixes)
-    ][:_PACKAGE_FILES]
+    for here, subdirs, names in walk_repo(folder):
+        subdirs.sort()
+        for name in sorted(names):
+            if name.lower().endswith(suffixes):
+                yield os.path.join(here, name)
+
+
+@lru_cache(maxsize=4096)
+def _is_copied_package(folder: str, root: str, suffixes: tuple[str, ...]) -> bool:
+    """Whether the notices in *folder* cover most of it, none is the repository's,
+    and one puts the code under a license of its own.
+
+    The license is what a colleague's bare "Copyright 2024 Jane" lacks.
+    """
+    files = list(islice(_source_files(folder, suffixes), _PACKAGE_FILES))
     notices = [n for n in map(_notice, map(_read_head, files)) if n.holders]
     if not notices or len(notices) < len(files) * _NOTICED_SHARE:
         return False
     survey = _survey(root, suffixes)
-    return survey.has_shelves and all(_foreign(n, survey, project, off_shelf=True) for n in notices)
+    return (
+        survey.has_shelves
+        and all(_foreign(n, survey, off_shelf=True) for n in notices)
+        and any(survey.licensed_apart(n) for n in notices)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -304,13 +348,17 @@ def _is_copied_package(folder: str, root: str, project: str, suffixes: tuple[str
 
 _README_RE = re.compile(r"^readme(?:\.(?:md|markdown|adoc|rst|txt))?$", re.IGNORECASE)
 _README_LINES = 15
-# The sentence has to be about the folder: it opens with "This is", "This
-# source was", "These files are", or with the verb itself.
+# The sentence has to be about the folder's code: "This is a copy of", "This source
+# was taken from", "These header files are vendored from". One about its defaults
+# or its values says nothing. A sentence with no subject needs a link to the source.
 _COPY_SENTENCE_RE = re.compile(
-    r"^\W*(?:(?:this|these|the)\s+(?:[\w`'.\-]+\s+){0,4}?(?:is|are|was|were|has been|have been)\s+"
-    r"(?:[\w`'\-]+\s+){0,3}?)?"
+    r"^\W*(?:"
+    r"(?:this|these|the)\s+(?:(?:[\w`'.\-]+\s+){0,2}?"
+    r"(?:code|sources?|folder|directory|module|package|library|project|class|classes|files?|headers?)\s+)?"
+    r"(?:is|are|was|were|has been|have been)\s+(?:[\w`'\-]+\s+){0,3}?"
     r"(?:(?:copy|copies|fork|(?:vendored|forked|shaded) (?:copy|version))\s+of\b"
-    r"|(?:forked|copied|vendored|taken|imported)\s+(?:\w+\s+)?from\b)",
+    r"|(?:forked|copied|vendored|taken|imported)\s+(?:\w+\s+)?from\b)"
+    r"|(?:forked|copied|vendored)\s+from\b.*https?://)",
     re.IGNORECASE,
 )
 
@@ -325,10 +373,11 @@ def in_readme_copy(normalized: str, root: str) -> bool:
 def _readme_says_copy(folder: str) -> bool:
     try:
         names = [n for n in os.listdir(folder) if _README_RE.match(n)]
-    except OSError:
+    except (OSError, ValueError):
         return False
     for name in names:
-        lines = [x for x in _read_head(os.path.join(folder, name)).splitlines() if x.strip()]
+        text = _read_head(os.path.join(folder, name))
+        lines = [" ".join(x[:_LINE_CHARS].split()) for x in text.splitlines() if x.strip()]
         if any(_COPY_SENTENCE_RE.match(line) for line in lines[:_README_LINES]):
             return True
     return False

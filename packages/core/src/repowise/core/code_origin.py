@@ -400,12 +400,15 @@ _WEBPACK_CHUNK_RE = re.compile(
 )
 _WEBPACK_RUNTIME_RE = re.compile(r"\A\s*/\*{6}/.*?__webpack_require__", re.DOTALL)
 # The same runtime below a license the bundle kept (pdf.js's ``viewer.js``), and
-# the helper esbuild and tsup declare at the top of an unminified bundle.
-_BUNDLER_HELPER_RE = re.compile(
-    r"^(?:/\*{6}/ (?:// The require scope|\(\(\) => \{|var __webpack_)"
-    r"|\s*var __defProp = Object\.defineProperty;)",
-    re.MULTILINE,
+# the helpers esbuild and tsup declare as the first code of an unminified bundle.
+_WEBPACK_SCOPE_RE = re.compile(
+    r"^/\*{6}/ (?:// The require scope|\(\(\) => \{|var __webpack_)", re.MULTILINE
 )
+_ESBUILD_HELPER_RE = re.compile(
+    r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
+    r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
+)
+_SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
 )
@@ -420,10 +423,17 @@ def _is_bundler_output(header: str) -> bool:
     lines = code.count("\n") + 1
     if len(code) >= _MINIFIED_MIN_HEAD and len(code) > _MINIFIED_MEAN_LINE * lines:
         return True
+    return bool(_WEBPACK_CHUNK_RE.search(header) or _WEBPACK_RUNTIME_RE.search(header))
+
+
+def _is_unminified_bundle(name: str, header: str) -> bool:
+    """A script that opens with the runtime helpers only a bundler writes."""
+    if not name.lower().endswith(_SCRIPT_SUFFIXES):
+        return False
+    body = _SHEBANG_RE.sub("", header)
     return bool(
-        _WEBPACK_CHUNK_RE.search(header)
-        or _WEBPACK_RUNTIME_RE.search(header)
-        or _BUNDLER_HELPER_RE.search(header)
+        _WEBPACK_SCOPE_RE.search(header)
+        or _ESBUILD_HELPER_RE.match(body, _LEADING_COMMENTS_RE.match(body).end())
     )
 
 
@@ -898,9 +908,17 @@ _PRESERVED_TITLE_RE = re.compile(
 )
 
 
-def _preserved_title(header: str, project: str) -> bool:
-    first = header.lstrip("\ufeff \t\r\n").partition("\n")[0]
-    return bool(_PRESERVED_TITLE_RE.match(first)) and squash(project) not in squash(first)
+def _preserved_title(name: str, header: str, project: str) -> bool:
+    """The banner must name the file too: a workspace package can be titled with
+    a product name of its own."""
+    first = " ".join(header.lstrip("\ufeff \t\r\n").partition("\n")[0][:300].split())
+    stem = squash(PurePosixPath(name).stem)
+    return (
+        len(stem) >= _MIN_SELF_NAME
+        and stem in squash(first)
+        and bool(_PRESERVED_TITLE_RE.match(first))
+        and squash(project) not in squash(first)
+    )
 
 
 def _homepage_names(stem: str, comments: str) -> bool:
@@ -1319,7 +1337,7 @@ _TOOLING_DIR_TOKENS = frozenset(
 # deeper, a ``build-tools`` package is as likely the product of a repository
 # that ships build tooling.
 _TOOLING_ROOT_DIRS = frozenset(
-    {"build-logic", "build-conventions", "build-tools", "build-tools-internal"}
+    {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
 )
 # A build the root settings script includes inside ``pluginManagement { }``
 # (``includeBuild("build-plugin")``) compiles the Gradle plugins the repository
@@ -1463,7 +1481,7 @@ def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | No
             or _on_native_library_shelf(normalized, name.lower())
             or _in_licensed_library(normalized, name, dirs, repo_root)
             or _in_vendored_project(normalized, dirs, repo_root)
-            or _in_copied_folder(normalized, None, repo_root)
+            or _in_copied_folder(normalized, repo_root)
         )
     )
 
@@ -1541,7 +1559,10 @@ def _is_tooling(
         or _is_benchmark_file(name)
         or _is_dart_tool(name, dirs)
         or name.lower().endswith(_TOOLING_SUFFIXES)
-        or (repo_root is not None and normalized.startswith(_plugin_build_dirs(os.fspath(repo_root))))
+        or (
+            repo_root is not None
+            and normalized.startswith(_plugin_build_dirs(os.fspath(repo_root)))
+        )
     )
 
 
@@ -1681,26 +1702,24 @@ def _is_vendored(
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
-        or _in_copied_folder(normalized, project, repo_root)
+        or _in_copied_folder(normalized, repo_root)
         or bool(
             header
             and repo_root is not None
             and normalized.lower().endswith(_code_suffixes())
-            and holds_copied_notice(header, os.fspath(repo_root), project, _code_suffixes())
+            and holds_copied_notice(header, os.fspath(repo_root), _code_suffixes())
         )
     )
 
 
-def _in_copied_folder(
-    normalized: str, project: str | None, repo_root: str | os.PathLike[str] | None
-) -> bool:
+def _in_copied_folder(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
     """Whether a folder above the file is a library copied in, by its README or
     by the notices of the files in it."""
     if repo_root is None or not normalized.lower().endswith(_code_suffixes()):
         return False
     root = os.fspath(repo_root)
     return in_readme_copy(normalized, root) or in_copied_package(
-        normalized, root, project, _code_suffixes()
+        normalized, root, _code_suffixes()
     )
 
 
@@ -1708,7 +1727,7 @@ def _copied_library(name: str, dirs: list[str], header: str, project: str | None
     scope = _copied_library_scope(name, dirs, project) if header else None
     if scope == "script":
         return _titled_release(name, header, project or "") or _preserved_title(
-            header, project or ""
+            name, header, project or ""
         )
     return scope is not None and _third_party_header(
         name,
@@ -1724,6 +1743,7 @@ def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:
         _declares_generated(name, header)
         or _is_reference_stub(name, dirs, header)
         or _is_bundler_output(header)
+        or _is_unminified_bundle(name, header)
         or _licenses_extracted(name, header)
         or _from_grammar(name, header)
         or _from_llparse(name, header)
@@ -1758,6 +1778,30 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
     code = apex_code(_header_text(text))
     keyword = _APEX_CLASS_KEYWORD_RE.search(code)
     return keyword is not None and _APEX_IS_TEST_RE.search(code, 0, keyword.start()) is not None
+
+
+# CumulusCI keeps a project's Robot Framework suites in ``robot/<project>/tests/``
+# and the Python keywords and page objects they load in ``robot/<project>/resources/``.
+# The suites have to be there: a robotics product can have the same folders.
+_ROBOT_DIR = "robot"
+_ROBOT_SUITE_SUFFIX = ".robot"
+
+
+def _is_robot_suite_python(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
+    parts = PurePosixPath(normalized).parts
+    if repo_root is None or len(parts) < 3 or parts[0] != _ROBOT_DIR:
+        return False
+    return parts[-1].endswith(".py") and _has_robot_suites(
+        os.path.join(os.fspath(repo_root), *parts[:2])
+    )
+
+
+@lru_cache(maxsize=1024)
+def _has_robot_suites(project_dir: str) -> bool:
+    names, subfolders = _entry_names(project_dir)
+    for folder in subfolders:
+        names |= _entry_names(folder)[0]
+    return any(name.endswith(_ROBOT_SUITE_SUFFIX) for name in names)
 
 
 _GO_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -1859,7 +1903,7 @@ def _maintained_origin(
         is_test
         if is_test is not None
         else is_test_related_path(normalized) or declares_test(normalized, header)
-    ):
+    ) or _is_robot_suite_python(normalized, repo_root):
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"

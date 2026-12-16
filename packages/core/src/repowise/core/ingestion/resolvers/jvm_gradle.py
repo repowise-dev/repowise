@@ -52,7 +52,8 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
 _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
-_COMMENTED_LINE_RE = re.compile(r"^[ \t]*//[^\n]*", re.MULTILINE)
+# A line comment, not the ``//`` of a repository's URL.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
     r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
 )
@@ -201,7 +202,7 @@ def included_builds(settings_text: str) -> list[str]:
 def plugin_builds(settings_text: str) -> list[str]:
     """The :func:`included_builds` a settings script composes in only for their
     Gradle plugins: those inside ``pluginManagement { }``."""
-    text = _COMMENTED_LINE_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
     opening = _PLUGIN_MANAGEMENT_RE.search(text)
     if opening is None:
         return []
