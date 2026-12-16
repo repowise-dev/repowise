@@ -82,7 +82,9 @@ nothing names and nothing falls through into, at low confidence and never
 deletion-ready. Apex dead-code findings are review-only, since the platform
 also reaches classes by name.
 
-The COBOL and Apex grammars download on first use. Offline, set
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use. Apex
+reads queries passed as string literals (`Database.query`, `Search.query`) with
+the SOQL and SOSL grammars. Offline, set
 `REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
 <dir>` stages that cache on a machine with network access, and you copy `<dir>`
 to the offline machine. `repowise doctor` reports whether each grammar is
