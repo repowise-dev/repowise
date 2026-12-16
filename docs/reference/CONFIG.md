@@ -1430,7 +1430,7 @@ and carries on.
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
 | `REPOWISE_EMBEDDING_DECLARED_DIMS` | unset | > 0 | Vector width an OpenAI-compatible server really returns, when it differs from the width requested. |  |
-| `REPOWISE_EMBEDDING_MAX_CHARS` | `16000` | 0-16000 | Characters of each page sent to the embedder. Lower it for a model with a short input window, such as a 512-token model on a self-hosted server. |  |
+| `REPOWISE_EMBEDDING_MAX_CHARS` | `16000` | 1-16000 | Characters of each page sent to the embedder. Lower it for a model with a short input window, such as a 512-token model on a self-hosted server. |  |
 | `REPOWISE_EMBEDDING_TIMEOUT` | unset | > 0 | Seconds one embedding request may take. Unset uses the embedder's own. |  |
 | `REPOWISE_EMBED_DOC_PREFIX` | unset |  | Text put before each document before embedding (e.g. "passage: "). |  |
 | `REPOWISE_EMBED_QUERY_PREFIX` | unset |  | Text put before each search query before embedding (e.g. "query: "). |  |
