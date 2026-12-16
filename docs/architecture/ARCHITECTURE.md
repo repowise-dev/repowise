@@ -1635,7 +1635,7 @@ Full configuration with defaults (`.repowise/config.yaml`):
 ```yaml
 provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
 model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | litellm | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true

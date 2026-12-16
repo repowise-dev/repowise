@@ -87,8 +87,10 @@ reads queries passed as string literals (`Database.query`, `Search.query`) with
 the SOQL and SOSL grammars. Offline, set
 `REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
 <dir>` stages that cache on a machine with network access, and you copy `<dir>`
-to the offline machine. `repowise doctor` reports whether each grammar is
-cached.
+to the offline machine. `repowise offline bundle <dir>` stages it together
+with the embedding model and the web UI. With `REPOWISE_OFFLINE` set, a
+grammar that is not cached fails at once with that fix and is never
+downloaded. `repowise doctor` reports whether each grammar is cached.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
