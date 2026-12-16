@@ -259,14 +259,17 @@ def plan_backlog(
     context: BacklogContext,
     grouping: Mapping[str, float],
     weight: Callable[[Unit], float],
+    linked: bool = False,
 ) -> Backlog:
     """Group *units* into packages with dependencies, quick wins, phases and a roadmap.
 
     *grouping* holds ``max_package`` and ``min_package`` in *weight*'s unit
     (:data:`DEFAULT_GROUPING_POINTS` fill a missing key). The input units are
     not changed: :attr:`Backlog.units` holds copies, plus the added test units.
+    *linked* says :func:`link_tests_first` already ran over a wider set than
+    *units* (a re-run plans only its new units), so no test unit is added here.
     """
-    all_units = link_tests_first(units)
+    all_units = list(units) if linked else link_tests_first(units)
     sold = [u for u in all_units if is_open(u)]
     groups = group_units(
         sold,

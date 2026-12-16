@@ -26,6 +26,7 @@ from typing import Any, cast
 
 import yaml
 
+from repowise.core.analysis.health.effort import EFFORT_WEIGHT
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.backlog import (
     DEFAULT_GROUPING_HOURS,
@@ -40,7 +41,7 @@ from repowise.core.report.remediation.backlog import (
     unit_weight,
 )
 from repowise.core.report.remediation.backlog_links import dependency_edges, is_open
-from repowise.core.report.remediation.backlog_package import package_effort, quick_wins
+from repowise.core.report.remediation.backlog_package import quick_wins, refresh_package
 from repowise.core.report.remediation.finding_precision import (
     FindingPrecision,
     load_finding_precision,
@@ -133,29 +134,28 @@ def _grouping(units: list[Unit], profile: Mapping[str, Any]) -> Mapping[str, flo
     """The profile's limits, else hours when the sizer wrote any, else size points."""
     if profile.get("grouping"):
         return profile["grouping"]
-    sized = any(u.get("effort") for u in units)
-    return DEFAULT_GROUPING_HOURS if sized else DEFAULT_GROUPING_POINTS
+    return DEFAULT_GROUPING_HOURS if any(map(_has_hours, units)) else DEFAULT_GROUPING_POINTS
 
 
-def _rerun_suffix(backlog: Backlog, run: int, held: set[str], taken: set[str]) -> list[Package]:
-    """*backlog*'s packages renamed ``-r<run>``, without units a frozen package holds.
+def _has_hours(unit: Unit) -> bool:
+    return bool((unit.get("effort") or {}).get("hours"))
 
-    A package left empty is dropped with the edges to it.
+
+def _weigher(units: list[Unit]) -> Callable[[Unit], float]:
+    """:func:`unit_weight` in one measure for the run: hours when the sizer wrote any.
+
+    A unit the sizer left without hours then weighs its size points at the
+    run's own hours per point. Only grouping and shares read that weight: the
+    unit's ``effort`` stays empty.
     """
-    rename = {p["id"]: f"{p['id']}-r{run}" for p in backlog.packages}
-    kept: list[Package] = []
-    for pkg in backlog.packages:
-        units = [u for u in pkg["units"] if u not in held]
-        if units:
-            kept.append({**pkg, "id": rename[pkg["id"]], "units": units})
-    live = {p["id"] for p in kept} | taken
-    for pkg in kept:
-        pkg["depends_on"] = [
-            {**d, "package": rename.get(d["package"], d["package"])}
-            for d in pkg["depends_on"]
-            if rename.get(d["package"], d["package"]) in live
-        ]
-    return kept
+    sized = [u for u in units if _has_hours(u)]
+    points = sum(EFFORT_WEIGHT[u["size"]["bucket"]] for u in sized)
+    rate = sum(unit_weight(u) for u in sized) / points if points else 1.0
+
+    def weigh(unit: Unit) -> float:
+        return unit_weight(unit) if _has_hours(unit) else unit_weight(unit) * rate
+
+    return weigh
 
 
 def _relink(packages: list[Package], units: list[Unit], new: set[str], ctx: BacklogContext) -> None:
@@ -177,18 +177,22 @@ def _relink(packages: list[Package], units: list[Unit], new: set[str], ctx: Back
         pkg["phase"] = phases[pkg["id"]]
 
 
-def _freeze(baseline: Mapping[str, Any], units: list[Unit], payoff: Any) -> tuple[list, list]:
+def _freeze(
+    baseline: Mapping[str, Any], units: list[Unit], payoff: Any, weight: Callable[[Unit], float]
+) -> tuple[list[Package], list[Unit]]:
     """Baseline packages over the open units of this run, and the units left over."""
     from repowise.core.report.remediation.delta import freeze_packages, relocations
 
     moved = relocations(baseline.get("units") or (), units, payoff=payoff)
     frozen, fresh = freeze_packages(baseline, units, relocated=moved)
     by_id = {u["id"]: u for u in units}
-    for pkg in frozen:
-        # Ceiling: scope, files and risks stay the baseline's; effort follows the open units.
-        pkg["units"] = [u for u in pkg["units"] if is_open(by_id[u])]
-        pkg["effort"] = package_effort([by_id[u] for u in pkg["units"]])
-    return frozen, fresh
+    packages = [
+        refresh_package(
+            cast(Package, pkg), [by_id[u] for u in pkg["units"] if is_open(by_id[u])], weight
+        )
+        for pkg in frozen
+    ]
+    return packages, cast(list[Unit], fresh)
 
 
 def _plan_against_baseline(
@@ -197,22 +201,24 @@ def _plan_against_baseline(
     *,
     context: BacklogContext,
     grouping: Mapping[str, float],
+    weight: Callable[[Unit], float],
     payoff: Any,
 ) -> Backlog:
-    """Baseline packages frozen over *units*; new units planned into ``-r<k>`` packages."""
+    """Baseline packages frozen over *units*; new units planned into ``-r<k>`` packages.
+
+    *units* are linked already (:func:`link_tests_first`), so a new unit whose
+    test unit sits in a frozen package waits for that package.
+    """
     from repowise.core.report.remediation.delta import run_number
 
-    frozen, fresh = _freeze(baseline, units, payoff)
-    planned = plan_backlog(
-        cast(list[Unit], fresh), context=context, grouping=grouping, weight=unit_weight
-    )
-    held = {u for p in frozen for u in p["units"]}
-    new = _rerun_suffix(planned, run_number(baseline) + 1, held, {p["id"] for p in frozen})
-    all_units = list({u["id"]: u for u in [*units, *planned.units]}.values())
-    packages = [*cast(list[Package], frozen), *new]
-    _relink(packages, all_units, {p["id"] for p in new}, context)
-    wins = quick_wins([u for u in all_units if is_open(u)])
-    return Backlog(all_units, packages, wins, roadmap(packages))
+    frozen, fresh = _freeze(baseline, units, payoff, weight)
+    planned = plan_backlog(fresh, context=context, grouping=grouping, weight=weight, linked=True)
+    run = run_number(baseline) + 1
+    new: list[Package] = [{**p, "id": f"{p['id']}-r{run}"} for p in planned.packages]
+    packages = [*frozen, *new]
+    _relink(packages, units, {p["id"] for p in new}, context)
+    wins = quick_wins([u for u in units if is_open(u)])
+    return Backlog(units, packages, wins, roadmap(packages))
 
 
 def _size_packages(
@@ -220,13 +226,15 @@ def _size_packages(
 ) -> None:
     by_id = {u["id"]: u for u in units}
     for pkg in packages:
+        if not pkg["units"]:
+            continue  # a closed baseline package: no work left, so no setup either
         members = [cast(dict[str, Any], by_id[u]) for u in pkg["units"]]
         extra = sizer.size_package(cast(dict[str, Any], pkg), members, profile)
         cast(dict[str, Any], pkg["effort"]).update(extra)
 
 
 def _backlog_column(alias: str, backlog: Backlog) -> dict[str, Any]:
-    packages = [p for p in backlog.packages if p["repo"] == alias]
+    packages = [p for p in backlog.packages if p["repo"] == alias and p["units"]]
     sold = [u for u in backlog.units if u["repo"] == alias and is_open(u)]
     out: dict[str, Any] = {
         "units": len(sold),
@@ -284,6 +292,9 @@ def check_document(document: Any) -> None:
         raise RemediationError("not a valid remediation document: the top level is not an object")
     try:
         errors = validate(dict(document))
+        for key in ("repos", "sections", "roadmap"):  # read by the renderers, not by validate
+            if not all(isinstance(row, Mapping) for row in document.get(key) or ()):
+                errors.append(f"{key}: an entry is not an object")
     except (AttributeError, TypeError) as exc:  # a list or a field of the wrong type
         errors = [f"malformed field ({exc})"]
     if errors:
@@ -332,13 +343,13 @@ def _plan(
     for unit in units:
         unit["effort"] = cast(Any, sizer.size_unit(cast(dict[str, Any], unit), profile))
     context = _context(read, units, profile)
-    grouping = _grouping(units, profile)
+    grouping, weight = _grouping(units, profile), _weigher(units)
     if baseline is None:
-        backlog = plan_backlog(units, context=context, grouping=grouping, weight=unit_weight)
+        backlog = plan_backlog(units, context=context, grouping=grouping, weight=weight)
     else:
         payoff = _per_repo(read, "payoff", None)
         backlog = _plan_against_baseline(
-            units, baseline, context=context, grouping=grouping, payoff=payoff
+            units, baseline, context=context, grouping=grouping, weight=weight, payoff=payoff
         )
     _size_packages(backlog.packages, backlog.units, sizer, profile)
     for m in read:

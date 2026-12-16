@@ -465,15 +465,16 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     """Rows by themes, each cell the effort in it and its worst risk level.
 
     Rows are repos, or a single repo's components (``"(root)"`` for none).
-    The measure is ``hours`` (the point estimate, with ``range``) when a sizer
-    wrote hours on any package, else ``size_points``. Returns ``{"by",
+    The measure is ``hours`` (the point estimate, with ``range``) when every
+    package with a unit has hours, else ``size_points``. Returns ``{"by",
     "measure", "rows", "columns", "cells"}``; ``cells[row][theme]`` is
     ``{"value", "level", "packages"}`` plus ``range`` with hours.
     """
     packages = document.get("packages") or []
     units = {u["id"]: u for u in document.get("units") or []}
     by = "component" if len({p["repo"] for p in packages}) == 1 else "repo"
-    hours = any((p.get("effort") or {}).get("hours") for p in packages)
+    sized = [(p.get("effort") or {}).get("hours") for p in packages if p.get("units")]
+    hours = bool(sized) and all(sized)
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
         row = pkg["repo"] if by == "repo" else (pkg.get("component") or "(root)")

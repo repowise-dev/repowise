@@ -1152,16 +1152,17 @@ async def find_unit_item(
 ) -> Item | None:
     """The sold unit *item_id* as a markable item, or ``None`` (:func:`.marks.find_item`)."""
     from repowise.core.persistence.models import Repository
+    from repowise.core.workspace.config import member_alias
 
     repo = await session.get(Repository, repository_id)
     if repo_root is None:
         repo_root = Path(repo.local_path) if repo is not None and repo.local_path else Path(".")
     root = Path(repo_root)
     # Every candidate, whatever table sold it, under each alias a report may
-    # have named the repository by (its name, its folder). Ceiling: a workspace
-    # alias that is neither is not tried.
+    # have named the repository by: its workspace alias, its name, its folder.
     c = await _collect(ReportContext(session, repository_id, root), _SizeAll.make(), False)
-    aliases = {a for a in (repo.name if repo is not None else None, root.name) if a}
+    names = (member_alias(root), repo.name if repo is not None else None, root.name)
+    aliases = {a for a in names if a}
     for unit, members in c.units:
         ids = {unit_id(a, unit["theme"], unit["kind"], unit["identity"]) for a in aliases}
         if item_id in ids:

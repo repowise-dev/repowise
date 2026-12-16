@@ -15,7 +15,7 @@ Three checks come before any unit counts as progress:
 - **Scope and inputs.** A unit whose repo is missing from the re-run, or whose
   layer lost its input (a coverage report, an advisory file, see
   :data:`LAYER_INPUTS`), or that the re-run judged under another
-  ``sellable.yaml`` version, is ``not_assessed``. KPIs compare only the repos
+  ``finding_precision.yaml`` version, is ``not_assessed``. KPIs compare only the repos
   in both runs, and the block names the repos left out.
 - **A fresh look.** A resolved claim needs the unit's file analysed again in
   the re-run, asked of *file_state*. A file the re-run could not parse or did
@@ -286,7 +286,9 @@ class _Judge:
         self.lost_inputs = {
             repo: _lost(had, after_inputs.get(repo, {})) for repo, had in before_inputs.items()
         }
-        self.sellable_changed = _sellable_version(baseline) != _sellable_version(current)
+        self.finding_precision_changed = _finding_precision_version(
+            baseline
+        ) != _finding_precision_version(current)
         self.by_target: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
         for unit in self.current_units.values():
             loc = _location(unit)
@@ -309,6 +311,11 @@ class _Judge:
         lost = LAYER_INPUTS.get(unit.get("layer", ""))
         if lost and lost in self.lost_inputs.get(unit["repo"], ()):
             return {"state": "not_assessed", "evidence": [f"the re-run had no {lost} input"]}
+        if self.finding_precision_changed:
+            return {
+                "state": "not_assessed",
+                "evidence": ["the re-run used another finding_precision.yaml"],
+            }
         return None
 
     def _present(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -330,8 +337,6 @@ class _Judge:
         return row
 
     def _gone(self, unit: Mapping[str, Any]) -> dict[str, Any]:
-        if self.sellable_changed:
-            return {"state": "not_assessed", "evidence": ["the re-run used another sellable.yaml"]}
         loc = _location(unit)
         if not loc.get("path"):
             return {"state": "unknown", "evidence": ["no longer detected, the unit names no file"]}
@@ -406,32 +411,75 @@ def _hours(units: list[Mapping[str, Any]]) -> list[float] | None:
     return [round(sum(h[i] for h in efforts if h), 2) for i in range(3)]
 
 
-def _package_rows(baseline: Mapping[str, Any], states: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Burn-down per baseline package, from the baseline's own per-unit sizes."""
+def _frozen_sizes(
+    package: Mapping[str, Any], units: Mapping[str, Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Each frozen unit's baseline size, and the id it has in this document (``now``).
+
+    A document that is itself a re-run carries the record of its own baseline,
+    so a unit resolved in an earlier run stays in the package total.
+    """
+    held = package.get("baseline_sizes")
+    if held is not None:
+        return {i: dict(rec) for i, rec in held.items()}
+    return {
+        i: {
+            "bucket": (units[i].get("size") or {}).get("bucket"),
+            "hours": _unit_hours(units[i]),
+            "now": i,
+        }
+        for i in package.get("units") or ()
+        if i in units
+    }
+
+
+def _package_rows(
+    baseline: Mapping[str, Any], states: Mapping[str, str], present: set[str]
+) -> list[dict[str, Any]]:
+    """Burn-down per baseline package, from the sizes its units were frozen at.
+
+    A unit resolved in an earlier run stays resolved unless this run detects
+    it again (*present* holds this run's unit ids).
+    """
     weights = ((baseline.get("sizing") or {}).get("values") or {}).get(
         "bucket_weights"
     ) or _DEFAULT_WEIGHTS
     units = {u["id"]: u for u in baseline.get("units") or ()}
-    return [
-        _package_row(
-            pkg["id"], [units[i] for i in pkg.get("units") or () if i in units], states, weights
-        )
-        for pkg in baseline.get("packages") or ()
-    ]
+    before = {
+        row["id"]: set(row.get("resolved_units") or ())
+        for row in (baseline.get("delta") or {}).get("packages") or ()
+    }
+    rows = []
+    for pkg in baseline.get("packages") or ():
+        sizes = _frozen_sizes(pkg, units)
+        earlier = before.get(pkg["id"], set())
+        done = [
+            i
+            for i, rec in sizes.items()
+            if states.get(rec["now"]) in _RESOLVED
+            or (rec["now"] not in states and i in earlier and rec["now"] not in present)
+        ]
+        rows.append(_package_row(pkg["id"], sizes, done, weights))
+    return rows
 
 
 def _package_row(
     package: str,
-    members: list[Mapping[str, Any]],
-    states: Mapping[str, str],
+    sizes: Mapping[str, Mapping[str, Any]],
+    resolved: list[str],
     weights: Mapping[str, int],
 ) -> dict[str, Any]:
-    done = [u for u in members if states.get(u["id"]) in _RESOLVED]
+    frozen = {
+        i: {"size": {"bucket": rec["bucket"]}, "effort": {"hours": rec["hours"]}}
+        for i, rec in sizes.items()
+    }
+    members, done = list(frozen.values()), [frozen[i] for i in resolved]
     hours_total = _hours(members)
     return {
         "id": package,
         "units_total": len(members),
         "units_resolved": len(done),
+        "resolved_units": resolved,
         "size_points_total": _points(members, weights),
         "size_points_resolved": _points(done, weights),
         "hours_total": hours_total,
@@ -553,9 +601,9 @@ def compute_delta(
         "comparable_reason": why,
         "repos": repos,
         "inputs": {
-            "sellable": {
-                "baseline": _sellable_version(baseline),
-                "current": _sellable_version(current),
+            "finding_precision": {
+                "baseline": _finding_precision_version(baseline),
+                "current": _finding_precision_version(current),
             },
             "lost": {repo: sorted(lost) for repo, lost in judge.lost_inputs.items() if lost},
         },
@@ -567,13 +615,13 @@ def compute_delta(
         "units": rows,
         "new_units": new_units,
         "relocated": moved,
-        "packages": _package_rows(baseline, states),
+        "packages": _package_rows(baseline, states, {u["id"] for u in current_units}),
         "kpis": _kpis(baseline, current, repos["compared"], comparable=comparable, states=states),
     }
 
 
-def _sellable_version(document: Mapping[str, Any]) -> Any:
-    return (document.get("sellable") or {}).get("version")
+def _finding_precision_version(document: Mapping[str, Any]) -> Any:
+    return (document.get("finding_precision") or {}).get("version")
 
 
 def _repos_block(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -600,7 +648,8 @@ def freeze_packages(
 
     Every baseline package keeps its id, and its frozen unit list in
     ``baseline_units`` (carried over from a baseline that was itself a
-    re-run). Its ``units`` are the re-run units it already held
+    re-run), with the size each unit was frozen at in ``baseline_sizes``.
+    Its ``units`` are the re-run units it already held
     (a relocated unit stays in its old package under its new id), so grouping
     thresholds never move a baseline unit. The units left over are new: the
     caller groups them into new packages with ``package_id(..., rerun=k)``,
@@ -610,6 +659,7 @@ def freeze_packages(
     moved = dict(relocated or {})
     current = list(units)
     present = {u["id"] for u in current}
+    before = {u["id"]: u for u in baseline.get("units") or ()}
     kept: list[dict[str, Any]] = []
     held: set[str] = set()
     for pkg in baseline.get("packages") or ():
@@ -617,7 +667,17 @@ def freeze_packages(
         known = dict.fromkeys([*(pkg.get("units") or ()), *frozen])
         now = [i for i in dict.fromkeys(moved.get(i, i) for i in known) if i in present]
         held.update(now)
-        kept.append({**copy.deepcopy(dict(pkg)), "units": now, "baseline_units": frozen})
+        sizes = _frozen_sizes(pkg, before)
+        for rec in sizes.values():
+            rec["now"] = moved.get(rec["now"], rec["now"])
+        kept.append(
+            {
+                **copy.deepcopy(dict(pkg)),
+                "units": now,
+                "baseline_units": frozen,
+                "baseline_sizes": sizes,
+            }
+        )
     return kept, [u for u in current if u["id"] not in held]
 
 

@@ -65,11 +65,19 @@ def _check_sizer(sizer: str | None, sizing: Path | None) -> None:
 
 def _build(target: Any, **options: Any) -> dict[str, Any]:
     from repowise.cli.commands.report_assessment_cmd import _scope
+    from repowise.core.persistence.database import get_configured_db_url
     from repowise.core.report.remediation.build import RemediationError, build_remediation
     from repowise.core.workspace.registry import repo_db_path
 
     repos, scope = _scope(target)
     if scope["kind"] == "repo" and not repo_db_path(repos[0][1]).is_file():
+        # Ceiling: members are read from their own wiki.db, as `report estate` reads them.
+        # Reading a shared database needs the workspace store opener to resolve it too.
+        if get_configured_db_url() is not None:
+            raise click.ClickException(
+                f"No .repowise/wiki.db in {repos[0][1]}. `report remediation` reads a repo's own "
+                "index, not the database REPOWISE_DB_URL names."
+            )
         raise click.ClickException(f"No index for {repos[0][1]}. Run `repowise init` there first.")
     # Dead code another member uses is cut, as the assessment report cuts it.
     contexts = {
