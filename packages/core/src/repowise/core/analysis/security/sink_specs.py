@@ -137,7 +137,7 @@ JAVA = SinkSpec(
     deserializers=frozenset({"ObjectInputStream"}),
     deserialize_calls=frozenset(),
     deserialize_guard=re.compile(
-        r"\b(?:ObjectOutputStream|setObjectInputFilter|getResource\w*)\b"
+        r"\b(?:ObjectOutputStream|setObjectInputFilter|\w*SerializationFilter\w*|getResource\w*)\b"
     ),
     tls_calls=frozenset({"setHostnameVerifier", "setDefaultHostnameVerifier",
                          "setSSLHostnameVerifier", "hostnameVerifier", "loadTrustMaterial"}),
