@@ -2569,6 +2569,8 @@ class TestValueNamesSomething:
             'var accentToken = "var(--accent, #61a8ff)";\n',
             "const REDACTED_LINK_TOKEN = '[link removed]';\n",
             'private const string IdToken = "[GTM_ID]";\n',
+            'builder.Password = "(removed)";\n',
+            'String password = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";\n',
             'private const string PrivateDataToken = "PrivateData";\n',
             'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',
             'static final String THIRD_PARAM_TOKEN = "&client_secret=";\n',
@@ -2618,6 +2620,8 @@ class TestValueNamesSomething:
             'newPassword = "newPasswordString"\n',
             'USER_PROPERTY_CHANGE_PASSWORD = "forcePassword"\n',
             'API_TOKEN = "productionAccessKey"\n',
+            'PM27086_ResetInputPassword = "pm-27086-reset-input-password"\n',
+            'ClientHashedPassword = "password_hash_b64"\n',
             'OPTION_PASSWORD = "send-mail-password"\n',
             'SESSIONCONFIGTOKEN = "sessionconfigurationdata"\n',
             'COOKIE_SECRET = "OceanBisonCactusSunset"\n',
@@ -2628,6 +2632,16 @@ class TestValueNamesSomething:
     def test_a_value_that_could_be_either_rates_low(self, source: str) -> None:
         assert [severity for _kind, severity in self._found(source)] == ["low"]
 
+
+    def test_a_password_read_from_a_command_is_not_one(self) -> None:
+        source = """DB_PASSWORD="$(grep -oP 'PASSWORD=["]?\\K' .env)"\n"""
+        assert self._found(source, "setup.sh") == []
+
+    @pytest.mark.parametrize(("name", "severity"), [("TEST_FAKE_KEY", "low"), ("SIGNING_KEY", "high")])
+    def test_a_pem_key_named_as_a_fake_rates_low(self, name: str, severity: str) -> None:
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+        source = f'const {name}: &str = "-----BEGIN PRIVATE ' + f'KEY-----\n{body}\n";\n'
+        assert self._found(source, "src/keys.rs") == [("private_key_pem", severity)]
 
     def test_a_password_in_a_markup_comment_is_an_example(self) -> None:
         user = '<User name="a" password="Tr0ub4dor&amp;3x"/>\n'

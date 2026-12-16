@@ -39,6 +39,8 @@ A keyword secret whose value names something is skipped too, in any language:
 - A value that repeats the words of the constant it is assigned to
   (`INVALID_PASSWORD = "invalidPasswordMessage"`, `AuthToken = "Twilio.AuthToken"`).
 - A URI or URN made of words, with no random part and no credentials.
+- A query parameter (`"&client_secret="`), the output of a command (`$(...)`) and
+  the character set of a generator.
 - A message of six or more words, and bracketed text such as `[link removed]` or
   `[GTM_ID]`.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
@@ -105,13 +107,15 @@ summarises.
   severity wherever it sits.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
+- **Keys named as fakes.** A PEM key is `low` when the name it is assigned to says
+  `fake`, `dummy`, `mock`, `example` or `sample`.
 - **Constant commands.** An `exec_call` through `child_process` whose command is
   one literal (`execSync("git status")`) is `low`, unless the shell fills in a
   part of it (`$USER`).
 - **Values that may be a name.** A keyword secret made of words is `low` when the
   words repeat its own name or name a credential
   (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
-  identifier (`CLAIM_TOKEN`, `USER_PROPERTY_PASSWORD`). So is a vendor's public
+  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`). So is a vendor's public
   client key (`phc_`, `pk_live_`, `pk.eyJ`).
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).

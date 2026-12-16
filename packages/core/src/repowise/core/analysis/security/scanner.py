@@ -29,6 +29,7 @@ from .paths import (
     PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
     _is_compiled_source,
+    _is_demo_key_line,
     _is_low_for_path,
     _is_low_severity_path,
     is_public_client_key,
@@ -269,7 +270,10 @@ def scan_source(
             findings.append(
                 {
                     "kind": kind,
-                    "severity": severity,
+                    "severity": "low"
+                    if kind == "private_key_pem"
+                    and _is_demo_key_line(source[line_start:line_end])
+                    else severity,
                     "snippet": _snippet(source[line_start:line_end]),
                     "line": start_line,
                     # The last line the match spans, so a diff-scoped reader
