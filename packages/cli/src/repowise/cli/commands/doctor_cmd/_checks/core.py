@@ -536,13 +536,14 @@ def _runtime_grammar_row(tag: str, loss: str, *, certain: bool = True) -> Doctor
     An uncertain loss (a file may not use the grammar at all) warns, not fails.
     """
     from repowise.core.ingestion.languages.registry import REGISTRY
-    from repowise.core.ingestion.parser.grammars import runtime_grammar_cache
+    from repowise.core.ingestion.parser.grammars import grammar_pack_mismatch, runtime_grammar_cache
 
     spec = REGISTRY.get(tag)
     name = f"{spec.display_name if spec else tag.upper()} grammar"
     check_id = f"grammar-{tag.lower().replace('_', '-')}"
     try:
         cached, cache_dir = runtime_grammar_cache(tag)
+        mismatch = grammar_pack_mismatch()
     except Exception as exc:
         return _check(name, False, f"could not read the grammar cache ({exc})", check_id=check_id)
     if cached:
@@ -550,7 +551,9 @@ def _runtime_grammar_row(tag: str, loss: str, *, certain: bool = True) -> Doctor
     return _check(
         name,
         not certain,
-        f"not downloaded; {loss}. "
+        f"not downloaded; {loss}. {mismatch}"
+        if mismatch
+        else f"not downloaded; {loss}. "
         "Re-run 'repowise init' with network access, or stage a cache with "
         "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
         check_id=check_id,
