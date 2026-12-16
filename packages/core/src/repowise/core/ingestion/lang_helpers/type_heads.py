@@ -850,9 +850,89 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# C# type mentions (unfiltered, for ``ParsedFile.type_mentions``)
+# ---------------------------------------------------------------------------
+
+_CSHARP_MENTION_KINDS = {
+    "object_creation_expression": "new",
+    "attribute": "annotation",
+    "base_list": "extends",
+    "primary_constructor_base_type": "extends",
+}
+
+
+def _csharp_written_type(type_node: Node, src: str) -> str | None:
+    """The type a C# type expression names, as written with each generic arity:
+    ``List`1`` for ``List<int>[]``, ``A.B`1.C`` for ``A.B<T>.C``. None for a
+    keyword type, ``var``, a tuple or a function pointer."""
+    node = _csharp_unwrap_modifiers(type_node)
+    if node is None:
+        return None
+    kind = node.type
+    if kind == "identifier":
+        return node_text(node, src)
+    if kind == "generic_name":
+        name, arguments = node.children[0], node.children[-1]
+        # ``typeof(Dictionary<,>)`` lists no argument, only the commas.
+        count = sum(1 for c in arguments.children if c.type == ",") + 1
+        return f"{node_text(name, src)}`{count}"
+    if kind == "alias_qualified_name":  # ``global::System``, ``Alias::Type``
+        return node_text(node, src).replace(" ", "")
+    if kind == "qualified_name":
+        parts = [node.child_by_field_name("qualifier"), node.child_by_field_name("name")]
+    elif kind == "member_access_expression":  # ``x is System.Uri``
+        parts = [node.child_by_field_name("expression"), node.child_by_field_name("name")]
+    else:
+        return None
+    written = [_csharp_written_type(part, src) if part is not None else None for part in parts]
+    return ".".join(written) if all(written) else None  # type: ignore[arg-type]
+
+
+def _csharp_member_path(head: Node, src: str) -> str | None:
+    """The dotted path *head* starts (``HttpContext.Current`` in
+    ``HttpContext.Current.Clear()``), None when only a call follows the head:
+    the call site records that one."""
+    names = [node_text(head, src)]
+    if not names[0][:1].isupper():
+        return None
+    node = head
+    while (parent := node.parent) is not None and parent.type == "member_access_expression":
+        name = parent.child_by_field_name("name")
+        if name is None or name.start_byte == node.start_byte:
+            break
+        names.append(node_text(name, src))
+        node = parent
+    if parent is not None and parent.type == "invocation_expression":
+        called = parent.child_by_field_name("function")
+        if called is not None and called.end_byte == node.end_byte:
+            names.pop()
+    return ".".join(names) if len(names) > 1 and all(n.isidentifier() for n in names) else None
+
+
+def csharp_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
+    """Every type a C# file names, each type parameter it declares
+    (``parameter``) and each member path starting with a capital (``member``)."""
+    found: dict[TypeMention, None] = {}
+    for match in matches:
+        for capture in ("param.type", "type.mention"):
+            for node in match.get(capture, ()):
+                if name := _csharp_written_type(node, src):
+                    parent = node.parent.type if node.parent is not None else ""
+                    kind = _CSHARP_MENTION_KINDS.get(parent, "type")
+                    found[TypeMention(name, node.start_point[0] + 1, kind)] = None  # type: ignore[arg-type]
+        for node in match.get("type.param", ()):
+            found[TypeMention(node_text(node, src), node.start_point[0] + 1, "parameter")] = None
+        for node in match.get("type.head", ()):
+            if path := _csharp_member_path(node, src):
+                found[TypeMention(path, node.start_point[0] + 1, "member")] = None
+    return list(found)
+
+
 #: Per-language extractor of ``ParsedFile.type_mentions``; a language absent
 #: here records none.
 TYPE_MENTION_EXTRACTORS: dict[str, Callable[[list[dict], str], list[TypeMention]]] = {
+    "csharp": csharp_type_mentions,
     "java": java_type_mentions,
 }
 

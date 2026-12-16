@@ -43,6 +43,30 @@ _WEB_IMPLICIT_USINGS: frozenset[str] = frozenset(
 )
 
 
+# The Worker SDK's additions; a subset of the Web SDK's.
+_WORKER_IMPLICIT_USINGS = frozenset(
+    ns for ns in _WEB_IMPLICIT_USINGS if ns.startswith("Microsoft.Extensions.")
+)
+
+
+def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
+    """The namespaces ``ImplicitUsings`` adds to a project of *sdk*, as the SDK
+    itself picks them, given the project's literal *properties* (lower-cased names).
+
+    :func:`collect_project_global_usings` reads the Web set off a package
+    reference instead, and the graph's edges rest on that answer.
+    """
+    name = sdk.partition("/")[0].strip().lower()
+    usings = set(_DEFAULT_IMPLICIT_USINGS)
+    if name.endswith((".web", ".worker")):
+        usings |= _WEB_IMPLICIT_USINGS if name.endswith(".web") else _WORKER_IMPLICIT_USINGS
+    if properties.get("usewindowsforms", "").lower() == "true":
+        usings |= {"System.Drawing", "System.Windows.Forms"}
+    if properties.get("usewpf", "").lower() == "true":
+        usings -= {"System.IO", "System.Net.Http"}
+    return frozenset(usings)
+
+
 _GLOBAL_USING_RE = re.compile(
     r"^\s*global\s+using(?:\s+static)?\s+(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
     re.MULTILINE,

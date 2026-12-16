@@ -456,6 +456,7 @@ class CallResolver(
         return_type_chain_languages: frozenset[str] | None = None,
         partial_fragments: dict[tuple[str, str], tuple[str, ...]] | None = None,
         csharp_project_usings: dict[str, frozenset[str]] | None = None,
+        dotnet_index: Any | None = None,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
         jvm_index: Any | None = None,
@@ -476,6 +477,9 @@ class CallResolver(
         # {C# file: the namespaces its project's global usings and MSBuild
         # ``<Using>`` items bring in}, from the builder's .NET project index.
         self._csharp_project_usings = csharp_project_usings or {}
+        # The builder's ``DotNetProjectIndex``; without one no C# name is
+        # bound to a type outside the repo (``CSharpTypeVisibility``).
+        self._dotnet_index = dotnet_index
         self._return_type_chain_languages = (
             PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
             if return_type_chain_languages is None

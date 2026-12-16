@@ -347,3 +347,20 @@
 ; field, so it uses the same extraction and resolution path.
 (typeof_expression
   type: (_) @param.type)
+
+; ---------------------------------------------------------------------------
+; Type mentions: every other position that names a type, read unfiltered by the
+; C# extractor in lang_helpers/type_heads.py into ``ParsedFile.type_mentions``.
+; No edge comes from these. ``@type.param`` is a type parameter the file
+; declares, ``@type.head`` the first name of a member path (``HttpContext`` in
+; ``HttpContext.Current.Request``).
+; ---------------------------------------------------------------------------
+(_ type: (_) @type.mention)
+(_ returns: (_) @type.mention)
+(as_expression right: (_) @type.mention)
+(base_list (_) @type.mention)
+(attribute name: (_) @type.mention)
+(explicit_interface_specifier (_) @type.mention)
+(constant_pattern [(identifier) (member_access_expression)] @type.mention)
+(type_parameter name: (identifier) @type.param)
+(member_access_expression expression: (identifier) @type.head)

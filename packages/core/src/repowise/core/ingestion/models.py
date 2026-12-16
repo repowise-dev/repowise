@@ -859,8 +859,10 @@ class TypeReference:
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both
 #: superclasses and implemented interfaces. ``parameter`` declares a type
-#: parameter of that name, which shadows a type in its scope.
-TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter"]
+#: parameter of that name, which shadows a type in its scope. ``member`` is a
+#: member path read in an expression (``HttpContext.Current``), which starts with
+#: a type only if the binder says so.
+TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter", "member"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -875,7 +877,8 @@ class TypeMention:
     """
 
     #: The name as written, generics and array marks dropped (``Map.Entry``,
-    #: ``javax.persistence.Query``, ``Thread``).
+    #: ``javax.persistence.Query``, ``Thread``). A C# generic keeps its arity as
+    #: the CLR spells it (``List`1``), since ``Task`` and ``Task<T>`` are two types.
     name: str
     line: int
     kind: TypeMentionKind = "type"

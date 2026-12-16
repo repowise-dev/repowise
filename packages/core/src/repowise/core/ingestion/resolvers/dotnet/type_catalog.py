@@ -1,0 +1,177 @@
+"""Which public type each .NET namespace holds, for binding a name a ``using`` brings in.
+
+``_data/types.json.gz`` lists the public types and members of the .NET
+Framework, .NET Standard, .NET, ASP.NET Core, Windows desktop, EF Core and EF 6
+reference assemblies, written by ``scripts/gen_dotnet_type_catalog.py``. Its
+header names each source package with its version, licence and hash. It is read
+once, when a C# file first needs it.
+
+A type name carries its generic arity as the CLR spells it (``List`1``) and a
+nested type its outer one (``Environment.SpecialFolder``).
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+from collections.abc import Iterable, Iterator
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+CATALOG_PATH = Path(__file__).parent / "_data" / "types.json.gz"
+
+_FRAMEWORK_TFM = re.compile(r"(?:v|net)[1-4][\d.]*$")
+_CORE_TFM = re.compile(r"net(?:coreapp)?(\d+)\.\d")
+_OBJECT = "System.Object"
+
+#: ``certain``: in every framework the project may target. ``possible``: in some.
+Held = Literal["certain", "possible"]
+
+
+def _arity_range(spelled: str) -> tuple[int, int]:
+    """``2``, ``1-3`` or ``0+`` (a ``params`` method) as (fewest, most) arguments."""
+    if spelled.endswith("+"):
+        return int(spelled[:-1]), 1 << 30
+    low, _, high = spelled.partition("-")
+    return int(low), int(high or low)
+
+
+class TypeCatalog:
+    """Lookups over the catalog. A set of framework versions is a bit mask."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._frames: list[str] = data["frames"]
+        self._types: dict[str, dict[str, list]] = data["namespaces"]
+        self._held_in: dict[str, int] = {}
+        self._members: dict[
+            tuple[str, str, int], dict[str, tuple[int, tuple[int, int] | None]]
+        ] = {}
+        #: Every namespace holding a type, and each one around it.
+        self.namespaces: frozenset[str] = frozenset(
+            ns.rsplit(".", depth)[0] for ns in self._types for depth in range(ns.count(".") + 1)
+        )
+
+    def frames_of(self, target_frameworks: Iterable[str]) -> int:
+        """The catalogued versions standing for *target_frameworks* (``net8.0``,
+        ``net472``, ``v4.7.2``), 0 when none is known.
+
+        A version between two catalogued ones (``net7.0``) stands for both, so
+        only a type both hold is certain.
+        """
+        mask = 0
+        for tfm in target_frameworks:
+            for name in self._standing_for(tfm.strip().lower().split("-")[0]):
+                mask |= 1 << self._frames.index(name)
+        return mask
+
+    def _standing_for(self, tfm: str) -> tuple[str, ...]:
+        if _FRAMEWORK_TFM.match(tfm):
+            return ("net48",)
+        if tfm.startswith("netstandard"):
+            return ("netstandard2.1",) if tfm == "netstandard2.1" else ("netstandard2.0",)
+        match = _CORE_TFM.match(tfm)
+        if match is None:
+            return ()
+        version = int(match.group(1))
+        held = sorted(int(m.group(1)) for f in self._frames if (m := _CORE_TFM.match(f)))
+        if version < held[0]:
+            return ("netstandard2.1", f"net{held[0]}.0")
+        below = max(v for v in held if v <= version)
+        above = min((v for v in held if v >= version), default=below)
+        return (f"net{below}.0", f"net{above}.0")
+
+    def _relevant(self, namespace: str, frames: int) -> int:
+        """The versions holding *namespace* that the project targets, else all that hold it."""
+        held = self._held_in.get(namespace)
+        if held is None:
+            held = 0
+            for entry in self._types[namespace].values():
+                held |= entry[0]
+            self._held_in[namespace] = held
+        return held & frames or held
+
+    def holds(self, namespace: str, name: str, frames: int = 0) -> Held | None:
+        """Whether *namespace* has the public type *name* in the versions *frames*."""
+        entry = self._types.get(namespace, {}).get(name)
+        if entry is None:
+            return None
+        relevant = self._relevant(namespace, frames)
+        return "certain" if entry[0] & relevant == relevant else "possible"
+
+    def split(self, full_name: str) -> tuple[str, str] | None:
+        """``(namespace, type)`` of a catalogued type's full name, or None."""
+        at = len(full_name)
+        while (at := full_name.rfind(".", 0, at)) > 0:
+            if full_name[at + 1 :] in self._types.get(full_name[:at], ()):
+                return full_name[:at], full_name[at + 1 :]
+        return None
+
+    def _chain(self, full_name: str) -> Iterator[tuple[str, str]]:
+        """The type, its bases and ``System.Object``, nearest first."""
+        queue, seen = [full_name, _OBJECT], {full_name, _OBJECT}
+        while queue:
+            found = self.split(queue.pop(0))
+            if found is None:
+                continue
+            yield found
+            for base in self._types[found[0]][found[1]][1].split():
+                if base not in seen:
+                    seen.add(base)
+                    queue.insert(len(queue) - (queue[-1:] == [_OBJECT]), base)
+
+    def _members_of(
+        self, namespace: str, name: str, column: int
+    ) -> dict[str, tuple[int, tuple[int, int] | None]]:
+        key = (namespace, name, column)
+        found = self._members.get(key)
+        if found is None:
+            entry = self._types[namespace][name]
+            found = {}
+            for word in entry[column].split():
+                text, _, frames = word.partition("@")
+                member, _, arity = text.partition(":")
+                found[member] = (
+                    int(frames, 16) if frames else entry[0],
+                    _arity_range(arity) if arity else None,
+                )
+            self._members[key] = found
+        return found
+
+    def has_static(self, full_name: str, member: str, arguments: int | None = None) -> bool:
+        """Whether *full_name* or a base has the static *member*: any kind of
+        member, or with *arguments* a method some overload of which takes that many."""
+        for namespace, name in self._chain(full_name):
+            found = self._members_of(namespace, name, 2).get(member)
+            if found is not None:
+                return arguments is None or _takes(found[1], arguments)
+        return False
+
+    def has_method(self, full_name: str, member: str, arguments: int, frames: int = 0) -> bool:
+        """Whether ``value.member(...)`` with *arguments* calls *full_name*'s own
+        or inherited instance method in every version *frames* the type is in,
+        so no extension method can be meant."""
+        for namespace, name in self._chain(full_name):
+            found = self._members_of(namespace, name, 3).get(member)
+            if found is not None and _takes(found[1], arguments):
+                relevant = self._relevant(namespace, frames) & self._types[namespace][name][0]
+                return found[0] & relevant == relevant
+        return False
+
+    def nested_in(self, full_name: str, member: str) -> bool:
+        """Whether *full_name* or a base declares the nested type *member*."""
+        return any(
+            f"{name}.{member}" in self._types[namespace]
+            for namespace, name in self._chain(full_name)
+        )
+
+
+def _takes(arity: tuple[int, int] | None, arguments: int) -> bool:
+    return arity is not None and arity[0] <= arguments <= arity[1]
+
+
+@lru_cache(maxsize=1)
+def type_catalog() -> TypeCatalog:
+    """The packaged catalog, read on first use."""
+    return TypeCatalog(json.loads(gzip.decompress(CATALOG_PATH.read_bytes())))

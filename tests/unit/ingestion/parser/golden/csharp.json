@@ -1661,7 +1661,98 @@
         "origin": "method_param"
       }
     ],
-    "type_mentions": [],
+    "type_mentions": [
+      {
+        "name": "Task",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "Task",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "HttpClient",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "Task",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 41,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 57,
+        "kind": "type"
+      },
+      {
+        "name": "Task",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 75,
+        "kind": "type"
+      },
+      {
+        "name": "Task",
+        "line": 84,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 84,
+        "kind": "type"
+      }
+    ],
     "local_refs": [],
     "registrars": [],
     "references": [],

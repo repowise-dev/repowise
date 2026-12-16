@@ -202,6 +202,8 @@ namespaces = true
 "repowise.core.savings" = ["_data/output_calibration.json"]
 # Runtime and framework end-of-life snapshot read by repowise.core.inventory.eol.
 "repowise.core.inventory" = ["_data/eol.json"]
+# .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
+"repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
