@@ -63,7 +63,7 @@ async def search(
     Behavior matrix:
       - Single-repo mode: uses the primary FTS / vector store as before.
       - Workspace mode + ``repo_id``: scopes to that repo's FTS / vector
-        store; falls back to the primary if the repo isn't loaded yet.
+        store; a repo with no vector store is searched by full text.
       - Workspace mode without ``repo_id``: fans out across every loaded
         repo's index and merges results by score.
     """

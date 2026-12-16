@@ -259,7 +259,7 @@ def _call_targets(arguments: dict[str, Any]) -> list[tuple[str | None, ...]]:
     the repo id (None when it cannot be read) and the alias or name."""
     from repowise.server.mcp_server import _state
 
-    repo = arguments.get("repo") or None
+    repo = arguments.get("repo")
     registry = _state._registry
     if registry is not None:
         try:
@@ -270,7 +270,7 @@ def _call_targets(arguments: dict[str, Any]) -> list[tuple[str | None, ...]]:
         return [(registry.repo_id(alias), alias) for alias in aliases]
     # "." names the served repo, as in the tools (_get_repo).
     if (
-        repo is not None
+        repo
         and Path(repo) != Path(".")
         and not _served_checkout_path(repo, _state.served_path())
     ):

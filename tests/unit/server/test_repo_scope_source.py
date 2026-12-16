@@ -7,14 +7,12 @@ repository comes from before a scoped credential can call it.
 from __future__ import annotations
 
 import inspect
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.dependencies.models import Dependant
-from fastapi.dependencies.utils import get_flat_dependant
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
@@ -48,6 +46,27 @@ _CHECKED_IN_HANDLER = {
     "update_page_notes",
     "set_active",
     "add_provider_key",
+}
+
+
+#: Routes that name no repository: they answer about the server, the workspace or
+#: an object by its own id, and refuse a repo-scoped credential. A route that
+#: reads one repository belongs here only if it cannot take a ``repo_id``.
+_NAMES_NO_REPO = {
+    "POST /api/repos",
+    "GET /api/jobs/{job_id}",
+    "POST /api/jobs/{job_id}/cancel",
+    "GET /api/symbols/{symbol_db_id}",
+    "PATCH /api/dead-code/{finding_id}",
+    "PATCH /api/mcp/tools",
+    "GET /api/meta/changelog",
+    "POST /api/feedback",
+    "POST /api/telemetry/view",
+    "POST /api/telemetry/upgrade-notice",
+    "GET /api/platform/identity",
+    "POST /api/platform/publish",
+    "GET /api/setup/onboarding",
+    "PATCH /api/setup/onboarding",
 }
 
 
@@ -95,8 +114,12 @@ def _calls(dependant: Dependant) -> Iterator[object]:
         yield from _calls(dep)
 
 
-def _declares_query_repo(route: APIRoute) -> bool:
-    return any(p.alias == "repo_id" for p in get_flat_dependant(route.dependant).query_params)
+def _takes_repo(dependant: Dependant) -> bool:
+    """Whether the endpoint or a dependency of it has a ``repo_id`` argument."""
+    own = dependant.path_params + dependant.query_params
+    return any(p.name == "repo_id" for p in own) or any(
+        _takes_repo(d) for d in dependant.dependencies
+    )
 
 
 def _url(route: APIRoute, repo_id: str) -> str:
@@ -112,7 +135,7 @@ async def test_every_route_names_the_repository_it_reads(as_scoped, monkeypatch)
 
     monkeypatch.setattr(deps, "_repo_identifiers", no_name)
     app = create_app()
-    unchecked, ignored, answered = [], [], []
+    unchecked, ignored, undeclared, answered = [], [], [], []
     walked = 0
     async with _client(app) as client:
         for route in _api_routes(app.routes):
@@ -124,16 +147,19 @@ async def test_every_route_names_the_repository_it_reads(as_scoped, monkeypatch)
                     unchecked.append(label)
                 continue
             in_path = "{repo_id}" in route.path
-            if in_path or _declares_query_repo(route):
-                flat = get_flat_dependant(route.dependant)
-                takes = any(p.name == "repo_id" for p in flat.path_params + flat.query_params)
-                if not takes and route.endpoint.__name__ not in _CHECKED_IN_HANDLER:
+            if in_path or deps.declares_query_repo(route.dependant):
+                if (
+                    not _takes_repo(route.dependant)
+                    and route.endpoint.__name__ not in _CHECKED_IN_HANDLER
+                ):
                     ignored.append(label)
                 query = {} if in_path else {"repo_id": BETA}
             elif (method, route.path) in deps._SCOPE_FILTERED_ROUTES:
                 continue
             else:
-                # No source: an in-scope id in the query must not open it.
+                if label not in _NAMES_NO_REPO and not route.path.startswith("/api/workspace"):
+                    undeclared.append(label)
+                # An in-scope id in the query must not open it.
                 query = {"repo_id": ALPHA}
             response = await client.request(method, _url(route, BETA), params=query)
             if response.status_code != 403:
@@ -141,6 +167,7 @@ async def test_every_route_names_the_repository_it_reads(as_scoped, monkeypatch)
     assert walked > 200
     assert not unchecked, f"add verify_api_key, or a reason in _OWN_AUTH: {unchecked}"
     assert not ignored, f"declares repo_id but the handler does not take it: {ignored}"
+    assert not undeclared, f"take repo_id, or list it in _NAMES_NO_REPO: {undeclared}"
     assert not answered, f"served outside the credential's scope: {answered}"
 
 
@@ -276,6 +303,30 @@ def test_a_single_repo_server_checks_the_served_repo(monkeypatch) -> None:
     assert call_denial(SCOPED, "get_architecture", {"repo": ALPHA})
 
 
+async def test_a_named_repo_is_the_one_a_single_repo_server_reads(
+    session_factory, test_engine, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.search import FullTextSearch
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+
+    async with session_factory() as session:
+        for repo_id, name in ((BETA, "beta"), (ALPHA, "alpha")):
+            session.add(Repository(id=repo_id, name=name, local_path=str(tmp_path / name)))
+        await session.commit()
+    fts = FullTextSearch(test_engine)
+    await fts.ensure_index()
+    monkeypatch.setattr(_state, "_registry", None)
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "beta"))
+    monkeypatch.setattr(_state, "_session_factory", session_factory)
+    monkeypatch.setattr(_state, "_fts", fts)
+    for repo, expected in ((ALPHA, ALPHA), ("alpha", ALPHA), ("beta", BETA), (None, BETA)):
+        ctx = await _resolve_repo_context(repo)
+        assert ctx.path == tmp_path / ("alpha" if expected == ALPHA else "beta")
+        async with get_session(ctx.session_factory) as session:
+            assert (await _get_repo(session)).id == expected
+
+
 def test_workspace_wide_reads_keep_to_the_callers_repos(workspace_registry, tmp_path) -> None:
     from repowise.server.mcp_server.tool_answer.documents import _roots
     from repowise.server.mcp_server.tool_overview.workspace import _build_workspace_footer
@@ -287,6 +338,6 @@ def test_workspace_wide_reads_keep_to_the_callers_repos(workspace_registry, tmp_
     reset = auth.current_principal.set(SCOPED)
     try:
         assert [r[0] for r in _roots(ctx, root, None, None)] == [None]
-        assert "beta" not in json.dumps((_build_workspace_footer() or {}).get("other_repos", []))
+        assert _build_workspace_footer() is None
     finally:
         auth.current_principal.reset(reset)

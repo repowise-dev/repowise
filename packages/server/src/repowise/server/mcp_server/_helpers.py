@@ -297,11 +297,43 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     return await registry.get(resolved)
 
 
-async def _single_repo_checkout(repo: str) -> Any:
-    """Validate *repo* on a single-repo server; a worktree's own context or None.
+def _is_served_row(row: Repository) -> bool:
+    if row.id == _state._served_repo_id:
+        return True
+    served = _state.served_path()
+    return served is not None and Path(served).resolve() == Path(row.local_path).resolve()
 
-    A row the store knows (path, id or name) is the served repo. Otherwise an
-    absolute path inside the served checkout, or inside another worktree of
+
+def _stored_repo_context(row: Repository) -> Any:
+    """A context for *row* alone, over the store the server already has open.
+
+    Ceiling: full-text search only, unless the loaded vectors are this repo's.
+    """
+    from repowise.core.persistence.search import FullTextSearch
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+    from repowise.core.workspace.registry import RepoContext, repository_sessions
+
+    engine = _state._session_factory.kw["bind"]
+    path = Path(row.local_path).resolve()
+    own_vectors = getattr(_state._vector_store, "_dir", None) == vectors_dir(path)
+    store = _state._vector_store if own_vectors else None
+    return RepoContext(
+        alias="default",
+        path=path,
+        session_factory=repository_sessions(engine, row.id),
+        fts=FullTextSearch(engine, repository_id=row.id),
+        vector_store=store,
+        decision_store=store,
+        vector_store_ready=None,
+    )
+
+
+async def _single_repo_checkout(repo: str) -> Any:
+    """Resolve *repo* on a single-repo server; None when it is the served repo.
+
+    A row the store knows (path, id or name) that is not the served one, which
+    only a database several repositories share holds, gets its own context, so
+    the call reads the repository it names. Otherwise an absolute path inside the served checkout, or inside another worktree of
     it, resolves too; anything else raises ``LookupError`` as before.
     """
     from repowise.core.git_head import match_checkout
@@ -309,7 +341,7 @@ async def _single_repo_checkout(repo: str) -> Any:
 
     async with _get_session(_state._session_factory) as session:
         try:
-            await _get_repo(session, repo)
+            row = await _get_repo(session, repo)
         except LookupError:
             served = _state.served_path()
             matched = (
@@ -319,7 +351,7 @@ async def _single_repo_checkout(repo: str) -> Any:
                 raise
         else:
             _checkout.note_match(None, Path())
-            return None
+            return None if _is_served_row(row) else _stored_repo_context(row)
     if _checkout.note_match(matched, Path(served).resolve()):
         return await _checkout.own_index_context("default", matched.checkout)
     return None

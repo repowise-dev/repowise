@@ -139,7 +139,7 @@ def _build_workspace_footer() -> dict | None:
     # footer points there rather than restating them.
     return {
         "workspace_root": str(registry.workspace_root),
-        "default_repo": default_alias,
+        "default_repo": default_alias if allowed is None or default_alias in allowed else None,
         "other_repos": other_repos,
         "hint": (
             "Use repo='<alias>' for another repo, "

@@ -421,6 +421,9 @@ async def _session_scope(
     _require_repo_access(request_principal(request), repo_id, repo_name)
     if kind == "workspace" and getattr(request.app.state, "workspace_config", None) is None:
         raise HTTPException(422, "A workspace session needs a server started on a workspace")
+    principal = request_principal(request)
+    if kind == "workspace" and principal is not None and principal.repo_scope is not None:
+        raise HTTPException(403, "A workspace session reads every repository")
     if kind == "repo" and alias is None:
         alias = _workspace_alias(request, repo_path, repo_name)
     return SessionScope(

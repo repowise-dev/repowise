@@ -18,7 +18,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Query, Request, Security
-from fastapi.dependencies.utils import get_flat_dependant
+from fastapi.dependencies.models import Dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -255,17 +255,25 @@ def request_action(request: Request) -> Action:
     return Action.READ if request.method in _READ_METHODS else Action.WRITE
 
 
+def declares_query_repo(dependant: Dependant) -> bool:
+    """Whether a route, or a dependency of it, declares a ``repo_id`` query parameter."""
+    return any(p.alias == "repo_id" for p in dependant.query_params) or any(
+        declares_query_repo(d) for d in dependant.dependencies
+    )
+
+
 def _route_repo_id(request: Request) -> str | None:
     """The repo this route acts on: ``repo_id`` from the path, or from the query
-    when the route declares that parameter. On any other route a ``repo_id`` in
-    the query says nothing about what the handler returns, so it is no basis
-    for granting access. FastAPI ignores the extra parameter there."""
+    when the route declares that parameter or checks its own output
+    (:data:`_SCOPE_FILTERED_ROUTES`). On any other route the handler ignores a
+    ``repo_id`` in the query, so it names nothing."""
     in_path = request.path_params.get("repo_id")
     if in_path:
         return in_path
-    dependant = getattr(request.scope.get("route"), "dependant", None)
-    if dependant is None or all(
-        p.alias != "repo_id" for p in get_flat_dependant(dependant).query_params
+    route = request.scope.get("route")
+    dependant = getattr(route, "dependant", None)
+    if (request.method, getattr(route, "path", None)) not in _SCOPE_FILTERED_ROUTES and (
+        dependant is None or not declares_query_repo(dependant)
     ):
         return None
     return request.query_params.get("repo_id")
