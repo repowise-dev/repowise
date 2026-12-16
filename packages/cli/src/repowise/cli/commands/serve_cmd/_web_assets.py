@@ -73,7 +73,10 @@ def _web_is_cached(version: str) -> bool:
     server_js = _WEB_CACHE_DIR / "server.js"
     if not server_js.exists():
         return False
-    return _MARKER_FILE.exists() and _MARKER_FILE.read_text().strip() == version
+    try:
+        return _MARKER_FILE.read_text(encoding="utf-8").strip() == version
+    except FileNotFoundError:
+        return False
 
 
 def _find_local_web() -> Path | None:
@@ -260,12 +263,13 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
     return None
 
 
-def _wait_for_cache_lock(lock: BinaryIO) -> None:
+def _wait_for_cache_lock(lock: BinaryIO) -> bool:
     deadline = time.monotonic() + _CACHE_LOCK_TIMEOUT
     while not try_lock_file(lock):
         if time.monotonic() >= deadline:
-            raise OSError("another process is replacing the web UI cache")
+            return False
         time.sleep(_CACHE_LOCK_POLL)
+    return True
 
 
 def _restore_web_cache(backup: Path, cache: Path) -> None:
@@ -280,12 +284,15 @@ def _restore_web_cache(backup: Path, cache: Path) -> None:
         )
 
 
-def _publish_web_cache(staged: Path) -> None:
+def _publish_web_cache(staged: Path, version: str) -> None:
     """Move a prepared bundle into place, restoring the previous one on failure."""
     cache = _WEB_CACHE_DIR
     backup = cache.with_name(f".{cache.name}.previous")
     with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
-        _wait_for_cache_lock(lock)
+        if not _wait_for_cache_lock(lock):
+            if _web_is_cached(version):
+                return
+            raise TimeoutError("another process is replacing the web UI cache")
         try:
             if backup.exists():
                 if cache.exists():
@@ -316,7 +323,7 @@ def _install_web_archive(archive: Path, version: str) -> None:
         marker = staged / _MARKER_FILE.name
         marker.unlink(missing_ok=True)
         marker.write_text(version, encoding="utf-8")
-        _publish_web_cache(staged)
+        _publish_web_cache(staged, version)
 
 
 def _download_web(version: str) -> bool:

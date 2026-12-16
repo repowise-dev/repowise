@@ -586,6 +586,25 @@ def test_download_web_leaves_cache_alone_when_lock_times_out(
     assert _web_assets._web_is_cached("1.2.2")
 
 
+def test_download_web_uses_matching_cache_if_another_writer_still_has_the_lock(
+    web_cache, fake_download, monkeypatch
+) -> None:
+    fake_download["body"] = _tarball({"server.js": b"// redundant"})
+
+    def another_writer_publishes(_lock):
+        web_cache.mkdir()
+        (web_cache / "server.js").write_text("// published")
+        (web_cache / ".version").write_text("1.2.3")
+        return False
+
+    monkeypatch.setattr(_web_assets, "try_lock_file", another_writer_publishes)
+    monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert (web_cache / "server.js").read_text() == "// published"
+    assert _web_assets._web_is_cached("1.2.3")
+
+
 def test_download_web_reports_both_rename_errors(web_cache, fake_download, monkeypatch) -> None:
     web_cache.mkdir()
     (web_cache / "server.js").write_text("// old")
