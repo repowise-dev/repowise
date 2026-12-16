@@ -17,22 +17,25 @@ from .patterns import _KEYWORD_KINDS
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
 # Letters and the marks that join the words of a name.
-_JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/]?[A-Za-z]+)*")
+_JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/][A-Za-z]+)*")
 _WORD_MAX = 20  # a longer run of letters is as random as any key
 
-# ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``.
+# ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``,
+# and the prefix ``report-file-``.
 _JOINED_LOWER_WORDS = re.compile(
-    rf"[._-]?[a-z]{{1,{_WORD_MAX}}}(?:[-_.:+/][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}})?"
+    rf"[._-]?[a-z]{{1,{_WORD_MAX}}}"
+    rf"(?:[+/][a-z]{{1,{_WORD_MAX}}}|(?:[-_.:][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}}|[-_.:/])?)"
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
-# ``[link removed]``: what is shown where a value was.
-_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?: [a-z]+)*\]")
-# A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``) or a CSS
-# variable (``var(--accent, #61a8ff)``), read when the page is drawn.
+# ``[link removed]``, ``[GTM_ID]``: what stands where a value was or will be.
+_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?:[ _][A-Za-z]+)*\]")
+# A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``), a
+# translation lookup (``$t('accessKey')``) or a CSS variable (``var(--accent,
+# #61a8ff)``), read when the page is drawn.
 _MARKUP_EXPRESSION = re.compile(
     r"@(?:Model|Context|ViewBag|ViewData|TempData|Url|Html|Request|User|T)[.(\[].*"
-    r"|@[A-Za-z]+(?:\.[A-Za-z]+){2,}|var\(--.*"
+    r"|@[A-Za-z]+(?:\.[A-Za-z]+){2,}|\$t\(.*|var\(--.*"
 )
 # ``smallrye.config.source.keystore.kc-default.password``: a settings path of
 # three or more parts whose last one names the setting.
@@ -42,11 +45,16 @@ _PASSWORD_SETTING_PATH = re.compile(
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
+# The code after a string that ends in the keyword (``'?token=' + token``).
+_CODE_AFTER_STRING = re.compile(r"\s*\+\s.*")
+# A query parameter's name (``&client_secret=``).
+_QUERY_PARAMETER = re.compile(r"[?&][A-Za-z_]+=")
 # A leading ``--`` is a CSS custom property or a CLI flag.
 _FLAG = re.compile(r"--.*")
-_PASSWORD_NAME_SHAPES = (_MARKUP_EXPRESSION, _FLAG, _PASSWORD_SETTING_PATH)
+_NAME_SHAPES = (_MARKUP_EXPRESSION, _CODE_AFTER_STRING, _QUERY_PARAMETER, _FLAG)
+_PASSWORD_NAME_SHAPES = (*_NAME_SHAPES, _PASSWORD_SETTING_PATH)
 _SECRET_NAME_SHAPES = (
-    _MARKUP_EXPRESSION, _FLAG, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
+    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
 )  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
@@ -57,7 +65,7 @@ _CREDENTIAL_WORDS = frozenset({"key", "password", "passwd", "pwd", "secret", "to
 _ROLE_WORDS = frozenset(
     {
         "attr", "attribute", "claim", "column", "cookie", "err", "error", "field", "format",
-        "header", "label", "message", "msg", "param", "parameter", "placeholder", "prop",
+        "header", "label", "message", "msg", "option", "param", "parameter", "placeholder", "prop",
         "property", "type",
     }
 )  # fmt: skip
@@ -67,6 +75,9 @@ _GRAMMAR_WORDS = frozenset(
      "to", "was", "with"}
 )  # fmt: skip
 _MESSAGE_WORDS_MIN = 6
+# A word, a number, an error code (``PL00073``) or a format slot: a password's
+# mixed segment (``8Qv2#N4r``) is none of them.
+_MESSAGE_WORD = re.compile(r"[A-Za-z][A-Za-z_'/-]*|[A-Z]*\d*|%\(\w+\)?s?|[%{]\w*[}]?")
 
 
 def words_of(name: str) -> list[str]:
@@ -75,15 +86,18 @@ def words_of(name: str) -> list[str]:
 
 
 def _is_wordy(run: str) -> bool:
-    """Whether an alphanumeric *run* reads as words, a short part or a date, not a key."""
-    if len(run) <= 5 or (run.isdigit() and len(run) <= 8):
-        return True
-    run = re.sub(r"(?<=[A-Za-z]{2})\d{1,2}\Z", "", run)  # ``oauth2``
+    """Whether an alphanumeric *run* reads as words, a version or a date, not a key.
+
+    ``oauth2`` and ``v1`` do, ``7f3a`` does not.
+    """
+    if run.isdigit():
+        return len(run) <= 8
+    run = re.sub(r"\d{1,2}\Z", "", run)
     words = words_of(run)
-    return (
-        run.isalpha()
-        and all(2 <= len(word) <= _WORD_MAX for word in words)
-        and len(run) >= 3 * len(words)
+    return run.isalpha() and (
+        len(run) <= 5
+        or (all(2 <= len(word) <= _WORD_MAX for word in words)
+        and len(run) >= 3 * len(words))
     )
 
 
@@ -127,15 +141,40 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
 
 
 def _is_message(value: str) -> bool:
-    """A text of six or more words with a grammar word: an error message or a label."""
-    words = value.split()
-    return len(words) >= _MESSAGE_WORDS_MIN and not _GRAMMAR_WORDS.isdisjoint(
-        word.strip(".,;:!?").lower() for word in words
+    """A text of six or more words, two of them grammar words or format slots.
+
+    One alone (``correct horse and battery staple pony``) may sit in a passphrase.
+    """
+    written = value.split()
+    words = [word.strip(".,;:!?\"'()") for word in written]
+    slots = sum(word[0] in "%{?" for word in written)
+    return (
+        len(words) >= _MESSAGE_WORDS_MIN
+        and slots + sum(word.lower() in _GRAMMAR_WORDS for word in words) > 1
+        and all(_MESSAGE_WORD.fullmatch(word) for word in words)
     )
 
 
 def _is_word_uri(value: str) -> bool:
     return _URI.match(value) is not None and _is_all_wordy(value)
+
+
+def _is_rest_of_name(value: str, name: str) -> bool:
+    """Whether *value* is *name* without the keyword it ends in.
+
+    A lexer's or a setting's constant: ``PrivateDataToken = "PrivateData"``.
+    """
+    stem = re.sub(r"(?i)_?(?:token|secret|key)\Z", "", name).replace("_", "")
+    return len(stem) > 5 and value.isalpha() and value.lower() == stem.lower()
+
+
+def _reads_as_one_word(value: str) -> bool:
+    """Whether one long run of lowercase letters is words run together.
+
+    ``sessionconfigurationdata``. Letters drawn at random hold five consonants in
+    a row long before this length.
+    """
+    return value.isalpha() and value.islower() and not re.search(r"[^aeiouy]{5}", value)
 
 
 def _is_named_after(is_password: bool, value: str, name: str) -> bool:
@@ -151,9 +190,7 @@ def _is_named_after(is_password: bool, value: str, name: str) -> bool:
         # may be the password (:func:`_may_name_something`).
         goes_on = len(name_words) > 1 and words[-1] not in _CREDENTIAL_WORDS
         return is_constant and goes_on and repeats
-    if repeats:
-        return is_constant or not value.isalpha()
-    return len(words) > 1 and not _ROLE_WORDS.isdisjoint(name_words) and _is_all_wordy(value)
+    return repeats and (is_constant or not value.isalpha())
 
 
 def names_something(kind: str, value: str, name: str) -> bool:
@@ -166,6 +203,7 @@ def names_something(kind: str, value: str, name: str) -> bool:
         or _is_word_uri(value)
         or _is_path_to(value, words_of(name))
         or _is_named_after(is_password, value, name)
+        or (not is_password and _is_rest_of_name(value, name))
     )
 
 
@@ -173,17 +211,20 @@ def _may_name_something(kind: str, value: str, name: str) -> bool:
     """Whether *value* reads as an identifier but could be a weak credential.
 
     A password that repeats its own name (``DB_ADMIN_PASSWORD =
-    "myDbAdminPassword"``), or a key made of words that names a credential
-    (``API_TOKEN = "productionAccessKey"``).
+    "myDbAdminPassword"``), a key made of words that names a credential
+    (``API_TOKEN = "productionAccessKey"``), or either under a name that says it
+    holds an identifier (``CLAIM_TOKEN``, ``USER_PROPERTY_PASSWORD``).
     """
     words, name_words = words_of(value), words_of(name)
+    if kind != "hardcoded_password" and _reads_as_one_word(value):
+        return True
     if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value) or not _is_all_wordy(value):
         return False
-    if kind != "hardcoded_password":
-        return not _CREDENTIAL_WORDS.isdisjoint(words)
-    return not _ROLE_WORDS.isdisjoint(name_words) or (
-        len(name_words) > 1 and _repeats(words, name_words)
-    )
+    if not _ROLE_WORDS.isdisjoint(name_words):
+        return True
+    if kind == "hardcoded_password":
+        return len(name_words) > 1 and _repeats(words, name_words)
+    return not _CREDENTIAL_WORDS.isdisjoint(words)
 
 
 def secret_severity(kind: str, value: str, name: str, severity: str) -> str:

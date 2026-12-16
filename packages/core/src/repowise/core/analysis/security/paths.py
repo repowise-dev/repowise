@@ -41,6 +41,10 @@ _LOW_SEVERITY_PATH_TOKENS: frozenset[str] = frozenset(
 _LOW_SEVERITY_ORIGINS = frozenset({"test", "docs_example"})
 
 
+# A page written for readers, wherever it sits. A ``.txt`` file may be anything.
+_DOCUMENT_EXTENSIONS = tuple(DOC_EXTENSIONS - {".txt"})
+
+
 def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
     """True when *file_path* is test, docs or sample material, or under fixture, spec, mock, or example directories.
 
@@ -54,6 +58,7 @@ def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
     return (
         any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts)
         or is_test_related_path(posix_path)
+        or posix_path.lower().endswith(_DOCUMENT_EXTENSIONS)
         or _is_named_demo_key_file(parts[-1] if parts else "")
     )
 

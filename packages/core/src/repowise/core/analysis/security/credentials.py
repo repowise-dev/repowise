@@ -132,12 +132,14 @@ _FILLED_IN_VALUE = re.compile(
 # ``"$TOKEN_URL&audience=sts"``, ``"$api_token"``). The ``$`` opens a word: a
 # ``$`` after a letter or digit sits inside a password (``pa$sw0rd``). The name
 # is one case, so ``$ecretPass1`` and ``$ecret123`` stay keys: a lowercase name
-# joins its words with ``_`` and only those words may carry digits. A format
-# slot (``management.endpoint.%s.access``, ``{api_token}``) is one too.
-_VARIABLE = re.compile(
-    r"(?<![A-Za-z0-9$])(?:\$(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z0-9]+)*)"
-    r"|%(?:\d\$)?[sd]|\{[a-z]+(?:_[a-z]+)*\})(?![A-Za-z0-9_])"
+# joins its words with ``_`` and only those words may carry digits.
+_SHELL_VARIABLE = re.compile(
+    r"(?<![A-Za-z0-9$])\$(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z0-9]+)*)(?![A-Za-z0-9_])"
 )
+# A format slot between the words of a name (``management.endpoint.%s.access``,
+# ``{api_token}``). Any other mark around it (``p9!{salt}!q5``) is a password's.
+_FORMAT_SLOT = re.compile(r"(?<![A-Za-z0-9])(?:%(?:\d\$)?[sd]|\{[a-z]+(?:_[a-z]+)*\})(?![A-Za-z0-9_])")
+_NAME_AROUND_SLOT = re.compile(r"[\w\s.:/-]*")
 _ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
 
 
@@ -147,7 +149,10 @@ def _is_variable_reference(value: str) -> bool:
     What is left around the variables may be words and short runs (a scheme, a
     URL's host and ``v1``, a port), never a run long enough to read as a key.
     """
-    rest, found = _VARIABLE.subn(" ", value)
+    rest, found = _SHELL_VARIABLE.subn(" ", value)
+    if not found:
+        rest, found = _FORMAT_SLOT.subn(" ", value)
+        found = found and _NAME_AROUND_SLOT.fullmatch(rest) is not None
     return bool(found) and all(
         len(run) <= 5 or _is_plain_word(run) for run in _ALNUM_RUN.findall(rest)
     )

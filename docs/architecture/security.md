@@ -14,7 +14,7 @@ comment or a quoted string can fire it.
 |---|---|
 | Python `eval` and `exec` | Found by walking the AST, so a match is a real call to the builtin: a method named `eval` or `exec` (`model.eval()`, a Qt dialog's `exec()`) does not fire. Other languages use source with comments and strings masked out |
 | Compiled languages | C, C++, C#, D, F#, Go, Pascal, Rust, Swift, VB.NET and Zig have no `eval` of their own, so only a free or namespace-qualified call fires there (`pybind11::eval(src)`). A member call (`coeff.eval(t)`) or a declaration (`T eval(float t)`) does not, and neither does a `weak_hash` declaration (`static Error md5(...)`), in these or a JVM language |
-| Text describing code | `pickle_loads`, `os_system`, `subprocess_shell_true` and `new_function_call` match over masked source, so a comment naming the call does not fire. The keyword secret kinds need the name to be code, so `password = "..."` in a doctest does not fire |
+| Text describing code | `pickle_loads`, `os_system`, `subprocess_shell_true` and `new_function_call` match over masked source, so a comment naming the call does not fire. The keyword secret kinds need the name to be code, so `password = "..."` in a doctest or an XML comment does not fire |
 | JVM languages | Java, Kotlin and Scala run source text only through a script engine, so `eval_call` fires there on a member call in a file that uses one (`javax.script`, GraalVM polyglot, BeanShell, Jython) or on a receiver named as one (`script.eval(bindings)`). A declaration or another type's `eval` does not fire |
 | Vendor key shapes | Match anywhere, comments included: a real key in a comment is still a leak |
 | Prose, generated and vendored files | `.md`, `.mdx`, `.rst`, `.txt` and `.adoc` files are scanned for the secret kinds only. So are generated and vendored files (a minified or webpack bundle included) and `.d.ts` declarations, since nobody in the repository wrote their calls |
@@ -35,14 +35,15 @@ A keyword secret whose value names something is skipped too, in any language:
 
 - A settings path or an identifier made of joined words (`"db.password"`,
   `".data-api"`, `"logout+jwt"`). For a password only a path that ends in the
-  setting's own name counts, since `correct.horse` can be one.
+  setting's name counts, since `correct.horse` can be one.
 - A value that repeats the words of the constant it is assigned to
   (`INVALID_PASSWORD = "invalidPasswordMessage"`, `AuthToken = "Twilio.AuthToken"`).
-- A URI or URN made of words, with no long random part and no credentials.
-- A message of six or more words, and bracketed text such as `[link removed]`.
+- A URI or URN made of words, with no random part and no credentials.
+- A message of six or more words, and bracketed text such as `[link removed]` or
+  `[GTM_ID]`.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
-  build marker (`#version#`), a Razor expression (`@Model.Token`) or a CSS
-  variable (`var(--accent)`).
+  build marker (`#version#`), a Razor expression (`@Model.Token`), a translation
+  lookup (`$t('key')`) or a CSS variable (`var(--accent)`).
 
 When the value reads as a name but could be a weak credential, the finding stays
 and rates `low`. The evidence is the assigned name as much as the value, so
@@ -93,7 +94,8 @@ Severity is fixed per kind, with these exceptions, which the user page
 summarises.
 
 - **Test, docs and sample material** is decided by the file's code origin, so
-  an Apex `@IsTest` class counts wherever it sits. A finding there, or under a
+  an Apex `@IsTest` class counts wherever it sits. A finding there, in a
+  Markdown, reStructuredText or AsciiDoc page, or under a
   directory named `test`, `tests`, `__tests__`, `__test__`, `fixtures`,
   `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`, `example` or
   `examples`, is recorded at `low`, as is a key file named as a test or demo
@@ -104,10 +106,13 @@ summarises.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
 - **Constant commands.** An `exec_call` through `child_process` whose command is
-  one literal (`execSync("git status")`) is `low`.
-- **Values that may be a name.** A keyword secret made of words that repeat its
-  own name or name a credential (`API_TOKEN = "productionAccessKey"`) is `low`,
-  and so is a vendor's public client key (`phc_`, `pk_live_`, `pk.eyJ`).
+  one literal (`execSync("git status")`) is `low`, unless the shell fills in a
+  part of it (`$USER`).
+- **Values that may be a name.** A keyword secret made of words is `low` when the
+  words repeat its own name or name a credential
+  (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
+  identifier (`CLAIM_TOKEN`, `USER_PROPERTY_PASSWORD`). So is a vendor's public
+  client key (`phc_`, `pk_live_`, `pk.eyJ`).
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).
 - **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase

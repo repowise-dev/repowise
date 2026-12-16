@@ -213,98 +213,120 @@ test:
 
 </details>
 
-## Azure DevOps
+## Azure DevOps, Bitbucket and Jenkins
 
-Run the gates in a pipeline that a build validation branch policy queues for
-each pull request, then post one thread with every gate's result:
+[`ci/repowise-gates.sh`](../../ci/repowise-gates.sh) runs the chosen gates,
+prints each report to the log, and exits `1` if any failed, else `2` if any
+could not evaluate. It reads the target branch from the CI and fetches it.
+Commit it with the template for your CI:
+
+| CI | Template | Pull-request comment | Test tab |
+|----|----------|----------------------|----------|
+| Azure Pipelines | [`ci/azure/repowise.azure-pipelines.yml`](../../ci/azure/repowise.azure-pipelines.yml) (steps template) | Thread, with `System.AccessToken` | `PublishTestResults@2` |
+| Bitbucket Pipelines | [`ci/bitbucket/bitbucket-pipelines.yml`](../../ci/bitbucket/bitbucket-pipelines.yml) | Comment, with `REPOWISE_BITBUCKET_TOKEN` | `test-results/` is scanned automatically, and failed rules show on the run |
+| Jenkins | [`ci/jenkins/Jenkinsfile`](../../ci/jenkins/Jenkinsfile) | Comment on Bitbucket Data Center, with a Secret text credential | `junit` step |
 
 ```yaml
+# azure-pipelines.yml, run by a build validation branch policy
+pool: {vmImage: ubuntu-latest}
 steps:
-  - checkout: self
-    fetchDepth: 0
-  - bash: pip install repowise
-  - bash: |
-      set +e
-      export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
-      repowise doc-drift --check --format markdown; drift=$?
-      repowise security check --format markdown; security=$?
-      repowise ci-summary repowise-summary --gate doc-drift=$drift --gate security=$security --azure-thread
-      [ "$drift" -eq 0 ] && [ "$security" -eq 0 ]
-    env:
-      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+  - template: ci/azure/repowise.azure-pipelines.yml
+    parameters:
+      checks: doc-drift security health
 ```
 
-- **Thread.** `--azure-thread` posts one pull-request thread, and later runs
-  edit it and count the findings a push resolved. It is posted closed, so a
+- **Settings.** The `checks` parameter on Azure, and `REPOWISE_CHECKS`
+  elsewhere, picks the gates (default `doc-drift security`). Gate settings are the `REPOWISE_*` variables listed at the top
+  of the script, named as in the GitLab template, set as pipeline or
+  repository variables.
+- **Test tab.** With a `.repowise/policies.yaml`, the script also runs
+  `repowise check` and writes JUnit XML to `test-results/repowise-check.xml`,
+  so each policy rule shows as a test. The pull-request comment lists the
+  gates `REPOWISE_CHECKS` ran, not the policy rules. Start from the
+  [policy pack](#a-starter-quality-gate-policy).
+- **Agents** need bash, git and Python 3.11 or newer on Linux or macOS.
+
+### Azure DevOps
+
+- **Thread.** One pull-request thread lists every gate, and later runs edit it
+  and count the findings a push resolved. It is posted closed, so a
   comment-resolution policy never waits on it. Outside an Azure Repos
-  pull-request build it posts nothing.
-- **Token.** The pipeline's `System.AccessToken` reaches a script only when
-  mapped into `env:` as above. Its build service account needs Contribute to
-  pull requests on the repository. A personal access token with the Code (read
-  and write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`, takes
-  its place. A run edits only a thread its own token's account posted.
+  pull-request build nothing is posted.
+- **Token.** The template maps `System.AccessToken` into the script. Its build
+  service account needs Contribute to pull requests on the repository. A
+  personal access token with the Code (read and write) scope, in a secret
+  variable mapped to `REPOWISE_AZURE_TOKEN`, takes its place. A run edits only
+  a thread its own token's account posted.
 - **Azure DevOps Server** works the same way. The collection URL comes from
   the pipeline (`System.CollectionUri`), so an on-prem path such as
   `/tfs/DefaultCollection` needs no setting.
+- **Outside the template**, run `repowise ci-summary DIR --gate NAME=CODE ...
+  --azure-thread` after gates that ran with `REPOWISE_GATE_SUMMARY_DIR=DIR`
+  and `--format markdown`.
 
-## Bitbucket
+### Bitbucket
 
-On Bitbucket Cloud, run the gates in a pull-request pipeline, then post one
-comment with every gate's result:
-
-```yaml
-clone:
-  depth: full
-pipelines:
-  pull-requests:
-    '**':
-      - step:
-          name: Repowise gates
-          image: python:3.12
-          script:
-            - git fetch origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
-            - pip install repowise
-            - |
-              set +e
-              export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
-              repowise doc-drift --check --format markdown; drift=$?
-              repowise security check --format markdown; security=$?
-              repowise ci-summary repowise-summary --gate doc-drift=$drift --gate security=$security --bitbucket-comment
-              [ "$drift" -eq 0 ] && [ "$security" -eq 0 ]
-```
-
-- **Comment.** `--bitbucket-comment` posts one pull-request comment, and later
-  builds edit it and count the findings a push resolved. A build edits only a
-  comment its own token's account posted.
-- **Token.** Create a repository access token with the Pull requests: Write
-  scope and add it as a secured repository variable named
+- **Comment.** One pull-request comment lists every gate, and later builds
+  edit it and count the findings a push resolved. A build edits only a comment
+  its own token's account posted.
+- **Token on Cloud.** Create a repository access token with the Pull requests:
+  Write scope and add it as a secured repository variable named
   `REPOWISE_BITBUCKET_TOKEN`. Access tokens need no user name. An account API
   token works too, with the account's email in `REPOWISE_BITBUCKET_USER`.
-- **Bitbucket Data Center** takes the same command from Jenkins or any other
-  CI. It reads the pull request's address from Jenkins' `CHANGE_URL`, or from
-  `REPOWISE_BITBUCKET_PR_URL` elsewhere, and posts to that server's REST API.
-  Use an HTTP access token with repository write permission. Self-signed
-  certificates need `SSL_CERT_FILE` pointing at the internal CA bundle.
+- **Bitbucket Data Center** pull requests post from Jenkins or any other CI.
+  The address comes from Jenkins' `CHANGE_URL`, or from
+  `REPOWISE_BITBUCKET_PR_URL` elsewhere, and the comment goes to that server's
+  REST API. Use an HTTP access token with repository write permission.
+- **Outside the template**, run `repowise ci-summary DIR --gate NAME=CODE ...
+  --bitbucket-comment` the same way.
 
-## Other CI systems
+### Other CI systems
 
-Fetch the target branch, run the commands, and let the exit code fail the
-build. Jenkins multibranch:
+Run `ci/repowise-gates.sh` with `REPOWISE_TARGET_BRANCH` set to the branch the
+change merges into, or run the commands yourself and let the exit code fail
+the build:
 
 ```bash
-git fetch --no-tags origin "+refs/heads/$CHANGE_TARGET:refs/remotes/origin/$CHANGE_TARGET"
+git fetch --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
 pip install repowise
-repowise coverage check "origin/$CHANGE_TARGET...HEAD" --report coverage/lcov.info --fail-under 80
+repowise coverage check "origin/$TARGET...HEAD" --report coverage/lcov.info --fail-under 80
 repowise doc-drift --check
-repowise security check "origin/$CHANGE_TARGET...HEAD"
-repowise health check "origin/$CHANGE_TARGET...HEAD"
-repowise risk "origin/$CHANGE_TARGET...HEAD" --fail-above-percentile 95
+repowise security check "origin/$TARGET...HEAD"
+repowise health check "origin/$TARGET...HEAD"
+repowise risk "origin/$TARGET...HEAD" --fail-above-percentile 95
 ```
 
-Other CIs use their own branch variable. `--format markdown` or `json` gives
-something to post, and `repowise ci-summary` posts it to
-[Bitbucket](#bitbucket), [Azure DevOps](#azure-devops) or
-[GitLab](#gitlab).
+`--format markdown` or `json` gives something to post.
+
+## A starter quality-gate policy
+
+[`ci/policies/quality-gate.yaml`](../../ci/policies/quality-gate.yaml) is a
+`repowise check` policy for teams that want one quality and secrets gate:
+no new secrets or risky calls at high severity, no new complex or duplicated
+code, and a warning when edited documents point at missing files. A coverage
+rule is included, commented out until the test job writes a report. Copy it to
+`.repowise/policies.yaml`. Rule keys are in
+[CONFIG.md](../reference/CONFIG.md#repowisepoliciesyaml).
+
+## Air-gapped CI
+
+The gates read only git, so a pipeline inside a closed network needs just the
+package:
+
+- **Install from a mirror.** pip reads `PIP_INDEX_URL`, so pointing it at an
+  internal index (set on the agent or as a pipeline variable) installs
+  Repowise with no other change. The templates download nothing else.
+- **Commit the templates.** Copy `ci/repowise-gates.sh` and your CI's template
+  into the repository, and on GitLab include a committed copy with `local:`
+  instead of the `raw.githubusercontent.com` URL.
+- **Jenkins** runs the target-branch fetch in a plain `sh` step, so the agent's
+  git needs its own credentials for a private remote (an SSH agent or a
+  credential helper).
+- **Internal certificates.** A self-hosted Azure DevOps Server, Bitbucket
+  Data Center or GitLab with an internal CA needs `SSL_CERT_FILE` pointing at
+  that CA bundle for the pull-request comment.
+- **Container images.** The Bitbucket and GitLab templates name
+  `python:3.12`. Use the same image from your internal registry.
 
 ## Gate on coverage
 

@@ -127,7 +127,13 @@ async def find_item(
 
     The current item names the rows it stands for now (a group gains and loses
     members); the stored one answers for an item the index no longer lists.
+    A remediation unit id (``ru_``) resolves to the sold unit, as an item over
+    the same rows (:func:`repowise.core.report.remediation.units.find_unit_item`).
     """
+    if item_id.startswith("ru_"):
+        from repowise.core.report.remediation.units import find_unit_item
+
+        return await find_unit_item(session, repository_id, item_id, repo_root)
     from .collect import collect_sections
     from .context import load_context
     from .store import load_report
@@ -335,7 +341,8 @@ async def mark_item(
         raise MarkError(
             "unknown_item",
             f"No repo report item {item_id!r} in this repository's report or index. "
-            "Item ids are fl_ followed by 12 hex characters (fl_3a91c0d2e4f1).",
+            "Item ids are fl_ followed by 12 hex characters (fl_3a91c0d2e4f1), "
+            "or ru_ and 12 hex for a remediation unit.",
         )
     if item.section == "security" and status == "false_positive":
         raise MarkError("security_use_ignore", SECURITY_IGNORE)

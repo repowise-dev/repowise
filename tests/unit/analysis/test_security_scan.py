@@ -2568,6 +2568,14 @@ class TestValueNamesSomething:
             '<form asp-route-token="@Context.Request.Query["token"]">\n',
             'var accentToken = "var(--accent, #61a8ff)";\n',
             "const REDACTED_LINK_TOKEN = '[link removed]';\n",
+            'private const string IdToken = "[GTM_ID]";\n',
+            'private const string PrivateDataToken = "PrivateData";\n',
+            'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',
+            'static final String THIRD_PARAM_TOKEN = "&client_secret=";\n',
+            'String token = "license-provenance-" + id + ".json";\n',
+            'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
+            "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
+            'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
             # A message and a slot a tool fills in.
             'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
             'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
@@ -2592,6 +2600,12 @@ class TestValueNamesSomething:
             'API_TOKEN = "correctHorseBattery"\n',
             'WEBHOOK_SECRET = "https://hooks.acme.dev/services/T0Zq8RkT2/mWx9pL4vN7bY3"\n',
             'CLAIM_TOKEN = "Zq8RkT2mWx9pL4v"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/7f3a/92e1/4b6d/8c20"\n',
+            'PASSWORD = "oak and river cloud amber stone 8Qv2#N4r"\n',
+            'PASSWORD = "p9!{salt}!q5"\n',
+            'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
+            'PASSWORD = "correct horse and battery staple pony"\n',
+            'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
     )
     def test_a_credential_stays_high(self, source: str, path: str) -> None:
@@ -2604,12 +2618,27 @@ class TestValueNamesSomething:
             'newPassword = "newPasswordString"\n',
             'USER_PROPERTY_CHANGE_PASSWORD = "forcePassword"\n',
             'API_TOKEN = "productionAccessKey"\n',
+            'OPTION_PASSWORD = "send-mail-password"\n',
+            'SESSIONCONFIGTOKEN = "sessionconfigurationdata"\n',
+            'COOKIE_SECRET = "OceanBisonCactusSunset"\n',
             # A vendor's public client key.
             'POSTHOG_API_KEY = "phc_' + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo" + '"\n',
         ],
     )
     def test_a_value_that_could_be_either_rates_low(self, source: str) -> None:
         assert [severity for _kind, severity in self._found(source)] == ["low"]
+
+
+    def test_a_password_in_a_markup_comment_is_an_example(self) -> None:
+        user = '<User name="a" password="Tr0ub4dor&amp;3x"/>\n'
+        assert self._found(f"<!-- {user}{user}-->\n", "data/users.xml") == []
+        assert self._found(f"<!-- demo -->\n{user}", "data/users.xml") == [
+            ("hardcoded_password", "high")
+        ]
+
+    def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
+        # A nested repeat over letters made this take seconds.
+        assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
 
 
 class TestConstantCommands:
@@ -2622,13 +2651,16 @@ class TestConstantCommands:
 
     @pytest.mark.parametrize(
         "call",
-        ["execSync('ps x');\n", 'execSync(\n  "yarn build",\n  { cwd });\n', "execSync(`git status`);\n"],
+        ["execSync('ps x');\n", 'execSync(\n  "yarn build",\n  { cwd });\n', "execSync(`git status`);\n",
+         "execSync(/* routine */ 'git status');\n"],
     )
     def test_a_constant_command_is_low(self, call: str) -> None:
         assert self._severities(call) == ["low"]
 
     @pytest.mark.parametrize(
-        "call", ["execSync(cmd);\n", "execSync('ls ' + dir);\n", "execSync(`ls ${dir}`);\n"]
+        "call",
+        ["require('child_process').execSync(cmd);\n", "execSync(cmd);\n", "execSync('ls ' + dir);\n",
+         "execSync('ls $DIR');\n", "execSync(`ls ${dir}`);\n"]
     )
     def test_a_built_command_stays_high(self, call: str) -> None:
         assert self._severities(call) == ["high"]
@@ -2650,8 +2682,15 @@ class TestJvmCalls:
             "}\n"
         )
         assert self._lines(source, "eval_call") == [3, 4]
-        wrapped = "claim = script.eval(bindings);\n"
-        assert self._lines(wrapped, "eval_call") == [1]
+        wrapped = "claim = script.eval(bindings);\nGroovyUtil.eval(code);\n"
+        assert self._lines(wrapped, "eval_call") == [1, 2]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [("src/C.kt", "fun eval(x: Int) = x\n"), ("src/C.scala", "def eval(x: Int): Int = x\n")],
+    )
+    def test_a_function_below_an_import_is_a_declaration(self, path: str, line: str) -> None:
+        assert self._lines("import javax.script.ScriptEngine\n" + line, "eval_call", path) == []
 
     @pytest.mark.parametrize("path", ["src/Calc.java", "src/Calc.kt", "src/Calc.scala"])
     def test_another_types_eval_is_not_a_script(self, path: str) -> None:
