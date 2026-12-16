@@ -1651,3 +1651,23 @@ def test_the_advanced_prompt_default_shows_the_embedder_flag(
 
     assert mode_selection._resolve_embedder_from_env(None, "gemini") == "gemini"
     assert mode_selection._resolve_embedder_from_env("ollama", "gemini") == "gemini"
+
+
+def test_serve_seeds_the_embedder_endpoint_from_config_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HTTP server's process-wide embedder queries where the index was written."""
+    from repowise.cli.commands import serve_cmd
+
+    (tmp_path / ".repowise").mkdir(exist_ok=True)
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: ollama\nollama:\n  base_url: http://gpu-box:11434\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "")
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
+    serve_cmd._load_local_provider_config()
+
+    assert os.environ["OLLAMA_BASE_URL"] == "http://gpu-box:11434"
