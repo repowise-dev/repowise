@@ -18,7 +18,7 @@ from pathlib import Path
 import click
 from rich.markup import escape
 
-from repowise.cli.errors import failed_exit
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import walk_repo
 from repowise.core.platform.offline import OFFLINE_ENV, is_offline
@@ -69,9 +69,10 @@ def bundle_command(
 ) -> None:
     """Stage grammars, the embedding model, the web UI and wheels into DIRECTORY."""
     if is_offline():
-        raise click.ClickException(
-            f"offline bundle downloads what it stages, and {OFFLINE_ENV} is set. "
-            "Unset it and run this on a machine with network access."
+        raise reasoned_error(
+            f"offline bundle downloads what it stages, and {OFFLINE_ENV} is set.",
+            reason="bundle_incomplete",
+            next_step="unset it and run this on a machine with network access",
         )
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
