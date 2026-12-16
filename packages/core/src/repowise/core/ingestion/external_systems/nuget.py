@@ -12,14 +12,17 @@ marks a dev dependency. With central package management the versions come from
 
 from __future__ import annotations
 
-from contextlib import suppress
 from pathlib import Path
 from xml.etree import ElementTree as ET
+
+import structlog
 
 from ..resolvers.dotnet.msbuild import CENTRAL_PACKAGES, SharedProps, package_versions, parse_csproj
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
+
+log = structlog.get_logger(__name__)
 
 # .csproj filenames are repo-specific; the discovery layer matches "*.csproj".
 filenames: tuple[str, ...] = ("packages.config", CENTRAL_PACKAGES)
@@ -48,8 +51,10 @@ def parse_many(manifest_paths: list[Path], repo_root: Path) -> list[ExternalSyst
     cache: SharedProps = {}
     records: list[ExternalSystemRecord] = []
     for path in manifest_paths:
-        with suppress(Exception):  # one unreadable file must not lose the others' packages
+        try:
             records.extend(_parse(path, repo_root, cache))
+        except Exception as exc:  # one unreadable file must not lose the others' packages
+            log.warning("NuGet manifest skipped", path=str(path), error=str(exc))
     return records
 
 

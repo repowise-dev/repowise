@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.build_units.collect import collect_build_units
+from repowise.core.ingestion import tech_stack
 from repowise.core.ingestion.declared_versions import DeclaredVersion
 from repowise.core.ingestion.external_systems import extract_external_systems
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.tech_stack import _detect_tech_stack_uncached
+from repowise.core.pipeline.incremental.graph import _add_synthetic_edges
+from repowise.core.pipeline.phases.ingestion import _detect_tech_items
 
 
 def _collect(root: Path, files: dict[str, str]):
@@ -388,6 +393,102 @@ def test_tech_stack_reads_the_java_level_and_legacy_target_framework(tmp_path):
     items = {item.name: item.version for item in _detect_tech_stack_uncached(tmp_path)}
     assert items["Java"] == "11"
     assert items["C#"] == items[".NET"] == "v4.7.2"
+
+
+_PARENT_POM = """<project>
+  <groupId>com.acme</groupId><artifactId>parent</artifactId><version>1</version>
+  <packaging>pom</packaging>
+  <properties><maven.compiler.release>17</maven.compiler.release></properties>
+</project>
+"""
+_INHERITING_POM = """<project>
+  <parent>
+    <groupId>com.acme</groupId><artifactId>parent</artifactId><version>1</version>
+    <relativePath>build/parent/pom.xml</relativePath>
+  </parent>
+  <artifactId>app</artifactId>
+</project>
+"""
+_EXTERNAL_LEVEL_POM = _BOOT_POM.replace(
+    "<java.version>11</java.version>",
+    "<maven.compiler.release>${corp.java}</maven.compiler.release>",
+)
+_APP = {"src/main/java/App.java": "class App {}"}
+
+
+@pytest.mark.parametrize(
+    ("files", "level", "reads_pom"),
+    [
+        pytest.param({"pom.xml": _BOOT_POM, **_APP}, "11", False, id="own-property"),
+        pytest.param(
+            {"pom.xml": _INHERITING_POM, "build/parent/pom.xml": _PARENT_POM, **_APP},
+            "17",
+            False,
+            id="property-inherited-from-a-parent",
+        ),
+        pytest.param(
+            {"pom.xml": _EXTERNAL_LEVEL_POM, **_APP}, None, False, id="external-parent-property"
+        ),
+        pytest.param({"pom.xml": _BOOT_POM}, "11", True, id="no-jvm-source-no-unit"),
+        pytest.param(
+            {"pom.xml": _BOOT_POM.replace(">petclinic<", ">${corp.name}<"), **_APP},
+            "11",
+            True,
+            id="unresolved-coordinate-no-unit",
+        ),
+        pytest.param({"pom.xml": "<project>", **_APP}, None, True, id="malformed"),
+    ],
+)
+def test_the_java_level_is_the_same_from_the_units_and_from_the_pom(
+    tmp_path, monkeypatch, files, level, reads_pom
+):
+    """The root POM's unit answers without a second read; a root with no unit is read."""
+    index = _collect(tmp_path, files)
+    assert {i.name: i.version for i in _detect_tech_stack_uncached(tmp_path)}["Java"] == level
+
+    loads: list[Path] = []
+    real = tech_stack.load_maven_reactor
+    monkeypatch.setattr(
+        tech_stack, "load_maven_reactor", lambda root, poms: loads.append(root) or real(root, poms)
+    )
+    items = {i.name: i.version for i in _detect_tech_stack_uncached(tmp_path, index)}
+    assert items["Java"] == level
+    assert bool(loads) is reads_pom
+
+
+def test_no_root_pom_gives_no_java_even_with_maven_modules_below(tmp_path):
+    index = _collect(tmp_path, {"svc/pom.xml": _BOOT_POM, "svc/src/App.java": "class App {}"})
+    for units in (None, index):
+        assert "Java" not in {i.name for i in _detect_tech_stack_uncached(tmp_path, units)}
+
+
+def test_a_memoized_stack_older_than_the_collected_units_is_dropped(tmp_path):
+    """The POM moves after collection and before the scan; the next run still shows the new level."""
+    before = _collect(tmp_path, {"pom.xml": _BOOT_POM, **_APP})
+    after = _collect(tmp_path, {"pom.xml": _BOOT_POM.replace(">11<", ">17<")})
+
+    def level(units):
+        return {i.name: i.version for i in tech_stack.detect_tech_stack(tmp_path, units)}["Java"]
+
+    assert level(before) == "11"
+    assert level(after) == level(None) == "17"
+
+
+def test_init_and_update_hand_the_collected_units_to_the_tech_stack(tmp_path, monkeypatch):
+    """Neither path re-reads a root POM the build units already read."""
+    builder = SimpleNamespace(
+        build_units=_collect(tmp_path, {"pom.xml": _BOOT_POM, **_APP}),
+        add_framework_edges=lambda names: 0,
+        add_dynamic_edges=lambda edges: None,
+        dotnet_index=None,
+    )
+    monkeypatch.setattr(tech_stack, "load_maven_reactor", None)
+    _add_synthetic_edges(tmp_path, builder, [], {}, print, None)
+    assert builder.synthetic_edges_complete
+
+    tech_stack._STACK_CACHE.clear()
+    items = _detect_tech_items(tmp_path, None, consequence="", build_units=builder.build_units)
+    assert {i.name: i.version for i in items}["Java"] == "11"
 
 
 def test_gradle_java_level_spellings(tmp_path):

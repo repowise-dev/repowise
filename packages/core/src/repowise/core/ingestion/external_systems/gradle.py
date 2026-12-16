@@ -406,7 +406,7 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
 # -- declared JVM and Spring versions ---------------------------------------------
 
 _SPRING_BOOT_PLUGIN = "org.springframework.boot"
-_JAVA_VERSION = r"""(?:JavaVersion\s*\.\s*(?:VERSION_([\d_]+)|toVersion\s*\(\s*['"]?([\d.]+)['"]?\s*\))|['"]?(\d[\d.]*)['"]?)"""
+_JAVA_LEVEL = r"""(?:JavaVersion\s*\.\s*(?:VERSION_([\d_]+)|toVersion\s*\(\s*['"]?([\d.]+)['"]?\s*\))|['"]?(\d[\d.]*)['"]?)"""
 # Strongest first: a toolchain fixes the JDK; compatibility and jvmTarget set the bytecode level.
 _JAVA_LEVEL_RES = (
     re.compile(
@@ -414,8 +414,8 @@ _JAVA_LEVEL_RES = (
     ),
     # ``kotlin.jvmToolchain(17)`` and ``java.sourceCompatibility = ...`` too; Groovy may drop the ``=``.
     re.compile(r"(?<!\w)jvmToolchain\s*\(\s*(\d+)"),
-    re.compile(rf"(?<!\w)targetCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_VERSION}"),
-    re.compile(rf"(?<!\w)sourceCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_VERSION}"),
+    re.compile(rf"(?<!\w)targetCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_LEVEL}"),
+    re.compile(rf"(?<!\w)sourceCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_LEVEL}"),
     re.compile(r"""jvmTarget\s*(?:=|\.set\s*\()\s*(?:JvmTarget\s*\.\s*JVM_([\d_]+)|['"]([\d.]+)['"])"""),
 )
 _BOOT_PLUGIN_RE = re.compile(
