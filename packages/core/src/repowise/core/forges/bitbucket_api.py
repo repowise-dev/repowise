@@ -24,6 +24,9 @@ import httpx
 from .rest import ForgeApi, ForgeApiError
 
 CLOUD_API = "https://api.bitbucket.org/2.0"
+#: Answers to an edit that mean "not this comment". Data Center refuses an edit
+#: of another account's comment with 401, Cloud with 403.
+NOT_OURS = frozenset({401, 403, 404})
 PAGE_SIZE = 100
 
 # A pull request's web address on Data Center (a project's or a user's
@@ -190,7 +193,24 @@ def edit_comment(
     path = f"{pr.comments}/{int(comment['id'])}"
     if pr.cloud:
         return client.request("PUT", path, json={"content": {"raw": body}})
-    # Data Center refuses an edit that does not name the version it replaces,
-    # and the activity list can show an older one, so read it fresh.
-    version = client.request("GET", path)["version"]
-    return client.request("PUT", path, json={"text": body, "version": version})
+    # Data Center refuses an edit that does not name the version it replaces.
+    return client.request("PUT", path, json={"text": body, "version": comment["version"]})
+
+
+def current_text(
+    client: BitbucketClient, pr: PullRequest, comment: dict[str, Any], marker: str
+) -> str:
+    """*comment*'s text to count resolved findings against, as the edit will replace it.
+
+    Data Center's activity list can show an older text and version, so the
+    comment is read again and both are kept together for :func:`edit_comment`.
+    A comment that no longer opens with *marker* is skipped (as a 404).
+    """
+    if pr.cloud:
+        return str(comment.get("text") or "")
+    fresh = client.request("GET", f"{pr.comments}/{int(comment['id'])}")
+    text = str(fresh.get("text") or "")
+    if not text.startswith(marker):
+        raise BitbucketError("The comment no longer opens with the summary marker.", 404)
+    comment.update(text=text, version=fresh["version"])
+    return text

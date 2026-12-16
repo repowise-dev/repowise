@@ -99,8 +99,10 @@ class FakeCloud:
 class FakeDataCenter:
     """Activities and comments on one Data Center pull request."""
 
-    def __init__(self) -> None:
+    def __init__(self, stale: bool = False) -> None:
         self.comments: list[dict] = []
+        #: The activity list shows each comment as first posted.
+        self.stale = stale
 
     def handle(self, method, path, query, headers, body):
         who = _who(headers)
@@ -108,9 +110,12 @@ class FakeDataCenter:
             return 401, {"errors": [{"message": "Authentication failed."}]}, {}
         if method == "GET" and path == f"{DC_PR}/activities":
             start = int(query["start"][0])
-            values = [
-                {"action": "COMMENTED", "commentAction": "ADDED", "comment": c}
+            shown = [
+                {**c, "version": 0, "text": c["first"]} if self.stale else c
                 for c in self.comments[start : start + 1]
+            ]
+            values = [
+                {"action": "COMMENTED", "commentAction": "ADDED", "comment": c} for c in shown
             ]
             values.append({"action": "APPROVED"})
             last = start + 1 >= len(self.comments)
@@ -119,20 +124,30 @@ class FakeDataCenter:
                 answer["nextPageStart"] = start + 1
             return 200, answer, {}
         if method == "POST" and path == f"{DC_PR}/comments":
-            comment = {"id": 40 + len(self.comments), "version": 0, "text": body["text"], "by": who}
+            comment = {
+                "id": 40 + len(self.comments),
+                "version": 0,
+                "text": body["text"],
+                "first": body["text"],
+                "by": who,
+            }
             self.comments.append(comment)
             return 201, comment, {}
         if path.startswith(f"{DC_PR}/comments/"):
             comment = next(c for c in self.comments if c["id"] == int(path.rsplit("/", 1)[1]))
-            if method == "GET":
-                return 200, comment, {}
-            if comment["by"] != who:
-                return 403, {"errors": [{"message": "You may only edit your own comments."}]}, {}
-            if body["version"] != comment["version"]:
-                return 409, {"errors": [{"message": "The comment was modified."}]}, {}
-            comment.update(text=body["text"], version=comment["version"] + 1)
-            return 200, comment, {}
+            return self.comment(method, comment, who, body)
         return 404, {"errors": [{"message": "No such pull request."}]}, {}
+
+    @staticmethod
+    def comment(method, comment, who, body):
+        if method == "GET":
+            return 200, comment, {}
+        if comment["by"] != who:  # Data Center's answer, documented as 401
+            return 401, {"errors": [{"message": "You may only edit your own comments."}]}, {}
+        if body["version"] != comment["version"]:
+            return 409, {"errors": [{"message": "The comment was modified."}]}, {}
+        comment.update(text=body["text"], version=comment["version"] + 1)
+        return 200, comment, {}
 
 
 def _cloud_env(**extra: str) -> dict[str, str]:
@@ -149,7 +164,7 @@ def _post_cloud(cloud: FakeCloud, rows, capsys, monkeypatch, **env: str):
         cloud.origin = origin
         monkeypatch.setattr(bitbucket_api, "CLOUD_API", f"{origin}/2.0")
         post_bitbucket_comment(rows, env=_cloud_env(**env))
-    return capsys.readouterr().err.strip(), seen
+    return _said(capsys), seen
 
 
 def _post_dc(dc: FakeDataCenter, rows, capsys, **env: str):
@@ -159,7 +174,13 @@ def _post_dc(dc: FakeDataCenter, rows, capsys, **env: str):
             rows,
             env={"CHANGE_URL": url, "REPOWISE_BITBUCKET_TOKEN": "bot-token", **env},
         )
-    return capsys.readouterr().err.strip(), seen
+    return _said(capsys), seen
+
+
+def _said(capsys) -> str:
+    """stderr without the warning about the local server's plain http."""
+    lines = capsys.readouterr().err.strip().split("\n")
+    return "\n".join(line for line in lines if not line.startswith("Warning: "))
 
 
 # -- Bitbucket Cloud ----------------------------------------------------------------
@@ -256,6 +277,18 @@ def test_data_center_posts_then_edits_with_the_version_it_read(capsys) -> None:
     assert "Resolved since the last run: 1 finding." in dc.comments[0]["text"]
 
 
+def test_data_center_counts_resolved_against_the_comment_as_it_is_now(capsys) -> None:
+    dc = FakeDataCenter(stale=True)
+    _post_dc(dc, _rows("finding_rows", {"security": 1}), capsys)
+    _post_dc(dc, _rows(), capsys)  # the finding is fixed: resolved, version 1
+    said, _ = _post_dc(dc, _rows(), capsys)
+    # The activity list still shows the first text (with the finding) at version
+    # 0; the edit reads the comment itself, so nothing is resolved twice.
+    assert said == "Updated pull-request comment 40."
+    assert dc.comments[0]["version"] == 2
+    assert "Resolved since the last run" not in dc.comments[0]["text"]
+
+
 def test_data_center_pages_past_a_comment_another_account_wrote(capsys) -> None:
     dc = FakeDataCenter()
     _post_dc(dc, _rows(), capsys, REPOWISE_BITBUCKET_TOKEN="dana-token")
@@ -279,7 +312,7 @@ def test_data_center_says_what_bitbucket_said(capsys) -> None:
             _rows(),
             env={"REPOWISE_BITBUCKET_PR_URL": url, "REPOWISE_BITBUCKET_TOKEN": "bot-token"},
         )
-    assert "Comment text is too long." in capsys.readouterr().err
+    assert "Comment text is too long." in _said(capsys)
 
 
 def test_data_center_activity_lists_only_general_comments() -> None:
@@ -371,4 +404,4 @@ def test_the_command_posts_with_the_flag(tmp_path) -> None:
         )
     assert result.exit_code == 0
     assert result.stdout.strip() == "warn"
-    assert result.stderr.strip() == "Posted pull-request comment 40."
+    assert result.stderr.strip().endswith("\nPosted pull-request comment 40.")

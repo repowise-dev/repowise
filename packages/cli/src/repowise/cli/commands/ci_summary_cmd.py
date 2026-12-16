@@ -182,7 +182,7 @@ def _bitbucket_pull_request(env: Mapping[str, str]):
     from repowise.core.forges.bitbucket_api import cloud_pull_request, pull_request_from_url
 
     number, full_name = env.get("BITBUCKET_PR_ID", ""), env.get("BITBUCKET_REPO_FULL_NAME", "")
-    if number.isdigit() and full_name.count("/") == 1:
+    if _is_number(number) and full_name.count("/") == 1:
         return cloud_pull_request(full_name, int(number))
     url = env.get(BITBUCKET_PR_URL_ENV) or env.get("CHANGE_URL") or ""
     return pull_request_from_url(url) if url else None
@@ -196,7 +196,9 @@ def post_bitbucket_comment(
     never raises, so the gates alone decide the job.
     """
     from repowise.core.forges.bitbucket_api import (
+        NOT_OURS,
         BitbucketClient,
+        current_text,
         edit_comment,
         post_comment,
         summary_comments,
@@ -217,17 +219,21 @@ def post_bitbucket_comment(
         click.echo(f"No pull-request comment: {BITBUCKET_TOKEN_ENV} is not set.", err=True)
         return
 
+    _warn_plain_http(pr.api_url)
+
     def run():
         with BitbucketClient(
             pr.api_url, token, user=env.get(BITBUCKET_USER_ENV, ""), transport=transport
         ) as client:
+            marker = _reference_marker(key)
             answer, created = _post_with_reference_markers(
                 key,
-                summary_comments(client, pr, _reference_marker(key)),
+                summary_comments(client, pr, marker),
                 rows,
                 edit=lambda found, body: edit_comment(client, pr, found, body),
                 post=lambda body: post_comment(client, pr, body),
-                previous=lambda found: found["text"],
+                previous=lambda found: current_text(client, pr, found, marker),
+                not_ours=NOT_OURS,
             )
         return answer["id"], created
 
