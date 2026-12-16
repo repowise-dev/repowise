@@ -139,7 +139,8 @@ repowise serve
 The API starts on port 7337 and the dashboard on port 3000, or the next free
 port, and it opens in your browser (`--no-open` skips that). The dashboard
 needs Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
-`~/.repowise/web/`). `--no-ui` starts the API alone, and the
+`~/.repowise/web/`, or taken from `REPOWISE_WEB_BUNDLE` on an offline
+machine). `--no-ui` starts the API alone, and the
 [Docker image](../../docker/README.md) avoids installing Node. View by view:
 [Dashboard](DASHBOARD.md).
 
