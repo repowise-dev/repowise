@@ -164,8 +164,11 @@ def _notice(head: str) -> _Notice:
 _SURVEY_FILES = 4000
 # A holder on more than this share of the files is one of the repository's own:
 # a fork keeps its upstream's notices, a company's first-party code carries the
-# company's.
-_OWN_SHARE = 0.05
+# company's, and a library once part of a larger project keeps that project's on
+# its core (4% of OkHttp says "The Android Open Source Project"). Copies measured
+# so far stay near 1% or under. Ceiling: a small repository with one copied folder
+# over the share reads it as its own.
+_OWN_SHARE = 0.02
 # Folders a repository keeps libraries in. ``lib`` is as often its own code, so
 # the library's folder below the shelf has to carry someone else's notices, and
 # in a repository that keeps most of its code on a shelf the name says nothing.
