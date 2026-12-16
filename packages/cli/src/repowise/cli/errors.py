@@ -161,6 +161,7 @@ FAILURE_REASONS: dict[str, str] = {
     "base_not_found": "The base revision does not exist.",
     "baseline_unreadable": "The stored baseline could not be read.",
     "baseline_unwritable": "The baseline could not be written.",
+    "invalid_document": "The remediation document does not match its shape.",
     "dismissals_invalid": "security-dismissals.yaml does not parse or holds an invalid entry.",
     "dismissal_refused": "The dismissal breaks a rule: its reason, note or expiry.",
     "agent_cannot_confirm": "Confirming a dismissal is a person's call, so an agent cannot do it.",

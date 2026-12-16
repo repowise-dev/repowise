@@ -833,11 +833,16 @@ agent_provenance:
 | `kinds.decision_stale` | `true` |  | Record when a decision goes stale. |
 | `kinds.dead_code_growth` | `true` |  | Record when dead code grows. |
 | `kinds.test_reach_drop` | `true` |  | Record when test reach drops. |
+| `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
+| `kinds.health_regression` | `true` |  | Record when a production file falls below good health or gains a high finding. |
+| `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 
 - Each index run is compared with the previous one. After an upgrade that
   changes the analysis, the next run starts a new baseline.
+- `new_error_group` is recorded when `repowise evidence add` stores a
+  production error run, not at an index run.
 - Owners are stored as digests made with `.repowise/events.key`, and a
   declared owner is named only when it is a group. Severity follows
   `repowise.dev/criticality`.
@@ -1568,7 +1573,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_PORT` | `7337` | 1-65535 | Port for the API server. |
 | `REPOWISE_API_URL` | `http://localhost:7337` |  | Where the web UI finds the API. repowise serve sets it. |
 | `REPOWISE_NO_OPEN` | off | `1`, `on`, `true`, `yes` | Do not open a browser when repowise serve starts. |
-| `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. |
+| `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE refuses a URL. |
 | `REPOWISE_DB_URL` | unset |  | Database to use instead of the repo's SQLite file, for example Postgres. |
 | `REPOWISE_DATABASE_URL` | unset |  | Older name for REPOWISE_DB_URL, read when that is unset. |
 | `REPOWISE_POSTGRES_KEEPALIVE` | off | `1`, `on`, `true`, `yes` | Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters. |
@@ -1599,7 +1604,7 @@ any truthy value turns it off (cross-tool convention).
 <!-- BEGIN GENERATED settings:env-account (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
-| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
+| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block every network call repowise makes on its own: telemetry, update checks, plan status, agent sign-in checks, decision sync, repowise.dev account calls, web feedback, the web UI download and runtime grammar downloads. Also sets HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE, LITELLM_LOCAL_MODEL_COST_MAP and NEXT_TELEMETRY_DISABLED. |
 | `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
@@ -1607,8 +1612,14 @@ any truthy value turns it off (cross-tool convention).
 | `REPOWISE_CHANGELOG` | unset |  | A changelog file for the what's-new check to read instead of the bundled one. |
 <!-- END GENERATED settings:env-account -->
 
-`REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_OFFLINE` covers every connection repowise opens on its own behalf.
+A grammar that is not staged, or a web UI that is neither cached nor in a
+local `REPOWISE_WEB_BUNDLE`, fails at once with the fix instead of downloading. The libraries under it (fastembed's
+HuggingFace hub, litellm's price map, Next.js) are told to stay local. What
+you point repowise at still connects: model and embedding providers, evidence
+sources, the git remote of a checkout the server manages, and commands run to
+fetch something (`grammars fetch`, `login`, plugin installs). `DO_NOT_TRACK` also turns off the PyPI
+release check and the `init` probe of signed-in agent CLIs.
 `REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
 check, so upgrade notices still show with telemetry off.
 
