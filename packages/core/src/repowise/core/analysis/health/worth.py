@@ -198,14 +198,20 @@ def measured_nloc(shape: Mapping[str, int]) -> int:
     return nloc
 
 
+#: The share of a function's code lines a finished split or flattening changes,
+#: moves or re-indents: guards, setup and the final result stay where they are.
+#: The median of labelled fixes in Java, C# and Apex functions.
+FIX_SHARE = 0.8
+
+
 def fix_lines(
     marker: str | None, shape: Mapping[str, int], start: int | None, end: int | None
 ) -> int:
     """The code lines fixing a finding touches, which ``effort.effort_bucket``
     sizes: the one rule for a fix no plan has sized.
 
-    A size finding's fix rewrites its function (:func:`measured_nloc` of
-    ``shape``, from :func:`measure`). A condition or an error site is fixed in
+    A size finding's fix touches :data:`FIX_SHARE` of its function's code lines
+    (:func:`measured_nloc` of ``shape``, from :func:`measure`). A condition or an error site is fixed in
     the lines the finding names, ``start`` to ``end``. 0 when lines cannot size
     the fix: none are stored, or it reaches past them (a parameter group's
     callers, a duplicate's other copies, the tests a coverage gap needs).
@@ -213,7 +219,7 @@ def fix_lines(
     Ceiling: lines alone. Callers and the tests to run are not counted.
     """
     if marker in SIZE_MARKERS:
-        return measured_nloc(shape)
+        return round(FIX_SHARE * measured_nloc(shape))
     if marker not in _LOCAL_MARKERS or not start:
         return 0
     return max((end or start) - start, 0) + 1

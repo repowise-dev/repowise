@@ -221,12 +221,11 @@ def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -
     )
     if not lines:
         return FixEffortEstimate("M", f"not sized; no measured lines bound the fix, and {plan}")
-    counted = text.plural(lines, "line")
     if marker in SIZE_MARKERS:
         ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
-        what = f"{counted} of {where}{ccn}"
+        what = f"about {lines} of the {measured_nloc(shape)} lines of {where}{ccn}"
     else:
-        what = f"the {counted} the finding names"
+        what = f"the {text.plural(lines, 'line')} the finding names"
     return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}", lines)
 
 

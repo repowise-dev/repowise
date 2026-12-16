@@ -549,10 +549,10 @@ decided with the performance queue's in `analysis/health/queue/`:
 Effort is `effort.effort_bucket` over lines touched (40/150/400). A plan item takes its
 plan's bucket. A finding item is sized by `worth.fix_lines`, the one rule for which lines
 a fix touches, and carries them as `effort.lines`. It counts the whole fix, never the
-first lift a borrowed plan sizes: a size or nesting finding by the function's code lines
-(its span when no NLOC is stored), a complex condition or error-handling finding by its
-own lines. Every other finding keeps `M` with the basis `not sized`, because its fix
-reaches past its lines.
+first lift a borrowed plan sizes: a size or nesting finding by `worth.FIX_SHARE` (0.8) of
+the function's code lines (of its span when no NLOC is stored), a complex condition or
+error-handling finding by its own lines. Every other finding keeps `M` with the basis
+`not sized`, because its fix reaches past its lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that

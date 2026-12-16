@@ -591,8 +591,8 @@ def test_a_finding_whose_plan_is_below_the_worth_floor_leads_with_that_plan() ->
     assert "stored plan" not in run.confidence.reason + run.effort.basis
     # The whole fix is sized from the function's lines, not the plan's lift.
     assert (run.effort.bucket, run.effort.basis) == (
-        "M",
-        "inferred from 50 lines of run, CCN 44; the plan sizes its first lift only",
+        "S",
+        "inferred from about 40 of the 50 lines of run, CCN 44; the plan sizes its first lift only",
     )
     # Ranked as the finding was: only what it says about its plan changes.
     before = _run(PLANS, refactoring)
@@ -770,8 +770,8 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
     big = _finding_effort(lead("complex_method"), {"ccn": 94, "nloc": 369}, "updateFrom", None)
     assert (big.bucket, big.lines, big.basis) == (
         "L",
-        369,
-        "inferred from 369 lines of updateFrom, CCN 94; no stored plan covers this finding",
+        295,
+        "inferred from about 295 of the 369 lines of updateFrom, CCN 94; no stored plan covers this finding",
     )
     # No stored NLOC: the span its size findings place it on bounds it.
     spanned = _finding_effort(lead("nested_complexity"), {"start": 1, "end": 30}, "f", None)
