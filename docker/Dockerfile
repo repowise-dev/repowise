@@ -63,15 +63,19 @@ COPY packages/server/ packages/server/
 # The image keeps every provider selectable from the web UI, litellm included.
 RUN pip install --no-cache-dir ".[litellm]"
 
-# Grammars the language pack would otherwise download on first use, staged at
-# build time so a running container never fetches one. (The image installs no
-# local-embed extra, so there is no embedding model to stage.)
-ENV REPOWISE_GRAMMAR_DIR=/app/grammars
-RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR"
-
 # --build-arg OFFLINE=1 sets REPOWISE_OFFLINE=1 for air-gapped deployments.
 # The default 0 leaves every network feature on.
 ARG OFFLINE=0
+
+# Grammars the language pack would otherwise download on first use, staged at
+# build time so a running container never fetches one. A failed fetch fails an
+# OFFLINE=1 build; the default build carries on and the container downloads
+# what is missing on first use. (The image installs no local-embed extra, so
+# there is no embedding model to stage.) This runs before REPOWISE_OFFLINE is
+# set, since that flag blocks the download.
+ENV REPOWISE_GRAMMAR_DIR=/app/grammars
+RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR" || [ "$OFFLINE" != "1" ]
+
 ENV REPOWISE_OFFLINE=${OFFLINE}
 
 # Copy built Next.js standalone output

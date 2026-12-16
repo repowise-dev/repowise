@@ -35,7 +35,7 @@ The image carries the web UI and the grammars that would otherwise download on
 first use (`REPOWISE_GRAMMAR_DIR=/app/grammars`), so a running container fetches
 none of them. Build with `--build-arg OFFLINE=1` to also set `REPOWISE_OFFLINE=1`,
 which turns off telemetry, update checks and every other network call repowise
-makes on its own:
+makes on its own. That build fails if a grammar cannot be staged:
 
 ```bash
 docker build --build-arg OFFLINE=1 -t repowise-offline -f docker/Dockerfile .
