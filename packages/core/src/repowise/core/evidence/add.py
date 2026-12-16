@@ -1075,6 +1075,8 @@ async def store_evidence(
         )
     await _refresh_ran_dead_code(session, repo.id, doc.kind)
     await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
+    if doc.kind == "error_event" and stored_class == "production":
+        await _record_new_error_groups(session, repo.id, write.run_id)
     payload = {
         **summary,
         "stored": True,
@@ -1105,6 +1107,19 @@ async def _refresh_ran_dead_code(session: Any, repo_id: str, kind: str) -> None:
     from repowise.core.persistence.crud import refresh_ran_findings
 
     await refresh_ran_findings(session, repo_id)
+
+
+async def _record_new_error_groups(session: Any, repo_id: str, run_id: str) -> None:
+    """Record the run's new error groups on the event bus
+    (``events.store.record_error_groups``). Best effort: a failure leaves the
+    run stored and records no event."""
+    from repowise.core.events.store import record_error_groups
+
+    try:
+        async with session.begin_nested():
+            await record_error_groups(session, repo_id, run_id)
+    except Exception as exc:  # best effort: the run is what was asked for
+        _log.warning("new error group events not recorded: %s", exc)
 
 
 async def _refresh_causes(

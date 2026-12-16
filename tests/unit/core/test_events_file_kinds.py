@@ -1,0 +1,404 @@
+"""The file-level event kinds: security findings, health regressions, new error groups."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from repowise.core.events import snapshot as snapshot_mod
+from repowise.core.events.diff import band_drops, diff_snapshots, repo_occurrences
+from repowise.core.events.model import KINDS, REPO_ROW
+from tests.unit.evidence import test_error_convert
+
+indexed = test_error_convert.indexed  # the fixture, shared
+
+
+def _repo(security=None, health=None):
+    return {
+        "definition": REPO_ROW,
+        "security": {"basis": "measured", "version": 10, "findings": security or {}},
+        "health": {
+            "basis": "measured",
+            "version": 2,
+            "findings": health or {},
+            "snapshot_id": None,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pure rules
+# ---------------------------------------------------------------------------
+
+
+def test_the_new_kinds_are_on_by_default_with_versioned_types():
+    for name in ("security_finding_introduced", "health_regression", "new_error_group"):
+        assert KINDS[name].default_on
+        assert KINDS[name].type.startswith("dev.repowise.") and KINDS[name].type.endswith(".0.1.0")
+
+
+def test_a_new_security_finding_is_introduced_once():
+    before = _repo({"k1": ["aws_key", "high", "a.py", 3]})
+    after = _repo({"k1": ["aws_key", "high", "a.py", 9], "k2": ["eval_call", "high", "b.py", 4]})
+    found = repo_occurrences(before, after)
+    assert found == [
+        (
+            "security_finding_introduced",
+            None,
+            "k2",
+            {
+                "basis": "measured",
+                "severity": "high",
+                "finding_kind": "eval_call",
+                "file": "b.py",
+                "line": 4,
+            },
+        )
+    ]
+    # The same set again, or the first run with no repository row, is nothing.
+    assert repo_occurrences(after, after) == []
+    assert repo_occurrences(None, after) == []
+
+
+def test_a_scanner_bump_or_a_capped_set_is_not_findings_appearing():
+    before = _repo({})
+    after = _repo({"k2": ["eval_call", "high", "b.py", 4]})
+    bumped = {**after, "security": {**after["security"], "version": 11}}
+    assert repo_occurrences(before, bumped) == []
+    capped = {**before, "security": {"basis": "capped", "version": 10}}
+    assert repo_occurrences(capped, after) == []
+
+
+def test_a_new_high_health_finding_is_a_regression_with_its_function():
+    after = _repo(health={"hf_1": ["complexity", "high", "a.py", "handle"]})
+    [(kind, component, subject, ev)] = repo_occurrences(_repo(), after)
+    assert (kind, component, subject) == ("health_regression", None, "finding:hf_1")
+    assert ev["reason"] == "high_finding" and ev["function"] == "handle"
+    assert ev["severity"] == "high"
+
+
+def test_component_rules_never_read_the_repository_row():
+    after = _repo({"k2": ["eval_call", "high", "b.py", 4]})
+    assert diff_snapshots({REPO_ROW: _repo()}, {REPO_ROW: after}) == []
+
+
+def test_band_drops_only_out_of_the_green_and_only_in_production():
+    previous = {"a.py": 7.5, "b.py": 9.0, "t/test_a.py": 7.5, "c.py": 6.0, "d.py": 5.0}
+    current = {
+        "a.py": 6.0,
+        "b.py": 7.2,
+        "t/test_a.py": 3.0,
+        "c.py": 3.5,
+        "d.py": 6.0,
+        "new.py": 2.0,
+    }
+    origins = {p: "production" for p in current} | {"t/test_a.py": "test"}
+    found = {s: ev for _k, _c, s, ev in band_drops(previous, current, origins)}
+    # good -> fair fires; excellent -> good stays green; a test file, an
+    # improvement and a file new since the earlier scores do not.
+    assert set(found) == {"band:a.py", "band:c.py"}
+    assert found["band:a.py"]["previous_band"] == "good" and found["band:a.py"]["band"] == "fair"
+    assert found["band:a.py"]["severity"] == "low"
+    assert found["band:c.py"]["band"] == "at_risk" and found["band:c.py"]["severity"] == "high"
+
+
+# ---------------------------------------------------------------------------
+# Through the store: record_snapshot and the jsonl sink
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def repo_db(tmp_path: Path):
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+
+    root = tmp_path / "repo"
+    (root / ".repowise").mkdir(parents=True)
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = create_session_factory(engine)
+    async with get_session(factory) as session:
+        repo = await upsert_repository(session, name="repo", local_path=str(root))
+        repo_id = repo.id
+    yield factory, repo_id, root
+    await engine.dispose()
+
+
+async def _seed(factory, rows):
+    from repowise.core.persistence.database import get_session
+
+    async with get_session(factory) as session:
+        for row in rows:  # one at a time, so a group follows its run
+            session.add(row)
+            await session.flush()
+
+
+async def _snapshot(factory, repo_id, head, monkeypatch, now):
+    """``record_snapshot`` with the real repository facts and no components."""
+    from repowise.core.events.store import record_snapshot
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Repository
+
+    async def _no_components(*_a, **_k):
+        return None, {}
+
+    monkeypatch.setattr(snapshot_mod, "_components", _no_components)
+    monkeypatch.setattr(snapshot_mod, "current_stamp", lambda: "s1")
+    async with get_session(factory) as session:
+        (await session.get(Repository, repo_id)).head_commit = head
+        return await record_snapshot(session, repo_id, now=now)
+
+
+def _security(repo_id, path, kind, severity, line, snippet):
+    from repowise.core.persistence.models import SecurityFinding
+
+    return SecurityFinding(
+        repository_id=repo_id,
+        file_path=path,
+        kind=kind,
+        severity=severity,
+        snippet=snippet,
+        line_number=line,
+        commit_sha="",
+    )
+
+
+def _health_file(repo_id, path, origin):
+    from repowise.core.persistence.models import HealthFileMetric
+
+    return HealthFileMetric(repository_id=repo_id, file_path=path, code_origin=origin, nloc=10)
+
+
+def _health_snapshot(repo_id, scores, taken_at):
+    from repowise.core.persistence.models import HealthSnapshot
+
+    return HealthSnapshot(
+        repository_id=repo_id,
+        taken_at=taken_at,
+        average_health=8.0,
+        per_file_scores_json=json.dumps(scores),
+        analyzer_version=1,
+    )
+
+
+def _health_finding(repo_id, public_id, path, severity, function="handle", eligible=True):
+    from repowise.core.persistence.models import HealthFinding
+
+    return HealthFinding(
+        repository_id=repo_id,
+        file_path=path,
+        biomarker_type="complex_method",
+        severity=severity,
+        function_name=function,
+        public_id=public_id,
+        queue_eligible=eligible,
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_level_kinds_reach_the_jsonl_sink_once(repo_db, monkeypatch):
+    from repowise.core.events.store import list_events
+    from repowise.core.persistence.database import get_session
+
+    factory, repo_id, root = repo_db
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/a.py", "production"),
+            _health_file(repo_id, "tests/test_a.py", "test"),
+            _health_snapshot(repo_id, {"app/a.py": 8.0, "tests/test_a.py": 8.0}, t0),
+            _security(repo_id, "app/old.py", "eval_call", "high", 2, "eval(x)"),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
+
+    # The next commit: a new secret, a new low finding, a file out of the
+    # green, a test file falling, and two new high health findings, one on a
+    # test file.
+    await _seed(
+        factory,
+        [
+            _security(repo_id, "app/cfg.py", "aws_access_key", "high", 7, "key = 'AKIA****'"),
+            _security(repo_id, "tests/fixture.py", "hardcoded_password", "low", 1, "pw = '****'"),
+            _health_snapshot(
+                repo_id, {"app/a.py": 5.0, "tests/test_a.py": 2.0}, t0 + timedelta(hours=1)
+            ),
+            _health_finding(repo_id, "hf_prod", "app/a.py", "high"),
+            _health_finding(repo_id, "hf_test", "tests/test_a.py", "critical"),
+            _health_finding(repo_id, "hf_low", "app/a.py", "medium"),
+            # A history-only marker the default queue leaves out.
+            _health_finding(repo_id, "hf_history", "app/a.py", "critical", eligible=False),
+        ],
+    )
+    events = await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=2))
+    got = sorted((e.kind, e.evidence.get("reason"), e.evidence["file"], e.severity) for e in events)
+    assert got == [
+        ("health_regression", "band_drop", "app/a.py", "medium"),
+        ("health_regression", "high_finding", "app/a.py", "high"),
+        ("security_finding_introduced", None, "app/cfg.py", "high"),
+    ]
+    assert all(e.component is None and e.base_commit_sha == "a" * 40 for e in events)
+
+    sink = (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in sink.splitlines()]
+    assert sorted(line["id"] for line in lines) == sorted(e.id for e in events)
+    assert {line["type"] for line in lines} == {
+        KINDS["health_regression"].type,
+        KINDS["security_finding_introduced"].type,
+    }
+    # The matched text and the snippet never leave.
+    assert "AKIA" not in sink and "key =" not in sink and "subject" not in lines[0]
+
+    # An update on the same commit does nothing; a later commit with the same
+    # findings and no new scores records nothing new.
+    assert await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=3)) == []
+    assert await _snapshot(factory, repo_id, "c" * 40, monkeypatch, t0 + timedelta(hours=4)) == []
+    async with get_session(factory) as session:
+        assert len(await list_events(session, repo_id)) == 3
+    assert len(sink.splitlines()) == len(
+        (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_kind_switched_off_stores_nothing(repo_db, monkeypatch):
+    factory, repo_id, root = repo_db
+    (root / ".repowise" / "config.yaml").write_text(
+        "events:\n  kinds: {security_finding_introduced: false}\n", encoding="utf-8"
+    )
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
+    await _seed(factory, [_security(repo_id, "app/cfg.py", "eval_call", "high", 7, "eval(y)")])
+    assert await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=1)) == []
+
+
+# ---------------------------------------------------------------------------
+# New production error groups, recorded at evidence ingestion
+# ---------------------------------------------------------------------------
+
+
+def _error_run(repo_id, run_id, day):
+    from repowise.core.persistence.models import EvidenceRun
+
+    return EvidenceRun(
+        id=run_id,
+        repository_id=repo_id,
+        run_key=run_id,
+        kind="error_event",
+        format="repowise-evidence-v1",
+        source="cli",
+        workload_name="sentry:sentry.io/acme/api",
+        workload_class="production",
+        environment="production",
+        unit="count",
+        commit_sha="d" * 40,
+        window_start=datetime(2026, 12, day, tzinfo=UTC),
+        window_end=datetime(2026, 12, day + 1, tzinfo=UTC),
+        measured_at=datetime(2026, 12, day + 1, tzinfo=UTC),
+    )
+
+
+def _error_group(repo_id, run_id, key, **kw):
+    from repowise.core.persistence.models import EvidenceErrorGroup
+
+    fn = "app/api.py::get_user"
+    base = {
+        "run_id": run_id,
+        "group_key": key,
+        "repository_id": repo_id,
+        "fingerprint": "f" * 64,
+        "exc_type": "KeyError",
+        "handled": False,
+        "level": "error",
+        "count": 9,
+        "users": 3,
+        "raised_symbol_id": fn,
+        "raised_line": 12,
+        "frames_json": json.dumps([{"symbol_id": fn, "reason": None, "depth": 0, "chain": 0}]),
+        "method": None,
+        "route": None,
+    }
+    base.update(kw)
+    return EvidenceErrorGroup(**base)
+
+
+async def _record(factory, repo_id, run_id):
+    from repowise.core.events.store import record_error_groups
+    from repowise.core.persistence.database import get_session
+
+    async with get_session(factory) as session:
+        return await record_error_groups(session, repo_id, run_id)
+
+
+@pytest.mark.asyncio
+async def test_a_new_production_error_group_is_one_event(repo_db):
+    factory, repo_id, root = repo_db
+    await _seed(factory, [_error_run(repo_id, "p1", 1), _error_group(repo_id, "p1", "sentry:old")])
+    # The first run of a workload is its baseline.
+    assert await _record(factory, repo_id, "p1") == []
+
+    await _seed(
+        factory,
+        [
+            _error_run(repo_id, "p2", 2),
+            _error_group(repo_id, "p2", "sentry:old"),
+            _error_group(
+                repo_id,
+                "p2",
+                "sentry:new",
+                level="fatal",
+                method="GET",
+                route="/users/{id}",
+                handler_symbol_id="app/api.py::users",
+            ),
+            _error_group(repo_id, "p2", "sentry:other"),
+        ],
+    )
+    events = await _record(factory, repo_id, "p2")
+    by_key = {e.evidence["group_key"]: e for e in events}
+    assert set(by_key) == {"sentry:new", "sentry:other"}
+    new = by_key["sentry:new"]
+    assert new.kind == "new_error_group" and new.severity == "critical"
+    assert new.commit_sha == "d" * 40
+    assert new.evidence["function"] == "app/api.py::get_user"
+    assert new.evidence["route"] == "/users/{id}" and new.evidence["count"] == 9
+
+    lines = (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert sorted(json.loads(line)["id"] for line in lines) == sorted(by_key[k].id for k in by_key)
+    # Re-adding the run stores and delivers nothing again.
+    assert await _record(factory, repo_id, "p2") == []
+    assert len((root / ".repowise" / "events.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_evidence_add_of_a_window_with_a_new_group_records_it(indexed) -> None:
+    """Through ``ingest_evidence``: the second window's new issue is one event
+    on the jsonl sink, and nothing the reader dropped reaches it."""
+    from tests.unit.evidence.test_errors_export import _bytes, _datadog, _ingest
+
+    root, _, new = indexed
+    first = _datadog(new)
+    _ingest(root, _bytes(first), runtime_root="/srv/app")
+    assert not (root / ".repowise" / "events.jsonl").exists()
+
+    second = _datadog(new)
+    second["window"] = {"start": "2026-12-06T00:00:00Z", "end": "2026-12-07T00:00:00Z"}
+    second["issues"].append({**second["issues"][0], "id": 4212, "type": "ValueError"})
+    _ingest(root, _bytes(second), runtime_root="/srv/app")
+    sink = (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8")
+    (line,) = [json.loads(x) for x in sink.splitlines()]
+    assert line["type"] == KINDS["new_error_group"].type
+    evidence = line["data"]["evidence"]
+    assert evidence["group_key"].endswith(":4212") and evidence["function"] == "app/db.py::load"
+    assert (evidence["method"], evidence["route"]) == ("GET", "/api/users/{id}")
+    assert evidence["count"] == 812 and evidence["users"] == 97
+    for secret in ("alice@example.com", "u-17", "/srv/app", "KeyError: '"):
+        assert secret not in sink

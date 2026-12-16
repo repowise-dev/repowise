@@ -36,8 +36,15 @@ from typing import Any
 
 from sqlalchemy import delete, select
 
-from .diff import contract_occurrences, diff_snapshots
-from .model import EVENT_SCHEMA_VERSION, KINDS, EngineEvent, event_id, severity_for
+from .diff import band_drops, contract_occurrences, diff_snapshots, repo_occurrences
+from .model import (
+    EVENT_SCHEMA_VERSION,
+    KINDS,
+    REPO_ROW,
+    EngineEvent,
+    event_id,
+    severity_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -192,14 +199,47 @@ async def record_snapshot(
     # A gap marker's stamp never equals a real one, so a run after it is a baseline.
     if previous is not None and previous.stamp == stamp:
         before = await run_facts(session, previous.id)
+        found = diff_snapshots(before, facts) + repo_occurrences(
+            before.get(REPO_ROW), facts.get(REPO_ROW)
+        )
+        if "health_regression" in settings.kinds:
+            found += await _band_drops(session, before.get(REPO_ROW), facts.get(REPO_ROW))
         kinds = settings.kinds - CONTRACT_KINDS
-        pairs = [(previous, o) for o in diff_snapshots(before, facts) if o[0] in kinds]
+        pairs = [(previous, o) for o in found if o[0] in kinds]
     pairs += await _contract_pairs(session, run, facts, settings.kinds & CONTRACT_KINDS)
     events = await _store_events(session, repo, run, pairs, facts, taken_at)
     await compact(session, repository_id, settings, now=taken_at)
     await session.flush()
     _deliver_after_commit(session, events, settings, root)
     return events
+
+
+async def _band_drops(
+    session: Any, before: dict[str, Any] | None, after: dict[str, Any] | None
+) -> list[Any]:
+    """:func:`~.diff.band_drops` between the health snapshots current at two runs.
+
+    Nothing when either run names none, both name the same one (this run wrote
+    no new scores), one was pruned, or they were scored by different analyzer
+    versions.
+    """
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.code_origin import origins_of
+    from repowise.core.persistence.models import HealthSnapshot
+
+    old_id = ((before or {}).get("health") or {}).get("snapshot_id")
+    new_id = ((after or {}).get("health") or {}).get("snapshot_id")
+    if not old_id or not new_id or old_id == new_id:
+        return []
+    old, new = await session.get(HealthSnapshot, old_id), await session.get(HealthSnapshot, new_id)
+    if old is None or new is None or old.analyzer_version != new.analyzer_version:
+        return []
+    was, now = json.loads(old.per_file_scores_json), json.loads(new.per_file_scores_json)
+    paths = sorted(set(was) & set(now))
+    if not paths:
+        return []
+    origins = origins_of(paths, await stored_origins(session, new.repository_id, paths))
+    return band_drops(was, now, origins)
 
 
 async def refresh_contract_facts(session: Any, repository_id: str) -> list[EngineEvent]:
@@ -380,7 +420,7 @@ async def _store_events(
     taken_at: datetime,
 ) -> list[EngineEvent]:
     """Store ``(compared run, occurrence)`` pairs of *run* as events."""
-    from repowise.core.persistence.models import Change, EngineEventRecord
+    from repowise.core.persistence.models import Change
 
     if not pairs:
         return []
@@ -407,7 +447,11 @@ async def _store_events(
             kind=kind,
             repo_id=repo.id,
             component=component,
-            severity=severity_for(after[component].get("criticality")),
+            severity=(
+                severity_for(after[component].get("criticality"))
+                if component is not None
+                else evidence["severity"]
+            ),
             occurred_at=taken_at,
             evidence=evidence,
             stamp=run.stamp,
@@ -418,6 +462,13 @@ async def _store_events(
         )
         for previous, (kind, component, subject, evidence) in pairs
     ]
+    return await _insert_events(session, events)
+
+
+async def _insert_events(session: Any, events: Sequence[EngineEvent]) -> list[EngineEvent]:
+    """Store *events*; the ones another run or process had not stored already."""
+    from repowise.core.persistence.models import EngineEventRecord
+
     table = EngineEventRecord.__table__
     if session.get_bind().dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
@@ -447,6 +498,84 @@ async def _store_events(
         if (await session.execute(stmt.values(**row))).scalar() is not None:
             stored.append(e)
     return stored
+
+
+#: ``new_error_group`` severity by the group's level; ``error_groups.new_groups``
+#: passes only these two.
+_ERROR_SEVERITY = {"fatal": "critical", "error": "high"}
+
+
+async def record_error_groups(
+    session: Any, repository_id: str, run_id: str, *, now: datetime | None = None
+) -> list[EngineEvent]:
+    """Store a ``new_error_group`` event for each group of the production
+    ``error_event`` run *run_id* that its workload's earlier runs never held
+    (``crud.new_error_groups``, the alert rule), and hand them to the sinks
+    after the caller's commit.
+
+    An event's id is the repository, workload, environment and group key, so a
+    re-added run or a later run of the same group stores nothing new. The
+    evidence names where the error was raised, its route template and how
+    often, never its message, its users or the request.
+    """
+    from repowise.core.persistence.crud import new_error_groups
+    from repowise.core.persistence.models import EvidenceRun, Repository
+
+    from .snapshot import current_stamp
+
+    repo = await session.get(Repository, repository_id)
+    run = await session.get(EvidenceRun, run_id)
+    if repo is None or not repo.local_path or run is None:
+        return []
+    root = Path(repo.local_path)
+    settings = load_event_settings(root)
+    if not settings.enabled or "new_error_group" not in settings.kinds:
+        return []
+    found = await new_error_groups(session, repository_id)
+    groups = [g for g in (found or {}).get("groups", ()) if g["run_id"] == run_id]
+    if not groups:
+        return []
+    url = _public_url(repo.url)
+    events = [
+        EngineEvent(
+            id=event_id(
+                repository_id, "new_error_group", run.workload_name, run.environment, g["group_key"]
+            ),
+            kind="new_error_group",
+            repo_id=repository_id,
+            component=None,
+            severity=_ERROR_SEVERITY.get(g["level"], "high"),
+            occurred_at=now or datetime.now(UTC),
+            evidence=_error_evidence(g, run),
+            stamp=current_stamp(),
+            commit_sha=run.commit_sha,
+            source=url,
+            vcs={"vcs.repository.url.full": url} if url else {},
+        )
+        for g in groups
+    ]
+    stored = await _insert_events(session, events)
+    _deliver_after_commit(session, stored, settings, root)
+    return stored
+
+
+def _error_evidence(group: dict[str, Any], run: Any) -> dict[str, Any]:
+    # The readers keep only a path-shaped route template, and ingest stores
+    # one only when it is proved against the index, so neither is a raw request.
+    return {
+        "basis": "measured",
+        "group_key": group["group_key"],
+        "type": group["type"],
+        "level": group["level"],
+        "function": group["raised_in"],
+        "handler": group["handler"],
+        "method": group["method"],
+        "route": group["route"],
+        "count": group["count"],
+        "users": group["users"],
+        "workload": run.workload_name,
+        "environment": run.environment,
+    }
 
 
 def _deliver_after_commit(
