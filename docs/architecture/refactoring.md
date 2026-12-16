@@ -52,10 +52,12 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   overlap it is offered, never a slightly smaller copy of it. Estimated gain
   never exceeds the share of decision points removed.
 - Async: a span that awaits (Python `await`, `async with`, `async for`;
-  TypeScript and JavaScript `await`, `for await`; Rust `.await`; C++
-  `co_await`) carries `needs_async: true`: the helper is async and its call is
-  awaited. An await inside a nested function, closure or Rust `async` block
-  does not count. When the function holding the span is not declared async (a
+  TypeScript and JavaScript `await`, `for await`; C# `await`, `await foreach`,
+  `await using`; Rust `.await`; C++ `co_await`) carries `needs_async: true`:
+  the helper is async and its call is awaited. Where no header is written out
+  (C#), a note names the form: `async Task`, or `async Task<T>` when the helper
+  returns a value. An await inside a nested function, closure, C# anonymous
+  delegate or Rust `async` block does not count. When the function holding the span is not declared async (a
   C++ coroutine), the step is a judgment call with reason
   `async_helper_unexpressible`.
 - Receivers: the plan says under `new_symbol` whether the helper must be a

@@ -222,7 +222,8 @@ Most plans answer a health finding, so per-path marker rules in
   [architecture/refactoring.md](../architecture/refactoring.md#extract-method-gates).
 - An Extract Method plan writes out the new helper's header and the line that
   replaces the span, in the file's language. `<type>` marks a type for you to
-  fill in. An awaiting span carries `needs_async: true`.
+  fill in. An awaiting span carries `needs_async: true`, and its helper is
+  async with an awaited call (in C#, `async Task` or `async Task<T>`).
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.
