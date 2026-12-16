@@ -237,7 +237,12 @@ def _build_local_web(web_dir: Path, npm: str) -> bool:
 
     npm's own output is captured (it only matters on failure), so each step
     says what runs and how long it usually takes rather than leaving a silent wait.
+    Offline it does not run: npm install reaches the registry and the build
+    fetches web fonts.
     """
+    if is_offline():
+        console.print("[yellow]REPOWISE_OFFLINE is set, so the web UI is not rebuilt.[/yellow]")
+        return False
     start = time.monotonic()
     try:
         # Install deps if needed

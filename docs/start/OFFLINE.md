@@ -114,10 +114,12 @@ outbound call fails loudly:
 ```bash
 export REPOWISE_OFFLINE=1
 unshare -rn sh -c 'ip link set lo up
-  repowise init --yes --no-prose && repowise update && repowise serve --no-open'
+  repowise init --yes --no-prose && repowise update
+  timeout 30 repowise serve --no-open'
 ```
 
-Every step completes, and `serve` starts on the cached UI (or the API alone). The test suite runs `init`, `update`, a `serve` startup and an
+`init` and `update` finish, and `serve` starts on the cached UI (or the API
+alone) until `timeout` stops it. `ip` comes from iproute2. The test suite runs `init`, `update`, a `serve` startup and an
 MCP tool call under a socket guard that fails on any non-loopback connect or
 DNS lookup (`tests/integration/test_offline_zero_egress.py`), on Linux and
 Windows in CI.

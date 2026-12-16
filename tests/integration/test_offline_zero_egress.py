@@ -4,8 +4,9 @@ Runs ``init``, ``update``, a ``serve`` startup and an MCP tool call on the
 sample repo under a socket guard. Any DNS lookup or connect to a host that is
 not loopback is recorded and refused, and the test fails on the first one.
 The repo gets a COBOL file so the runtime grammar path is exercised with an
-empty grammar dir, and serve is told a usable Node exists so the web UI
-download path runs too.
+empty grammar dir. The grammar pack downloads from native code the socket
+guard cannot see, so the test asserts the offline refusal is what init
+reports. serve is told a usable Node exists so the web UI download path runs.
 """
 
 from __future__ import annotations
@@ -124,9 +125,13 @@ def offline_repo(tmp_path: Path, sample_repo_path: Path, monkeypatch: pytest.Mon
         "DO_NOT_TRACK",
         "REPOWISE_TELEMETRY_DISABLED",
         "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+        "NEXT_TELEMETRY_DISABLED",
         "LITELLM_LOCAL_MODEL_COST_MAP",
     ):
-        monkeypatch.delenv(name, raising=False)
+        # setenv first so teardown removes what apply_offline_env writes later.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setenv("REPOWISE_OFFLINE", "1")
     # An empty grammar dir: the COBOL grammar is not on disk, so loading it
     # would download it unless the offline guard stops it first.
@@ -229,3 +234,16 @@ def test_platform_client_refuses_offline(egress: list[str], monkeypatch) -> None
     assert client.post_json("repos/index", {}) == (0, {})
     assert not client.delete("x")
     assert not egress, egress
+
+
+def test_local_web_build_skipped_offline(tmp_path: Path, monkeypatch) -> None:
+    """npm install and next build reach the network, so neither runs offline."""
+    from repowise.cli.commands.serve_cmd import _web_assets
+
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+
+    def no_subprocess(*args, **kwargs):
+        raise AssertionError(f"ran {args!r} offline")
+
+    monkeypatch.setattr(_web_assets.subprocess, "run", no_subprocess)
+    assert _web_assets._build_local_web(tmp_path, "npm") is False
