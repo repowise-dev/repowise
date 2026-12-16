@@ -137,11 +137,14 @@ def test_the_any_wheel_holds_no_libraries(build: ModuleType, tmp_path: Path) -> 
         )
 
 
-def test_a_bundle_missing_a_grammar_fails_the_build(build: ModuleType) -> None:
+def test_a_bundle_missing_a_grammar_fails_the_build(
+    build: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import io
     import tarfile
 
-    zstd = pytest.importorskip("compression.zstd")
+    # A plain tar, so the check runs on every Python, with or without a zstd module.
+    monkeypatch.setattr(build, "_decompress_zstd", lambda data: data)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         info = tarfile.TarInfo("./libtree_sitter_cobol.so")
@@ -149,7 +152,7 @@ def test_a_bundle_missing_a_grammar_fails_the_build(build: ModuleType) -> None:
         tar.addfile(info, io.BytesIO(b"elf"))
 
     with pytest.raises(SystemExit, match="bundle has no"):
-        build.extract_libraries("linux-x86_64", zstd.compress(buffer.getvalue()))
+        build.extract_libraries("linux-x86_64", buffer.getvalue())
 
 
 def _package(tmp_path: Path, pack_version: str | None, skip: str = "") -> Path:
