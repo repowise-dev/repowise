@@ -47,7 +47,7 @@ _EXEC_EXPORT = re.compile(r"exec(?:Sync)?")
 # One literal, whole. ``"a" + b`` is not one, nor is a text the shell fills in
 # itself (``$USER``, a backtick or ``$(...)`` command).
 _CONSTANT_COMMAND = re.compile(
-    r"""(?:\s|/\*.*?\*/)*(?:'(?:[^'\\\n$`]|\\.)*'|"(?:[^"\\\n$`]|\\.)*"|`(?:[^`\\$]|\\.)*`)\s*[,)]""",
+    r"""(?:\s|/\*(?:[^*]|\*(?!/))*\*/)*(?:'(?:[^'\\\n$`]|\\.)*'|"(?:[^"\\\n$`]|\\.)*"|`(?:[^`\\$]|\\.)*`)\s*[,)]""",
     re.S,
 )
 

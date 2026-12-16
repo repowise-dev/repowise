@@ -2607,6 +2607,8 @@ class TestValueNamesSomething:
             'PASSWORD = "p9!{salt}!q5"\n',
             'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
             'PASSWORD = "correct horse and battery staple pony"\n',
+            'API_TOKEN = "yirvkqzarvwtqkmwncxz+gqtmvrxzypqkdjcxmnpw"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/93570482/41862753"\n',
             'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
     )
@@ -2650,6 +2652,10 @@ class TestValueNamesSomething:
             ("hardcoded_password", "high")
         ]
 
+    def test_a_comment_marker_in_a_string_hides_nothing(self) -> None:
+        source = 'const a = "<!--";\nconst API_TOKEN = "q2Yv2HX3Qe0kz7grP4x9fVBM";\nconst b = "-->";\n'
+        assert self._found(source, "src/App.vue") == [("hardcoded_secret", "high")]
+
     def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
         # A nested repeat over letters made this take seconds.
         assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
@@ -2670,6 +2676,9 @@ class TestConstantCommands:
     )
     def test_a_constant_command_is_low(self, call: str) -> None:
         assert self._severities(call) == ["low"]
+
+    def test_many_comments_before_a_variable_are_read_in_linear_time(self) -> None:
+        assert self._severities("execSync(" + "/*a*/" * 200 + "cmd);\n") == ["high"]
 
     @pytest.mark.parametrize(
         "call",

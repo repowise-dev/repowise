@@ -23,8 +23,9 @@ _JOINED_WORDS = re.compile(r"[A-Za-z]+(?:[-_.:+/](?:[A-Za-z]+\d{0,2}|\d{1,5}))*"
 _WORD_MAX = 20  # a longer run of letters is as random as any key
 
 # ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``,
-# and the prefix ``report-file-``.
+# and the prefix ``report-file-``. Six consonants in a row are a key's letters.
 _JOINED_LOWER_WORDS = re.compile(
+    r"(?!.*[b-df-hj-np-tv-xz]{6})"
     rf"[._-]?[a-z]{{1,{_WORD_MAX}}}"
     rf"(?:[+/][a-z]{{1,{_WORD_MAX}}}|(?:[-_.:][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}}|[-_.:/])?)"
 )
@@ -100,7 +101,7 @@ def _is_wordy(run: str) -> bool:
     ``oauth2`` and ``v1`` do, ``7f3a`` does not.
     """
     if run.isdigit():
-        return len(run) <= 8
+        return len(run) <= 6
     run = re.sub(r"\d{1,2}\Z", "", run)
     words = words_of(run)
     return run.isalpha() and (
