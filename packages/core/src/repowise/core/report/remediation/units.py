@@ -326,9 +326,14 @@ def _secret_fingerprint(c: _Collector, path: str, kind: str, snippet: str, line:
     takes the matched line from the checkout as material, so two keys behind
     the same masked prefix stay apart. Without the file or a line, the masked
     snippet alone, which a path-scoped dismissal still matches."""
-    from repowise.core.analysis.security.fingerprint import fingerprint_of, row_fingerprint
+    from repowise.core.analysis.security.fingerprint import (
+        KEY_SHAPE_KINDS,
+        fingerprint_of,
+        row_fingerprint,
+    )
 
-    lines = c.lines(path)
+    # Only a key shape's line is material, so no other kind opens the file.
+    lines = c.lines(path) if kind in KEY_SHAPE_KINDS else None
     if lines is None or not line:
         return fingerprint_of(path, kind, snippet)
     return row_fingerprint(path, {"kind": kind, "snippet": snippet, "line": line}, lines)
@@ -771,15 +776,28 @@ async def _structure(c: _Collector) -> None:
     """Split File, Extract Class and Break Cycle plans, high confidence, cleared types."""
     from repowise.core.persistence.models import RefactoringSuggestion as S
 
+    # Columns, not entities: a plan's evidence, blast radius and rank JSON are
+    # most of its row and none of it reaches a unit.
     rows = (
         await c.report.session.execute(
-            select(S).where(
+            select(
+                S.id,
+                S.public_id,
+                S.refactoring_type,
+                S.file_path,
+                S.target_symbol,
+                S.line_start,
+                S.line_end,
+                S.confidence,
+                S.blast_size,
+                S.plan_json,
+            ).where(
                 S.repository_id == c.report.repository_id,
                 S.status.in_(_UNRESOLVED),
                 S.refactoring_type.in_(sorted(STRUCTURE_TYPES)),
             )
         )
-    ).scalars()
+    ).all()
     for row in sorted(rows, key=lambda r: (r.file_path, r.refactoring_type, r.target_symbol)):
         path, kind = row.file_path, row.refactoring_type
         if not c.production(path):
@@ -942,18 +960,44 @@ def _test_gap(c: _Collector, row: Any) -> None:
     )
 
 
+async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
+    """*marker*'s unresolved findings under the filters ``get_health_findings``
+    applies, without its ranking: that reads every open finding on the same
+    files as entities, and units are listed by path."""
+    from repowise.core.persistence.crud.analysis.health.exclude import (
+        _filter_excluded_paths,
+        health_exclude_spec,
+    )
+    from repowise.core.persistence.crud.analysis.shown import shown
+    from repowise.core.persistence.models import HealthFinding as H
+
+    session, rid = c.report.session, c.report.repository_id
+    found = await session.execute(
+        select(
+            H.public_id,
+            H.biomarker_type,
+            H.file_path,
+            H.function_name,
+            H.line_start,
+            H.line_end,
+            H.details_json,
+        )
+        .where(
+            H.repository_id == rid,
+            H.status.in_(_UNRESOLVED),
+            H.biomarker_type == marker,
+            shown("health", H.biomarker_type, H.file_path, requested=[marker]),
+        )
+        .order_by(H.health_impact.desc())
+    )
+    rows = _filter_excluded_paths(list(found), await health_exclude_spec(session, rid))
+    return sorted(rows, key=lambda r: (r.file_path, r.line_start or 0))
+
+
 async def _tests(c: _Collector) -> None:
     """``untested_hotspot`` and ``untested_complexity`` on production files."""
-    from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
-
     for marker in TEST_GAP_MARKERS:
-        rows = await get_health_findings(
-            c.report.session,
-            c.report.repository_id,
-            biomarker_type=marker,
-            status=",".join(_UNRESOLVED),
-        )
-        for row in sorted(rows, key=lambda r: (r.file_path, r.line_start or 0)):
+        for row in await _test_gap_rows(c, marker):
             if c.production(row.file_path):
                 _test_gap(c, row)
 

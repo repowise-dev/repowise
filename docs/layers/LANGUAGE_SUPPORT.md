@@ -109,6 +109,14 @@ build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle rea
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
 [architecture/language-support.md](../architecture/language-support.md#extensions-and-import-resolution).
 
+Each build unit also records the runtime and framework versions its build
+files declare, with file and line: the Java level from Maven and Gradle, Spring
+Boot and Spring Framework versions, .NET target frameworks (legacy
+`TargetFrameworkVersion` included) and the `global.json` SDK pin,
+`requires-python` and `engines.node`. Legacy .NET projects also get their
+`packages.config` packages. Details are in
+[architecture/build-units.md](../architecture/build-units.md#declared-versions).
+
 `.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or
 C# at the same byte offsets, so they get that language's queries and health
 markers, and every line number points at the real source. How the projection
