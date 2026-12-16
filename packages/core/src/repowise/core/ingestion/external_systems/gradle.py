@@ -526,11 +526,8 @@ class DeclaredJvmVersions:
             if plugin is not None and (unapplied or not m.group(2)):
                 applies = True
                 found.setdefault("spring-boot", plugin)
-        for fact_id, pattern in _FRAMEWORK_COORDS:
-            for m in pattern.finditer(text):
-                if version := _resolve_version(m.group(1), props):
-                    found.setdefault(fact_id, DeclaredVersion(fact_id, version, file, _line(text, m.start())))
-                    break
+        for fact_id, coordinate in _coordinate_versions(text, file, props):
+            found.setdefault(fact_id, coordinate)
         return applies
 
     def _catalog_plugins(self) -> dict[str, DeclaredVersion]:
@@ -552,22 +549,37 @@ class DeclaredJvmVersions:
         return self._root_boot
 
 
+def _coordinate_versions(text: str, file: str, props: dict[str, str]) -> list[tuple[str, DeclaredVersion]]:
+    """The first resolvable Spring coordinate version per framework in *text*."""
+    out: list[tuple[str, DeclaredVersion]] = []
+    for fact_id, pattern in _FRAMEWORK_COORDS:
+        for m in pattern.finditer(text):
+            if version := _resolve_version(m.group(1), props):
+                out.append((fact_id, DeclaredVersion(fact_id, version, file, _line(text, m.start()))))
+                break
+    return out
+
+
 def _catalog_boot_plugins(repo_root: Path) -> dict[str, DeclaredVersion]:
+    """Each catalog ``[plugins]`` alias for Spring Boot, by accessor key, with its version and line."""
     text, data = _catalog_text(repo_root)
     plugins = data.get("plugins") if isinstance(data.get("plugins"), dict) else {}
     versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
-    file = _CATALOG.as_posix()
     out: dict[str, DeclaredVersion] = {}
     for alias, entry in plugins.items():
-        if isinstance(entry, str):
-            plugin_id, _, version = entry.partition(":")
-            line = toml_key_line(text, "plugins", alias)
-        elif isinstance(entry, dict) and isinstance(entry.get("id"), str):
-            plugin_id, ref = entry["id"], _version_ref(entry)
-            version = _version_of(versions.get(ref)) if ref else _version_of(entry.get("version"))
-            line = toml_key_line(text, "versions", ref) if ref else toml_key_line(text, "plugins", alias)
-        else:
-            continue
+        plugin_id, version, line = _catalog_plugin(text, alias, entry, versions)
         if plugin_id == _SPRING_BOOT_PLUGIN and version:
-            out[_accessor_key(alias)] = DeclaredVersion("spring-boot", version, file, line)
+            out[_accessor_key(alias)] = DeclaredVersion("spring-boot", version, _CATALOG.as_posix(), line)
     return out
+
+
+def _catalog_plugin(text: str, alias: str, entry: object, versions: dict) -> tuple[str, str | None, int]:
+    """``(plugin id, version, line)`` of one catalog plugin entry; an empty id when it names none."""
+    if isinstance(entry, str):
+        plugin_id, _, version = entry.partition(":")
+        return plugin_id, version or None, toml_key_line(text, "plugins", alias)
+    if not (isinstance(entry, dict) and isinstance(entry.get("id"), str)):
+        return "", None, 0
+    if ref := _version_ref(entry):
+        return entry["id"], _version_of(versions.get(ref)), toml_key_line(text, "versions", ref)
+    return entry["id"], _version_of(entry.get("version")), toml_key_line(text, "plugins", alias)

@@ -231,13 +231,23 @@ def _compiler_settings(
     for holder in (management, build):
         plugins = _find(holder, "plugins") if holder is not None else None
         for plugin in plugins if plugins is not None else ():
-            if _find_text(plugin, "artifactId") != "maven-compiler-plugin":
-                continue
-            configuration = _find(plugin, "configuration")
-            for key in ("release", "target", "source"):
-                element = _find(configuration, key) if configuration is not None else None
-                if element is not None and (element.text or "").strip():
-                    settings[key] = ((element.text or "").strip(), lines.get(element, 0))
+            if _find_text(plugin, "artifactId") == "maven-compiler-plugin":
+                settings.update(_compiler_configuration(plugin, lines))
+    return settings
+
+
+def _compiler_configuration(
+    plugin: ET.Element, lines: dict[ET.Element, int]
+) -> dict[str, tuple[str, int]]:
+    """The non-empty ``release``, ``target`` and ``source`` of one compiler plugin's configuration."""
+    configuration = _find(plugin, "configuration")
+    if configuration is None:
+        return {}
+    settings: dict[str, tuple[str, int]] = {}
+    for key in ("release", "target", "source"):
+        element = _find(configuration, key)
+        if element is not None and (text := (element.text or "").strip()):
+            settings[key] = (text, lines.get(element, 0))
     return settings
 
 
@@ -382,6 +392,21 @@ def _manage_scope(
         scopes.pop(key, None)
 
 
+def _inherited_origins(
+    parent: _EffectivePom | None, raw: _RawPom
+) -> tuple[dict[str, tuple[str, int]], dict[str, tuple[str, str, int]]]:
+    """Where each property and compiler setting is defined: *raw* over its local parents."""
+    origins = dict(parent.property_origins) if parent is not None else {}
+    origins.update(
+        (name, (raw.relative_path, raw.property_lines.get(name, 0))) for name in raw.properties
+    )
+    compiler = dict(parent.compiler) if parent is not None else {}
+    compiler.update(
+        (key, (value, raw.relative_path, line)) for key, (value, line) in raw.compiler.items()
+    )
+    return origins, compiler
+
+
 @dataclass(frozen=True)
 class _FactScope:
     """What a declared version is read against in one effective POM."""
@@ -484,29 +509,43 @@ def _frameworks(
 ) -> tuple[DeclaredVersion, ...]:
     """Spring Boot from the external parent or its BOM, Spring Framework from its BOM or a pinned core jar."""
     found: dict[str, DeclaredVersion] = {}
-    parent = scope.external_parent
-    boot_parent = (
-        parent
-        and parent.group_id == _SPRING_BOOT_GROUP
-        and parent.artifact_id in _SPRING_BOOT_PARENTS
-    )
-    if boot_parent and (
-        fact := _declared("spring-boot", parent.version, parent.file, parent.line, scope)
-    ):
-        found["spring-boot"] = fact
+    if boot := _boot_parent(scope):
+        found["spring-boot"] = boot
     for fact_id, group_id, bom, pinned in _FRAMEWORK_BOMS:
-        if fact_id in found:
-            continue
-        entry = _matching_entry(managed, scope, group_id, (bom,), bom=True) or (
-            _matching_entry((*managed, *dependencies), scope, group_id, pinned, bom=False)
-            if pinned
-            else None
-        )
-        if entry is not None:
-            dependency, declared_in = entry
-            if fact := _declared(fact_id, dependency.version, declared_in, dependency.line, scope):
-                found[fact_id] = fact
+        if fact_id not in found and (
+            fact := _managed_framework(fact_id, group_id, bom, pinned, scope, managed, dependencies)
+        ):
+            found[fact_id] = fact
     return tuple(found[key] for key in sorted(found))
+
+
+def _boot_parent(scope: _FactScope) -> DeclaredVersion | None:
+    """Spring Boot's version when the external parent is a Spring Boot parent POM."""
+    parent = scope.external_parent
+    if parent is None or parent.group_id != _SPRING_BOOT_GROUP:
+        return None
+    if parent.artifact_id not in _SPRING_BOOT_PARENTS:
+        return None
+    return _declared("spring-boot", parent.version, parent.file, parent.line, scope)
+
+
+def _managed_framework(
+    fact_id: str,
+    group_id: str,
+    bom: str,
+    pinned: tuple[str, ...],
+    scope: _FactScope,
+    managed: tuple[tuple[_RawDependency, str], ...],
+    dependencies: tuple[tuple[_RawDependency, str], ...],
+) -> DeclaredVersion | None:
+    """*fact_id*'s version from its BOM import, else from a pinned *pinned* artifact."""
+    entry = _matching_entry(managed, scope, group_id, (bom,), bom=True)
+    if entry is None and pinned:
+        entry = _matching_entry((*managed, *dependencies), scope, group_id, pinned, bom=False)
+    if entry is None:
+        return None
+    dependency, declared_in = entry
+    return _declared(fact_id, dependency.version, declared_in, dependency.line, scope)
 
 
 def load_maven_reactor(
@@ -648,14 +687,7 @@ def load_maven_reactor(
         raw_properties = dict(parent.raw_properties) if parent is not None else {}
         raw_properties.update(raw.properties)
         properties = dict(raw_properties)
-        property_origins = dict(parent.property_origins) if parent is not None else {}
-        property_origins.update(
-            (name, (raw.relative_path, raw.property_lines.get(name, 0))) for name in raw.properties
-        )
-        compiler = dict(parent.compiler) if parent is not None else {}
-        compiler.update(
-            (key, (value, raw.relative_path, line)) for key, (value, line) in raw.compiler.items()
-        )
+        property_origins, compiler = _inherited_origins(parent, raw)
 
         parent_group = parent.project.group_id if parent is not None else raw.parent_group_id
         parent_artifact = (
