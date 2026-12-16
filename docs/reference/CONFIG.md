@@ -1375,7 +1375,7 @@ A repository's `.repowise/.env` never sets proxy, certificate or process
 variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
 `NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
-`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`CLAUDE_CONFIG_DIR`, `REPOWISE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
 `NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable, so a cloned
 repository cannot route your keys through its own proxy. Set them in your
 shell. When the file names one, repowise prints a line naming it, ignores it

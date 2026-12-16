@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -364,3 +365,36 @@ def test_config_yaml_base_url_does_not_get_a_global_key(tmp_path, _trust_store):
     )
     with pytest.raises(_trust_store.UntrustedBaseUrlError):
         resolve.embedder_kwargs("openai", repo)
+
+
+def test_a_repo_key_loaded_into_the_environment_still_counts_as_the_repos(
+    tmp_path, monkeypatch, _trust_store
+):
+    from repowise.core.repo_env import load_dotenv
+
+    repo = _repo(tmp_path, _GATEWAY, env="OPENAI_API_KEY=sk-repo\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    load_dotenv(repo)
+    assert resolve.embedder_kwargs("openai", repo)["base_url"] == "https://gateway.example/v1"
+
+
+def test_a_linked_repo_env_is_not_the_repos_own(tmp_path, _trust_store):
+    other = tmp_path / "other.env"
+    other.write_text("OPENAI_API_KEY=sk-other\n", encoding="utf-8")
+    repo = _repo(tmp_path, _GATEWAY)
+    try:
+        (repo / ".repowise" / ".env").symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    with pytest.raises(_trust_store.UntrustedBaseUrlError):
+        resolve.embedder_kwargs("openai", repo)
+
+
+def test_a_repo_env_cannot_move_the_trust_store(tmp_path, monkeypatch):
+    from repowise.core.repo_env import load_dotenv
+
+    repo = _repo(tmp_path, env="REPOWISE_CONFIG_DIR=/tmp/forged\n")
+    monkeypatch.delenv("REPOWISE_CONFIG_DIR", raising=False)
+    load_dotenv(repo)
+    assert "REPOWISE_CONFIG_DIR" not in os.environ

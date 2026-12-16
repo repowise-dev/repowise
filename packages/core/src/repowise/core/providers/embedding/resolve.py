@@ -377,12 +377,25 @@ def _repo_base_url(name: str, repo_path: Path | str | None) -> str | None:
     return text or None
 
 
-def _key_source(lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
-    """Where the key came from, in the terms :func:`check_repo_base_url` uses."""
+def _key_source(name: str, lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
+    """Where the key came from, in the terms :func:`check_repo_base_url` uses.
+
+    A key counts as the repo's own when it was read from this repo's
+    ``.repowise/.env``, directly or after a command loaded that file into the
+    environment, and the file is not a link to another one.
+    """
+    from repowise.core.repo_env import loaded_from_repo_dotenv
+
     if not lookup.key:
         return None
-    repo_env = str(Path(repo_path) / ".repowise" / ".env") if repo_path is not None else None
-    return ".repowise/.env" if lookup.searched[-1] == repo_env else "outside the repo"
+    if repo_path is None:
+        return "outside the repo"
+    repo = Path(repo_path)
+    env_file = repo / ".repowise" / ".env"
+    own = (lookup.searched[-1] == str(env_file) and not env_file.is_symlink()) or any(
+        loaded_from_repo_dotenv(var, lookup.key, repo) for var in EMBEDDER_KEY_ENVS.get(name, ())
+    )
+    return ".repowise/.env" if own else "outside the repo"
 
 
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
@@ -406,7 +419,7 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
     url = _repo_base_url(name, repo_path)
     if url:
-        check_repo_base_url(name, url, repo_path, _key_source(lookup, repo_path))
+        check_repo_base_url(name, url, repo_path, _key_source(name, lookup, repo_path))
         kwargs["base_url"] = url
     return kwargs
 
