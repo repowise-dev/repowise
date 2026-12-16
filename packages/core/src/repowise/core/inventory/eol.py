@@ -159,19 +159,25 @@ def _lower_bounds(spec: str) -> list[list[str]] | None:
         # netstandard is a library contract, not a runtime: it bounds no cycle.
         if alt.strip().lower().startswith("netstandard"):
             continue
-        # An npm hyphen range "1.2 - 2.3" starts at its left end.
-        alt = _HYPHEN_RANGE.split(alt, maxsplit=1)[0]
-        lows = []
-        for token in re.split(r"[,\s]+", _OPERATOR_GAP.sub(r"\1", alt).strip()):
-            m = _CONSTRAINT.match(token)
-            if m and m.group(1) == ">":
-                return None
-            if m and m.group(1) not in _NOT_LOWER:
-                lows.append(m.group(2))
+        lows = _starts(alt)
         if not lows:
             return None
         out.append(lows)
     return out or None
+
+
+def _starts(alt: str) -> list[str] | None:
+    """The versions one alternative's constraints start from; ``None`` on an exclusive start."""
+    # An npm hyphen range "1.2 - 2.3" starts at its left end.
+    alt = _HYPHEN_RANGE.split(alt, maxsplit=1)[0]
+    lows = []
+    for token in re.split(r"[,\s]+", _OPERATOR_GAP.sub(r"\1", alt).strip()):
+        m = _CONSTRAINT.match(token)
+        if m and m.group(1) == ">":
+            return None
+        if m and m.group(1) not in _NOT_LOWER:
+            lows.append(m.group(2))
+    return lows
 
 
 def lookup(product: str, declared: str | None) -> EolMatch | None:

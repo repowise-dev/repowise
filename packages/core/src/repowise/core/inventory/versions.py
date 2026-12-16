@@ -129,12 +129,13 @@ def _maven_tokens(version: str) -> tuple[tuple, ...]:
         if opens and groups[-1]:
             groups.append([])
         groups[-1].append(token)
-    out: list[tuple] = []
-    for group in groups:
-        while group and group[-1] in _MAVEN_NULLS:
-            group.pop()
-        out.extend(group)
-    return tuple(out)
+    return tuple(t for group in groups for t in _without_trailing_nulls(group))
+
+
+def _without_trailing_nulls(group: list[tuple]) -> list[tuple]:
+    while group and group[-1] in _MAVEN_NULLS:
+        group.pop()
+    return group
 
 
 @total_ordering
