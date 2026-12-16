@@ -73,33 +73,46 @@ instead.
 
 ## Air-gapped networks
 
-1. Install from wheels. On a connected machine with the same OS and Python,
-   `python -m pip download repowise -d wheels/`; copy `wheels/` across and
-   run `python -m pip install --no-index --find-links wheels/ repowise`.
-2. Turn off every network path repowise owns (telemetry, update and release
-   checks, plan status, agent sign-in checks, decision sync):
+1. Install from your internal package mirror: point pip or uv at it with
+   `PIP_INDEX_URL` or `UV_INDEX_URL` and install `repowise` as usual
+   (`repowise[local-embed]` for semantic search). With no mirror, use the
+   wheelhouse from step 2 and run
+   `python -m pip install --no-index --find-links bundle/wheels "repowise[local-embed]"`.
+2. On a machine with network access (or the mirror), stage the rest in one
+   folder:
+
+   ```bash
+   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
+   ```
+
+   It holds the grammars that download on first use (COBOL, Apex, Perl, Tcl,
+   and the SOQL and SOSL grammars Apex reads string-literal queries with),
+   the fastembed model when the `local-embed` extra is installed, the web
+   UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
+   when the mirror serves packages. Run it with the target's Python
+   version, since pip reads dependency markers for the Python it runs on.
+3. Copy the folder across and set the variables the command prints, for
+   example:
 
    ```bash
    export REPOWISE_OFFLINE=1
+   export REPOWISE_GRAMMAR_DIR=/opt/bundle/grammars
+   export FASTEMBED_CACHE_PATH=/opt/bundle/models
+   export REPOWISE_WEB_BUNDLE=/opt/bundle/web
    ```
 
-3. The COBOL, Apex, Perl and Tcl grammars, and the SOQL and SOSL grammars
-   Apex reads string-literal queries with, download on first use. Run
-   `repowise grammars fetch grammars/` on a connected machine, copy
-   `grammars/` across and set `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor`
-   reports each grammar the repo needs and whether it is cached.
-4. Index keyless: `repowise init --yes --no-prose`.
-5. For semantic search, run `ollama pull embeddinggemma` on a connected
-   machine, copy Ollama's model folder (`~/.ollama/models` for a user install,
-   or the path in `OLLAMA_MODELS`) to the offline machine, then run
-   `repowise reindex --embedder ollama`. With the `local-embed` extra
-   instead, include it in the wheel download (`repowise[local-embed]`), copy
-   `~/.repowise/models` from a machine that ran `reindex --embedder
-   fastembed`, and set `HF_HUB_OFFLINE=1`.
-6. For the dashboard, run `repowise serve` once on a connected machine. It
-   downloads the UI to `~/.repowise/web/`; copy that folder to the same path
-   on the offline machine. `repowise serve` then runs from the cached copy
-   (it needs Node 20 or newer).
+   `REPOWISE_OFFLINE=1` turns off every network path repowise owns
+   (telemetry, update and release checks, plan status, agent sign-in checks,
+   decision sync). `REPOWISE_WEB_BUNDLE` also takes the tarball's URL on an
+   internal mirror, which must serve the tarball for the installed version.
+   A bundle folder names its version in `web/VERSION`, and `serve` refuses
+   a bundle made for another version.
+4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
+   run `repowise reindex --embedder fastembed` after it. For Ollama instead,
+   run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
+   model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
+5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first
+   run (it needs Node 20 or newer).
 
 Every variable: [Config](../reference/CONFIG.md).
 

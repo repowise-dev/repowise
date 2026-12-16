@@ -499,7 +499,7 @@ def _verdict(
     verdicts: list[tuple[bool | None, str | None]] = []
     for d in declared:
         eco = ecosystem or str(d["package_key"]).split(":", 1)[0]
-        pinned = exact_version(eco, d["version"])
+        pinned = exact_version(eco, d["version"], d.get("declared_in"))
         verdicts.append((advisory.affects(eco, pinned) if pinned else None, pinned))
     for state in (True, None):
         hit = next((v for v in verdicts if v[0] is state), None)

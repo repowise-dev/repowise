@@ -87,7 +87,10 @@ def test_escaping_member_is_rejected(
 def test_download_web_reports_failure_on_tampered_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    archive = _make_tar(tmp_path / "web.tar.gz", [("../evil.txt", None, b"pwned")])
+    archive = _make_tar(
+        tmp_path / "web.tar.gz",
+        [("server.js", None, b"new UI"), ("../evil.txt", None, b"pwned")],
+    )
     payload = archive.read_bytes()
 
     class _Resp:

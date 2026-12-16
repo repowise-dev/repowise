@@ -449,6 +449,79 @@ def test_download_web_http_error_keeps_cache(web_cache, fake_download) -> None:
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
 
+@pytest.mark.parametrize("as_dir", [False, True])
+def test_web_bundle_env_installs_a_local_tarball_without_network(
+    web_cache, fake_download, monkeypatch, tmp_path, as_dir
+) -> None:
+    staged = tmp_path / "bundle"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// staged"}))
+    target = staged if as_dir else staged / "repowise-web.tar.gz"
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(target))
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert fake_download["urls"] == []
+    assert (web_cache / "server.js").read_bytes() == b"// staged"
+    assert (web_cache / ".version").read_text() == "1.2.3"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_web_bundle_env_missing_file_fails_without_network(
+    web_cache, fake_download, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(tmp_path / "nope.tar.gz"))
+    assert serve_cmd._download_web("1.2.3") is False
+    assert fake_download["urls"] == []
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("override", "url"),
+    [
+        ("https://mirror.example/repowise/", "https://mirror.example/repowise/repowise-web.tar.gz"),
+        ("https://mirror.example/web-0.1.tar.gz", "https://mirror.example/web-0.1.tar.gz"),
+        ("https://mirror.example/web.tar.gz?sig=abc", "https://mirror.example/web.tar.gz?sig=abc"),
+    ],
+)
+def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, override, url) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", override)
+    fake_download["body"] = _tarball({"server.js": b"// mirror"})
+    assert serve_cmd._download_web("1.2.3") is True
+    assert fake_download["urls"] == [("GET", url)]
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_a_mirror_error_page_keeps_the_cached_ui(
+    web_cache, fake_download, monkeypatch, truncated
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("old")
+    (web_cache / ".version").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", "https://mirror.example/repowise/")
+    if truncated:  # a cut-off download raises EOFError, not TarError
+        full = _tarball({"server.js": os.urandom(200_000)})
+        fake_download["body"] = full[: len(full) // 2]
+    else:
+        fake_download["body"] = b"<html>Sign in</html>"
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "old"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_a_bundle_for_another_version_is_refused(
+    web_cache, fake_download, monkeypatch, tmp_path
+) -> None:
+    staged = tmp_path / "bundle"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// old"}))
+    (staged / "VERSION").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(staged))
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert not (web_cache / ".version").exists()
+
+
 def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> None:
     fake_download["body"] = b"not a tarball"
     assert serve_cmd._download_web("1.2.3") is False
