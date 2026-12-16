@@ -182,7 +182,7 @@ def test_assemble_appends_workspace_sections_after_the_repos():
 async def test_without_a_system_graph_every_estate_section_is_unresolved(tmp_path):
     found = await _estate(WorkspaceReportContext(tmp_path))
     items = [c for checks in found.values() for c in checks.values()]
-    assert len(found) == 6 and all(c["basis"] == "unresolved" for c in items)
+    assert len(found) == 7 and all(c["basis"] == "unresolved" for c in items)
     assert "repowise update --workspace" in items[0]["reason"]
 
 
@@ -290,6 +290,7 @@ def test_cli_estate_reads_the_stored_artifacts(tmp_path: Path, monkeypatch) -> N
         "estate-health",
         "estate-seams",
         "estate-start",
+        "estate-index-coverage",
     ]
     assert all(s["repo"] is None for s in doc["sections"])
     assert [r.get("indexed", True) for r in doc["repos"]] == [False] * 4  # no member is indexed
