@@ -24,6 +24,7 @@ import structlog
 from ...code_origin import code_origin
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
+from ...ingestion.traverser import TEMPLATE_REASON
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
@@ -130,6 +131,7 @@ from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _nested_class_used,
     _non_importable_kinds,
 )
+from .template_scripts import clamp_template_scripts
 from .token_cache import token_cache
 
 #: The unindexed scan below and the repo-wide absence check ask the same
@@ -206,7 +208,7 @@ class DeadCodeAnalyzer:
         self._unindexed_source_files = list(unindexed_source_files or [])
         self._repo_root = repo_root
         self._source_map = source_map
-        self._unindexed_tokens: frozenset[str] | None = None
+        self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
         self._unindexed_specifiers: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
@@ -397,7 +399,7 @@ class DeadCodeAnalyzer:
             findings,
             self._source_map,
             self._preprocessed_declaration_sites(),
-            self._unindexed_identifier_tokens(),
+            self._unindexed_identifier_tokens().keys(),
         )
         # Same for Go, scoped to the package and to importers naming it.
         findings = drop_go_package_uses(findings, self._source_map, self.graph)
@@ -408,6 +410,9 @@ class DeadCodeAnalyzer:
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
+        findings = clamp_template_scripts(
+            findings, [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
+        )
         # Before the name search: an ``expect``'s own ``actual`` files write its
         # name, which that search would read as a use elsewhere.
         findings = settle_platform_declarations(findings, self._source_map)
@@ -530,8 +535,8 @@ class DeadCodeAnalyzer:
             sites.setdefault(data.get("name", ""), []).append((data.get("file_path", ""), start, end))
         return sites
 
-    def _unindexed_identifier_tokens(self) -> frozenset[str]:
-        """Identifiers appearing in the source files ingestion never read.
+    def _unindexed_identifier_tokens(self) -> dict[str, str]:
+        """Identifiers in the source files ingestion never read, each with a file writing it.
 
         Suppressing every finding whenever any file was skipped would gut the
         feature on a repo with one vendored bundle. Reading the skipped files
@@ -548,10 +553,10 @@ class DeadCodeAnalyzer:
         if self._unindexed_tokens is not None:
             return self._unindexed_tokens
         if not self._unindexed_source_files or self._repo_root is None:
-            self._unindexed_tokens = frozenset()
+            self._unindexed_tokens = {}
             return self._unindexed_tokens
 
-        tokens: set[str] = set()
+        tokens: dict[str, str] = {}
         budget = _UNINDEXED_SCAN_TOTAL_BYTES
         for rel_path, reason in self._unindexed_source_files:
             # A minified bundle is the one skipped file that must NOT feed this
@@ -571,7 +576,7 @@ class DeadCodeAnalyzer:
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
             file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
-            tokens.update(file_tokens)
+            tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
                 for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
@@ -579,7 +584,7 @@ class DeadCodeAnalyzer:
             # Swift's same-module type references can explain a whole-file
             # finding, but generated/vendor sources cannot vouch for liveness.
             self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
-        self._unindexed_tokens = frozenset(tokens)
+        self._unindexed_tokens = tokens
         return self._unindexed_tokens
 
     def _clamp_for_unindexed_importers(
@@ -636,7 +641,7 @@ class DeadCodeAnalyzer:
             finding.safe_to_delete = False
             finding.evidence.append(
                 f"'{name}' appears in a file that was not indexed "
-                f"({skipped_names}), so its references could not be checked"
+                f"({tokens[name]}), so its references could not be checked"
             )
         return findings
 

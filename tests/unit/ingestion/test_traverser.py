@@ -1887,6 +1887,24 @@ class TestUnknownLanguageFileRecording:
         assert traverser.stats.skipped_unknown_language == 2
         assert traverser.stats.unknown_language_files == []
 
+    def test_records_every_template_ahead_of_a_full_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A repo full of .xml fills the capped list; its templates still count.
+        monkeypatch.setattr(traverser_mod, "_MAX_UNKNOWN_LANGUAGE_PATHS", 1)
+        for name in ("a.xml", "b.xml", "login.ftl", "cart.html.erb", "nav.hbs"):
+            (tmp_path / name).write_text("text\n")
+        traverser = FileTraverser(tmp_path)
+        assert list(traverser.traverse()) == []
+
+        unread = traverser.stats.unindexed_source_files()
+        assert unread[:3] == [
+            ("cart.html.erb", "template"),
+            ("login.ftl", "template"),
+            ("nav.hbs", "template"),
+        ]
+        assert len(unread) == 4
+
     def test_stays_off_the_size_skip_list(self, tmp_path: Path) -> None:
         # The two lists are separate so unparsed docs never crowd the
         # oversized-source records, which are shown to the user.
