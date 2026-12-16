@@ -42,6 +42,7 @@ _PARSE_EXEMPT = {
     ),
     "ingestion.languages.registry": "folded in by value through grammar_choices()",
     "platform.offline": "decides whether a grammar may download, not what a loaded one parses",
+    "extras": "writes the install command in a grammar-mismatch message, not what a loaded one parses",
     "ingestion.language_configs": "grammars reads it only for its grammar-gap reports",
     "ingestion.models": "types for ingestion's call sites and synthesized symbols",
     "ingestion.extractors.synthetic_symbols._helpers": (
