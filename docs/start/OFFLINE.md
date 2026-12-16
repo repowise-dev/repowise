@@ -86,23 +86,26 @@ instead.
    export REPOWISE_OFFLINE=1
    ```
 
-3. Index keyless: `repowise init --yes --no-prose`.
-4. For semantic search, run `ollama pull embeddinggemma` on a connected
+3. The COBOL, Apex, Perl and Tcl grammars, and the SOQL and SOSL grammars
+   Apex reads string-literal queries with, download on first use. Run
+   `repowise grammars fetch grammars/` on a connected machine, copy
+   `grammars/` across and set `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor`
+   reports each grammar the repo needs and whether it is cached. Offline, a
+   grammar that is not staged is reported with that fix and its files are
+   indexed without symbols.
+4. Index keyless: `repowise init --yes --no-prose`.
+5. For semantic search, run `ollama pull embeddinggemma` on a connected
    machine, copy Ollama's model folder (`~/.ollama/models` for a user install,
    or the path in `OLLAMA_MODELS`) to the offline machine, then run
    `repowise reindex --embedder ollama`. With the `local-embed` extra
    instead, include it in the wheel download (`repowise[local-embed]`) and
    copy `~/.repowise/models` from a machine that ran `reindex --embedder
    fastembed`.
-5. For the dashboard, run `repowise serve` once on a connected machine. It
+6. For the dashboard, run `repowise serve` once on a connected machine. It
    downloads the UI to `~/.repowise/web/`; copy that folder to the same path
    on the offline machine. `repowise serve` then runs from the cached copy
    (it needs Node 20 or newer). Without that folder, `repowise serve` starts
    the API only and says why.
-6. For COBOL, Apex and the other grammars that download on first use, run
-   `repowise grammars fetch <dir>` on a connected machine, copy `<dir>` across
-   and set `REPOWISE_GRAMMAR_DIR` to it. Offline, a grammar that is not staged
-   is reported with that fix and its files are indexed without symbols.
 
 Every variable: [Config](../reference/CONFIG.md).
 
