@@ -9,7 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import fsharp_type_name, node_text
 from ..language_data import get_builtin_types
-from ..models import TypeMention
+from ..models import TypeMention, TypeMentionKind
 from ..type_names import is_resolvable_type_name, scoped_type_segments
 
 _PARAM_ORIGIN_BY_ANCESTOR: dict[str, str] = {
@@ -852,7 +852,7 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
 # C# type mentions (unfiltered, for ``ParsedFile.type_mentions``)
 # ---------------------------------------------------------------------------
 
-_CSHARP_MENTION_KINDS = {
+_CSHARP_MENTION_KINDS: dict[str, TypeMentionKind] = {
     "object_creation_expression": "new",
     "attribute": "annotation",
     "base_list": "extends",
@@ -881,7 +881,7 @@ def _csharp_written_type(type_node: Node, src: str) -> str | None:
         return None
     parts = (node.child_by_field_name("qualifier"), node.child_by_field_name("name"))
     written = [_csharp_written_type(part, src) if part is not None else None for part in parts]
-    return ".".join(written) if all(written) else None  # type: ignore[arg-type]
+    return None if None in written else ".".join(filter(None, written))
 
 
 def _csharp_member_path(head: Node, src: str) -> str | None:
@@ -891,37 +891,40 @@ def _csharp_member_path(head: Node, src: str) -> str | None:
     names = [node_text(head, src)]
     if not names[0][:1].isupper():
         return None
-    node = head
-    while (parent := node.parent) is not None and parent.type == "member_access_expression":
+    parent = head.parent
+    while parent is not None and parent.type == "member_access_expression":
         name = parent.child_by_field_name("name")
-        if name is None or name.start_byte == node.start_byte:
-            break
-        names.append(node_text(name, src))
-        node = parent
+        names.append(node_text(name, src) if name is not None else "")
+        parent = parent.parent
+    # An argument's parent is an ``argument``, so this is the called path.
     if parent is not None and parent.type == "invocation_expression":
-        called = parent.child_by_field_name("function")
-        if called is not None and called.end_byte == node.end_byte:
-            names.pop()
+        names.pop()
     return ".".join(names) if len(names) > 1 and all(n.isidentifier() for n in names) else None
 
 
 def csharp_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     """Every type a C# file names, each type parameter it declares
     (``parameter``) and each member path starting with a capital (``member``)."""
-    found: dict[TypeMention, None] = {}
-    for match in matches:
-        for capture in ("param.type", "type.mention"):
-            for node in match.get(capture, ()):
-                if name := _csharp_written_type(node, src):
-                    parent = node.parent.type if node.parent is not None else ""
-                    kind = _CSHARP_MENTION_KINDS.get(parent, "type")
-                    found[TypeMention(name, node.start_point[0] + 1, kind)] = None  # type: ignore[arg-type]
-        for node in match.get("type.param", ()):
-            found[TypeMention(node_text(node, src), node.start_point[0] + 1, "parameter")] = None
-        for node in match.get("type.head", ()):
-            if path := _csharp_member_path(node, src):
-                found[TypeMention(path, node.start_point[0] + 1, "member")] = None
-    return list(found)
+    captured = (
+        (node, capture)
+        for match in matches
+        for capture in ("param.type", "type.mention", "type.param", "type.head")
+        for node in match.get(capture, ())
+    )
+    read = (_csharp_mention(node, capture, src) for node, capture in captured)
+    return list(dict.fromkeys(mention for mention in read if mention is not None))
+
+
+def _csharp_mention(node: Node, capture: str, src: str) -> TypeMention | None:
+    line = node.start_point[0] + 1
+    if capture == "type.param":
+        return TypeMention(node_text(node, src), line, "parameter")
+    if capture == "type.head":
+        path = _csharp_member_path(node, src)
+        return TypeMention(path, line, "member") if path else None
+    name = _csharp_written_type(node, src)
+    parent = node.parent.type if node.parent is not None else ""
+    return TypeMention(name, line, _CSHARP_MENTION_KINDS.get(parent, "type")) if name else None
 
 
 #: Per-language extractor of ``ParsedFile.type_mentions``; a language absent

@@ -15,11 +15,12 @@ an outer declaration imports.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import NamedTuple
 
 from ...external_calls import BoundType, ExternalBinding
 from .type_catalog import TypeCatalog
+from .usings import ProjectImports, Usings
 
 _GLOBAL = "global::"
 
@@ -46,36 +47,6 @@ class RepoTypes(NamedTuple):
             t.namespace is None or (t.namespace == namespace and t.owner is None)
             for t in self.named(name)
         )
-
-
-@dataclass(frozen=True)
-class Usings:
-    """What the ``using`` directives of one namespace declaration, or of the file, import."""
-
-    namespaces: tuple[str, ...] = ()
-    #: Alias to the namespace or type it stands for.
-    aliases: dict[str, str] = field(default_factory=dict)
-    #: The types ``using static`` names.
-    statics: tuple[str, ...] = ()
-
-    def merged(self, other: Usings) -> Usings:
-        return Usings(
-            tuple(dict.fromkeys((*self.namespaces, *other.namespaces))),
-            {**other.aliases, **self.aliases},
-            tuple(dict.fromkeys((*self.statics, *other.statics))),
-        )
-
-
-@dataclass(frozen=True)
-class ProjectScope:
-    """What a project gives every one of its files."""
-
-    usings: Usings = field(default_factory=Usings)
-    #: Import target to the ``external:`` node a ``global using`` of it made.
-    nodes: dict[str, str] = field(default_factory=dict)
-    packages: frozenset[str] = frozenset()
-    #: :meth:`.TypeCatalog.frames_of` the project's target frameworks.
-    frames: int = 0
 
 
 class Block(NamedTuple):
@@ -118,14 +89,14 @@ class FileScope:
         self,
         catalog: TypeCatalog,
         repo: RepoTypes,
-        project: ProjectScope,
+        project: ProjectImports,
         blocks: Iterable[Block],
         usings: Usings,
         nodes: dict[str, str],
     ) -> None:
         self._catalog = catalog
         self._repo = repo
-        self._project = project
+        self._frames = catalog.frames_of(project.target_frameworks)
         #: Outermost first; a file-scoped namespace runs to the end of the file.
         self._blocks = sorted(blocks, key=lambda b: (b.start, -b.end))
         self._root = usings.merged(project.usings)
@@ -186,35 +157,50 @@ class FileScope:
         return found
 
     def _resolve(self, written: str, scope: Scope, *, expression: bool) -> Found | None:
-        if written.startswith(_GLOBAL):
-            return self._absolute(segments(written), expression=expression)
         parts = segments(written)
-        head = parts[0]
-        declared = self._repo.named(head)
-        if any(t.namespace is None or (t.owner and t.owner in scope.owners) for t in declared):
-            return None
-        if any(self._catalog.nested_in(base, head) for base in scope.bases):
+        if written.startswith(_GLOBAL):
+            return self._absolute(parts, expression=expression)
+        declared = self._repo.named(parts[0])
+        if self._is_member_type(parts[0], declared, scope):
             return None
         for chain, usings in self._levels_at(scope.line):
-            for namespace in chain:
-                if any(t.owner is None and t.namespace == namespace for t in declared):
-                    return None
-                if (
-                    namespace
-                    and self._catalog.holds(namespace, head, self._project.frames) == "certain"
-                ):
-                    return self._nested(namespace, head, "namespace", parts)
-                inner = f"{namespace}.{head}" if namespace else head
-                if len(parts) > 1 and self._is_namespace(inner):
-                    return self._absolute(
-                        [*segments(inner), *parts[1:]], expression=expression, ahead=inner
-                    )
-            if head in usings.aliases:
-                return self._through_alias(usings.aliases[head], parts, expression=expression)
-            found, settled = self._imported(usings, parts, declared)
+            found, settled = self._in_namespaces(chain, parts, declared, expression=expression)
+            if not settled and parts[0] in usings.aliases:
+                target = usings.aliases[parts[0]]
+                found, settled = self._through_alias(target, parts, expression=expression), True
+            if not settled:
+                found, settled = self._imported(usings, parts, declared)
             if settled:
                 return found
         return None
+
+    def _is_member_type(self, head: str, declared: tuple[RepoType, ...], scope: Scope) -> bool:
+        """Whether *head* may be a type nested in one around the scope or in a base of it."""
+        return any(
+            t.namespace is None or (t.owner and t.owner in scope.owners) for t in declared
+        ) or any(self._catalog.nested_in(base, head) for base in scope.bases)
+
+    def _in_namespaces(
+        self,
+        chain: tuple[str, ...],
+        parts: list[str],
+        declared: tuple[RepoType, ...],
+        *,
+        expression: bool,
+    ) -> tuple[Found | None, bool]:
+        """What the head of *parts* names in the namespaces of *chain*, and
+        whether that ends the search."""
+        head = parts[0]
+        for namespace in chain:
+            if any(t.owner is None and t.namespace == namespace for t in declared):
+                return None, True
+            if namespace and self._catalog.holds(namespace, head, self._frames) == "certain":
+                return self._nested(namespace, head, "namespace", parts), True
+            inner = f"{namespace}.{head}" if namespace else head
+            if len(parts) > 1 and self._is_namespace(inner):
+                path = [*segments(inner), *parts[1:]]
+                return self._absolute(path, expression=expression, ahead=inner), True
+        return None, False
 
     def _imported(
         self, usings: Usings, parts: list[str], declared: tuple[RepoType, ...]
@@ -222,26 +208,21 @@ class FileScope:
         """What one declaration's usings make of the head of *parts*, and
         whether that ends the search."""
         head = parts[0]
-        static_owners = {t.rpartition(".")[2] for t in usings.statics}
+        owners = {t.rpartition(".")[2] for t in usings.statics}
         if any(
-            t.owner in static_owners if t.owner else t.namespace in usings.namespaces
-            for t in declared
+            t.owner in owners if t.owner else t.namespace in usings.namespaces for t in declared
         ):
             return None, True
-        held = [
-            (ns, h)
-            for ns in usings.namespaces
-            if (h := self._catalog.holds(ns, head, self._project.frames))
-        ]
-        nested = [t for t in usings.statics if self._catalog.nested_in(t, head)]
+        held = {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces}
+        holding = [ns for ns, how in held.items() if how is not None]
+        nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
         unknown = any(map(self._is_unknown, usings.namespaces))
-        if len(held) == 1 and not nested:
-            namespace, how = held[0]
-            if how == "possible" and unknown:
-                return None, True
-            return self._nested(namespace, head, "namespace", parts), True
-        # An unknown package may hold a bare name; a namespace is never one's.
-        return None, bool(held or nested) or (unknown and len(parts) == 1)
+        if len(holding) != 1 or nested:
+            # An unknown package may hold a bare name; a namespace is never one's.
+            return None, bool(holding) or nested or (unknown and len(parts) == 1)
+        if unknown and held[holding[0]] == "possible":
+            return None, True
+        return self._nested(holding[0], head, "namespace", parts), True
 
     def _through_alias(self, target: str, parts: list[str], *, expression: bool) -> Found | None:
         rest = parts[1:]
