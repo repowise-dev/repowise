@@ -193,6 +193,14 @@ def packages_import(file: str, repo: str | None, fmt: str) -> None:
         console.print(
             f"[dim]{escape(row['name'])} ({escape(ids)}): not declared or imported here.[/dim]"
         )
+    _print_import_notes(result)
+    console.print(f"[dim]{escape(result['method'])}.[/dim]")
+
+
+def _print_import_notes(result: dict[str, Any]) -> None:
+    """What the import left out, and whether it checked anything."""
+    from rich.markup import escape
+
     clear = sum(len(row.get("not_affected", ())) for row in result["matched"])
     if clear:
         console.print(f"{clear} advisory match(es) left out: the pinned version is outside the range.")
@@ -205,7 +213,6 @@ def packages_import(file: str, repo: str | None, fmt: str) -> None:
         console.print("[yellow]The file names no package, so the last imported document was kept.[/yellow]")
     elif not result["judges"]:
         console.print(f"[yellow]{escape(_NOT_JUDGED.format(format=result['format']))}[/yellow]")
-    console.print(f"[dim]{escape(result['method'])}.[/dim]")
 
 
 def _advisory_cell(a: dict[str, Any]) -> str:
