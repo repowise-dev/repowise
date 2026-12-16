@@ -157,7 +157,9 @@ _TAG_HELPER_CONTRACT = "ITagHelper"
 #: The attribute that says which element a tag helper rewrites. It marks one
 #: whose heritage does not (``LabelTagHelper : Microsoft...LabelTagHelper``
 #: reads as a class deriving itself).
-_TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset({"HtmlTargetElement", "HtmlTargetElementAttribute"})
+_TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset(
+    {"HtmlTargetElement", "HtmlTargetElementAttribute"}
+)
 #: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
 _TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: Framework types nearly any class is assignable to. A scan over one of them
@@ -548,14 +550,8 @@ def _scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]
 def _called_scans(blob: bytes, finder_call: re.Pattern[bytes] | None) -> set[str]:
     """The scanned type names one C# file's calls name."""
     names = set(registered_bases(blob.decode("utf-8", "ignore")))
-    calls = [_SCANNING_CALL] if any(h in blob for h in _SCANNING_HINTS) else []
-    if finder_call is not None and finder_call.search(blob):
-        calls.append(finder_call)
-    if _TYPE_ENUMERATION.search(blob) and _REFLECTION_TEST.search(blob):
-        calls.append(_REFLECTION_TEST)
-    if not calls:
-        return names
-    code = _code_only(blob)
+    calls = _scan_calls(blob, finder_call)
+    code = _code_only(blob) if calls else b""
     for raw in (raw for call in calls for raw in _named_types(call, code)):
         name = _simple_type_name(raw)
         if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
@@ -563,18 +559,25 @@ def _called_scans(blob: bytes, finder_call: re.Pattern[bytes] | None) -> set[str
     return names
 
 
+def _scan_calls(blob: bytes, finder_call: re.Pattern[bytes] | None) -> list[re.Pattern[bytes]]:
+    """The scanning call shapes worth matching in *blob*, read before its comments are blanked."""
+    calls = [_SCANNING_CALL] if any(h in blob for h in _SCANNING_HINTS) else []
+    if finder_call is not None and finder_call.search(blob):
+        calls.append(finder_call)
+    if _TYPE_ENUMERATION.search(blob) and _REFLECTION_TEST.search(blob):
+        calls.append(_REFLECTION_TEST)
+    return calls
+
+
 def _named_types(call: re.Pattern[bytes], code: bytes) -> Iterable[str]:
     """Every type name the matches of *call* in *code* pass, namespace kept."""
-    for match in call.finditer(code):
-        for group in filter(None, match.groups()):
-            for part in group.decode("utf-8", "ignore").split(","):
-                if name := _TYPE_NAME.match(part):
-                    yield name.group(1)
+    groups = (group for match in call.finditer(code) for group in match.groups() if group)
+    for part in b",".join(groups).decode("utf-8", "ignore").split(","):
+        if name := _TYPE_NAME.match(part):
+            yield name.group(1)
 
 
-def _repo_scanner_call(
-    graph: Any, sources: list[tuple[str, bytes]]
-) -> re.Pattern[bytes] | None:
+def _repo_scanner_call(graph: Any, sources: list[tuple[str, bytes]]) -> re.Pattern[bytes] | None:
     """A call to one of the repository's own type finders, or None when it has none.
 
     A finder is a method whose body enumerates types and tests each against a

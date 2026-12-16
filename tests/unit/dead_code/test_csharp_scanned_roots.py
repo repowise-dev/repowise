@@ -244,7 +244,7 @@ _HOST_FILES = {
         "                if (assignTypeFrom.IsAssignableFrom(t)) yield return t;\n"
         "    }\n"
         "    public Type FindPlugin(Assembly a)\n"
-        "        => a.GetTypes().FirstOrDefault(t => typeof(Core.IStartup).IsAssignableFrom(t) && t.Name == \"X\");\n"
+        '        => a.GetTypes().FirstOrDefault(t => typeof(Core.IStartup).IsAssignableFrom(t) && t.Name == "X");\n'
         "}\n"
         "public interface IStartup {}\npublic interface IConsumer<T> {}\npublic interface IUnfound {}\n"
         "public interface INeverScanned {}\n"
@@ -273,7 +273,7 @@ _HOST_FILES = {
     "Web/PriceTagHelper.cs": "namespace Web;\npublic class PriceTagHelper : TagHelper {}\n",
     "Web/NopTextArea.cs": "namespace Web;\npublic class NopTextArea : TextAreaTagHelper {}\n",
     "Web/LabelTagHelper.cs": (
-        "namespace Web;\n[HtmlTargetElement(\"label\")]\n"
+        'namespace Web;\n[HtmlTargetElement("label")]\n'
         "public class LabelTagHelper : Microsoft.AspNetCore.Mvc.TagHelpers.LabelTagHelper {}\n"
     ),
     # A validator through the repository's own base, in a project that the
@@ -332,9 +332,7 @@ def test_types_a_repo_type_finder_library_scan_or_razor_loads_are_not_flagged(
     } <= flagged, flagged
 
 
-def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_handed() -> (
-    None
-):
+def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_handed() -> None:
     from repowise.core.analysis.dead_code.csharp_reachability import _is_type_finder
 
     generic = (
