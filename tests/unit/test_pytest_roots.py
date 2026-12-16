@@ -28,6 +28,12 @@ _PYPROJECT = '[tool.pytest.ini_options]\ntestpaths = ["tests", "./it/"]\n'
         ({"pyproject.toml": "[project]\nname = 'x'\n"}, "pkg/test_x.py", None),
         ({"pyproject.toml": "not toml ["}, "pkg/test_x.py", None),
         ({}, "pkg/test_x.py", None),
+        # quotes keep a directory with spaces together
+        ({"pytest.ini": '[pytest]\ntestpaths = "specs and tests"\n'}, "specs and tests/test_one.py", True),
+        ({"pytest.ini": '[pytest]\ntestpaths = "specs and tests"\n'}, "pkg/test_x.py", False),
+        ({"pytest.ini": '[pytest]\ntestpaths = "specs and tests" unit\n'}, "unit/test_b.py", True),
+        # an unclosed quote falls back to the plain split
+        ({"pytest.ini": '[pytest]\ntestpaths = "broken tests\n'}, "tests/test_a.py", True),
     ],
 )
 def test_collects_follows_the_root_config(files, path, expected) -> None:
