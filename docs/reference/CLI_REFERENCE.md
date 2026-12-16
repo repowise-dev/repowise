@@ -546,7 +546,8 @@ repowise next --horizon quarter --all
 ### `repowise mark ID STATUS`
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
-`repowise report --format json`. `STATUS` is `done`, `ack`, `false-positive` or `snooze`.
+`repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
+`done`, `ack`, `false-positive` or `snooze`.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
