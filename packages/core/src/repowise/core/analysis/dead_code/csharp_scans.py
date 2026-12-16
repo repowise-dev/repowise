@@ -1,0 +1,323 @@
+"""Which types a C# repository's own source scans assemblies for.
+
+``typeFinder.FindClassesOfType<IConsumer>()`` instantiates every class
+assignable to ``IConsumer`` and names none of them. This module reads the
+scanned types off the calls; :mod:`.csharp_reachability` decides which classes
+reach them.
+
+Four kinds of scan are read, from code with comments and strings blanked:
+
+- a type finder: a library's (:data:`_LIBRARY_FINDERS`) or the repository's
+  own, recognised by what its body does (:func:`_type_finders`);
+- a reflection loop that tests a set of types against one it spells out
+  (:func:`_looped_types`);
+- a library's assembly registration
+  (:func:`~repowise.core.ingestion.framework_edges.dotnet_discovery.registered_bases`);
+- a wildcard ``@addTagHelper`` in a Razor view.
+
+Ceilings, each of which only hides a finding: a finder is matched by method
+name, so an unrelated method of the same name counts, and a registration
+counts for every project, because a host loads plugin assemblies that its own
+project does not reference.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Set as AbstractSet
+from functools import cached_property
+from typing import Any
+
+from ...code_origin import path_origin
+from ...ingestion.framework_edges.dotnet_discovery import code_text, registered_bases
+from .constants import VIEW_COMMENT, VIEW_SUFFIXES
+from .file_reachability import CSHARP_SUFFIX
+
+#: The contract every Razor tag helper implements.
+TAG_HELPER_CONTRACT = "ITagHelper"
+
+#: Library calls that instantiate or register every type assignable to the one
+#: they are given: the jellyfin/Emby plugin host (``GetExports<T>``,
+#: ``GetExportTypes<T>``), MEF (``GetExportedValues<T>``), Scrutor
+#: (``AssignableTo<T>()``) and Autofac (``AsClosedTypesOf(typeof(T<>))``).
+_LIBRARY_FINDERS: frozenset[str] = frozenset(
+    {"GetExports", "GetExportTypes", "GetExportedValues", "AssignableTo", "AsClosedTypesOf"}
+)
+#: The test of a reflection loop: ``typeof(T).IsAssignableFrom(t)``,
+#: ``t.IsAssignableTo(typeof(T))``, ``t.IsSubclassOf(typeof(T))``. Groups: the
+#: type and the subject of the first spelling, then of the second.
+_REFLECTION_TEST = re.compile(
+    r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?\)\s*\.\s*IsAssignableFrom\s*\(\s*(\w*)\s*(?=\)?)"
+    r"|\b(\w+)\s*\.\s*(?:IsAssignableTo|IsSubclassOf)\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+)
+#: The same test on a type the method did not spell out: a variable
+#: (``assignTypeFrom.IsAssignableFrom(t)``, ``t.IsSubclassOf(baseType)``) or a
+#: type parameter (``typeof(T)``, groups 1 and 2).
+_PARAMETRIC_TEST = re.compile(
+    r"(?:\btypeof\s*\(\s*([A-Za-z_]\w*)\s*\)|\b(?!typeof\b)[A-Za-z_]\w*)\s*\.\s*IsAssignableFrom\b"
+    r"|\b(?:IsAssignableTo|IsSubclassOf)\s*\(\s*(?:typeof\s*\(\s*([A-Za-z_]\w*)\s*\)|(?!typeof\b)\w)"
+)
+#: Reading a set of types: ``assembly.GetTypes()``, ``GetExportedTypes()``, a
+#: helper such as ``GetLoadableTypes()``, the ``DefinedTypes`` property, or a
+#: collection (``Type[]``, ``IEnumerable<Type>``).
+_TYPE_ENUMERATION = re.compile(
+    r"\b(?:Get\w*Types|DefinedTypes|ExportedTypes)\b|\bType\s*\[\s*\]|<\s*Type\s*>"
+)
+#: A variable that runs over a set: ``t => ...`` or ``foreach (var t in ...)``.
+_LOOP_VARIABLE = re.compile(r"\b(\w+)\s*=>|\bforeach\s*\(\s*[\w.]+\s+(\w+)\s+in\b")
+_TEST_HINTS: tuple[bytes, ...] = (b"IsAssignable", b"IsSubclassOf")
+#: ``typeof(IFoo<>)`` as an argument. ``typeof(Host).Assembly`` says where to
+#: look, not what for.
+_TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?!\s*\.)")
+#: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
+_TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
+#: ``@addTagHelper *, Assembly`` loads every tag helper of that assembly. The
+#: ASP.NET Core assemblies hold only their own, and a directive naming one
+#: class is an ordinary use of its name.
+_TAG_HELPER_SCAN = re.compile(
+    rb"^[ \t]*@addTagHelper[ \t]+[^\n,*]*\*[^\n,]*,[ \t]*(?!Microsoft\.AspNetCore\.)\w",
+    re.MULTILINE,
+)
+#: Origins whose code never runs in the product: a test that scans an assembly
+#: checks the host, and a documentation sample shows how to.
+_UNRUN_ORIGINS: frozenset[str] = frozenset({"test", "docs_example"})
+#: Symbol kinds that hold other declarations rather than statements.
+_CONTAINER_KINDS: frozenset[str] = frozenset(
+    {"class", "interface", "struct", "enum", "record", "module", "namespace"}
+)
+#: Framework types nearly any class is assignable to. A scan over one of them
+#: (``typeof(IDisposable).IsAssignableFrom`` in a cleanup loop) says nothing
+#: about which plugin types a host loads, and would rescue every implementer
+#: in the repository. Any ``System.``-qualified name is skipped too.
+_UNSCANNED_TYPES: frozenset[str] = frozenset(
+    {
+        "IDisposable",
+        "IAsyncDisposable",
+        "IComparable",
+        "IEquatable",
+        "IEnumerable",
+        "ICloneable",
+        "Exception",
+        "Attribute",
+        "object",
+        "Object",
+        "Task",
+        "Stream",
+        "ValueType",
+    }
+)
+
+
+def simple_type_name(name: str) -> str:
+    """``IFoo`` for ``Ns.IFoo<A, B>``: generic arguments and namespace dropped."""
+    return name.split("<", 1)[0].strip().rsplit(".", 1)[-1]
+
+
+class _Source:
+    """One C# file, its code read once and only when a pass asks."""
+
+    def __init__(self, graph: Any, path: str, blob: bytes) -> None:
+        self.blob = blob
+        self._symbols = [
+            graph.nodes.get(symbol, {})
+            for _, symbol, edge in graph.out_edges(path, data=True)
+            if edge.get("edge_type") == "defines"
+        ]
+
+    @cached_property
+    def text(self) -> str:
+        return self.blob.decode("utf-8", "ignore")
+
+    @cached_property
+    def code(self) -> str:
+        return code_text(self.text)
+
+    @cached_property
+    def _lines(self) -> list[str]:
+        return self.code.split("\n")
+
+    def _spans(self, kinds: AbstractSet[str] | None = None) -> Iterator[tuple[str, int, int]]:
+        """``(name, first line index, end)`` of each member, or of the given *kinds*."""
+        for data in self._symbols:
+            kind = data.get("kind")
+            if kind in kinds if kinds else kind not in _CONTAINER_KINDS:
+                start = max((data.get("start_line") or 1) - 1, 0)
+                yield data.get("name") or "", start, data.get("end_line") or 0
+
+    def methods(self) -> Iterator[tuple[str, str]]:
+        """``(name, code)`` of every method."""
+        for name, start, end in self._spans(frozenset({"method"})):
+            if name:
+                yield name, "\n".join(self._lines[start:end])
+
+    def regions(self) -> Iterator[str]:
+        """The code of each member, then each statement outside all of them."""
+        rest = list(self._lines)
+        for _name, start, end in self._spans():
+            yield "\n".join(self._lines[start:end])
+            rest[start:end] = [""] * len(rest[start:end])
+        yield from "\n".join(rest).split(";")
+
+
+def scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]:
+    """Simple names of the types a scan collects implementations of."""
+    run = [(p, b) for p, b in source_map.items() if _is_run(graph, p)]
+    names: set[str] = set()
+    if any(_loads_tag_helpers(blob) for path, blob in run if path.endswith(VIEW_SUFFIXES)):
+        names.add(TAG_HELPER_CONTRACT)
+    sources = [_Source(graph, path, blob) for path, blob in run if path.endswith(CSHARP_SUFFIX)]
+    finders = _type_finders(sources)
+    for source in sources:
+        names |= registered_bases(source.text)
+        for raw in (*_found_types(source, finders), *_looped_types(source)):
+            name = simple_type_name(raw)
+            if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
+                names.add(name)
+    return names
+
+
+def _is_run(graph: Any, path: str) -> bool:
+    """Whether *path* is a C# file or Razor view the product runs."""
+    return (
+        path.endswith((CSHARP_SUFFIX, *VIEW_SUFFIXES))
+        and not graph.nodes.get(path, {}).get("is_test", False)
+        and path_origin(path) not in _UNRUN_ORIGINS
+    )
+
+
+def _loads_tag_helpers(view: bytes) -> bool:
+    return b"@addTagHelper" in view and bool(_TAG_HELPER_SCAN.search(VIEW_COMMENT.sub(b"", view)))
+
+
+class _Finders:
+    """Calls to any of *names*, each by method name.
+
+    By name alone, every overload and the interface a finder is called through
+    count.
+    """
+
+    def __init__(self, names: AbstractSet[str]) -> None:
+        alternatives = "|".join(re.escape(name) for name in sorted(names))
+        # ``Is.AssignableTo<T>()`` and ``Is.Not.AssignableTo<T>()`` are NUnit
+        # assertions, not scans.
+        self._call = re.compile(rf"(?<!\bIs\.)(?<!\bNot\.)\b(?:{alternatives})\s*(?=[<(])")
+        self._quick = re.compile(alternatives.encode())
+
+    def in_source(self, source: _Source) -> bool:
+        return self._quick.search(source.blob) is not None
+
+    def types(self, code: str) -> Iterator[str]:
+        """The types *code* hands a finder, as type arguments or ``typeof`` arguments.
+
+        All of them: which one the finder scans for is not tracked, and a
+        wider match only widens a rescue.
+        """
+        for match in self._call.finditer(code):
+            arguments, end = _bracketed(code, match.end())
+            if code[match.end()] == "(":
+                yield from _TYPEOF_ARGUMENT.findall(arguments)
+            elif code[end : end + 1] == "(":
+                yield from _top_level_types(arguments)
+
+
+def _bracketed(code: str, start: int) -> tuple[str, int]:
+    """The text inside the bracket opening at *start*, and the index after it.
+
+    Empty when it does not close within its statement.
+    """
+    opener = code[start]
+    closer = {"<": ">", "(": ")"}[opener]
+    depth = 0
+    for index in range(start, len(code)):
+        char = code[index]
+        if char in ";{":
+            break
+        depth += (char == opener) - (char == closer)
+        if not depth:
+            return code[start + 1 : index], index + 1
+    return "", start
+
+
+def _top_level_types(arguments: str) -> Iterator[str]:
+    """``A`` and ``Ns.B`` for ``A<C, D>, Ns.B``."""
+    depth = 0
+    part = ""
+    for char in arguments + ",":
+        if char == "," and not depth:
+            if name := _TYPE_NAME.match(part):
+                yield name.group(1)
+            part = ""
+            continue
+        depth += (char == "<") - (char == ">")
+        part += char
+
+
+def _found_types(source: _Source, finders: _Finders) -> Iterable[str]:
+    return finders.types(source.code) if finders.in_source(source) else ()
+
+
+def _type_finders(sources: list[_Source]) -> _Finders:
+    """The library's type finders and the repository's own.
+
+    One of its own is a method whose body enumerates types and tests each
+    against a type it was handed, or that hands its own type parameter to a
+    finder (``CacheServices<T>()`` calling ``GetInstances<T>()``), at any depth.
+    """
+    names = {
+        name
+        for source in sources
+        if any(hint in source.blob for hint in _TEST_HINTS)
+        for name, body in source.methods()
+        if _is_type_finder(name, body)
+    } | _LIBRARY_FINDERS
+    fresh: AbstractSet[str] = names
+    while fresh:
+        calls = _Finders(fresh)
+        fresh = {
+            name
+            for source in sources
+            if calls.in_source(source)
+            for name, body in source.methods()
+            if _type_parameters(name, body).intersection(calls.types(body))
+        } - names
+        names |= fresh
+    return _Finders(names)
+
+
+def _is_type_finder(name: str, body: str) -> bool:
+    """Whether the method *name* enumerates types and tests them against one it was handed."""
+    if not _TYPE_ENUMERATION.search(body):
+        return False
+    type_params = _type_parameters(name, body)
+    return any(
+        not (spelled := match.group(1) or match.group(2)) or spelled in type_params
+        for match in _PARAMETRIC_TEST.finditer(body)
+    )
+
+
+def _type_parameters(name: str, body: str) -> frozenset[str]:
+    """``{"T"}`` for a method declared ``IEnumerable<Type> Find<T>(bool only)``."""
+    match = re.search(rf"\b{re.escape(name)}\s*<([^<>()]*)>\s*\(", body)
+    return frozenset(part.strip() for part in match.group(1).split(",")) if match else frozenset()
+
+
+def _looped_types(source: _Source) -> Iterator[str]:
+    """The types a reflection loop in *source* spells out.
+
+    Only where a set of types is at hand: the member enumerates types, or the
+    tested variable runs over a set. Elsewhere the test asks about one type
+    (``typeof(BaseModel).IsAssignableFrom(map.Type)`` in a mapping rule) and
+    loads nothing.
+    """
+    if not any(hint in source.blob for hint in _TEST_HINTS):
+        return
+    for region in source.regions():
+        tests = [m.groups() for m in _REFLECTION_TEST.finditer(region)]
+        if not tests:
+            continue
+        enumerates = _TYPE_ENUMERATION.search(region) is not None
+        loop_variables = {a or b for a, b in _LOOP_VARIABLE.findall(region)}
+        for from_type, from_subject, to_subject, to_type in tests:
+            if enumerates or (from_subject or to_subject) in loop_variables:
+                yield from_type or to_type

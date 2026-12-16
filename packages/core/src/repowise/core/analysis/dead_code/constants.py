@@ -1008,6 +1008,9 @@ _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
     }
 )
 _RUNNER_DIRS: tuple[str, ...] = (".github/workflows/", ".circleci/", ".buildkite/")
+#: Razor views, and the comments in one: what they hold is not rendered.
+VIEW_SUFFIXES: tuple[str, ...] = (".cshtml", ".razor")
+VIEW_COMMENT = re.compile(rb"@\*.*?\*@|<!--.*?-->", re.DOTALL)
 _RUNNER_SUFFIXES: tuple[str, ...] = (
     ".sh",
     ".bash",
@@ -1015,8 +1018,7 @@ _RUNNER_SUFFIXES: tuple[str, ...] = (
     ".bat",
     ".cmd",
     ".dockerfile",
-    ".cshtml",
-    ".razor",
+    *VIEW_SUFFIXES,
 )
 # Tool configs that load files they name under a load key (below): the JS
 # tool configs above and the changesets config.

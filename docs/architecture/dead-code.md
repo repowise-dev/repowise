@@ -150,17 +150,20 @@ only at `>= 0.7` with no risk factor.
   live.
 - **C#** (`csharp_reachability.py`): a type named in another file of a
   project that can see it is a use. A concrete class is live when it inherits
-  from a type a scan collects: `GetExports<T>`, `AssignableTo<T>`,
-  `AsClosedTypesOf(typeof(T))`, `typeof(T).IsAssignableFrom` or
-  `IsSubclassOf(typeof(T))` in a file that enumerates types, a call to the
-  repository's own type finder (a method that enumerates assembly types and
-  tests each against a type it was handed), the library registrations listed in
-  `framework_edges/dotnet_discovery.py` (FluentValidation, FluentMigrator,
-  AutoMapper, MediatR, EF Core, MassTransit and others), and a wildcard
-  `@addTagHelper` in a Razor view. A type test outside an enumeration loads
-  nothing, so it keeps no class alive. MEF `[Export]` classes are
-  live. A file a .NET reference assembly (`ref/*.cs`) lists is never
-  reported, and packaged projects are held at `0.30` by `published_api.py`.
+  from a type the source scans for (`csharp_scans.py`): the argument of
+  `GetExports<T>`, `AssignableTo<T>`, `AsClosedTypesOf(typeof(T))` or of the
+  repository's own type finder (a method that enumerates types and tests each
+  against a type it was handed, or passes its type parameter to one), the `T`
+  of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
+  types, the bases a library registration in
+  `framework_edges/dotnet_discovery.py` loads (FluentValidation,
+  FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit and others), and
+  tag helpers under a wildcard `@addTagHelper`. A test of one type in hand
+  loads nothing, so it keeps no class alive. Finders are matched by method
+  name, so an unrelated method of the same name also counts. MEF `[Export]`
+  classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is
+  never reported, and packaged projects are held at `0.30` by
+  `published_api.py`.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.

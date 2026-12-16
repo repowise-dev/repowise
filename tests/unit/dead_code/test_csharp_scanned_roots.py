@@ -16,9 +16,10 @@ from pathlib import Path
 import networkx as nx
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.csharp_reachability import (
-    _scanned_type_names,
-    _simple_type_name,
+from repowise.core.analysis.dead_code.csharp_scans import (
+    _is_type_finder,
+    scanned_type_names,
+    simple_type_name,
 )
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -177,8 +178,8 @@ def test_classes_no_production_scan_reaches_are_still_flagged(tmp_path: Path) ->
 
 def test_generic_arguments_and_namespaces_are_dropped_from_a_base_name() -> None:
     blob = b"var p = host.GetExports<Model.IRemoteMetadataProvider<Episode, EpisodeInfo>>();\n"
-    assert _scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == {"IRemoteMetadataProvider"}
-    assert _simple_type_name("Model.IFoo<A, B>") == "IFoo"
+    assert scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == {"IRemoteMetadataProvider"}
+    assert simple_type_name("Model.IFoo<A, B>") == "IFoo"
 
 
 def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
@@ -188,7 +189,7 @@ def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
         b"Assert.That(x, Is.AssignableTo<IPlugin>());\n"
         b"x.Should().BeAssignableTo<IPlugin>();\n"
     )
-    assert _scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == set()
+    assert scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == set()
 
 
 def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
@@ -333,19 +334,17 @@ def test_types_a_repo_type_finder_library_scan_or_razor_loads_are_not_flagged(
 
 
 def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_handed() -> None:
-    from repowise.core.analysis.dead_code.csharp_reachability import _is_type_finder
-
     generic = (
-        b"public IEnumerable<Type> Find<T>() {\n"
-        b"    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));\n}"
+        "public IEnumerable<Type> Find<T>() {\n"
+        "    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));\n}"
     )
     fixed = (
-        b"public Type FindPlugin() {\n"
-        b"    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));\n}"
+        "public Type FindPlugin() {\n"
+        "    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));\n}"
     )
     handed = (
-        b"public IEnumerable<Type> Sub(Type baseType) {\n"
-        b"    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));\n}"
+        "public IEnumerable<Type> Sub(Type baseType) {\n"
+        "    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));\n}"
     )
     assert _is_type_finder("Find", generic)
     assert not _is_type_finder("FindPlugin", fixed)
@@ -383,3 +382,65 @@ def test_a_method_handing_its_type_parameter_to_a_type_finder_is_one(tmp_path: P
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert "Imgur.cs" not in flagged
     assert "Sleeper.cs" in flagged
+
+
+def _scans(source: str, path: str = "Host.cs") -> set[str]:
+    graph = nx.DiGraph()
+    graph.add_node(path)
+    for number, line in enumerate(source.split("\n"), 1):
+        if line.startswith("M "):  # one-line member, marked for the span
+            symbol = f"{path}::{number}"
+            name = line.split("(")[0].split("<")[0].split()[-1]
+            graph.add_node(symbol, kind="method", name=name, start_line=number, end_line=number)
+            graph.add_edge(path, symbol, edge_type="defines")
+    return scanned_type_names(graph, {path: source.encode()})
+
+
+def test_a_type_test_is_a_scan_only_over_a_set_of_types() -> None:
+    loop = "foreach (var t in all) if (typeof(IPlugin).IsAssignableFrom(t)) {}"
+    assert _scans(f"M void Load() {{ {loop} }}") == {"IPlugin"}
+    assert _scans("M void Load() { all.Where(t => t.IsSubclassOf(typeof(Base))); }") == {"Base"}
+    assert _scans(
+        "static x = typeof(Base).Assembly.GetTypes().Where(Ok(typeof(Base).IsAssignableFrom(q.T)));"
+    ) == {"Base"}
+    in_hand = "M bool Ok(Type t) => typeof(IPlugin).IsAssignableFrom(t);"
+    assert _scans(in_hand) == set()
+    assert _scans(in_hand + " // GetTypes()") == set()
+    assert (
+        _scans(f"Dictionary<string, Type> cache;\nM void Other() {{ a.GetTypes(); }}\n{in_hand}")
+        == set()
+    )
+
+
+def test_the_types_a_finder_call_hands_over() -> None:
+    find = "M Type[] Find(Assembly a, Type want) => a.GetTypes().Where(t => want.IsAssignableFrom(t));\n"
+    assert _scans(find + "Find(typeof(Host).Assembly, typeof(IPlugin)).ToArray();") == {"IPlugin"}
+    assert _scans("x = GetExports<IFoo<A<B>, IIdle>>();") == {"IFoo"}
+    assert _scans('Log("GetExports<IFoo>()"); // GetExports<IFoo>()') == set()
+    assert _scans("Assert.That(x, Is.Not.AssignableTo<IFoo>());") == set()
+    assert _scans("x = GetExports<IFoo>();", "docs/examples/Scan.cs") == set()
+
+
+def test_declaring_a_method_named_like_a_registration_registers_nothing() -> None:
+    assert _scans("public static void AddMaps(this X x) {}") == set()
+    assert "Profile" in _scans("cfg.AddMaps(assembly);")
+
+
+def test_a_razor_directive_loads_tag_helpers_unless_commented_or_for_the_framework() -> None:
+    def scans(view: str) -> set[str]:
+        return scanned_type_names(nx.DiGraph(), {"_ViewImports.cshtml": view.encode()})
+
+    assert scans("@addTagHelper *, App\n") == {"ITagHelper"}
+    assert scans("@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n") == set()
+    assert scans("@*\n@addTagHelper *, App\n*@") == set()
+
+
+def test_a_script_tag_in_a_razor_comment_serves_nothing(tmp_path: Path) -> None:
+    files = {
+        "Views/Home.cshtml": '@* <script src="~/js/old.js"></script> *@\n<script src="~/js/site.js"></script>\n',
+        "wwwroot/js/old.js": "function old() { return 1; }\n",
+        "wwwroot/js/site.js": "function site() { return 1; }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "wwwroot/js/old.js" in flagged
+    assert "wwwroot/js/site.js" not in flagged

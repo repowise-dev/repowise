@@ -192,7 +192,10 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
     ),
 )
 
+#: A registration call. ``void AddMaps(`` and ``IServiceCollection AddMaps(``
+#: declare a method: only a keyword stands before a call.
 _CALL_RE = re.compile(
+    r"(?:(?<![\w>\]?]\s)|(?<=\bnew\s)|(?<=\breturn\s)|(?<=\bawait\s))"
     r"\b(" + "|".join(sorted({c for d in _DISCOVERIES for c in d.calls})) + r")\s*[<(]"
 )
 
@@ -203,17 +206,22 @@ _CALL_RE = re.compile(
 _COMMENT_OR_STRING = re.compile(
     # A C# 11 raw string (three or more quotes) first, so its quotes are not
     # read as an empty string followed by code.
-    r'("{3,}).*?\1'
+    r'(?<!")("{3,})(?!").*?\1'
     r"""|//[^\n]*|/\*.*?\*/|@"(?:[^"]|"")*"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
     re.DOTALL,
 )
+
+
+def code_text(text: str) -> str:
+    """C# *text* with each comment and string literal blanked, line numbers kept."""
+    return _COMMENT_OR_STRING.sub(lambda m: " " + "\n" * m.group().count("\n"), text)
 
 
 def _calls_made(text: str | None) -> set[str]:
     """Registration calls written in *text*'s code, comments and strings excluded."""
     if not text or not _CALL_RE.search(text):
         return set()
-    return set(_CALL_RE.findall(_COMMENT_OR_STRING.sub(" ", text)))
+    return set(_CALL_RE.findall(code_text(text)))
 
 
 def registered_bases(text: str) -> frozenset[str]:
