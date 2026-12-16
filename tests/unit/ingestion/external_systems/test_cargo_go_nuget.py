@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.ingestion.external_systems import cargo, go, nuget
+from repowise.core.ingestion.external_systems import (
+    cargo,
+    extract_external_systems,
+    go,
+    is_manifest_path,
+    nuget,
+)
 
 
 def _write(tmp_path: Path, rel: str, content: str) -> Path:
@@ -130,3 +136,83 @@ serde = "1.0"
     # A build-only crate runs in build.rs; one also in [dependencies] stays runtime.
     assert by_name["postgres"].is_dev_dep is True
     assert by_name["serde"].is_dev_dep is False
+
+
+_REFS = """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>
+  <PackageReference Include="newtonsoft.json" />
+  <PackageReference Include="Serilog" VersionOverride="2.9.0" />
+  <PackageReference Include="Polly" />
+  <PackageReference Include="Dapper" />
+  <PackageReference Include="Moq" />
+</ItemGroup></Project>"""
+
+
+def _central(flag: str = "true") -> str:
+    return f"""<Project><PropertyGroup>
+  <ManagePackageVersionsCentrally>{flag}</ManagePackageVersionsCentrally>
+  <PollyVersion>8.2.0</PollyVersion>
+  <MoqVersion>4.18.4</MoqVersion>
+  <MoqVersion Condition="'$(TargetFramework)' == 'net48'">4.10.0</MoqVersion>
+</PropertyGroup><ItemGroup>
+  <PackageVersion Include="Newtonsoft.Json" Version="12.0.1" />
+  <PackageVersion Include="Serilog" Version="3.0.0" />
+  <PackageVersion Include="Polly" Version="$(PollyVersion)" />
+  <PackageVersion Include="Moq" Version="$(MoqVersion)" />
+  <PackageVersion Include="Dapper" Version="2.0.0" Condition="'$(TargetFramework)' == 'net48'" />
+  <PackageVersion Include="Dapper" Version="2.1.0" Condition="'$(TargetFramework)' != 'net48'" />
+</ItemGroup></Project>"""
+
+
+def _nuget_versions(root):
+    return {r.name: r.version for r in extract_external_systems(root)}
+
+
+def test_nuget_reads_central_package_versions(tmp_path):
+    _write(tmp_path, "src/App/App.csproj", _REFS)
+    _write(tmp_path, "Directory.Packages.props", _central())
+    assert _nuget_versions(tmp_path) == {
+        "newtonsoft.json": "12.0.1",  # ids compare without case
+        "Serilog": "2.9.0",  # VersionOverride wins
+        "Polly": "8.2.0",
+        "Dapper": None,  # one version per target framework
+        "Moq": None,  # the property changes under a condition
+    }
+
+
+def test_nuget_central_versions_need_the_switch_and_the_nearest_file(tmp_path):
+    _write(tmp_path, "src/App/App.csproj", _REFS)
+    _write(tmp_path, "Directory.Packages.props", _central("false"))
+    assert _nuget_versions(tmp_path)["newtonsoft.json"] is None
+
+    # MSBuild reads only the nearest file: what it lacks is unknown.
+    _write(tmp_path, "Directory.Packages.props", _central())
+    _write(
+        tmp_path,
+        "src/Directory.Packages.props",
+        '<Project><ItemGroup><PackageVersion Include="Polly" Version="7.0.0" /></ItemGroup></Project>',
+    )
+    switch = "<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>"
+    _write(
+        tmp_path,
+        "Directory.Build.props",
+        f"<Project><PropertyGroup>{switch}</PropertyGroup></Project>",
+    )
+    versions = _nuget_versions(tmp_path)
+    assert (versions["Polly"], versions["newtonsoft.json"]) == ("7.0.0", None)
+
+
+def test_nuget_keeps_an_undecidable_version_unknown(tmp_path):
+    _write(
+        tmp_path,
+        "App.csproj",
+        """<Project><ItemGroup>
+  <PackageReference Include="A" Version="$(Nowhere)" />
+  <PackageReference Include="B" Version="1.0.0" Condition="'$(TargetFramework)' == 'net48'" />
+  <PackageReference Include="B" Version="2.0.0" Condition="'$(TargetFramework)' != 'net48'" />
+</ItemGroup></Project>""",
+    )
+    assert _nuget_versions(tmp_path) == {"A": None, "B": None}
+
+
+def test_a_central_versions_edit_refreshes_the_packages():
+    assert is_manifest_path("Directory.Packages.props")

@@ -1,7 +1,7 @@
 """Parse MSBuild project files (.csproj, .vbproj, Directory.Build.props/targets).
 
 Only the fields repowise actually uses are extracted: ProjectReference,
-PackageReference, RootNamespace, AssemblyName, ImplicitUsings,
+PackageReference, PackageVersion, RootNamespace, AssemblyName, ImplicitUsings,
 project-level <Using Include=...> / <Import Include=...> items, and the
 target framework (``TargetFramework(s)``, legacy ``TargetFrameworkVersion``)
 with its line. The parser tolerates both SDK-style and legacy XML
@@ -88,8 +88,14 @@ class MSBuildProject:
     #: Literal ``<PropertyGroup>`` values outside any ``Condition``, keyed
     #: lowercase as MSBuild compares them, for a shared build file's conditions.
     properties: dict[str, str] = field(default_factory=dict)
-    #: ``(package id, version)`` of each ``<PackageReference>``, in file order.
+    #: Properties also set under a ``Condition``, lowercase: their value depends on the build.
+    conditioned_properties: set[str] = field(default_factory=set)
+    #: ``(package id, version)`` of each ``<PackageReference>``, in file order,
+    #: as written; :func:`package_versions` gives the versions that apply.
     package_versions: list[tuple[str, str | None]] = field(default_factory=list)
+    #: Each ``<PackageVersion>`` of a ``Directory.Packages.props``, by casefolded
+    #: package id. None stands for one under a ``Condition``.
+    central_versions: dict[str, set[str | None]] = field(default_factory=dict)
     #: The last unconditioned ``TargetFramework``, ``TargetFrameworks`` and
     #: (legacy) ``TargetFrameworkVersion`` value as written, with its line.
     framework_properties: dict[str, tuple[str, int]] = field(default_factory=dict)
@@ -187,7 +193,9 @@ def _add_package_reference(project: MSBuildProject, elem: ET.Element, conditione
     include, update = elem.get("Include"), elem.get("Update")
     if pkg := include or update:
         project.package_references.add(pkg.strip())
-        version = elem.get("Version") or _child_text(elem, "Version")
+        version = next(
+            (v for t in ("VersionOverride", "Version") if (v := elem.get(t) or _child_text(elem, t))), None
+        )
         project.package_versions.append((pkg.strip(), version))
         # An ``Update`` only changes a reference that exists, so it never makes a
         # shared build file declare tests.
@@ -239,7 +247,10 @@ def _collect_properties(
         tag, text = _local(prop.tag), (prop.text or "").strip()
         if tag in _FRAMEWORK_PROPERTIES:
             _record_framework(project, tag, text, lines.get(prop, 0), id(prop) in conditioned)
-        if not prop.text or id(prop) in conditioned:
+        if id(prop) in conditioned:
+            project.conditioned_properties.add(tag.lower())
+            continue
+        if not prop.text:
             continue
         project.properties[tag.lower()] = text
 
@@ -293,6 +304,10 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             project.compile_includes.extend(_compile_items(elem.get("Include")))
         elif tag == "PackageReference":
             _add_package_reference(project, elem, id(elem) in conditioned)
+        elif tag == "PackageVersion":
+            if pkg := elem.get("Include") or elem.get("Update"):
+                version = None if id(elem) in conditioned else elem.get("Version") or _child_text(elem, "Version")
+                project.central_versions.setdefault(pkg.strip().casefold(), set()).add(version)
         elif tag in ("Using", "Import"):
             # <Using Include="X"/> is the C# form, <Import Include="X"/> the VB
             # one; MSBuild's own <Import Project="..."/> carries no Include.
@@ -429,14 +444,53 @@ def _expand(value: str, properties: list[dict[str, str]]) -> str | None:
     return None if missing else expanded
 
 
-def _shared_props(project: MSBuildProject, repo_root: Path, cache: SharedProps) -> MSBuildProject | None:
-    """The nearest ``Directory.Build.props`` above *project*, parsed once per *cache*."""
-    path = _nearest_above(project.project_dir, repo_root, _SHARED_BUILD_FILES[0])
+def _shared_props(
+    project: MSBuildProject, repo_root: Path, cache: SharedProps, name: str = _SHARED_BUILD_FILES[0]
+) -> MSBuildProject | None:
+    """The nearest *name* (``Directory.Build.props``) above *project*, parsed once per *cache*."""
+    path = _nearest_above(project.project_dir, repo_root, name)
     if path is None:
         return None
     if path not in cache:
         cache[path] = parse_csproj(path)
     return cache[path]
+
+
+CENTRAL_PACKAGES = "Directory.Packages.props"
+
+
+def package_versions(
+    project: MSBuildProject, repo_root: Path, cache: SharedProps
+) -> dict[str, str | None]:
+    """Each package *project* references with the one version that applies, or None.
+
+    The reference's own version (``VersionOverride`` first), else with
+    ``ManagePackageVersionsCentrally`` on, the nearest ``Directory.Packages.props``'s.
+    ``$(Name)`` is read from the literal properties of the project, that file and
+    the nearest ``Directory.Build.props``. None when a property is unknown or set
+    under a condition, or when conditions give a package several versions.
+    Ceiling: an ``<Import>`` chain, ``GlobalPackageReference`` and packages a
+    ``Directory.Build.props`` adds to every project are not read.
+    """
+    repo_root = repo_root.resolve()
+    central = _shared_props(project, repo_root, cache, CENTRAL_PACKAGES)
+    shared = _shared_props(project, repo_root, cache)
+    sources = [s for s in (project, central, shared) if s is not None]
+    varying = {name for s in sources for name in s.conditioned_properties}
+    properties = [{k: v for k, v in s.properties.items() if k not in varying} for s in sources]
+    managed = _expand("$(ManagePackageVersionsCentrally)", properties) or ""
+    pins = central.central_versions if central and managed.lower() == "true" else {}
+
+    names: dict[str, str] = {}
+    found: dict[str, set[str | None]] = {}
+    for name, own in project.package_versions:
+        if not name:
+            continue
+        key = name.casefold()
+        raws = {own} if own else pins.get(key, {None})
+        names.setdefault(key, name)
+        found.setdefault(key, set()).update(_expand(raw.strip(), properties) if raw else None for raw in raws)
+    return {names[k]: next(iter(v)) if len(v) == 1 else None for k, v in found.items()}
 
 
 def _rel(path: Path, repo_root: Path) -> str:
