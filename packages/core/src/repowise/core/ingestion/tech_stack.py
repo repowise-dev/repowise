@@ -8,6 +8,10 @@ production ``package.json``, nested ones included, through
 the same as one at the root.
 
 No DB or network dependencies: reads manifest files at and near the repo root.
+Versions come from the same readers build units use: the root POM's effective
+Java level (``maven_model``), the root Gradle script's (``DeclaredJvmVersions``),
+the first project's target framework (``msbuild.parse_csproj``, legacy
+``TargetFrameworkVersion`` included) and ``engines.node``.
 """
 
 from __future__ import annotations
@@ -22,6 +26,9 @@ from pathlib import Path
 from repowise.core.repo_formatters import declares_ruff_format
 
 from .composer import COMPOSER_JSON, read_composer
+from .external_systems.gradle import DeclaredJvmVersions
+from .external_systems.maven_model import load_maven_reactor
+from .external_systems.npm import node_engine
 from .framework_facts import (
     NPM_STACK_NAMES,
     convention_framework_names,
@@ -30,6 +37,7 @@ from .framework_facts import (
     parse_npm_manifest,
 )
 from .languages.registry import REGISTRY as _LANG_REGISTRY
+from .resolvers.dotnet.msbuild import parse_csproj
 
 
 @dataclass(frozen=True)
@@ -317,9 +325,7 @@ def _dep_version(all_deps: dict, name: str) -> str | None:
 
 
 def _node_engine(pkg: dict) -> str | None:
-    engines = pkg.get("engines")
-    node = engines.get("node") if isinstance(engines, dict) else None
-    return node if isinstance(node, str) else None
+    return node_engine(pkg)
 
 
 def _is_node_app(pkg: dict, all_deps: dict) -> bool:
@@ -369,13 +375,24 @@ def _go_items(repo_path: Path) -> Iterator[_Item]:
         yield "Go", ver_match.group(1) if ver_match else None, "language"
 
 
+def _maven_java_level(repo_path: Path) -> str | None:
+    """The Java level the root POM's effective model declares, as written."""
+    reactor = load_maven_reactor(repo_path, [repo_path / "pom.xml"])
+    root = next((p for p in reactor.projects if p.manifest == "pom.xml"), None)
+    return root.java.version if root is not None and root.java and not root.java.via else None
+
+
 def _jvm_items(repo_path: Path) -> Iterator[_Item]:
     if (repo_path / "pom.xml").exists():
-        yield "Java", None, "language"
+        yield "Java", _maven_java_level(repo_path), "language"
         yield "Maven", None, "infra"
     kotlin_dsl = (repo_path / "build.gradle.kts").exists()
     if kotlin_dsl or (repo_path / "build.gradle").exists():
-        yield "Kotlin" if kotlin_dsl else "Java", None, "language"
+        if kotlin_dsl:
+            yield "Kotlin", None, "language"
+        else:
+            java, _frameworks = DeclaredJvmVersions(repo_path).read(repo_path)
+            yield "Java", java.version if java else None, "language"
         yield "Gradle", None, "infra"
 
 
@@ -434,11 +451,11 @@ def _read_csproj_texts(csproj_files: list[Path]) -> Iterator[str]:
 
 
 def _target_framework(csproj_files: list[Path]) -> str | None:
-    """TargetFramework(s) of the first project declaring one (net9.0, net8.0, ...)."""
-    for text in _read_csproj_texts(csproj_files):
-        m = re.search(r"<TargetFrameworks?>\s*([^<;]+)", text)
-        if m:
-            return m.group(1).strip()
+    """The first target framework of the first project declaring one (net9.0, net48, v4.7.2)."""
+    for csproj in csproj_files:
+        project = parse_csproj(csproj)
+        if project is not None and (first := project.first_target_framework):
+            return first
     return None
 
 

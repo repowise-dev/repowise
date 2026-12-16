@@ -1,15 +1,20 @@
 """Parse MSBuild project files (.csproj, .vbproj, Directory.Build.props/targets).
 
 Only the fields repowise actually uses are extracted: ProjectReference,
-PackageReference, RootNamespace, AssemblyName, ImplicitUsings, and
-project-level <Using Include=...> / <Import Include=...> items. The parser
-tolerates both SDK-style and legacy XML (``<Project ToolsVersion="...">``).
+PackageReference, RootNamespace, AssemblyName, ImplicitUsings,
+project-level <Using Include=...> / <Import Include=...> items, and the
+target framework (``TargetFramework(s)``, legacy ``TargetFrameworkVersion``)
+with its line. The parser tolerates both SDK-style and legacy XML
+(``<Project ToolsVersion="...">``). :func:`declared_runtimes` and
+:func:`declared_sdk` read a project's declared .NET versions from it and from
+the ``Directory.Build.props`` and ``global.json`` above it.
 
 .vbproj carries the same MSBuild schema as .csproj, so one parser serves both.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +24,8 @@ from xml.etree import ElementTree as ET
 import structlog
 
 from repowise.core.fs_walk import glob_via
+from repowise.core.ingestion.declared_versions import DeclaredVersion, json_key_line
+from repowise.core.ingestion.xml_lines import parse_with_lines
 
 log = structlog.get_logger(__name__)
 
@@ -81,6 +88,21 @@ class MSBuildProject:
     #: Literal ``<PropertyGroup>`` values outside any ``Condition``, keyed
     #: lowercase as MSBuild compares them, for a shared build file's conditions.
     properties: dict[str, str] = field(default_factory=dict)
+    #: ``(package id, version)`` of each ``<PackageReference>``, in file order.
+    package_versions: list[tuple[str, str | None]] = field(default_factory=list)
+    #: The first unconditioned ``TargetFrameworks``, ``TargetFramework`` and
+    #: (legacy) ``TargetFrameworkVersion`` value as written, with its line.
+    framework_properties: dict[str, tuple[str, int]] = field(default_factory=dict)
+    #: SDK-style (an ``Sdk`` on ``<Project>``, an ``<Sdk>`` or an ``<Import Sdk>``).
+    sdk_style: bool = False
+
+    @property
+    def first_target_framework(self) -> str | None:
+        """The first target framework as written (``net8.0``, ``v4.7.2``, ``$(Tfm)``), or None."""
+        for tag in _FRAMEWORK_PROPERTIES:
+            if tag in self.framework_properties:
+                return self.framework_properties[tag][0].split(";")[0].strip() or None
+        return None
 
     @property
     def name(self) -> str:
@@ -151,10 +173,16 @@ def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
         project.project_references.append((project.project_dir / rel).resolve())
 
 
+def _child_text(elem: ET.Element, tag: str) -> str | None:
+    return next((child.text for child in elem if _local(child.tag) == tag and child.text), None)
+
+
 def _add_package_reference(project: MSBuildProject, elem: ET.Element, conditioned: bool) -> None:
     include, update = elem.get("Include"), elem.get("Update")
     if pkg := include or update:
         project.package_references.add(pkg.strip())
+        version = elem.get("Version") or _child_text(elem, "Version")
+        project.package_versions.append((pkg.strip(), version.strip() if version else None))
         # An ``Update`` only changes a reference that exists, so it never makes a
         # shared build file declare tests.
         if include and not conditioned:
@@ -197,23 +225,42 @@ def _apply_property(project: MSBuildProject, tag: str, elem: ET.Element, conditi
         project.is_test_project = flag
 
 
-def _collect_properties(project: MSBuildProject, group: ET.Element, conditioned: set[int]) -> None:
-    """Literal ``<PropertyGroup>`` values outside any ``Condition``."""
+def _collect_properties(
+    project: MSBuildProject, group: ET.Element, conditioned: set[int], lines: dict[ET.Element, int]
+) -> None:
+    """Literal ``<PropertyGroup>`` values outside any ``Condition``, and the target framework."""
     for prop in group:
-        if prop.text and id(prop) not in conditioned:
-            project.properties[_local(prop.tag).lower()] = prop.text.strip()
+        if not prop.text or id(prop) in conditioned:
+            continue
+        tag, text = _local(prop.tag), prop.text.strip()
+        project.properties[tag.lower()] = text
+        if tag in _FRAMEWORK_PROPERTIES and text:
+            project.framework_properties.setdefault(tag, (text, lines.get(prop, 0)))
+
+
+_FRAMEWORK_PROPERTIES = ("TargetFrameworks", "TargetFramework", "TargetFrameworkVersion")
+
+
+def _is_sdk_style(root: ET.Element) -> bool:
+    """``<Project Sdk=...>``, an ``<Sdk Name=...>`` child or an ``<Import ... Sdk=...>``."""
+    if root.get("Sdk"):
+        return True
+    return any(
+        _local(child.tag) == "Sdk" or (_local(child.tag) == "Import" and child.get("Sdk"))
+        for child in root
+    )
 
 
 def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
     """Parse a single .csproj file. Returns None on parse failure."""
     try:
-        tree = ET.parse(csproj_path)
+        root, lines = parse_with_lines(csproj_path)
     except (ET.ParseError, OSError) as exc:
         log.debug("Failed to parse csproj", path=str(csproj_path), error=str(exc))
         return None
 
     project = MSBuildProject(path=csproj_path.resolve(), project_dir=csproj_path.parent.resolve())
-    root = tree.getroot()
+    project.sdk_style = _is_sdk_style(root)
     project.is_test_project = True if "mstest.sdk" in (root.get("Sdk") or "").lower() else None
     conditioned = conditioned_ids(root)
 
@@ -235,7 +282,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             if ns:
                 project.project_usings.add(ns.strip())
         elif tag == "PropertyGroup" and id(elem) not in conditioned:
-            _collect_properties(project, elem, conditioned)
+            _collect_properties(project, elem, conditioned, lines)
 
     return project
 
@@ -321,6 +368,140 @@ def _nearest_above(start: Path, repo_root: Path, name: str) -> Path | None:
         if directory == repo_root:
             return None
     return None
+
+
+# .NET Framework TFMs have no dot (``net48``, ``net462``, ``net35``); .NET 5+ has one (``net8.0``).
+_FRAMEWORK_TFM_RE = re.compile(r"net[1-4]\d*$")
+_CORE_TFM_RE = re.compile(r"(?:netcoreapp\d|net\d+\.\d)")
+_PROPERTY_REF_RE = re.compile(r"\$\((\w+)\)")
+_GLOBAL_JSON = "global.json"
+
+# Parsed ``Directory.Build.props`` by path, None when unreadable; one per index run.
+SharedProps = dict[Path, "MSBuildProject | None"]
+
+
+def runtime_id(tfm: str) -> str | None:
+    """``dotnet-framework`` for a .NET Framework TFM or version, ``dotnet`` for .NET Core and 5+.
+
+    ``netstandard`` for a .NET Standard TFM, which is no runtime; None for
+    any other (``uap10.0``, ``monoandroid``).
+    """
+    low = tfm.strip().lower()
+    if low.startswith("v") or _FRAMEWORK_TFM_RE.fullmatch(low):
+        return "dotnet-framework"
+    if _CORE_TFM_RE.match(low):
+        return "dotnet"
+    return "netstandard" if low.startswith("netstandard") else None
+
+
+def _expand(value: str, properties: list[dict[str, str]]) -> str | None:
+    """*value* with each ``$(Name)`` read from *properties* (first holder wins); None when one is unknown."""
+    missing = False
+
+    def sub(match: re.Match[str]) -> str:
+        nonlocal missing
+        name = match.group(1).lower()
+        found = next((props[name] for props in properties if name in props), None)
+        if found is None or "$(" in found:
+            missing = True
+            return match.group(0)
+        return found
+
+    expanded = _PROPERTY_REF_RE.sub(sub, value)
+    return None if missing else expanded
+
+
+def _shared_props(project: MSBuildProject, repo_root: Path, cache: SharedProps) -> MSBuildProject | None:
+    """The nearest ``Directory.Build.props`` above *project*, parsed once per *cache*."""
+    path = _nearest_above(project.project_dir, repo_root, _SHARED_BUILD_FILES[0])
+    if path is None:
+        return None
+    if path not in cache:
+        cache[path] = parse_csproj(path)
+    return cache[path]
+
+
+def _rel(path: Path, repo_root: Path) -> str:
+    try:
+        return path.relative_to(repo_root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def declared_runtimes(
+    project: MSBuildProject, repo_root: Path, cache: SharedProps
+) -> tuple[DeclaredVersion, ...]:
+    """The .NET runtimes *project* targets, one per target framework, as declared.
+
+    Read from the project, else from the nearest ``Directory.Build.props``
+    (MSBuild imports only the nearest). ``$(Name)`` values are read from
+    the literal properties of both files; a value still unknown is left
+    out. A ``netstandard`` target counts, as ``dotnet``, only when it is
+    the sole one. Ceiling: an ``<Import>`` chain, a ``Directory.Build.targets``
+    and a conditioned target framework are not read.
+    """
+    repo_root = repo_root.resolve()
+    shared = _shared_props(project, repo_root, cache)
+    properties = [project.properties] + ([shared.properties] if shared else [])
+    for source in (project, shared):
+        if source is None:
+            continue
+        found = _runtimes_in(source, properties, _rel(source.path, repo_root))
+        if found:
+            return found
+    return ()
+
+
+def _runtimes_in(
+    source: MSBuildProject, properties: list[dict[str, str]], file: str
+) -> tuple[DeclaredVersion, ...]:
+    """The runtimes *source*'s own target-framework properties declare."""
+    declared = source.framework_properties
+    for tag in _FRAMEWORK_PROPERTIES:
+        if tag not in declared:
+            continue
+        raw, line = declared[tag]
+        value = _expand(raw, properties)
+        if value is None:
+            continue
+        tfms = [t.strip() for t in value.split(";") if t.strip()]
+        ids = [runtime_id(t) for t in tfms]
+        if ids == ["netstandard"]:
+            return (DeclaredVersion("dotnet", tfms[0], file, line),)
+        found = tuple(
+            DeclaredVersion(rid, tfm, file, line)
+            for tfm, rid in zip(tfms, ids, strict=True)
+            if rid in ("dotnet", "dotnet-framework")
+        )
+        if found:
+            return found
+    return ()
+
+
+def global_json_sdk(text: str) -> str | None:
+    """The ``sdk.version`` a ``global.json`` pins, or None. A leading BOM is allowed."""
+    try:
+        sdk = json.loads(text.lstrip("\ufeff")).get("sdk")
+    except (ValueError, AttributeError):
+        return None
+    version = sdk.get("version") if isinstance(sdk, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
+def declared_sdk(project_dir: Path, repo_root: Path) -> DeclaredVersion | None:
+    """The ``dotnet-sdk`` pin of the nearest ``global.json`` at or above *project_dir*, or None."""
+    repo_root = repo_root.resolve()
+    path = _nearest_above(project_dir, repo_root, _GLOBAL_JSON)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    version = global_json_sdk(text)
+    if version is None:
+        return None
+    return DeclaredVersion("dotnet-sdk", version, _rel(path, repo_root), json_key_line(text, "sdk", "version"))
 
 
 def _find_project_files(
