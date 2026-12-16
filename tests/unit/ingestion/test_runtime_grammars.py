@@ -425,10 +425,11 @@ def test_doctor_reports_the_query_grammars_an_apex_repo_needs(
 
     rows = core._runtime_grammar_rows(tmp_path)
 
-    assert [(r.name, r.ok) for r in rows] == [
-        ("Apex grammar", True),
-        ("SOQL grammar", False),
-        ("SOSL grammar", False),
+    # Apex code may never pass a query as a string, so a missing query grammar warns.
+    assert [(r.name, r.level) for r in rows] == [
+        ("Apex grammar", "ok"),
+        ("SOQL grammar", "warn"),
+        ("SOSL grammar", "warn"),
     ]
     assert "SOQL queries in up to 2 files would be skipped" in rows[1].detail
     assert "SOSL queries in up to 1 files would be skipped" in rows[2].detail

@@ -490,6 +490,7 @@ def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
                     grammar,
                     f"string-literal {grammar.upper()} queries in up to {count:,} files "
                     "would be skipped",
+                    certain=False,
                 )
             )
     return rows
@@ -529,8 +530,11 @@ def _runtime_grammar_file_counts(repo_path: _DoctorPath) -> dict[str, int]:
     return counts
 
 
-def _runtime_grammar_row(tag: str, loss: str) -> DoctorCheck:
-    """Whether *tag*'s grammar is cached, and what is lost while it is not."""
+def _runtime_grammar_row(tag: str, loss: str, *, certain: bool = True) -> DoctorCheck:
+    """Whether *tag*'s grammar is cached, and what is lost while it is not.
+
+    An uncertain loss (a file may not use the grammar at all) warns, not fails.
+    """
     from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.ingestion.parser.grammars import runtime_grammar_cache
 
@@ -545,11 +549,12 @@ def _runtime_grammar_row(tag: str, loss: str) -> DoctorCheck:
         return _check(name, True, f"cached in {cache_dir}", check_id=check_id)
     return _check(
         name,
-        False,
+        not certain,
         f"not downloaded; {loss}. "
         "Re-run 'repowise init' with network access, or stage a cache with "
         "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
         check_id=check_id,
+        warn=not certain,
     )
 
 
