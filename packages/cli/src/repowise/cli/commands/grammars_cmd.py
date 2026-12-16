@@ -1,8 +1,8 @@
 """``repowise grammars``: stage the grammars that download on first use.
 
-COBOL and Apex grammars come from the language pack at runtime rather than in a
-wheel. ``fetch`` fills a directory on a machine with network access, to copy to
-an offline one and point ``REPOWISE_GRAMMAR_DIR`` at.
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the language pack
+at runtime rather than in a wheel. ``fetch`` fills a directory on a machine with
+network access, to copy to an offline one and point ``REPOWISE_GRAMMAR_DIR`` at.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from repowise.cli.helpers import console
 
 @click.group("grammars")
 def grammars_group() -> None:
-    """Manage grammars that download on first use (COBOL, Apex)."""
+    """Manage grammars that download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL)."""
 
 
 @grammars_group.command("fetch")
@@ -30,7 +30,7 @@ def fetch_command(directory: Path) -> None:
     results = fetch_runtime_grammars(str(directory))
     for tag, cached, error in results:
         spec = REGISTRY.get(tag)
-        name = spec.display_name if spec else tag
+        name = spec.display_name if spec else tag.upper()
         if cached:
             console.print(f"  [green]OK[/green]   {name}: cached in {directory}")
         else:

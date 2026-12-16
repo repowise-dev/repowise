@@ -29,7 +29,14 @@ from repowise.core.persistence.models import (
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.finding_precision import family_of, load_finding_precision
 from repowise.core.report.remediation.model import unit_id, validate
-from repowise.core.report.remediation.units import collect_units, semver_distance, size
+from repowise.core.report.remediation.units import (
+    _Collector,
+    _SizeAll,
+    _test_gap_rows,
+    collect_units,
+    semver_distance,
+    size,
+)
 from tests.unit.persistence.helpers import insert_repo
 
 FIXTURE = Path(__file__).parents[2] / "fixtures" / "remediation" / "document_v1.json"
@@ -693,3 +700,79 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
     assert out["store"] == "dead_code"
     listed = _by((await collect_units(ctx, finding_precision))[0])[("dead-code", "unused_export")]
     assert listed["status"] == "false_positive"
+
+
+async def test_the_reads_take_only_what_a_unit_uses(ctx) -> None:
+    """On a large index a plan's evidence JSON, and the other findings on a file
+    with a test gap, are most of the memory, and no unit reads them."""
+    from sqlalchemy import event
+
+    seen: list[str] = []
+    engine = ctx.session.get_bind()
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        units, _ = await collect_units(ctx, _SizeAll.make())
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert {"structure", "tests"} <= {u["theme"] for u in units}
+    structure = [s for s in seen if "refactoring_suggestions.refactoring_type IN" in s]
+    assert structure
+    assert not [s for s in structure if "evidence_json" in s or "rank_json" in s]
+    gaps = [s for s in seen if "FROM health_findings" in s and "details_json" in s]
+    # A test gap's own rows, and the rows the Fix-first items name: never a
+    # read of every finding on a set of files.
+    assert gaps and not [s for s in gaps if "health_findings.file_path IN" in s]
+
+
+async def test_test_gap_rows_are_the_findings_every_surface_serves(ctx) -> None:
+    from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
+    from repowise.core.persistence.models import Repository
+
+    repo = await ctx.session.get(Repository, ctx.repository_id)
+    repo.settings_json = json.dumps({"exclude_patterns": ["src/skipped/**"]})
+    for n, (path, status) in enumerate(
+        (
+            ("src/skipped/a.py", "open"),
+            ("vendor/lib/a.py", "open"),
+            ("src/pay_b.py", "acknowledged"),
+            ("src/pay_c.py", "resolved"),
+        )
+    ):
+        ctx.session.add(
+            HealthFinding(
+                repository_id=ctx.repository_id,
+                file_path=path,
+                biomarker_type="untested_complexity",
+                severity="high",
+                function_name="f",
+                public_id=f"hf_more{n}",
+                status=status,
+            )
+        )
+    await ctx.session.flush()
+    collector = SimpleNamespace(report=ctx)
+    rows = await _test_gap_rows(collector, "untested_complexity")
+    served = await get_health_findings(
+        ctx.session,
+        ctx.repository_id,
+        biomarker_type="untested_complexity",
+        status="open,acknowledged,false_positive",
+    )
+    ids = [r.public_id for r in rows]
+    # Each row once, in path order, whatever order the ranked read serves.
+    assert ids == [
+        r.public_id for r in sorted(served, key=lambda r: (r.file_path, r.line_start or 0))
+    ]
+    assert "hf_more2" in ids
+    assert not {"hf_more0", "hf_more3"} & set(ids)
+
+
+async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
+    await collect_units(ctx, load_finding_precision())
+    assert set(opened) == {"scripts/tool.py", "README.md"}
