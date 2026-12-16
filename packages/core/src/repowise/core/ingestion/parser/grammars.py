@@ -206,7 +206,7 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
 def _load_runtime_grammar(
     tag: str, loader: str, args: tuple[str, ...], attempts: int
 ) -> Language | None:
-    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
+    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` or the ``repowise-grammars`` wheel."""
     try:
         import tree_sitter_language_pack as pack
 
@@ -238,21 +238,88 @@ def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
     return language
 
 
+@cache
+def _bundled_grammar_dir(pack_version: str) -> str | None:
+    """The ``repowise-grammars`` wheel's grammar cache, when it holds this pack version's libraries.
+
+    ``None`` when the package is missing, was built from the sdist (no libraries)
+    or was built for another pack release: the pack then downloads on first use.
+    """
+    try:
+        import repowise_grammars
+    except ImportError:
+        return None
+    libs = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
+    held = {path.name for path in libs.iterdir()} if libs.is_dir() else set()
+    # Every grammar, so the pack never downloads a missing one into site-packages.
+    for _tag, _loader, name in _runtime_grammars():
+        if not any(f"tree_sitter_{name}." in file for file in held):
+            return None
+    return str(repowise_grammars.CACHE_DIR)
+
+
+def _runtime_grammars() -> list[tuple[str, str, str]]:
+    """``(tag, loader, name)`` for every grammar repowise loads from the language pack."""
+    names = [
+        (
+            spec.tag,
+            spec.grammar_loader,
+            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
+        )
+        for spec in _LANG_REGISTRY.all_specs()
+        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    ]
+    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
+    return names
+
+
+def grammar_pack_mismatch() -> str:
+    """Why the ``repowise-grammars`` wheel is not used, with the fix, or ``""``.
+
+    Set when the wheel holds grammars, but for another language-pack release
+    than the installed one: an upgrade keeps an older pack that satisfies the range.
+    """
+    if os.environ.get(GRAMMAR_DIR_ENV, "").strip():
+        return ""
+    try:
+        import repowise_grammars
+        import tree_sitter_language_pack as pack
+    except ImportError:
+        return ""
+    root = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack"
+    built_for = [path.parent.name[1:] for path in root.glob("v*/libs")]
+    if not built_for or pack.__version__ in built_for:
+        return ""
+    from repowise.core.extras import plan_packages
+
+    package = "tree-sitter-language-pack"
+    command = plan_packages(package, (f"{package}=={built_for[0]}",)).command
+    return (
+        f"The installed grammars are built for {package} {built_for[0]}, "
+        f"but {pack.__version__} is installed. Run: {command}"
+    )
+
+
 def _refuse_download_offline(pack: ModuleType, tag: str, args: tuple[str, ...]) -> None:
     """Offline, fail before the pack downloads a grammar that is not on disk yet.
 
     The fix (``grammars fetch``, then the grammar dir) is in the warning the
-    failure produces, so the error itself only says why.
+    failure produces, so the error itself says why, and names the install that
+    fixes it when the grammars wheel and the pack do not match.
     """
     name = args[0] if args else tag
     if is_offline() and name not in pack.downloaded_languages():
         spec = _LANG_REGISTRY.get(tag)
-        require_online(f"The {spec.display_name if spec else name} grammar")
+        require_online(
+            f"The {spec.display_name if spec else name} grammar", grammar_pack_mismatch()
+        )
 
 
 def _configure_grammar_dir(pack: object) -> None:
-    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
-    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip()
+    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR``, else at the ``repowise-grammars`` wheel."""
+    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip() or _bundled_grammar_dir(
+        getattr(pack, "__version__", "")
+    )
     if grammar_dir:
         pack.configure(pack.PackConfig(cache_dir=grammar_dir))  # type: ignore[attr-defined]
 
@@ -279,18 +346,8 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 
     # Not $REPOWISE_GRAMMAR_DIR: this stages a cache for another machine.
     pack.configure(pack.PackConfig(cache_dir=cache_dir))
-    names = [
-        (
-            spec.tag,
-            spec.grammar_loader,
-            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
-        )
-        for spec in _LANG_REGISTRY.all_specs()
-        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
-    ]
-    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
     results: list[tuple[str, bool, str]] = []
-    for tag, loader, name in names:
+    for tag, loader, name in _runtime_grammars():
         try:
             _download_with_retry(pack, loader, name)
         except Exception as exc:

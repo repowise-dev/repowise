@@ -81,6 +81,10 @@ instead.
    (`repowise[local-embed]` for semantic search). With no mirror, use the
    wheelhouse from step 2 and run
    `python -m pip install --no-index --find-links bundle/wheels "repowise[local-embed]"`.
+   On Linux (glibc), macOS 15 or newer and Windows this brings the COBOL,
+   Apex, Perl, Tcl, SOQL and SOSL grammars too, in the `repowise-grammars`
+   wheel. On another platform they come from the bundle. `repowise doctor`
+   reports where each grammar the repo needs loads from.
 2. On a machine with network access (or the mirror), stage the rest in one
    folder:
 
@@ -88,9 +92,8 @@ instead.
    repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
    ```
 
-   It holds the grammars that download on first use (COBOL, Apex, Perl, Tcl,
-   and the SOQL and SOSL grammars Apex reads string-literal queries with),
-   the fastembed model when the `local-embed` extra is installed, the web
+   It holds the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, the fastembed
+   model when the `local-embed` extra is installed, the web
    UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
    when the mirror serves packages. Run it with the target's Python
    version, since pip reads dependency markers for the Python it runs on.
@@ -109,7 +112,10 @@ instead.
    decision sync, repowise.dev account calls, dashboard feedback, the web UI
    download and runtime grammar downloads. It also keeps fastembed, litellm
    and Next.js from fetching anything. A grammar that is not staged is
-   reported with the fix, and its files are indexed without symbols.
+   reported with the fix, and its files are indexed without symbols. If the
+   `repowise-grammars` wheel and the installed `tree-sitter-language-pack`
+   are different releases, the report and `repowise doctor` name both and
+   the install command that matches them.
 
    With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` has to be a local file
    or folder. Without it, the variable also takes the tarball's URL on an
