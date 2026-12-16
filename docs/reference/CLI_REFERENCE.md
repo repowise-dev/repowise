@@ -5,7 +5,7 @@ Look up any `repowise` command, its flags, defaults and exit codes here. For a g
 Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `bot`, `changes`, `check`, `ci-summary`, `components`,
 `config`, `context`, `corrections`, `costs`, `coverage`, `dead-code`, `decision`, `delete`, `distill`, `doc-drift`,
 `doctor`, `events`, `evidence`, `expand`, `export`, `generate`, `generate-claude-md`, `grammars`, `health`, `hook`, `hosted`,
-`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
+`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `offline`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
 `reindex`, `report`, `restyle`, `risk`,
 `saved`, `savings`, `search`, `security`, `serve`, `status`, `suspects`, `symbol`, `telemetry`, `uninstall`, `update`,
 `watch`, `whats-new`, `whoami`, `why`, `wiki-styles`, `workspace`. `repowise --version` prints the version.
@@ -51,7 +51,7 @@ Grouped by task. `PATH` and flags are in each command's section.
   set-default`](#repowise-workspace-set-default-alias), [`workspace diagnostics`](#repowise-workspace-diagnostics),
   [`workspace check`](#repowise-workspace-check), [`workspace metrics`](#repowise-workspace-metrics-path), [`workspace
   impacted-tests`](#repowise-workspace-impacted-tests-repopath)
-- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`whats-new`](#repowise-whats-new),
+- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`offline bundle`](#repowise-offline-bundle-dir), [`whats-new`](#repowise-whats-new),
   [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config`](#repowise-config), [`config hints`](#repowise-config-hints-onoff),
   [`login`](#repowise-login), [`logout`](#repowise-logout), [`whoami`](#repowise-whoami),
   [`hosted`](#repowise-hosted), [`bot`](#repowise-bot),
@@ -340,7 +340,8 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
 (`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh download of `repowise-web.tar.gz` from the matching GitHub release.
+a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+it, or its URL on an internal mirror). Unset, it is the matching GitHub release.
 
 ---
 
@@ -2203,6 +2204,18 @@ state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE
 
 ```bash
 repowise grammars fetch ./grammars
+```
+
+### `repowise offline bundle DIR`
+
+Stage everything an air-gapped machine needs into `DIR`: the grammars that download on first use, the fastembed
+model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version.
+`--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
+`PIP_INDEX_URL`. It writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
+any part fails.
+
+```bash
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`

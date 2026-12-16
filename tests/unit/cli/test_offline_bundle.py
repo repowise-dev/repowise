@@ -1,0 +1,126 @@
+"""``repowise offline bundle``: what it stages, the manifest, the variables it prints."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from repowise.cli.commands import offline_cmd
+from repowise.cli.main import cli
+from repowise.core.ingestion.parser import grammars
+
+from ._real_call_guard import guard_real_calls
+
+
+@pytest.fixture(autouse=True)
+def _offline_sources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """No network: grammars and fastembed stubbed, the web UI from a local tarball."""
+    guard_real_calls(monkeypatch)
+    monkeypatch.setattr(grammars, "fetch_runtime_grammars", lambda cache_dir: [])
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "fastembed" else real_find_spec(name, *a),
+    )
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(b"web-ui-bytes")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(staged))
+    return staged
+
+
+def _run(*args: str):
+    return CliRunner().invoke(cli, ["offline", "bundle", *args], catch_exceptions=False)
+
+
+def test_bundle_stages_web_ui_skips_the_rest_and_writes_a_manifest(tmp_path: Path) -> None:
+    out = tmp_path / "bundle"
+    result = _run(str(out))
+
+    assert result.exit_code == 0, result.output
+    assert "SKIP grammars: every grammar ships in a wheel" in result.output
+    assert "SKIP embedding model: local-embed extra not installed" in result.output
+    tarball = out / "web" / "repowise-web.tar.gz"
+    assert tarball.read_bytes() == b"web-ui-bytes"
+    digest = hashlib.sha256(b"web-ui-bytes").hexdigest()
+    assert (out / "MANIFEST").read_bytes() == f"{digest}  web/repowise-web.tar.gz\n".encode()
+    assert "REPOWISE_OFFLINE=1" in result.output
+    assert f"REPOWISE_WEB_BUNDLE={out / 'web'}" in result.output
+    assert "REPOWISE_GRAMMAR_DIR" not in result.output
+
+
+def test_bundle_stages_runtime_grammars_and_names_their_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fetch(cache_dir: str):
+        Path(cache_dir).mkdir(parents=True)
+        (Path(cache_dir) / "cobol.so").write_bytes(b"x")
+        return [("cobol", True, "")]
+
+    monkeypatch.setattr(grammars, "fetch_runtime_grammars", fetch)
+    out = tmp_path / "bundle"
+    result = _run(str(out))
+
+    assert result.exit_code == 0, result.output
+    assert f"REPOWISE_GRAMMAR_DIR={out / 'grammars'}" in result.output
+    assert "grammars/cobol.so" in (out / "MANIFEST").read_text()
+
+
+def test_bundle_fails_when_a_part_fails_but_still_stages_the_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        grammars, "fetch_runtime_grammars", lambda cache_dir: [("apex", False, "Download error")]
+    )
+    result = _run(str(tmp_path / "bundle"), "--embed-model", "BAAI/bge-small-en-v1.5")
+
+    assert result.exit_code == 1
+    assert "FAIL grammars: apex (Download error)" in result.output
+    assert "FAIL embedding model: needs fastembed" in result.output
+    assert (tmp_path / "bundle" / "web" / "repowise-web.tar.gz").exists()
+
+
+def test_bundle_reports_a_missing_web_tarball(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(tmp_path / "missing.tar.gz"))
+    result = _run(str(tmp_path / "bundle"))
+
+    assert result.exit_code == 1
+    assert "FAIL web UI" in result.output
+    assert not (tmp_path / "bundle" / "web" / "repowise-web.tar.gz").exists()
+
+
+def test_wheels_runs_pip_download_for_this_version_and_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from repowise.cli import __version__
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(offline_cmd.subprocess, "run", fake_run)
+    result = _run(
+        str(tmp_path / "bundle"),
+        "--wheels",
+        "--extras",
+        "local-embed",
+        "--platform",
+        "manylinux2014_x86_64",
+        "--python-version",
+        "3.12",
+    )
+
+    assert result.exit_code == 0, result.output
+    (cmd,) = calls
+    assert cmd[1:5] == ["-m", "pip", "download", f"repowise[local-embed]=={__version__}"]
+    assert "--only-binary=:all:" in cmd
+    assert cmd[-4:] == ["--platform", "manylinux2014_x86_64", "--python-version", "3.12"]
+    assert "repowise[local-embed]" in result.output

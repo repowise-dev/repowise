@@ -1,0 +1,189 @@
+"""``repowise offline bundle``: stage what an air-gapped machine needs in one folder.
+
+Runs on a machine with network access (or an internal mirror). The folder holds
+the runtime grammars, the fastembed model, the web UI and optionally a
+wheelhouse, plus a ``MANIFEST`` of sha256 sums (``sha256sum -c MANIFEST``).
+Copy it across and set the variables the command prints.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import click
+from rich.markup import escape
+
+from repowise.cli.helpers import console
+
+MANIFEST_NAME = "MANIFEST"
+
+
+@dataclass
+class _Step:
+    name: str
+    status: str  # OK, SKIP or FAIL
+    detail: str
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@click.group("offline")
+def offline_group() -> None:
+    """Prepare repowise for a machine with no network access."""
+
+
+@offline_group.command("bundle")
+@click.argument("directory", type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--embed-model",
+    default=None,
+    help="fastembed model to stage. Default: the default model, when local-embed is installed.",
+)
+@click.option("--wheels", is_flag=True, help="Also download a wheelhouse with pip.")
+@click.option("--extras", default="", help="Extras for the wheelhouse, e.g. local-embed.")
+@click.option(
+    "--platform",
+    "platform_tag",
+    default=None,
+    help="pip --platform for the wheelhouse, e.g. manylinux2014_x86_64. Default: this machine.",
+)
+@click.option(
+    "--python-version",
+    default=None,
+    help="pip --python-version for the wheelhouse, e.g. 3.12. Default: this Python.",
+)
+def bundle_command(
+    directory: Path,
+    embed_model: str | None,
+    wheels: bool,
+    extras: str,
+    platform_tag: str | None,
+    python_version: str | None,
+) -> None:
+    """Stage grammars, the embedding model, the web UI and wheels into DIRECTORY."""
+    directory = directory.resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    steps = [
+        _stage_grammars(directory / "grammars"),
+        _stage_model(directory / "models", embed_model),
+        _stage_web(directory / "web"),
+    ]
+    if wheels:
+        steps.append(_stage_wheels(directory / "wheels", extras, platform_tag, python_version))
+
+    colour = {"OK": "green", "SKIP": "dim", "FAIL": "red"}
+    for step in steps:
+        tag = f"[{colour[step.status]}]{step.status:<4}[/{colour[step.status]}]"
+        console.print(f"  {tag} {step.name}: {escape(step.detail)}", highlight=False)
+
+    count = write_manifest(directory)
+    console.print(
+        f"\nWrote {MANIFEST_NAME} ({count} files). Check it with: sha256sum -c {MANIFEST_NAME}"
+    )
+    console.print("\nOn the offline machine, with the bundle at the same path, set:")
+    env = {"REPOWISE_OFFLINE": "1"}
+    for step in steps:
+        env.update(step.env)
+    for key, value in env.items():
+        console.print(f"  {key}={value}", soft_wrap=True, highlight=False)
+    if any(step.status == "FAIL" for step in steps):
+        raise SystemExit(1)
+
+
+def _stage_grammars(target: Path) -> _Step:
+    """The grammars the language pack downloads on first use, if any are left."""
+    try:
+        from repowise.core.ingestion.parser.grammars import GRAMMAR_DIR_ENV, fetch_runtime_grammars
+
+        results = fetch_runtime_grammars(str(target))
+    except ImportError:
+        return _Step("grammars", "SKIP", "no grammar downloads at runtime")
+    if not results:
+        return _Step("grammars", "SKIP", "every grammar ships in a wheel")
+    failed = [f"{tag} ({error or 'not downloaded'})" for tag, ok, error in results if not ok]
+    if failed:
+        return _Step("grammars", "FAIL", ", ".join(failed))
+    tags = ", ".join(tag for tag, _ok, _error in results)
+    return _Step("grammars", "OK", tags, {GRAMMAR_DIR_ENV: str(target)})
+
+
+def _stage_model(target: Path, model: str | None) -> _Step:
+    """The fastembed model, when the local-embed extra is installed or one is named."""
+    if importlib.util.find_spec("fastembed") is None:
+        if model is None:
+            return _Step("embedding model", "SKIP", "local-embed extra not installed")
+        return _Step(
+            "embedding model", "FAIL", 'needs fastembed: pip install "repowise[local-embed]"'
+        )
+    from repowise.core.providers.embedding.fastembed import fetch_model
+
+    try:
+        name = fetch_model(str(target), model)
+    except Exception as exc:
+        return _Step("embedding model", "FAIL", str(exc) or type(exc).__name__)
+    return _Step("embedding model", "OK", name, {"FASTEMBED_CACHE_PATH": str(target)})
+
+
+def _stage_web(target: Path) -> _Step:
+    """The web UI tarball for this version, from GitHub or ``REPOWISE_WEB_BUNDLE``."""
+    from repowise.cli import __version__
+    from repowise.cli.commands.serve_cmd._web_assets import (
+        WEB_BUNDLE_ENV,
+        WEB_TARBALL,
+        fetch_web_tarball,
+        web_bundle_source,
+    )
+
+    target.mkdir(parents=True, exist_ok=True)
+    dest = target / WEB_TARBALL
+    source = web_bundle_source(__version__)
+    error = fetch_web_tarball(source, dest)
+    if error is not None:
+        dest.unlink(missing_ok=True)
+        return _Step("web UI", "FAIL", f"{source}: {error}")
+    return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
+
+
+def _stage_wheels(
+    target: Path, extras: str, platform_tag: str | None, python_version: str | None
+) -> _Step:
+    """``pip download`` of this repowise version; pip reads ``PIP_INDEX_URL`` itself."""
+    from repowise.cli import __version__
+
+    spec = f"repowise[{extras}]=={__version__}" if extras else f"repowise=={__version__}"
+    cmd = [sys.executable, "-m", "pip", "download", spec, "-d", str(target)]
+    cmd.append("--only-binary=:all:")
+    if platform_tag:
+        cmd += ["--platform", platform_tag]
+    if python_version:
+        cmd += ["--python-version", python_version]
+    # pip's own progress shows: a full resolve takes minutes.
+    console.print(f"[dim]Downloading wheels for {escape(spec)} (pip download)...[/dim]")
+    result = subprocess.run(cmd, check=False)
+    if result.returncode != 0:
+        return _Step("wheels", "FAIL", f"pip exited {result.returncode}, see its output above")
+    count = len(list(target.glob("*.whl")))
+    hint = f"pip install --no-index --find-links {target} {spec}"
+    return _Step("wheels", "OK", f"{count} wheels. Install with: {hint}")
+
+
+def write_manifest(directory: Path) -> int:
+    """Write ``MANIFEST`` (``sha256  relative/path`` per file) and return the file count."""
+    lines = []
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            path = Path(root) / name
+            rel = path.relative_to(directory).as_posix()
+            if rel == MANIFEST_NAME:
+                continue
+            with open(path, "rb") as fh:
+                lines.append(f"{hashlib.file_digest(fh, 'sha256').hexdigest()}  {rel}")
+    # LF endings on every OS, so sha256sum -c reads it anywhere.
+    (directory / MANIFEST_NAME).write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    return len(lines)

@@ -11,10 +11,14 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from rich.markup import escape
+
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 
 _GITHUB_REPO = "repowise-dev/repowise"
+WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
+WEB_TARBALL = "repowise-web.tar.gz"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
 _MARKER_FILE = _WEB_CACHE_DIR / ".version"
 
@@ -181,26 +185,55 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
             tar.extractall(root, members=members)
 
 
-def _download_web(version: str) -> bool:
-    """Download pre-built web frontend from GitHub releases."""
+def web_bundle_source(version: str) -> str:
+    """Where the web UI tarball for *version* comes from: a URL or a local file path.
+
+    ``REPOWISE_WEB_BUNDLE`` names the tarball, a folder holding it, or a mirror
+    URL (a URL not ending in ``.tar.gz`` is a folder). Unset means the GitHub release.
+    """
+    override = os.environ.get(WEB_BUNDLE_ENV, "").strip()
+    if not override:
+        return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
+    if "://" in override:
+        return override if override.endswith(".tar.gz") else f"{override.rstrip('/')}/{WEB_TARBALL}"
+    path = Path(override).expanduser()
+    return str(path / WEB_TARBALL if path.is_dir() else path)
+
+
+def fetch_web_tarball(source: str, dest: Path) -> str | None:
+    """Copy or download the tarball at *source* to *dest*; the error, or None."""
+    if "://" not in source:
+        try:
+            shutil.copyfile(source, dest)
+        except OSError as exc:
+            return str(exc)
+        return None
+
     import httpx
 
-    tag = f"v{version}"
-    url = f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/repowise-web.tar.gz"
-
-    console.print(f"[dim]Downloading web UI ({url})...[/dim]")
     try:
-        tmp_path = None
-        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-            tmp_path = tmp.name
-            with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
-                resp.raise_for_status()
-                for chunk in resp.iter_bytes(chunk_size=65536):
-                    tmp.write(chunk)
-    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-        console.print(f"[yellow]Could not download web UI: {exc}[/yellow]")
-        if tmp_path:
-            os.unlink(tmp_path)
+        with (
+            open(dest, "wb") as out,
+            httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
+        ):
+            resp.raise_for_status()
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                out.write(chunk)
+    except (httpx.HTTPStatusError, httpx.RequestError, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def _download_web(version: str) -> bool:
+    """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
+    source = web_bundle_source(version)
+    console.print(f"[dim]Fetching web UI ({source})...[/dim]")
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
+        tmp_path = tmp.name
+    error = fetch_web_tarball(source, Path(tmp_path))
+    if error is not None:
+        console.print(f"[yellow]Could not fetch web UI: {escape(error)}[/yellow]")
+        os.unlink(tmp_path)
         return False
 
     try:
@@ -215,7 +248,7 @@ def _download_web(version: str) -> bool:
         _safe_extract_tar(Path(tmp_path), _WEB_CACHE_DIR)
 
         _MARKER_FILE.write_text(version)
-        console.print("[green]Web UI downloaded and cached.[/green]")
+        console.print("[green]Web UI cached.[/green]")
         return True
     except Exception as exc:
         console.print(f"[yellow]Failed to extract web UI: {exc}[/yellow]")
