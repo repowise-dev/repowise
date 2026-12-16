@@ -155,6 +155,12 @@ def _gaps(cov: dict[str, Any]) -> list[str]:
         ),
         *([] if cov["coverage_report"]["ingested"] else ["no coverage report ingested"]),
         *([] if cov["advisories"]["imported"] else ["no advisory file imported"]),
+        *(
+            [f"{links['files'] - links['linked_files']} COBOL/JCL file(s) with no resolved link"]
+            if (links := cov["mainframe_links"]) and links["linked_files"] < links["files"]
+            else []
+        ),
+        *(f"analysis unavailable: {a}" for a in cov["analyses_unavailable"]),
     ]
 
 
@@ -166,7 +172,10 @@ async def collect_estate(ctx: WorkspaceReportContext) -> list[dict[str, Any]]:
 
     async def read(session: Any, repository_id: str) -> dict[str, Any]:
         repo = await session.get(Repository, repository_id)
-        return await coverage_for(ReportContext(session, repository_id, Path(repo.local_path)))
+        # The stored checkout path only locates state.json (the excluded-file
+        # counts); without it those read as not recorded and the rest stands.
+        root = Path(repo.local_path) if repo is not None and repo.local_path else ctx.ws_root
+        return await coverage_for(ReportContext(session, repository_id, root))
 
     found = await ctx.each_index("index_coverage", read)
     read_ok = {a: c for a, c in sorted(found.items()) if not isinstance(c, Exception)}

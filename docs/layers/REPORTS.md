@@ -183,10 +183,10 @@ does not record, such as file types excluded at init, reads `unresolved`.
 
 The remediation report gives each repository one portfolio row: production
 NLOC, health (average, hotspot and worst, NLOC-weighted over production code),
-the share of production NLOC at Needs work or At risk, critical risks open (live
-secrets, advisories shown `package_called` or `imported`, and At risk hotspots
+the share of scored production NLOC at Needs work or At risk, critical risks open (live
+provider keys, advisories shown `package_called` or `imported`, and At risk hotspots
 with a bug fix in about six months), test reach, bus factor 1 on components
-declared `high` or `critical`, and 90-day commits and authors, counted.
+declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
 
 Each repository, and each component inside one, gets a disposition from two
 measured axes. Change activity is the commits in the last 90 indexed days
@@ -200,9 +200,11 @@ health, or average health when no hotspot is scored, against 7.0.
 | Quiet | Contain | Leave |
 
 A quiet component declared `repowise.dev/criticality: critical` with a critical
-risk open moves to Invest. A sizing profile can override a disposition by repo
+risk open in its files moves to Invest. A quiet repository moves when one of its
+components is declared critical and the repository has a critical risk open. A sizing profile can override a disposition by repo
 or `repo/component` (`disposition_overrides`), and the basis keeps the measured
-one. The axes are change activity and code health, not business value.
+one. A row with no git history or no scored production file gets no
+disposition. The axes are change activity and code health, not business value.
 
 #### The change report period
 

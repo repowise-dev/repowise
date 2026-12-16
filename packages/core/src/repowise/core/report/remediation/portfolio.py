@@ -66,16 +66,21 @@ _WINDOW = timedelta(days=90)
 # ---------------------------------------------------------------------------
 
 
-async def _production(ctx: ReportContext) -> list[Any]:
-    """Scored production rows, by stored origin, with held-back languages left out."""
+async def _production(ctx: ReportContext) -> tuple[list[Any], int]:
+    """``(scored production rows, production NLOC)``, by stored origin.
+
+    The NLOC counts every production row, scored or not (a language health has
+    no dialect for still stores its size); the rows carry a score, and
+    held-back languages are left out of them.
+    """
     from repowise.core.analysis.finding_registry import gate_for
     from repowise.core.analysis.health.ranking import split_in_scope
     from repowise.core.analysis.health.rows import scored_rows
     from repowise.core.persistence.crud import get_health_metrics
 
-    rows = await get_health_metrics(ctx.session, ctx.repository_id)
-    production, _tests = split_in_scope(scored_rows(rows))
-    return [r for r in production if not gate_for("health", r.file_path)]
+    production, _tests = split_in_scope(await get_health_metrics(ctx.session, ctx.repository_id))
+    nloc = sum(r.nloc or 0 for r in production)
+    return [r for r in scored_rows(production) if not gate_for("health", r.file_path)], nloc
 
 
 def _health(rows: list[Any], hotspots: set[str]) -> dict[str, float | None]:
@@ -101,14 +106,20 @@ def _at_risk_share(rows: list[Any]) -> float | None:
 
 
 async def _live_secrets(ctx: ReportContext) -> list[str]:
-    """The path of every live secret, through the ``live_secret`` rule ``repowise next`` uses."""
+    """The path of every live secret: a provider's key format in the working tree.
+
+    Read through the rows and the ``live_secret`` rule ``repowise next`` uses
+    (outside tests), keeping provider key formats only: a keyword match or a
+    public environment variable is worth a look, not a critical risk.
+    """
     from repowise.core.analysis.actions.facts import RepoFacts
     from repowise.core.analysis.actions.rules.hygiene import live_secret
+    from repowise.core.analysis.security.paths import is_provider_key
     from repowise.core.persistence.crud.analysis.actions import _secrets
 
     facts = RepoFacts(anchor=None, **await _secrets(ctx.session, ctx.repository_id, {}))
     outcome = live_secret(facts, None)  # the rule reads no context
-    return [d.path for a in outcome.actions for d in a.details]
+    return [d.path for a in outcome.actions for d in a.details if is_provider_key(d.marker or "")]
 
 
 async def _reached_advisories(ctx: ReportContext) -> list[list[str]] | None:
@@ -119,6 +130,8 @@ async def _reached_advisories(ctx: ReportContext) -> list[list[str]] | None:
     rows = await tier_advisories(ctx.session, ctx.repository_id, ctx.repo_root)
     if rows is None:
         return None
+    # Ceiling: the tier keeps a few evidence sites per advisory, so a component
+    # owning only a later import site is not credited; the repo count is exact.
     return [
         [s.path for s in r.shown_sites]
         for r in rows
@@ -133,6 +146,7 @@ async def _at_risk_hotspots_fixed(
     from sqlalchemy import select
 
     from repowise.core.analysis.health.grading import band_for
+    from repowise.core.components.store import _rows_for
     from repowise.core.persistence.models import GitMetadata
 
     candidates = [
@@ -142,13 +156,10 @@ async def _at_risk_hotspots_fixed(
     ]
     if not candidates:
         return []
-    fixed = await ctx.session.execute(
-        select(GitMetadata.file_path).where(
-            GitMetadata.repository_id == ctx.repository_id,
-            GitMetadata.file_path.in_(candidates),
-            GitMetadata.prior_defect_count > 0,
-        )
+    query = select(GitMetadata.file_path).where(
+        GitMetadata.repository_id == ctx.repository_id, GitMetadata.prior_defect_count > 0
     )
+    fixed = await _rows_for(ctx.session, query, GitMetadata.file_path, candidates)
     return sorted(p for (p,) in fixed)
 
 
@@ -173,13 +184,14 @@ async def _facts(ctx: ReportContext) -> dict[str, Any]:
     everything = sorted(
         {f for paths in files.values() for f in paths} | set(found.resolved.unassigned)
     )
-    production = await _production(ctx)
+    production, nloc = await _production(ctx)
     hotspots = await get_hotspot_file_paths(ctx.session, ctx.repository_id)
     advisories = await _reached_advisories(ctx)
     facts = {
         "components": found.resolved.components,
         "files": files,
         "production": production,
+        "nloc": nloc,
         "hotspots": hotspots,
         "activity": await load_activity(ctx.session, ctx.repository_id, everything),
         "everything": everything,
@@ -194,7 +206,8 @@ async def _facts(ctx: ReportContext) -> dict[str, Any]:
 
 
 def _activity(activity: Any, paths: Iterable[str]) -> dict[str, int] | None:
-    """Commits and human authors (counted) on *paths* in the 90-day window; ``None``
+    """Human commits and authors (counted, bots left out) on *paths* in the 90 days
+    up to the newest indexed commit; ``None``
     when the index holds no history."""
     if not activity.available:
         return None
@@ -248,7 +261,7 @@ async def portfolio_row(ctx: ReportContext) -> PortfolioRow:
     rollups = await ctx.rollups()
     return {
         "repo": ctx.alias or ctx.repo_root.name,
-        "nloc": sum(r.nloc or 0 for r in rows),
+        "nloc": facts["nloc"],
         "files": files,
         "languages": languages,
         "health": _health(rows, facts["hotspots"]),
@@ -467,9 +480,7 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
         cell = cells.setdefault(row, {}).setdefault(
             pkg["theme"], {"value": 0, "level": "low", "packages": 0}
         )
-        _add(cell, pkg, hours)
-        levels = [unit_risk_level(units[u]) for u in pkg.get("units", ()) if u in units]
-        cell["level"] = _worst([cell["level"], *levels])
+        _add(cell, pkg, hours, units)
     columns = [t for t in THEMES if any(t in r for r in cells.values())]
     return {
         "by": by,
@@ -480,7 +491,12 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _add(cell: dict[str, Any], pkg: Mapping[str, Any], hours: bool) -> None:
+def _add(
+    cell: dict[str, Any], pkg: Mapping[str, Any], hours: bool, units: Mapping[str, Any]
+) -> None:
+    """Add one package's effort and its units' worst risk level to *cell*."""
+    levels = [unit_risk_level(units[u]) for u in pkg.get("units", ()) if u in units]
+    cell["level"] = _worst([cell["level"], *levels])
     effort = pkg.get("effort") or {}
     cell["packages"] += 1
     if not hours:

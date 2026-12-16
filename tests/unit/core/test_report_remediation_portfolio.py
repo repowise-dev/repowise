@@ -110,6 +110,18 @@ async def _seed(root: Path) -> None:
                     ),
                 ]
             )
+            # A keyword match is worth a look, not a critical risk: never counted.
+            session.add(
+                SecurityFinding(
+                    repository_id=rid,
+                    file_path="web/W.java",
+                    kind="hardcoded_secret",
+                    severity="high",
+                    line_number=2,
+                    commit_sha="",
+                    snippet='String password = "s3cr3t-Value-99";',
+                )
+            )
             session.add(
                 SecurityFinding(
                     repository_id=rid,

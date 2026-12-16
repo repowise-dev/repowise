@@ -34,18 +34,15 @@ LINK_KINDS_UNRESOLVED = "the index does not record which mainframe link kinds re
 async def _file_nodes(ctx: ReportContext) -> list[tuple[str, str, bool, int]]:
     from sqlalchemy import select
 
+    from repowise.core.persistence.crud import indexed_file
     from repowise.core.persistence.models import GraphNode
 
     rows = await ctx.session.execute(
         select(GraphNode.node_id, GraphNode.language, GraphNode.has_error, GraphNode.symbol_count)
-        .where(GraphNode.repository_id == ctx.repository_id, GraphNode.node_type == "file")
+        .where(GraphNode.repository_id == ctx.repository_id, indexed_file())
         .order_by(GraphNode.node_id)
     )
-    return [
-        (path, lang or "unknown", bool(err), int(n or 0))
-        for path, lang, err, n in rows
-        if lang != "external"
-    ]
+    return [(path, lang or "unknown", bool(err), int(n or 0)) for path, lang, err, n in rows]
 
 
 def _language_claims(languages: list[str]) -> dict[str, list[str]]:
@@ -99,7 +96,7 @@ async def _coverage_report(ctx: ReportContext) -> dict[str, Any]:
         )
     )
     return {
-        "ingested": bool(files),
+        "ingested": bool(files) or latest is not None,
         "files": int(files or 0),
         "ingested_at": latest.date().isoformat() if latest else None,
     }
@@ -123,26 +120,35 @@ async def _advisories(ctx: ReportContext) -> dict[str, Any]:
     }
 
 
+def _own(src: str, dst: str) -> bool:
+    """Whether the edge stays inside one file (the file and its symbols)."""
+    return src.split("::", 1)[0] == dst.split("::", 1)[0]
+
+
 async def _mainframe_links(
     ctx: ReportContext, nodes: list[tuple[str, str, bool, int]]
 ) -> dict[str, Any] | None:
     """Stored edges touching COBOL and JCL files, by edge type; ``None`` without any."""
-    from sqlalchemy import or_, select
+    from sqlalchemy import select
 
+    from repowise.core.components.store import _rows_for
     from repowise.core.persistence.models import GraphEdge
 
     paths = {p for p, lang, _e, _n in nodes if lang in MAINFRAME_LANGUAGES}
     if not paths:
         return None
-    rows = await ctx.session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type).where(
-            GraphEdge.repository_id == ctx.repository_id,
-            or_(GraphEdge.source_node_id.in_(paths), GraphEdge.target_node_id.in_(paths)),
-        )
-    )
+    query = select(
+        GraphEdge.id, GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type
+    ).where(GraphEdge.repository_id == ctx.repository_id)
+    found = {}
+    for column in (GraphEdge.source_node_id, GraphEdge.target_node_id):
+        for row in await _rows_for(ctx.session, query, column, sorted(paths)):
+            found[row[0]] = row[1:]  # an edge between two of them is read twice, kept once
     linked: set[str] = set()
     kinds: Counter[str] = Counter()
-    for src, dst, kind in rows:
+    for src, dst, kind in found.values():
+        if _own(src, dst):
+            continue  # a file defining its own symbols links it to nothing
         linked.update(p for p in (src, dst) if p in paths)
         kinds[kind] += 1
     return {
@@ -207,8 +213,8 @@ async def coverage_for(ctx: ReportContext) -> dict[str, Any]:
     return out
 
 
-def coverage_caveat(coverage: dict[str, Any]) -> str | None:
-    """The main gap in one line, for a portfolio row; ``None`` when nothing is missing."""
+def _evidence_caveat(coverage: dict[str, Any]) -> str | None:
+    """A file or language the index read nothing from."""
     links = coverage.get("mainframe_links")
     if links and links["linked_files"] < links["files"]:
         return f"Mainframe: {links['linked_files']} of {links['files']} COBOL/JCL files linked"
@@ -218,6 +224,13 @@ def coverage_caveat(coverage: dict[str, Any]) -> str | None:
         return f"{errors} of {files} files did not parse cleanly"
     if coverage.get("languages_without_health"):
         return "No health score for " + ", ".join(coverage["languages_without_health"])
+    return None
+
+
+def coverage_caveat(coverage: dict[str, Any]) -> str | None:
+    """The main gap in one line, for a portfolio row; ``None`` when nothing is missing."""
+    if caveat := _evidence_caveat(coverage):
+        return caveat
     if not (coverage.get("coverage_report") or {}).get("ingested"):
         return "No coverage report ingested"
     if not (coverage.get("advisories") or {}).get("imported"):
