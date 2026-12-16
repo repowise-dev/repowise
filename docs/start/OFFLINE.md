@@ -89,15 +89,14 @@ instead.
    folder:
 
    ```bash
-   repowise offline bundle ./bundle --wheels --extras local-embed
+   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
    ```
 
    It holds the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, the fastembed
    model when the `local-embed` extra is installed, the web
    UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
-   when the mirror serves packages. Run it on the target's operating
-   system and architecture with the target's Python version, since pip picks
-   wheels for the machine it runs on.
+   when the mirror serves packages. Run it with the target's Python
+   version, since pip reads dependency markers for the Python it runs on.
 3. Copy the folder across and set the variables the command prints, for
    example:
 
