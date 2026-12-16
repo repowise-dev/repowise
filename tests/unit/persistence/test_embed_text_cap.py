@@ -171,7 +171,7 @@ def test_the_cap_follows_the_max_chars_setting(monkeypatch):
     assert truncated_embed_count() == 1
 
 
-@pytest.mark.parametrize("raw", ["0", "-5", "lots", ""])
+@pytest.mark.parametrize("raw", ["0", "-5", "lots", "\u00b2", "32000", ""])
 def test_an_unusable_max_chars_setting_keeps_the_default(monkeypatch, raw):
     monkeypatch.setenv("REPOWISE_EMBEDDING_MAX_CHARS", raw)
 

@@ -95,7 +95,7 @@ EMBED_BATCH_MAX_ITEMS = 16
 # recovered by a bounded, smaller retry in the reindex command.
 EMBED_TEXT_MAX_CHARS = 16_000
 
-#: Overrides the cap for a model with another input window, for example a
+#: Lowers the cap for a model with a shorter input window, for example a
 #: self-hosted 512-token model behind an OpenAI-compatible server, which
 #: rejects every page cut at the default.
 EMBED_MAX_CHARS_ENV = "REPOWISE_EMBEDDING_MAX_CHARS"
@@ -149,15 +149,22 @@ def embed_text_max_chars() -> int:
 @functools.lru_cache(maxsize=8)
 def _parse_max_chars(raw: str) -> int:
     # Cached per value, so a bad setting warns once per process, not per page.
-    if raw.isdigit() and int(raw) > 0:
-        return int(raw)
-    if raw:
-        logger.warning(
-            "%s=%r is not a positive integer; using %d",
-            EMBED_MAX_CHARS_ENV,
-            raw,
-            EMBED_TEXT_MAX_CHARS,
-        )
+    if not raw:
+        return EMBED_TEXT_MAX_CHARS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    # Only ever lowers the cap: the batch size above is safe for the default.
+    if 0 < value <= EMBED_TEXT_MAX_CHARS:
+        return value
+    logger.warning(
+        "%s=%r is not a whole number from 1 to %d; using %d",
+        EMBED_MAX_CHARS_ENV,
+        raw,
+        EMBED_TEXT_MAX_CHARS,
+        EMBED_TEXT_MAX_CHARS,
+    )
     return EMBED_TEXT_MAX_CHARS
 
 

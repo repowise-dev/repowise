@@ -237,6 +237,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Characters of each page sent to the embedder. Lower it for a model with a "
         "short input window, such as a 512-token model on a self-hosted server.",
         minimum=0,
+        maximum=16000,
         exclusive_minimum=True,
         reload="reindex",
     ),
