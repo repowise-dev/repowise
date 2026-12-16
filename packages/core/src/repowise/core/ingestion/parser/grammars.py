@@ -7,9 +7,12 @@ import re
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
+from types import ModuleType
 
 import structlog
 from tree_sitter import Language, Node, Parser
+
+from repowise.core.platform.offline import is_offline, require_online
 
 from ..language_configs import LANGUAGE_CONFIGS
 from ..languages.registry import REGISTRY as _LANG_REGISTRY
@@ -208,6 +211,7 @@ def _load_runtime_grammar(
         import tree_sitter_language_pack as pack
 
         _configure_grammar_dir(pack)
+        _refuse_download_offline(pack, tag, args)
         loaded = _download_with_retry(pack, loader, *args, attempts=attempts)
         return loaded if isinstance(loaded, Language) else Language(loaded)
     except Exception as exc:
@@ -232,6 +236,18 @@ def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
     if language is not None:
         _EMBEDDED_LOADED[name] = language
     return language
+
+
+def _refuse_download_offline(pack: ModuleType, tag: str, args: tuple[str, ...]) -> None:
+    """Offline, fail before the pack downloads a grammar that is not on disk yet.
+
+    The fix (``grammars fetch``, then the grammar dir) is in the warning the
+    failure produces, so the error itself only says why.
+    """
+    name = args[0] if args else tag
+    if is_offline() and name not in pack.downloaded_languages():
+        spec = _LANG_REGISTRY.get(tag)
+        require_online(f"The {spec.display_name if spec else name} grammar")
 
 
 def _configure_grammar_dir(pack: object) -> None:
