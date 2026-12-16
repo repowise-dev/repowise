@@ -408,13 +408,14 @@ class TiedLocals(NamedTuple):
 
 def tied_locals(fn_node: Node) -> TiedLocals:
     """:class:`TiedLocals` of *fn_node*, by name over the whole function, which
-    can only refuse more. A ``var`` holding a span is not recognised."""
+    can only refuse more. A nested function's names are its own. A ``var``
+    holding a span is not recognised."""
     by_ref: set[str] = set()
     stack_only: set[str] = set()
     stack = [fn_node]
     while stack:
         node = stack.pop()
-        stack.extend(node.named_children)
+        stack.extend(c for c in node.named_children if not DIALECT._is_scope_boundary(c))
         typ = node.child_by_field_name("type")
         if typ is None or node.type not in ("parameter", "variable_declaration", _FOREACH):
             continue

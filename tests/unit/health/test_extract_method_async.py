@@ -521,6 +521,7 @@ def test_csharp_tied_locals_by_declaration():
         ref int f = ref a;
         foreach (ref var g in e) { }
         foreach (var h in e) { }
+        bool Local(out int d, Span<int> i) { d = 1; return true; }
     } }
     """
     tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
