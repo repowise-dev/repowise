@@ -16,7 +16,7 @@ from rich.markup import escape
 
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
-from repowise.core.platform.offline import is_offline
+from repowise.core.platform.offline import OfflineError, is_offline, require_online
 
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
@@ -244,6 +244,11 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
     try:
+        require_online(
+            "The web UI download",
+            f"Set {WEB_BUNDLE_ENV} to a local copy: the web folder 'repowise offline bundle' "
+            "writes on a connected machine.",
+        )
         with (
             open(dest, "wb") as out,
             httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
@@ -251,20 +256,13 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
             resp.raise_for_status()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
-    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+    except (OfflineError, httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
         return str(exc)
     return None
 
 
 def _download_web(version: str) -> bool:
     """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
-    if is_offline():
-        console.print(
-            "[yellow]REPOWISE_OFFLINE is set, so the web UI is not downloaded.[/yellow]\n"
-            f"[dim]Copy {_WEB_CACHE_DIR} from a connected machine that ran repowise serve "
-            "on the same version.[/dim]"
-        )
-        return False
     source = web_bundle_source(version)
     console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:

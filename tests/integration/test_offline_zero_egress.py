@@ -122,6 +122,7 @@ def offline_repo(tmp_path: Path, sample_repo_path: Path, monkeypatch: pytest.Mon
     for name in (
         "REPOWISE_DB_URL",
         "REPOWISE_DATABASE_URL",
+        "REPOWISE_WEB_BUNDLE",
         "DO_NOT_TRACK",
         "REPOWISE_TELEMETRY_DISABLED",
         "HF_HUB_OFFLINE",
@@ -198,7 +199,8 @@ def _serve(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         cli, ["serve", "--refresh-ui", "--no-open", "--port", "0"], catch_exceptions=False
     )
     assert result.exit_code == 0, result.output
-    assert "REPOWISE_OFFLINE is set, so the web UI is not downloaded" in result.output
+    output = " ".join(result.output.split())
+    assert "web UI download needs the network, and REPOWISE_OFFLINE is set" in output
 
 
 def test_offline_opens_no_outbound_connection(
