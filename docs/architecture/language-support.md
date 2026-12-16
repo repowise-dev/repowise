@@ -1086,9 +1086,11 @@ a use, and a class shaped like a Visualforce controller stays live.
 
 A static resource (`staticresources/`, or an NPSP-style `StaticResourceSources/`
 mirror) is vendored when it sits in a library's release folder (`arbor-v0.92/`)
-or opens with another project's versioned license banner. Ceiling: a library
-copied with neither, such as a minified Google client with no banner, stays
-production.
+or opens with another project's versioned license banner. Apex classes copied
+under `libs/<package>/` are vendored when the notices in that folder belong to
+someone else. A class the WSDL importer wrote is generated, and an anonymous
+`.apex` script is tooling. Ceiling: a library copied with no notice, such as a
+minified Google client with no banner, stays production.
 
 #### Lightning Web Components, Aura and Visualforce
 

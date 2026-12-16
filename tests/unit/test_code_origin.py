@@ -373,7 +373,10 @@ def test_generated_banner_in_the_header() -> None:
             "/**\n * Copyright (c) Meta\n *\n * @generated SignedSource<<abc>>\n */\n"
             "export const q = 1;\n",
         ),
-        ("pkg/x.py", "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n"),
+        (
+            "pkg/x.py",
+            "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n",
+        ),
         (
             "src/api.ts",
             "/* eslint-disable */\n/**\n * Petstore API\n"
@@ -1870,3 +1873,204 @@ def test_go_build_ignore_and_blank_import_tools_files_are_tooling() -> None:
     assert code_origin("shape/area.go", linux_code) == "production"
     assert code_origin("pkg/tools_with_func.go", tools_with_func) == "production"
     assert code_origin("deps/driver.go", unconstrained_blank_import) == "production"
+
+
+# -- Copies that name their source in the checkout ---------------------------
+
+_MIT_TEXT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
+_AOSP = "/*\n * Copyright 2018 The Android Open Source Project\n *\n * Licensed under the Apache License\n */\n"
+
+
+def _repo(root, files: dict[str, str]):
+    for path, text in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return root
+
+
+def _own(count: int, header: str = "", suffix: str = "java") -> dict[str, str]:
+    return {f"src/own/File{i}.{suffix}": f"{header}class File{i} {{}}\n" for i in range(count)}
+
+
+def _origin_in(root, path: str) -> str:
+    return code_origin(path, (root / path).read_bytes(), project="acme", repo_root=root)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "This is a copy of the `ItemTouchHelper` class from AndroidX.",
+        "This source was originally taken from `com.vaadin:android-json`.",
+        "Forked from https://github.com/splitwise/TokenAutoComplete.",
+        "This is a vendored version of the webview_go project",
+        "These header files are vendored from [mlx-c](https://github.com/ml-explore/mlx-c).",
+        "This is a forked version of ESLint's CodePathAnalysis.",
+    ],
+)
+def test_a_folder_whose_readme_says_it_is_a_copy_is_vendored(tmp_path, sentence: str) -> None:
+    root = _repo(
+        tmp_path,
+        {"ui/touch/README.md": f"# Touch\n\n{sentence}\n", "ui/touch/src/A.java": "class A {}"},
+    )
+    assert _origin_in(root, "ui/touch/src/A.java") == "vendored"
+    assert is_vendored_or_generated_path("ui/touch/src/A.java", repo_root=root)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Each attempt starts from a fresh copy of the source.",
+        "Values are copied from the parent order.",
+        "Run `cp` to make a copy of the settings file.",
+    ],
+)
+def test_a_readme_that_only_mentions_copying_stays_production(tmp_path, sentence: str) -> None:
+    root = _repo(tmp_path, {"orders/README.md": sentence, "orders/A.java": "class A {}"})
+    assert _origin_in(root, "orders/A.java") == "production"
+
+
+def test_the_root_readme_of_a_fork_says_nothing_about_its_files(tmp_path) -> None:
+    root = _repo(
+        tmp_path, {"README.md": "This is a fork of acme/base.", "src/A.java": "class A {}"}
+    )
+    assert _origin_in(root, "src/A.java") == "production"
+
+
+def test_a_notice_naming_another_project_is_vendored(tmp_path) -> None:
+    root = _repo(tmp_path, {**_own(60), "src/ui/Touch.java": _AOSP + "class Touch {}"})
+    assert _origin_in(root, "src/ui/Touch.java") == "vendored"
+    # Without the checkout there is nothing to read the notice against.
+    assert code_origin("src/ui/Touch.java", _AOSP, project="acme") == "production"
+
+
+def test_a_notice_most_of_the_repository_carries_is_its_own(tmp_path) -> None:
+    root = _repo(tmp_path, {**_own(20, _AOSP), "src/ui/Touch.java": _AOSP + "class Touch {}"})
+    assert _origin_in(root, "src/ui/Touch.java") == "production"
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "/* Copyright 2016 Acme Inc. Licensed under the Apache License */\n",
+        "/*\n * Copyright 2021 Analytical Graphics, Inc. and/or its affiliates\n */\n",
+        "/*\n * Copyright 2002-2019 the original author or authors.\n */\n",
+        "/*\n * Copyright 2013 The Example Foundation\n */\n",
+        "/*\n * Copyright 2013 The Android Open Source Project\n * Copyright 2024 Acme\n */\n",
+        "// Permission is hereby granted, free of charge\n",
+    ],
+)
+def test_contributor_company_and_shared_notices_stay_production(tmp_path, notice: str) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            **_own(60),
+            "LICENSE": "Copyright (c) 2020 Acme",
+            "src/x/Thing.java": notice + "class T {}",
+        },
+    )
+    assert _origin_in(root, "src/x/Thing.java") == "production"
+
+
+def test_a_license_text_under_another_name_is_vendored(tmp_path) -> None:
+    header = f"/*\n * Copyright (c) 2017 Serge Example\n *\n * {_MIT_TEXT}\n */\n"
+    root = _repo(tmp_path, {**_own(150), "src/view/webview.java": header + "class W {}"})
+    assert _origin_in(root, "src/view/webview.java") == "vendored"
+
+
+def test_a_contributors_file_where_every_file_carries_the_text_stays_production(tmp_path) -> None:
+    own = f"/* Copyright (c) 2009 Founder\n * {_MIT_TEXT}\n */\n"
+    theirs = f"/* Copyright (c) 2014 Contributor\n * {_MIT_TEXT}\n */\n"
+    root = _repo(tmp_path, {**_own(40, own), "src/quicklist.java": theirs + "class Q {}"})
+    assert _origin_in(root, "src/quicklist.java") == "production"
+
+
+def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
+    theirs = "/**\n * Copyright (c) 2014, FinancialForce.com, inc\n */\n"
+    own = "/**\n * Copyright (c) 2013, Andrew Example\n */\n"
+    root = _repo(
+        tmp_path,
+        {
+            **_own(20, own, "cls"),
+            "app/libs/common/classes/Query.cls": theirs + "public class Query {}",
+            "app/libs/common/classes/Domain.cls": theirs + "public class Domain {}",
+            "app/libs/common/classes/IDomain.cls": "public interface IDomain {}",
+            "app/libs/shared/classes/Ours.cls": own + "public class Ours {}",
+            "app/libs/mixed/classes/Theirs.cls": theirs + "public class Theirs {}",
+            "app/libs/mixed/classes/Ours.cls": own + "public class Ours {}",
+        },
+    )
+    assert _origin_in(root, "app/libs/common/classes/Query.cls") == "vendored"
+    assert _origin_in(root, "app/libs/common/classes/IDomain.cls") == "vendored"
+    assert _origin_in(root, "app/libs/shared/classes/Ours.cls") == "production"
+    assert _origin_in(root, "app/libs/mixed/classes/Theirs.cls") == "production"
+
+
+def test_a_repository_that_lives_under_lib_is_not_a_shelf(tmp_path) -> None:
+    header = "# Copyright 2015 Some Employer\n"
+    root = _repo(tmp_path, {f"lib/gem/part{i}.rb": header + "x = 1\n" for i in range(5)})
+    assert _origin_in(root, "lib/gem/part0.rb") == "production"
+
+
+def test_a_preserved_one_line_banner_is_vendored_anywhere() -> None:
+    banner = (
+        "/*! @license DOMPurify 3.4.14 | (c) Cure53 | Released under the Apache license 2.0 */\n"
+    )
+    path = "src/Plugins/Forums/Content/js/purify.js"
+    assert code_origin(path, banner + "(function () {})", project="acme") == "vendored"
+    own = "/*! Acme Widgets 1.2.3 | (c) Acme | MIT license */\n"
+    assert code_origin("src/widgets.js", own + "(function () {})", project="acme") == "production"
+
+
+def test_wsdl2apex_output_below_a_license_is_generated() -> None:
+    header = "/**\n * Copyright (c) 2012, Andrew Example\n */\n\n//Generated by wsdl2apex\n\n"
+    path = "force-app/main/classes/MetadataService.cls"
+    assert code_origin(path, header + "public class MetadataService {}") == "generated"
+    prose = "// Wraps the class generated by wsdl2apex\n"
+    assert code_origin(path, prose + "public class MetadataService {}") == "production"
+
+
+def test_unminified_bundles_are_generated() -> None:
+    esbuild = '"use strict";\nvar owl = (() => {\n  var __defProp = Object.defineProperty;\n'
+    webpack = "/**\n * Copyright 2024 Someone\n */\n\n/******/ // The require scope\n"
+    assert code_origin("web/static/lib/owl/owl.js", esbuild) == "generated"
+    assert code_origin("web/viewer/viewer.js", webpack) == "generated"
+    mention = 'const helper = "var __defProp = Object.defineProperty;";\n'
+    assert code_origin("web/src/print.js", mention) == "production"
+
+
+def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:
+    settings = (
+        "pluginManagement {\n"
+        '    includeBuild("build-plugin")\n'
+        '    includeBuild("gradle-plugin")\n'
+        '    // includeBuild("old-plugin")\n'
+        '    repositories { google { content { includeGroup("a") } } }\n'
+        "}\n"
+        'includeBuild("components")\n'
+    )
+    source = "src/main/kotlin/Plugin.kt"
+    root = _repo(
+        tmp_path,
+        {
+            "settings.gradle.kts": settings,
+            "gradle-plugin/build.gradle.kts": 'plugins { id("maven-publish") }',
+            **{
+                f"{d}/{source}": "class P"
+                for d in ("build-plugin", "gradle-plugin", "old-plugin", "components")
+            },
+        },
+    )
+    origins = {
+        d: _origin_in(root, f"{d}/{source}")
+        for d in ("build-plugin", "gradle-plugin", "old-plugin", "components")
+    }
+    assert origins == {
+        "build-plugin": "tooling",
+        "gradle-plugin": "production",
+        "old-plugin": "production",
+        "components": "production",
+    }
+    assert code_origin("services/billing/buildSrc/src/main/kotlin/Deps.kt") == "tooling"
+    assert code_origin("scripts-data/setup.apex") == "tooling"
+    assert code_origin("force-app/main/classes/Setup.cls") == "production"

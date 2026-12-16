@@ -222,16 +222,16 @@ def _license_files(root: str) -> str:
     )
 
 
-def _foreign(
-    notice: _Notice, survey: _Survey, project: str, *, off_shelf: bool = False
-) -> bool:
+def _foreign(notice: _Notice, survey: _Survey, project: str, *, off_shelf: bool = False) -> bool:
     """Whether the notice names holders and none of them is the repository's."""
     return bool(notice.holders) and not any(
         survey.owns(h, off_shelf=off_shelf) or (project and project in h) for h in notice.holders
     )
 
 
-def holds_copied_notice(head: str, root: str, project: str | None, suffixes: tuple[str, ...]) -> bool:
+def holds_copied_notice(
+    head: str, root: str, project: str | None, suffixes: tuple[str, ...]
+) -> bool:
     """Whether the notice at the file's top names another project.
 
     Either its holder is a project that is not this one ("The Android Open
@@ -253,6 +253,9 @@ def holds_copied_notice(head: str, root: str, project: str | None, suffixes: tup
 # --------------------------------------------------------------------------
 
 _PACKAGE_FILES = 200
+# A file with no notice counts as part of the copy only beside enough files that
+# have one: a team adds its own helpers next to two copied classes.
+_NOTICED_SHARE = 2 / 3
 
 
 def in_copied_package(
@@ -272,7 +275,7 @@ def in_copied_package(
 
 @lru_cache(maxsize=4096)
 def _is_copied_package(folder: str, root: str, project: str, suffixes: tuple[str, ...]) -> bool:
-    """Whether most files in *folder* carry a notice, and none is the repository's."""
+    """Whether the notices in *folder* cover most of it and none is the repository's."""
     from .fs_walk import walk_repo
 
     files = [
@@ -282,12 +285,10 @@ def _is_copied_package(folder: str, root: str, project: str, suffixes: tuple[str
         if name.lower().endswith(suffixes)
     ][:_PACKAGE_FILES]
     notices = [n for n in map(_notice, map(_read_head, files)) if n.holders]
-    if len(notices) * 2 < len(files) or not notices:
+    if not notices or len(notices) < len(files) * _NOTICED_SHARE:
         return False
     survey = _survey(root, suffixes)
-    return survey.has_shelves and all(
-        _foreign(n, survey, project, off_shelf=True) for n in notices
-    )
+    return survey.has_shelves and all(_foreign(n, survey, project, off_shelf=True) for n in notices)
 
 
 # --------------------------------------------------------------------------
@@ -301,7 +302,7 @@ _README_LINES = 15
 _COPY_SENTENCE_RE = re.compile(
     r"^\W*(?:(?:this|these|the)\s+(?:[\w`'.\-]+\s+){0,4}?(?:is|are|was|were|has been|have been)\s+"
     r"(?:[\w`'\-]+\s+){0,3}?)?"
-    r"(?:(?:copy|copies|fork|vendored (?:copy|version|fork))\s+of\b"
+    r"(?:(?:copy|copies|fork|(?:vendored|forked|shaded) (?:copy|version))\s+of\b"
     r"|(?:forked|copied|vendored|taken|imported)\s+(?:\w+\s+)?from\b)",
     re.IGNORECASE,
 )
@@ -310,9 +311,7 @@ _COPY_SENTENCE_RE = re.compile(
 def in_readme_copy(normalized: str, root: str) -> bool:
     """Whether a README above the file, below the root, says its folder is a copy."""
     parts = PurePosixPath(normalized).parts[:-1]
-    return any(
-        _readme_says_copy(os.path.join(root, *parts[: i + 1])) for i in range(len(parts))
-    )
+    return any(_readme_says_copy(os.path.join(root, *parts[: i + 1])) for i in range(len(parts)))
 
 
 @lru_cache(maxsize=16384)
