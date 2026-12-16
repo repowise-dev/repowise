@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import replace_with_retry
+from repowise.core.procutils import try_lock_file, unlock_file
 
 _GITHUB_REPO = "repowise-dev/repowise"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
@@ -181,6 +183,47 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
             tar.extractall(root, members=members)
 
 
+def _publish_web_cache(staged: Path) -> None:
+    """Move a prepared bundle into place, restoring the previous one on failure."""
+    cache = _WEB_CACHE_DIR
+    backup = cache.with_name(f".{cache.name}.previous")
+    with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
+        if not try_lock_file(lock):
+            raise OSError("another process is replacing the web UI cache")
+        try:
+            if backup.exists():
+                if cache.exists():
+                    shutil.rmtree(backup)
+                else:
+                    replace_with_retry(backup, cache)
+            if cache.exists():
+                replace_with_retry(cache, backup)
+            try:
+                replace_with_retry(staged, cache)
+            except OSError:
+                if backup.exists():
+                    replace_with_retry(backup, cache)
+                raise
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+        finally:
+            unlock_file(lock)
+
+
+def _install_web_archive(archive: Path, version: str) -> None:
+    parent = _WEB_CACHE_DIR.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{_WEB_CACHE_DIR.name}.new-", dir=parent) as path:
+        staged = Path(path)
+        _safe_extract_tar(archive, staged)
+        if not (staged / "server.js").is_file():
+            raise ValueError("archive does not contain server.js")
+        marker = staged / _MARKER_FILE.name
+        marker.unlink(missing_ok=True)
+        marker.write_text(version, encoding="utf-8")
+        _publish_web_cache(staged)
+
+
 def _download_web(version: str) -> bool:
     """Download pre-built web frontend from GitHub releases."""
     import httpx
@@ -189,39 +232,28 @@ def _download_web(version: str) -> bool:
     url = f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/repowise-web.tar.gz"
 
     console.print(f"[dim]Downloading web UI ({url})...[/dim]")
+    tmp_path = None
     try:
-        tmp_path = None
-        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-            tmp_path = tmp.name
-            with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
-                resp.raise_for_status()
-                for chunk in resp.iter_bytes(chunk_size=65536):
-                    tmp.write(chunk)
-    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-        console.print(f"[yellow]Could not download web UI: {exc}[/yellow]")
-        if tmp_path:
-            os.unlink(tmp_path)
-        return False
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
+                    resp.raise_for_status()
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        tmp.write(chunk)
+        except (httpx.HTTPStatusError, httpx.RequestError, OSError) as exc:
+            console.print(f"[yellow]Could not download web UI: {exc}[/yellow]")
+            return False
 
-    try:
-        _WEB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        # Clean old cache
-        for item in _WEB_CACHE_DIR.iterdir():
-            if item.is_dir():
-                shutil.rmtree(item)
-            else:
-                item.unlink()
-
-        _safe_extract_tar(Path(tmp_path), _WEB_CACHE_DIR)
-
-        _MARKER_FILE.write_text(version)
+        _install_web_archive(tmp_path, version)
         console.print("[green]Web UI downloaded and cached.[/green]")
         return True
     except Exception as exc:
         console.print(f"[yellow]Failed to extract web UI: {exc}[/yellow]")
         return False
     finally:
-        os.unlink(tmp_path)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _build_local_web(web_dir: Path, npm: str) -> bool:

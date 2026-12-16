@@ -418,6 +418,8 @@ def fake_download(monkeypatch, tmp_path) -> dict:
 
 def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download) -> None:
     web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
     (web_cache / "stale.js").write_text("old")
     (web_cache / "old_dir").mkdir()
     fake_download["body"] = _tarball({"server.js": b"// new", ".next/x.js": b"1"})
@@ -430,6 +432,7 @@ def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download)
         )
     ]
     assert sorted(p.name for p in web_cache.iterdir()) == [".next", ".version", "server.js"]
+    assert (web_cache / "server.js").read_text() == "// new"
     assert (web_cache / ".version").read_text() == "1.2.3"
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
@@ -451,6 +454,29 @@ def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> Non
     assert serve_cmd._download_web("1.2.3") is False
     assert not (web_cache / ".version").exists()
     assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_download_web_rolls_back_a_failed_promotion(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    replace = _web_assets.replace_with_retry
+
+    def cannot_promote(src, dst):
+        if src.name.startswith(f".{web_cache.name}.new-"):
+            assert (src / "server.js").read_text() == "// new"
+            assert (src / ".version").read_text() == "1.2.3"
+            raise PermissionError("cache directory is busy")
+        replace(src, dst)
+
+    monkeypatch.setattr(_web_assets, "replace_with_retry", cannot_promote)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "// old"
+    assert (web_cache / ".version").read_text() == "1.2.2"
+    assert not list(web_cache.parent.glob(f".{web_cache.name}.new-*"))
+    assert not web_cache.with_name(f".{web_cache.name}.previous").exists()
 
 
 @pytest.fixture
