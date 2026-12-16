@@ -112,7 +112,7 @@ def post_azure_thread(
     # Azure Pipelines building a GitHub or Bitbucket pull request sets the same
     # variable to that host's own id.
     provider = env.get("BUILD_REPOSITORY_PROVIDER", "TfsGit")
-    if not pull_request.isdigit() or provider != "TfsGit":
+    if not _is_number(pull_request) or provider != "TfsGit":
         click.echo(
             "Not an Azure Repos pull-request build, so no pull-request thread is posted.",
             err=True,
@@ -127,6 +127,8 @@ def post_azure_thread(
             err=True,
         )
         return
+    _warn_plain_http(collection)
+
     def run():
         threads = threads_path(project, repository, int(pull_request))
         with AzureDevOpsClient(collection, token, transport=transport) as client:
@@ -148,6 +150,19 @@ def post_azure_thread(
         return answer["id"], created
 
     _report("pull-request thread", run)
+
+
+def _is_number(value: str) -> bool:
+    """A pull request number as CI variables hold one: ASCII digits only."""
+    return value.isascii() and value.isdigit() and len(value) <= 9
+
+
+def _warn_plain_http(url: str) -> None:
+    if url.lower().startswith("http://"):
+        click.echo(
+            f"Warning: {url} is plain http, so the token crosses the network unencrypted.",
+            err=True,
+        )
 
 
 def _reference_marker(key: str) -> str:
@@ -181,6 +196,7 @@ def _report(what: str, run) -> None:
 
     try:
         comment_id, created = run()
+        comment_id = int(comment_id)  # the host's answer, printed below
     except ForgeApiError as exc:
         click.echo(f"Could not post the {what}. {exc}", err=True)
         return

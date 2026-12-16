@@ -104,7 +104,9 @@ def _env(origin: str, **extra: str) -> dict[str, str]:
 def _post(azure: FakeAzure, rows, capsys, **env: str) -> tuple[str, list]:
     with serve(azure.handle) as (origin, seen):
         post_azure_thread(rows, env=_env(origin, **env))
-    return capsys.readouterr().err.strip(), seen
+    # The local server is plain http, which the poster warns about first.
+    said = capsys.readouterr().err.strip().split("\n")
+    return "\n".join(line for line in said if not line.startswith("Warning: ")), seen
 
 
 def test_the_first_run_posts_one_closed_thread_with_hidden_markers(capsys) -> None:
@@ -249,7 +251,7 @@ def test_the_command_posts_with_the_flag(tmp_path) -> None:
         )
     assert result.exit_code == 0
     assert result.stdout.strip() == "warn"
-    assert result.stderr.strip() == "Posted pull-request thread 1."
+    assert result.stderr.strip().endswith("\nPosted pull-request thread 1.")
 
 
 def test_an_edit_refused_for_another_reason_never_posts_a_second_comment() -> None:
@@ -288,3 +290,12 @@ def test_a_url_that_cannot_be_used_is_reported_not_raised(capsys, env, expected)
     post_azure_thread(_rows(), env={**_env("https://x.example"), **env})
     said = capsys.readouterr().err
     assert said.startswith("Could not post the pull-request thread") and expected in said
+
+
+def test_a_plain_http_collection_is_warned_about(capsys) -> None:
+    azure = FakeAzure()
+    with serve(azure.handle) as (origin, _):
+        post_azure_thread(_rows(), env=_env(origin))
+    said = capsys.readouterr().err.strip()
+    assert said.startswith("Warning: http://127.0.0.1:") and "unencrypted" in said
+    assert said.endswith("Posted pull-request thread 1.")

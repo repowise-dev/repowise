@@ -99,7 +99,7 @@ class ForgeApi:
         """*url* (a next-page link from an answer) when it is on the API's own origin."""
         a, b = urlsplit(url), urlsplit(self.api_url)
         if (a.scheme, a.netloc) != (b.scheme, b.netloc):
-            raise self.error(f"{self.label} sent a next page on another host: {url}")
+            raise self.error(self._redact(f"{self.label} sent a next page on another host: {url}"))
         return url
 
     def send(
