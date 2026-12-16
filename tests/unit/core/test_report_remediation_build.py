@@ -641,3 +641,11 @@ def test_an_unknown_override_value_is_a_usage_error(tmp_path: Path, line: str) -
     profile.write_text(line + "\n", encoding="utf-8")
     result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
     assert result.exit_code == 2 and "is not one of" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("line", ["phase_overrides: [wp-a]", "disposition_overrides: keep"])
+def test_an_override_that_is_not_a_mapping_is_a_usage_error(tmp_path: Path, line: str) -> None:
+    profile = tmp_path / "p.yaml"
+    profile.write_text(line + "\n", encoding="utf-8")
+    result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
+    assert result.exit_code == 2 and "expected a mapping" in " ".join(result.output.split())

@@ -334,8 +334,11 @@ async def _read_all(
 
 def _check_overrides(profile: Mapping[str, Any]) -> None:
     for key, allowed in (("phase_overrides", PHASES), ("disposition_overrides", DISPOSITIONS)):
-        for name, value in (profile.get(key) or {}).items():
-            if value not in allowed:
+        overrides = profile.get(key) or {}
+        if not isinstance(overrides, Mapping):
+            raise ValueError(f"{key}: expected a mapping, got {type(overrides).__name__}")
+        for name, value in overrides.items():
+            if value not in list(allowed):
                 raise ValueError(f"{key}: {name}: {value!r} is not one of {list(allowed)}")
 
 
