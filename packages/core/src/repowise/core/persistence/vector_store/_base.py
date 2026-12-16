@@ -8,9 +8,11 @@ re-exported from the package ``__init__`` so the historical import path
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
+import os
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -22,6 +24,7 @@ from ..search import FILE_VOCABULARY_KEY, SearchResult
 
 __all__ = [
     "EMBED_BATCH_MAX_ITEMS",
+    "EMBED_MAX_CHARS_ENV",
     "EMBED_TEXT_MAX_CHARS",
     "FILE_VOCABULARY_KEY",
     "STORED_SNIPPET_CHARS",
@@ -29,6 +32,7 @@ __all__ = [
     "BatchEmbeddingError",
     "VectorStore",
     "cap_embed_text",
+    "embed_text_max_chars",
     "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
@@ -91,6 +95,11 @@ EMBED_BATCH_MAX_ITEMS = 16
 # recovered by a bounded, smaller retry in the reindex command.
 EMBED_TEXT_MAX_CHARS = 16_000
 
+#: Overrides the cap for a model with another input window, for example a
+#: self-hosted 512-token model behind an OpenAI-compatible server, which
+#: rejects every page cut at the default.
+EMBED_MAX_CHARS_ENV = "REPOWISE_EMBEDDING_MAX_CHARS"
+
 # How much of a page's content a vector row keeps for its evidence snippet.
 #
 # Defined here rather than in a backend because it belongs to the item every
@@ -132,6 +141,23 @@ def consume_truncated_embed_count() -> int:
         return count
 
 
+def embed_text_max_chars() -> int:
+    """The per-input cap: ``$REPOWISE_EMBEDDING_MAX_CHARS`` when set, else the default."""
+    return _parse_max_chars(os.environ.get(EMBED_MAX_CHARS_ENV, "").strip())
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_max_chars(raw: str) -> int:
+    # Cached per value, so a bad setting warns once per process, not per page.
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    if raw:
+        logger.warning(
+            "%s=%r is not a positive integer; using %d", EMBED_MAX_CHARS_ENV, raw, EMBED_TEXT_MAX_CHARS
+        )
+    return EMBED_TEXT_MAX_CHARS
+
+
 def cap_embed_text(page_id: str, text: str) -> str:
     """Return text bounded for one embedding input and report any loss.
 
@@ -140,7 +166,8 @@ def cap_embed_text(page_id: str, text: str) -> str:
     fail during ``doctor --repair`` or reindex's per-item isolation depending
     solely on which writer happened to touch it.
     """
-    if len(text) <= EMBED_TEXT_MAX_CHARS:
+    cap = embed_text_max_chars()
+    if len(text) <= cap:
         return text
     global _truncated_embed_count
     with _truncation_lock:
@@ -151,10 +178,10 @@ def cap_embed_text(page_id: str, text: str) -> str:
         "embed_text_truncated page_id=%s chars=%d chars_dropped=%d cap=%d",
         page_id,
         len(text),
-        len(text) - EMBED_TEXT_MAX_CHARS,
-        EMBED_TEXT_MAX_CHARS,
+        len(text) - cap,
+        cap,
     )
-    return text[:EMBED_TEXT_MAX_CHARS]
+    return text[:cap]
 
 
 def embed_item(
@@ -258,7 +285,7 @@ def iter_embed_chunks(
 ) -> Iterator[tuple[list[tuple[str, str, dict]], list[str]]]:
     """Yield ``(chunk, capped_texts)`` slices sized for one embedder request.
 
-    Text past :data:`EMBED_TEXT_MAX_CHARS` is dropped, and dropping it is
+    Text past :func:`embed_text_max_chars` is dropped, and dropping it is
     reported. The cap was sized when the largest page in a corpus was well
     under it, so for a long time it bound on nothing; a corpus whose page mix
     has since changed can push pages over it, and the characters past the cut
