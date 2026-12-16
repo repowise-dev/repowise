@@ -118,6 +118,7 @@ _OSS_COMMANDS: tuple[tuple[str, str], ...] = (
     ("mark", "mark_cmd:mark_command"),
     ("doctor", "doctor_cmd:doctor_command"),
     ("grammars", "grammars_cmd:grammars_group"),
+    ("offline", "offline_cmd:offline_group"),
     ("watch", "watch_cmd:watch_command"),
     ("serve", "serve_cmd:serve_command"),
     ("mcp", "mcp_cmd:mcp_command"),
