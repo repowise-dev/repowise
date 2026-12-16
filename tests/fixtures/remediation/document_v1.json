@@ -768,7 +768,7 @@
       }
     }
   },
-  "sellable": {
+  "finding_precision": {
     "version": "2026-12-16",
     "rows": []
   },
