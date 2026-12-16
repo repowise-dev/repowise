@@ -313,7 +313,7 @@ module in the last column and call `.register(name, impl)`, for example
 
 | Seam | Registry object | One or every | When it runs | On failure | Defined in |
 |------|-----------------|--------------|--------------|------------|------------|
-| `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores component events | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
+| `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores its events, and after `evidence add` stores a new production error group | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
 | `index-persistence` | `index_persistence` | every | `apply` inside each index write's transaction, before commit (mode `checkpoint` for init's checkpoint). `publish` after the commit, except after the checkpoint | an `apply` failure rolls back and propagates (in the checkpoint it is logged and the final write applies). A `publish` failure propagates and the commit stays | `packages/core/src/repowise/core/pipeline/index_persistence.py` |
 | `report-section` | `report_sections` | every | `repowise report` builds a document | the section becomes one inconclusive item marked `failed`; other sections run | `packages/core/src/repowise/core/report/model.py` |
 | `first-look-section` | `first_look_sections` | every | `repowise report repo` collects its sections | `UnavailableError` marks the section unavailable with its message; any other exception is logged and the section reads "Could not be read from this index."; other sections run | `packages/core/src/repowise/core/report/first_look/model.py` |
@@ -334,6 +334,12 @@ module in the last column and call `.register(name, impl)`, for example
 | `chat-hooks` | `turn_hooks` | one | each chat turn (preflight, usage, events) | a `preflight`, `on_usage` or `on_event` failure is logged and ends the turn with an error event | `packages/server/src/repowise/server/chat_seams.py` |
 | `chat-dataset` | `datasets` | every | the chat `chart` tool lists or loads a dataset | returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_datasets/__init__.py` |
 | `chat-view` | `view_builders` | every | chat builds a view of a tool result | logged and returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_views.py` |
+
+An `event-sink` receives each event as CloudEvents JSON. Its `type` is
+`dev.repowise.<subject>.<predicate>.0.1.0` and `data["repowise.kind"]` names
+the kind: the component kinds, plus `security_finding_introduced`,
+`health_regression` and `new_error_group`, each with the file or function in
+`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)).
 
 "Propagates" means the command, request or chat turn fails with the
 exception. `get(name)` with an unknown name raises `KeyError` listing the
