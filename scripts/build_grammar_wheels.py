@@ -35,9 +35,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = ROOT / "packages" / "grammars"
 
-# The pack release the libraries come from. A unit test holds it to the
-# version uv.lock installs, so the wheels carry the grammars CI tests the
-# queries against.
+# The pack release the libraries come from. Unit tests hold it to the version
+# uv.lock installs, so the wheels carry the grammars CI tests the queries
+# against, and to repowise's upper bound on the pack, so no install resolves a
+# release newer than the wheels.
 PACK_VERSION = "1.29.0"
 RELEASE_URL = (
     "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v{version}/{name}"

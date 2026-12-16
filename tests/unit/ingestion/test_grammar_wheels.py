@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from packaging.requirements import Requirement
 
 from repowise.core.ingestion.parser import grammars
 
@@ -62,6 +63,20 @@ def test_the_wheels_come_from_the_pack_release_uv_lock_installs(build: ModuleTyp
     """CI tests the queries against the locked pack, so the wheels carry those grammars."""
     assert _locked_pack()["version"] == build.PACK_VERSION, (
         "bump PACK_VERSION in scripts/build_grammar_wheels.py and release repowise-grammars"
+    )
+
+
+def test_no_install_resolves_a_pack_newer_than_the_wheels(build: ModuleType) -> None:
+    """The wheel is unused under any other pack release, and grammars download again."""
+    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    (pack,) = (
+        requirement
+        for requirement in map(Requirement, project["dependencies"])
+        if requirement.name == "tree-sitter-language-pack"
+    )
+    upper = [spec.version for spec in pack.specifier if spec.operator == "<="]
+    assert upper == [build.PACK_VERSION], (
+        "the tree-sitter-language-pack bound in pyproject.toml must be PACK_VERSION"
     )
 
 

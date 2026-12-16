@@ -3639,7 +3639,7 @@ requires-dist = [
     { name = "tree-sitter-java", specifier = ">=0.23,<1" },
     { name = "tree-sitter-javascript", specifier = ">=0.23,<1" },
     { name = "tree-sitter-kotlin", specifier = ">=1,<2" },
-    { name = "tree-sitter-language-pack", specifier = ">=1.14,<2" },
+    { name = "tree-sitter-language-pack", specifier = ">=1.14,<=1.29.0" },
     { name = "tree-sitter-luau", specifier = ">=1.2,<2" },
     { name = "tree-sitter-objc", specifier = ">=3.0.2,<4" },
     { name = "tree-sitter-pascal", specifier = ">=0.11,<1" },
