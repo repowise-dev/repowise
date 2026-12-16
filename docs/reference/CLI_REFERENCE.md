@@ -2199,7 +2199,7 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex) into `DIR`, printing each with its cache
+Download the grammars that otherwise download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL) into `DIR`, printing each with its cache
 state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
 
 ```bash
