@@ -833,16 +833,20 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
         for match in matches
         for n in match.get("type.param", ())
     ]
-    for match in matches:
-        for capture in ("param.type", "type.mention"):
-            for node in match.get(capture, ()):
-                name = _java_written_type(node, src)
-                if not name or name == "var":
-                    continue
-                key = (name, node.start_point[0] + 1, _java_mention_kind(node, capture))
-                if key not in seen:
-                    seen.add(key)
-                    out.append(TypeMention(*key))  # type: ignore[arg-type]
+    captured = (
+        (node, capture)
+        for match in matches
+        for capture in ("param.type", "type.mention")
+        for node in match.get(capture, ())
+    )
+    for node, capture in captured:
+        name = _java_written_type(node, src)
+        if not name or name == "var":
+            continue
+        key = (name, node.start_point[0] + 1, _java_mention_kind(node, capture))
+        if key not in seen:
+            seen.add(key)
+            out.append(TypeMention(*key))  # type: ignore[arg-type]
     return out
 
 

@@ -429,11 +429,7 @@ class JavaTypeVisibility:
         if found is None:
             return None
         if found.binding == "qualified":
-            index = self._get_jvm_index()
-            in_repo = index is not None and (
-                index.files_for_fqn(written) or index.files_for_member_fqn(written)
-            )
-            return None if in_repo else found
+            return None if self._java_fqn_in_repo(written) else found
         head = written.partition(".")[0]
         if self._java_scope_shadows(file_path, scope_id, head):
             return None
@@ -460,6 +456,13 @@ class JavaTypeVisibility:
             )
             held = self._java_outside_super_held = (file_path, outside)
         return held[1]
+
+    def _java_fqn_in_repo(self, fqn: str) -> bool:
+        """Whether a fully qualified name is a repo type, or a member of one."""
+        index = self._get_jvm_index()
+        return index is not None and bool(
+            index.files_for_fqn(fqn) or index.files_for_member_fqn(fqn)
+        )
 
     def _java_scope_shadows(self, file_path: str, scope_id: str, name: str) -> bool:
         """Whether a type parameter or a repo type *scope_id* sees is named *name*.
