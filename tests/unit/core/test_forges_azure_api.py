@@ -263,3 +263,28 @@ def test_an_edit_refused_for_another_reason_never_posts_a_second_comment() -> No
             ["ours"], previous=lambda c: c, render=lambda p: "body", edit=edit, post=posted.append
         )
     assert posted == []
+
+
+def test_a_host_echoing_the_request_never_puts_the_token_in_a_message(capsys) -> None:
+    def handle(method, path, query, headers, body):
+        return 502, {"message": f"bad gateway for {headers.get('Authorization')}"}, {}
+
+    with serve(handle) as (origin, _):
+        post_azure_thread(_rows(), env=_env(origin))
+    said = capsys.readouterr().err
+    encoded = base64.b64encode(b":build-token").decode()
+    assert "answered 502" in said and "***" in said
+    assert encoded not in said and "build-token" not in said
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"SYSTEM_COLLECTIONURI": "https://tfs.corp.example:port/tfs/"}, "is not valid"),
+        ({"SYSTEM_TEAMPROJECT": ".."}, "is not a project and repository"),
+    ],
+)
+def test_a_url_that_cannot_be_used_is_reported_not_raised(capsys, env, expected) -> None:
+    post_azure_thread(_rows(), env={**_env("https://x.example"), **env})
+    said = capsys.readouterr().err
+    assert said.startswith("Could not post the pull-request thread") and expected in said

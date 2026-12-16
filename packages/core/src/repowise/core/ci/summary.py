@@ -181,7 +181,9 @@ def fingerprints_in(body: str) -> frozenset[str]:
 
 
 # A hidden marker, and the same marker as a Markdown link reference definition.
-_HTML_MARKER = re.compile(r"[ \t]*<!-- ([A-Za-z0-9_.:/-]+) -->")
+# Only at the end of a line, where render_comment puts them: a finding's own
+# text that happens to hold marker-like characters stays as written.
+_HTML_MARKER = re.compile(r"[ \t]*<!-- ([A-Za-z0-9_.:/-]+) -->$")
 _REFERENCE_MARKER = re.compile(r"^\[//\]: # \(([A-Za-z0-9_.:/-]+)\)$", re.MULTILINE)
 
 

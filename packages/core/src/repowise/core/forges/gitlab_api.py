@@ -57,7 +57,13 @@ class GitLabClient(ForgeApi):
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        super().__init__(api_url, {"PRIVATE-TOKEN": token}, timeout=timeout, transport=transport)
+        super().__init__(
+            api_url,
+            {"PRIVATE-TOKEN": token},
+            timeout=timeout,
+            transport=transport,
+            secrets=(token,),
+        )
 
     def paginate(self, path: str, *, params: Mapping[str, Any] | None = None) -> Iterator[Any]:
         """Every item of a list endpoint, page by page, following GitLab's ``Link`` header."""

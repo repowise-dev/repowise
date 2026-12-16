@@ -62,8 +62,12 @@ class ForgeApi:
         *,
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
+        secrets: Iterable[str] = (),
     ) -> None:
         self.api_url = api_url.rstrip("/")
+        #: The token in every form it is sent in, blanked from any message.
+        # Shorter than any real token: blanking it would garble the message.
+        self._secrets = tuple(s for s in secrets if len(s) >= 8)
         self._http = httpx.Client(
             headers=dict(headers), timeout=timeout, transport=transport, follow_redirects=False
         )
@@ -116,10 +120,12 @@ class ForgeApi:
         for wait in (*_BACKOFF, None):
             try:
                 response = self._http.request(method, url, params=params, json=json)
+            except httpx.InvalidURL as exc:
+                raise self.error(f"{self.label}'s API URL {self.api_url} is not valid.") from exc
             except httpx.HTTPError as exc:
                 if wait is None or not _worth_retrying(idempotent, exc=exc):
                     raise self.error(
-                        f"Could not reach {self.label} at {self.api_url}: {exc}"
+                        self._redact(f"Could not reach {self.label} at {self.api_url}: {exc}")
                     ) from exc
                 time.sleep(wait)
                 continue
@@ -142,9 +148,14 @@ class ForgeApi:
         status = response.status_code
         if status in self.status_hints:
             return self.error(self.status_hints[status].format(path=path), status)
-        return self.error(
-            f"{self.label} answered {status} to {method} {path}: {_reason(response)}", status
-        )
+        reason = self._redact(_reason(response))
+        return self.error(f"{self.label} answered {status} to {method} {path}: {reason}", status)
+
+    def _redact(self, text: str) -> str:
+        """*text* without the token: a host or proxy can echo a request into its answer."""
+        for secret in self._secrets:
+            text = text.replace(secret, "***")
+        return text
 
 
 def _worth_retrying(idempotent: bool, *, status: int = 0, exc: Exception | None = None) -> bool:

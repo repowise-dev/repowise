@@ -72,10 +72,15 @@ class AzureDevOpsClient(ForgeApi):
             {"Authorization": f"Basic {basic}", "Accept": "application/json"},
             timeout=timeout,
             transport=transport,
+            secrets=(token, basic),
         )
 
 
 def threads_path(project: str, repository: str, pull_request: int) -> str:
+    """The pull request's threads, under the collection URL."""
+    if {project, repository} & {".", ".."}:
+        # httpx would resolve a dot segment and leave the collection path.
+        raise ValueError(f"{project}/{repository} is not a project and repository.")
     return (
         f"{quote(project, safe='')}/_apis/git/repositories/{quote(repository, safe='')}"
         f"/pullRequests/{int(pull_request)}/threads"

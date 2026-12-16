@@ -127,9 +127,8 @@ def post_azure_thread(
             err=True,
         )
         return
-    threads = threads_path(project, repository, int(pull_request))
-
     def run():
+        threads = threads_path(project, repository, int(pull_request))
         with AzureDevOpsClient(collection, token, transport=transport) as client:
 
             def edit(found, body):
