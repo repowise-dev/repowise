@@ -1287,9 +1287,15 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there gets a
-  key from outside `.repowise/.env` only after you confirm in Settings or
-  `repowise init`.
+- Because `config.yaml` may be committed, a non-local base URL there is used
+  only after you confirm it on this machine, with or without a key, since the
+  requests carry the repo's code. Confirm it by running
+  `repowise config set <provider>.base_url <url>` in a terminal, or by saving
+  it in Settings. Run from a script or an agent with no console, that command
+  writes the value without confirming it.
+  A key in the repo's own `.repowise/.env` needs no confirmation, unless that
+  file links to another one. A base URL from your shell or the web UI's
+  global default is yours already and needs none.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1306,7 +1312,7 @@ openai: {base_url: http://localhost:1234/v1}
 <!-- BEGIN GENERATED settings:provider-endpoints (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. |
+| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. A non-local one is used once confirmed on this machine, and setting it with repowise config set confirms it. |
 <!-- END GENERATED settings:provider-endpoints -->
 
 ## Embeddings (for semantic search)
@@ -1346,9 +1352,9 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
   `.repowise/.env`.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
-  of the provider's `*_BASE_URL` variable. The same key guard applies, so a
-  non-local URL there gets a key from outside `.repowise/.env` only after you
-  confirm it. An `openai.base_url` set for a chat-only local server therefore
+  of the provider's `*_BASE_URL` variable. The same confirmation applies, so
+  a non-local URL there is used only after you confirm it, keyless embedders
+  such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 
 ### Gemini Embedding 2

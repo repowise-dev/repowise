@@ -10,7 +10,7 @@ flag > ``REPOWISE_EMBEDDER`` > the repo's ``embedder`` pin > detection from
 the keys present > ``~/.repowise/config.yaml``'s ``embedder`` > ``mock``.
 
 Endpoint: the repo's ``<name>: {base_url: ...}`` block (the one the LLM
-provider of the same name reads, under the same key guard) > the embedder's
+provider of the same name reads, under the same endpoint guard) > the embedder's
 ``*_BASE_URL`` variable.
 
 Credentials: process env > the repo's ``.repowise/.env`` >
@@ -36,6 +36,7 @@ from repowise.core.providers.llm.resolve import (
     check_repo_base_url,
     first_found,
     found,
+    key_origin,
     read_repo_config,
     read_repo_env,
     repo_getenv,
@@ -378,24 +379,18 @@ def _repo_base_url(name: str, repo_path: Path | str | None) -> str | None:
 
 
 def _key_source(name: str, lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
-    """Where the key came from, in the terms :func:`check_repo_base_url` uses.
-
-    A key counts as the repo's own when it was read from this repo's
-    ``.repowise/.env``, directly or after a command loaded that file into the
-    environment, and the file is not a link to another one.
-    """
-    from repowise.core.repo_env import loaded_from_repo_dotenv
-
-    if not lookup.key:
-        return None
-    if repo_path is None:
-        return "outside the repo"
-    repo = Path(repo_path)
-    env_file = repo / ".repowise" / ".env"
-    own = (lookup.searched[-1] == str(env_file) and not env_file.is_symlink()) or any(
-        loaded_from_repo_dotenv(var, lookup.key, repo) for var in EMBEDDER_KEY_ENVS.get(name, ())
+    """Where the key came from, in the terms :func:`check_repo_base_url` uses."""
+    read_from_repo_env = (
+        bool(lookup.searched)
+        and repo_path is not None
+        and (lookup.searched[-1] == str(Path(repo_path) / ".repowise" / ".env"))
     )
-    return ".repowise/.env" if own else "outside the repo"
+    return key_origin(
+        lookup.key,
+        EMBEDDER_KEY_ENVS.get(name, ()),
+        repo_path,
+        read_from_repo_env=read_from_repo_env,
+    )
 
 
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
@@ -404,7 +399,8 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
     Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` points
-    a key from outside the repo at a host nobody confirmed on this machine.
+    the embedder at a host nobody confirmed on this machine, unless its key
+    is the repo's own.
     """
     model = embedding_model_for(name, repo_path)
     kwargs: dict[str, Any] = {"model": model} if model else {}
