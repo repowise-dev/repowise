@@ -309,8 +309,11 @@ async def _open_repo_context(repo: str | None) -> Any:
             _engine=None,
         )
         return await _keep_to_served_repo(ctx)
+    return await _workspace_repo_context(registry, repo)
 
-    # Workspace mode — resolve via registry
+
+async def _workspace_repo_context(registry: Any, repo: str | None) -> Any:
+    """The context of the workspace member *repo* names, the default without one."""
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(
