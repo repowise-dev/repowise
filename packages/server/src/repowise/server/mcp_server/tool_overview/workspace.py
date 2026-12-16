@@ -17,6 +17,7 @@ from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, sum_fields
 from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._workspace_routing import allowed_aliases
 from repowise.server.mcp_server.tool_overview.pages import _is_prose_line, _load_overview_page
 from repowise.server.mcp_server.tool_overview.surface import _tool_surface_guide
 
@@ -125,7 +126,12 @@ def _build_workspace_footer() -> dict | None:
         return None
 
     default_alias = registry.get_default_alias()
-    other_repos = [a for a in registry.get_all_aliases() if a != default_alias]
+    allowed = allowed_aliases()
+    other_repos = [
+        a
+        for a in registry.get_all_aliases()
+        if a != default_alias and (allowed is None or a in allowed)
+    ]
     if not other_repos:
         return None
 

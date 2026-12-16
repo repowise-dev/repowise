@@ -23,7 +23,7 @@ from repowise.core.generation.page_redirects import (
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.tombstoned_pages import retired_page_successor
 from repowise.core.persistence.models import _now_utc
-from repowise.server.deps import get_db_session, scoped_repo_id, verify_api_key
+from repowise.server.deps import RoutingRepoId, get_db_session, scoped_repo_id, verify_api_key
 from repowise.server.schemas import (
     JobAcceptedResponse,
     PageResponse,
@@ -273,6 +273,7 @@ async def get_page_versions_by_query(
     request: Request,
     page_id: str = Query(..., description="Page ID"),
     limit: int = Query(50, ge=1, le=200),
+    _repo_id: RoutingRepoId = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> list[PageVersionResponse]:
     """Get version history for a wiki page (page_id as query param)."""
@@ -295,6 +296,7 @@ async def update_page_notes(
     request: Request,
     body: PageNotesUpdate,
     page_id: str = Query(..., description="Page ID"),
+    _repo_id: RoutingRepoId = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> PageResponse:
     """Set or clear the human-curated note pinned above a page's generated

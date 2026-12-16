@@ -148,12 +148,13 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         if repo_id.startswith("ws:"):
             return []
         vs = await resolve_repo_vector_store(request.app.state, repo_id)
-        target = primary_vs if vs is None else vs
         # None, not [], so the caller can serve this repo lexically. An empty
-        # list here would be indistinguishable from "nothing matched".
-        if not store_has_semantic_vectors(target):
+        # list here would be indistinguishable from "nothing matched". A repo
+        # with no store of its own is never answered from the primary's: those
+        # pages belong to another repo.
+        if vs is None or not store_has_semantic_vectors(vs):
             return None
-        return await target.search(query, limit=limit)
+        return await vs.search(query, limit=limit)
 
     if ws_config is None:
         # Single-repo mode. Startup resolves the primary store from the same

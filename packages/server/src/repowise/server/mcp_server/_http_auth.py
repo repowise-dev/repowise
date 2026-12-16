@@ -11,6 +11,7 @@ authenticator therefore plugs in by listing its ``authorization_servers``.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from repowise.core.registry import ToolEntry
 from repowise.server.auth import (
     Action,
     Authenticator,
@@ -45,6 +47,9 @@ from repowise.server.auth import (
 
 #: Lists repos rather than reading one; it filters its own output to the scope.
 _SELF_SCOPED_TOOLS = frozenset({"list_repos"})
+#: Takes ``repo`` as a filter over the whole workspace, so without one it
+#: answers about every repo rather than the default one.
+_WORKSPACE_WIDE_WITHOUT_REPO = frozenset({"get_conformance"})
 
 WELL_KNOWN = "/.well-known/oauth-protected-resource"
 #: Externally visible base URL (``https://host[/prefix]``) for the metadata and
@@ -275,9 +280,8 @@ def _call_targets(arguments: dict[str, Any]) -> list[tuple[str | None, ...]]:
     return [(_state._served_repo_id, name)]
 
 
-def tool_action(tool: str) -> Action:
-    """``WRITE`` for a tool declared mutating, or one the registry does not
-    know (fail closed); otherwise ``READ``."""
+def _tool_entry(tool: str) -> ToolEntry | None:
+    """The registry's entry for *tool*, or None for a name it does not know."""
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.mcp_server import ensure_full_surface
 
@@ -288,8 +292,37 @@ def tool_action(tool: str) -> Action:
             ensure_full_surface()
         for entry in mcp_tool_registry.entries():
             if entry.name == tool:
-                return action_for_safety(entry.safety)
-    return Action.WRITE
+                return entry
+    return None
+
+
+def tool_action(tool: str) -> Action:
+    """``WRITE`` for a tool declared mutating, or one the registry does not
+    know (fail closed); otherwise ``READ``."""
+    entry = _tool_entry(tool)
+    return Action.WRITE if entry is None else action_for_safety(entry.safety)
+
+
+def _takes_repo(tool: str) -> bool:
+    """Whether *tool* reads a ``repo`` argument. False for a name the registry
+    does not know (fail closed)."""
+    entry = _tool_entry(tool)
+    return entry is not None and "repo" in inspect.signature(entry.fn).parameters
+
+
+def _scope_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """*arguments* as the repo check reads them: the repo the tool will use.
+
+    A tool that takes no ``repo`` ignores one the caller sent, so it stands
+    for nothing. In a workspace such a tool answers across every repo, which
+    is ``repo="all"``; on a single-repo server it reads the served repo.
+    """
+    from repowise.server.mcp_server import _state
+
+    defaults_to_one = tool not in _WORKSPACE_WIDE_WITHOUT_REPO
+    if _takes_repo(tool) and (defaults_to_one or arguments.get("repo")):
+        return arguments
+    return {} if _state._registry is None else {"repo": "all"}
 
 
 def _call_action(tool: str, authorizer: Authorizer) -> Action:
@@ -306,8 +339,9 @@ def tool_allowed(principal: Principal, tool: str, authorizer: Authorizer | None 
 def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> str | None:
     """Why ``principal`` may not make this call, or None when it may.
 
-    ``repo="all"`` is refused for a repository-scoped principal, as before; for
-    any other principal an action-aware authorizer must allow every repo it
+    The repo checked is the one the tool will read (:func:`_scope_arguments`).
+    ``repo="all"`` is refused for a repository-scoped principal; for any other
+    principal an action-aware authorizer must allow every repo it
     expands to.
     """
     authorizer = get_authorizer()
@@ -316,9 +350,13 @@ def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> s
         return f"Tool '{tool}' is outside this credential's scope."
     if tool in _SELF_SCOPED_TOOLS or not checks_repo_access(principal, authorizer):
         return None
+    arguments = _scope_arguments(tool, arguments)
     if arguments.get("repo") == "all":
         if principal.repo_scope is not None:
-            return "repo='all' is not available to a repository-scoped credential."
+            return (
+                "This call reads every repository (repo='all'), which is not "
+                "available to a repository-scoped credential."
+            )
         if not all(
             authorize_repo(principal, ids, action, authorizer) for ids in _call_targets(arguments)
         ):

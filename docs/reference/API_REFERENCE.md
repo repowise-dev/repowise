@@ -131,7 +131,11 @@ Scoped tokens are an optional second credential. List them in
 `~/.repowise/tokens.yaml` (or the file named by `REPOWISE_TOKENS_FILE`) as
 `{id, sha256, repos?, tools?, expires_at?}` entries. `sha256` is the hex digest
 of the token, `repos` and `tools` narrow it to repository ids or names and MCP
-tool names, and `expires_at` is an ISO 8601 time. A token with `tools` is
+tool names, and `expires_at` is an ISO 8601 time. A token with `repos` is checked
+against the repository the route reads: the `repo_id` in its path, or the
+`repo_id` query parameter on a route that documents one. Any other route answers
+it with `403`, except the repository and chat session listings, which return
+only what is in scope. A token with `tools` is
 refused on every REST route except chat, which runs only the tools in its
 scope. The same check guards the MCP streamable HTTP and SSE transports, which
 answer a missing bearer with `401` and

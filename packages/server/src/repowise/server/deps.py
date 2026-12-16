@@ -14,9 +14,11 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, Security
+from fastapi import HTTPException, Query, Request, Security
+from fastapi.dependencies.utils import get_flat_dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -253,6 +255,35 @@ def request_action(request: Request) -> Action:
     return Action.READ if request.method in _READ_METHODS else Action.WRITE
 
 
+def _route_repo_id(request: Request) -> str | None:
+    """The repo this route acts on: ``repo_id`` from the path, or from the query
+    when the route declares that parameter. On any other route a ``repo_id`` in
+    the query says nothing about what the handler returns, so it is no basis
+    for granting access. FastAPI ignores the extra parameter there."""
+    in_path = request.path_params.get("repo_id")
+    if in_path:
+        return in_path
+    dependant = getattr(request.scope.get("route"), "dependant", None)
+    if dependant is None or all(
+        p.alias != "repo_id" for p in get_flat_dependant(dependant).query_params
+    ):
+        return None
+    return request.query_params.get("repo_id")
+
+
+#: ``repo_id`` in the query of a route that names its object another way (a page
+#: id, a JSON body): it routes the session in a workspace, and a repo-scoped
+#: caller must send it. The handler checks the object belongs to that repo.
+RoutingRepoId = Annotated[
+    str | None,
+    Query(
+        alias="repo_id",
+        description="Repository to act in. Routes to its database in workspace mode, "
+        "and is required for a repository-scoped credential.",
+    ),
+]
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
     """The id plus the stored name, so a scope may list either."""
     from repowise.core.persistence import crud
@@ -275,7 +306,7 @@ async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
     if not checks_repo_access(principal, authorizer):
         return
     action = request_action(request)
-    repo_id = request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    repo_id = _route_repo_id(request)
     if repo_id:
         if authorize_repo(principal, (repo_id,), action, authorizer):
             return
@@ -303,7 +334,7 @@ def scoped_repo_id(request: Request) -> str | None:
     principal = request_principal(request)
     if principal is None or not checks_repo_access(principal):
         return None
-    return request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    return _route_repo_id(request)
 
 
 async def verify_api_key(
