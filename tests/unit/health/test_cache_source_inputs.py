@@ -41,7 +41,6 @@ _PARSE_EXEMPT = {
         "its error-node and enclosing-symbol helpers only while building ingestion facts"
     ),
     "ingestion.languages.registry": "folded in by value through grammar_choices()",
-    "ingestion.languages.spec": "the LanguageSpec type the grammar loader's offline check takes",
     "platform.offline": "decides whether a grammar may download, not what a loaded one parses",
     "ingestion.language_configs": "grammars reads it only for its grammar-gap reports",
     "ingestion.models": "types for ingestion's call sites and synthesized symbols",
