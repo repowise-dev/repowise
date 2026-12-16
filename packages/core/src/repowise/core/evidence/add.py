@@ -1075,7 +1075,8 @@ async def store_evidence(
         )
     await _refresh_ran_dead_code(session, repo.id, doc.kind)
     await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
-    await _record_new_error_groups(session, repo.id, write.run_id, doc.kind, stored_class)
+    if not write.restamped:  # a re-added run was judged when first stored
+        await _record_new_error_groups(session, repo.id, write.run_id, doc.kind, stored_class)
     payload = {
         **summary,
         "stored": True,

@@ -566,8 +566,9 @@ def _error_event(repo: Any, run: Any, group: dict[str, Any], at: datetime) -> En
 
 
 def _error_evidence(group: dict[str, Any], run: Any) -> dict[str, Any]:
-    # The readers keep only a path-shaped route template, and ingest stores
-    # one only when it is proved against the index, so neither is a raw request.
+    # A route is named only when it joined a route the index stores: a
+    # template. One that joined nothing may be a raw request path.
+    routed = group["handler"] is not None
     return {
         "basis": "measured",
         "group_key": group["group_key"],
@@ -575,8 +576,8 @@ def _error_evidence(group: dict[str, Any], run: Any) -> dict[str, Any]:
         "level": group["level"],
         "function": group["raised_in"],
         "handler": group["handler"],
-        "method": group["method"],
-        "route": group["route"],
+        "method": group["method"] if routed else None,
+        "route": group["route"] if routed else None,
         "count": group["count"],
         "users": group["users"],
         "workload": run.workload_name,
@@ -608,6 +609,11 @@ def _deliver_after_commit(
 def _on_commit(sync_session: Any) -> None:
     from sqlalchemy.util import await_only
 
+    # SQLAlchemy fires ``after_commit`` when a savepoint is released too, and
+    # every caller records inside one. Only the outermost commit makes the
+    # rows durable; until then the events wait.
+    if sync_session.in_nested_transaction():
+        return
     for events, settings, root in sync_session.info.pop(_PENDING, []):
         try:
             await_only(_deliver(events, settings, root))

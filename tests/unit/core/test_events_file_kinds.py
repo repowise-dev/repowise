@@ -360,7 +360,7 @@ async def test_a_new_production_error_group_is_one_event(repo_db):
                 route="/users/{id}",
                 handler_symbol_id="app/api.py::users",
             ),
-            _error_group(repo_id, "p2", "sentry:other"),
+            _error_group(repo_id, "p2", "sentry:other", method="GET", route="/users/alice"),
         ],
     )
     events = await _record(factory, repo_id, "p2")
@@ -371,6 +371,8 @@ async def test_a_new_production_error_group_is_one_event(repo_db):
     assert new.commit_sha == "d" * 40
     assert new.evidence["function"] == "app/api.py::get_user"
     assert new.evidence["route"] == "/users/{id}" and new.evidence["count"] == 9
+    # A route that joined no stored route may be a raw request path: left out.
+    assert by_key["sentry:other"].evidence["route"] is None
 
     lines = (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8").splitlines()
     assert sorted(json.loads(line)["id"] for line in lines) == sorted(by_key[k].id for k in by_key)
@@ -381,7 +383,8 @@ async def test_a_new_production_error_group_is_one_event(repo_db):
 
 def test_evidence_add_of_a_window_with_a_new_group_records_it(indexed) -> None:
     """Through ``ingest_evidence``: the second window's new issue is one event
-    on the jsonl sink, and nothing the reader dropped reaches it."""
+    on the jsonl sink, nothing the reader dropped reaches it, and adding the
+    same window again sends nothing."""
     from tests.unit.evidence.test_errors_export import _bytes, _datadog, _ingest
 
     root, _, new = indexed
@@ -402,3 +405,83 @@ def test_evidence_add_of_a_window_with_a_new_group_records_it(indexed) -> None:
     assert evidence["count"] == 812 and evidence["users"] == 97
     for secret in ("alice@example.com", "u-17", "/srv/app", "KeyError: '"):
         assert secret not in sink
+    _ingest(root, _bytes(second), runtime_root="/srv/app")
+    assert (root / ".repowise" / "events.jsonl").read_text(encoding="utf-8") == sink
+
+
+@pytest.mark.asyncio
+async def test_the_first_run_after_an_upgrade_is_a_baseline(repo_db, monkeypatch):
+    """A previous run stored before the repository row existed fires nothing."""
+    from repowise.core.events.store import record_snapshot
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Repository
+
+    factory, repo_id, _root = repo_db
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+
+    async def _old_facts(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(snapshot_mod, "collect_facts", _old_facts)
+    monkeypatch.setattr(snapshot_mod, "current_stamp", lambda: "s1")
+    async with get_session(factory) as session:
+        (await session.get(Repository, repo_id)).head_commit = "a" * 40
+        assert await record_snapshot(session, repo_id, now=t0) == []
+    monkeypatch.undo()
+    await _seed(
+        factory,
+        [
+            _security(repo_id, "app/cfg.py", "eval_call", "high", 7, "eval(y)"),
+            _health_file(repo_id, "app/a.py", "production"),
+            _health_finding(repo_id, "hf_prod", "app/a.py", "high"),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=1)) == []
+
+
+@pytest.mark.asyncio
+async def test_scores_from_another_analyzer_version_are_not_compared(repo_db, monkeypatch):
+    factory, repo_id, _root = repo_db
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/a.py", "production"),
+            _health_snapshot(repo_id, {"app/a.py": 8.0}, t0),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
+    newer = _health_snapshot(repo_id, {"app/a.py": 3.0}, t0 + timedelta(hours=1))
+    newer.analyzer_version = 2
+    await _seed(factory, [newer])
+    assert await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=2)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_savepoint_release_is_not_the_commit_events_wait_for(repo_db, monkeypatch):
+    """Callers record inside a savepoint; an outer rollback after its release
+    must still deliver nothing."""
+    from repowise.core.events.store import record_snapshot
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Repository
+
+    factory, repo_id, root = repo_db
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
+    await _seed(factory, [_security(repo_id, "app/cfg.py", "eval_call", "high", 7, "eval(y)")])
+    sink = root / ".repowise" / "events.jsonl"
+    with pytest.raises(RuntimeError):
+        async with get_session(factory) as session:
+            (await session.get(Repository, repo_id)).head_commit = "b" * 40
+            async with session.begin_nested():
+                assert len(await record_snapshot(session, repo_id, now=t0 + timedelta(hours=1))) == 1
+            assert not sink.exists()
+            raise RuntimeError("the caller's commit fails")
+    assert not sink.exists()
+    # The retry delivers it once, at the outer commit.
+    async with get_session(factory) as session:
+        (await session.get(Repository, repo_id)).head_commit = "b" * 40
+        async with session.begin_nested():
+            (event,) = await record_snapshot(session, repo_id, now=t0 + timedelta(hours=2))
+        assert not sink.exists()
+    assert [json.loads(x)["id"] for x in sink.read_text(encoding="utf-8").splitlines()] == [event.id]
