@@ -32,7 +32,8 @@ class DeclaredVersion:
     via: str = ""
 
 
-_TOML_TABLE_RE = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$")
+# A ``[table]`` or ``[[array.of.tables]]`` header.
+_TOML_TABLE_RE = re.compile(r"^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$")
 
 
 def toml_key_line(text: str, table: str, key: str) -> int:

@@ -536,3 +536,11 @@ def test_global_json_with_comments_and_capitalised_packages_config(tmp_path):
     (project / "Packages.config").write_text(_PACKAGES_CONFIG, encoding="utf-8")
     names = {r.name for r in extract_external_systems(tmp_path)}
     assert "EntityFramework" in names
+
+
+def test_toml_key_line_reads_array_of_tables_headers():
+    from repowise.core.ingestion.declared_versions import toml_key_line
+
+    text = '[project]\nname = "a"\n\n[[tool.uv.index]]\nrequires-python = "no"\n\n[project.urls]\n'
+    assert toml_key_line(text, "project", "requires-python") == 0
+    assert toml_key_line(text, "tool.uv.index", "requires-python") == 5
