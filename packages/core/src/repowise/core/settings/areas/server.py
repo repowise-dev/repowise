@@ -53,7 +53,8 @@ SETTINGS: tuple[Setting, ...] = (
         "str",
         None,
         "Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz "
-        "file, a folder holding it, or its URL on an internal mirror.",
+        "file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE "
+        "refuses a URL.",
         secret=True,  # a mirror URL can carry a token
     ),
     _e(
