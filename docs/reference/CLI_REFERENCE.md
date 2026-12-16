@@ -1698,7 +1698,7 @@ repowise report remediation --baseline remediation.json --out progress.md
 | `--brand FILE` | A brand profile, handed to the renderer. | none |
 | `--client NAME` | The client name on the cover. It is never inferred. | none |
 | `--include-observations` | List every unsized observation, not only the counts. | off |
-| `--from FILE` | Render an existing remediation JSON. It is validated first, and no index is read. | build one |
+| `--from FILE` | Render an existing remediation JSON. It is validated first, no index is read, and the options that build a document are refused. | build one |
 
 JSON is the canonical document, and every other format renders it without reading the index, so a document renders on
 another machine. The default `buckets` sizer writes no hours: units carry their measured size and an S to XL bucket,

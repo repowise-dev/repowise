@@ -15,7 +15,9 @@ from typing import Any
 
 import click
 
+from repowise.cli.commands.report_assessment_cmd import warn_failed_sections
 from repowise.cli.helpers import (
+    cross_repo_cut_inputs,
     err_console,
     resolve_command_target,
     run_async,
@@ -38,23 +40,27 @@ def _renderer(fmt: str) -> Any:
 
 def _read_document(path: Path, flag: str) -> dict[str, Any]:
     """A remediation document from *path*; a usage error when it is not one."""
-    from repowise.core.report.remediation.build import RemediationError, check_document
+    from repowise.core.report.remediation.build import check_document
 
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
         check_document(document)
-    except (ValueError, RemediationError) as exc:
+    except (OSError, ValueError) as exc:  # RemediationError and JSON errors are ValueErrors
         raise click.BadParameter(f"{path.name}: {exc}", param_hint=flag) from exc
     return document
 
 
 def _check_sizer(sizer: str | None, sizing: Path | None) -> None:
-    from repowise.core.report.remediation.build import resolve_sizer
+    """Fail early, as a usage error, on an unknown sizer or a profile it cannot load."""
+    from repowise.core.report.remediation.build import RemediationError, load_profile
 
+    hint = "--sizer" if sizer else "--sizing"
     try:
-        resolve_sizer(sizer, sizing)
+        load_profile(sizer, sizing)
     except KeyError as exc:
-        raise click.BadParameter(str(exc.args[0]), param_hint="--sizer") from exc
+        raise click.BadParameter(str(exc.args[0]), param_hint=hint) from exc
+    except RemediationError as exc:
+        raise click.BadParameter(str(exc), param_hint="--sizing") from exc
 
 
 def _build(target: Any, **options: Any) -> dict[str, Any]:
@@ -65,10 +71,23 @@ def _build(target: Any, **options: Any) -> dict[str, Any]:
     repos, scope = _scope(target)
     if scope["kind"] == "repo" and not repo_db_path(repos[0][1]).is_file():
         raise click.ClickException(f"No index for {repos[0][1]}. Run `repowise init` there first.")
+    # Dead code another member uses is cut, as the assessment report cuts it.
+    contexts = {
+        root: {"cross_repo": cross_repo_cut_inputs(root, target.ws_root)} for _, root in repos
+    }
     try:
-        return run_async(build_remediation(repos, scope, **options))
+        return run_async(build_remediation(repos, scope, contexts=contexts, **options))
     except RemediationError as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def _check_from(from_path: Path | None, *building: Any) -> None:
+    """``--from`` renders a finished document: the options that build one cannot apply."""
+    if from_path is not None and any(building):
+        raise click.UsageError(
+            "--from renders an existing document: PATH, --baseline, --sizing, --sizer and "
+            "--include-observations only apply when building one."
+        )
 
 
 def _emit(output: str | bytes, fmt: str, out_path: Path | None) -> None:
@@ -136,6 +155,7 @@ def remediation_command(
     if out_path is None:
         silence_logs_for_machine_output_until_close()  # stdout carries only the report
     render = _renderer(fmt)
+    _check_from(from_path, path, baseline, sizing, sizer, include_observations)
     if from_path is not None:
         document = _read_document(from_path, "--from")
         if client is not None:
@@ -158,3 +178,4 @@ def remediation_command(
             baseline=_read_document(baseline, "--baseline") if baseline else None,
         )
     _emit(render(document, {"brand": brand}), fmt, out_path)
+    warn_failed_sections(document)

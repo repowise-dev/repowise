@@ -322,3 +322,56 @@ def test_json_is_the_document(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert json.loads(result.output) == _fixture()
     check_document(json.loads(result.output))
+
+
+@pytest.mark.parametrize("text", ["null", "[1]", '{"kind": "remediation", "units": ["a"]}'])
+def test_a_malformed_document_is_a_usage_error(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "bad.json"
+    path.write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(remediation_command, ["--from", str(path)])
+    assert result.exit_code == 2, result.output
+    assert "not a valid remediation document" in result.output
+
+
+def test_a_broken_sizing_profile_is_a_usage_error(tmp_path: Path) -> None:
+    profile = tmp_path / "p.yaml"
+    profile.write_text("- just\n- a list\n", encoding="utf-8")
+    result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
+    assert result.exit_code == 2
+    assert "a sizing profile is a mapping" in result.output
+
+
+def test_from_refuses_options_that_only_apply_when_building() -> None:
+    result = CliRunner().invoke(
+        remediation_command, ["--from", str(_FIXTURE), "--include-observations"]
+    )
+    assert result.exit_code == 2 and "--from renders an existing document" in result.output
+
+
+def test_new_packages_depend_on_frozen_ones_and_withdrawn_units_leave_them() -> None:
+    from repowise.core.report.remediation.backlog import BacklogContext
+    from repowise.core.report.remediation.build import _plan_against_baseline
+
+    doc = _fixture()
+    units = copy.deepcopy(doc["units"])
+    secret = next(u for u in units if u["kind"] == "aws_access_key")
+    secret_pkg = next(p for p in doc["packages"] if secret["id"] in p["units"])
+    tests_pkg = next(p for p in doc["packages"] if p["theme"] == "tests")
+    test_unit = next(u for u in units if u["id"] in tests_pkg["units"])
+    test_unit["status"] = "ack"
+    baseline = {
+        **doc,
+        "units": [u for u in doc["units"] if u["id"] in (secret["id"], test_unit["id"])],
+        "packages": [{**secret_pkg, "depends_on": []}, {**tests_pkg, "depends_on": []}],
+        "quick_wins": [],
+    }
+    backlog = _plan_against_baseline(
+        units, baseline, context=BacklogContext(), grouping={}, payoff=None
+    )
+    by_id = {p["id"]: p for p in backlog.packages}
+    assert by_id[tests_pkg["id"]]["units"] == []  # acknowledged: out of the sold scope
+    new = [p for p in backlog.packages if p["id"].endswith("-r2") and p["repo"] == "lending"]
+    assert new
+    for pkg in new:
+        assert {"package": secret_pkg["id"], "rule": "dep.secrets_first"} in pkg["depends_on"]
+        assert pkg["phase"] >= by_id[secret_pkg["id"]]["phase"]

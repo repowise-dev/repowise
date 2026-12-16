@@ -16,6 +16,7 @@ import io
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from repowise.core.report.remediation.backlog import sum_hours
 from repowise.core.report.remediation.seams import RenderOptions, remediation_renderers
 from repowise.core.report.render import (
     _cell,
@@ -51,8 +52,9 @@ def _hours(hours: list[float] | None) -> str | None:
 
 
 def _sum_hours(packages: Iterable[Mapping[str, Any]]) -> list[float] | None:
-    sized = [p["effort"]["hours"] for p in packages if (p.get("effort") or {}).get("hours")]
-    return [round(sum(h[i] for h in sized), 1) for i in range(3)] if sized else None
+    return sum_hours(
+        [p["effort"]["hours"] for p in packages if (p.get("effort") or {}).get("hours")]
+    )
 
 
 def _effort(packages: list[Mapping[str, Any]]) -> str:
@@ -297,7 +299,52 @@ def _since_baseline(doc: _Doc) -> list[str]:
     )
     if not delta.get("comparable"):
         line += f" Not comparable, so nothing counts as progress: {delta.get('comparable_reason')}."
-    return ["", _line(line)]
+    return ["", _line(line), *_burn_down(doc, delta), *_kpi_moves(delta)]
+
+
+def _burn_down(doc: _Doc, delta: Mapping[str, Any]) -> list[str]:
+    rows = [r for r in delta.get("packages") or () if r.get("units_resolved")]
+    shown = rows[:MAX_PACKAGES]
+    if not shown:
+        return []
+
+    def resolved(r: Mapping[str, Any]) -> str:
+        hours = r.get("hours_resolved")
+        if hours:
+            return f"{_h(hours[1])} of {_h((r.get('hours_total') or hours)[1])} h"
+        return f"{r.get('size_points_resolved', 0)} of {_points(r.get('size_points_total', 0))}"
+
+    table = (
+        [doc.label(r["id"]), f"{r['units_resolved']} of {r.get('units_total', 0)}", resolved(r)]
+        for r in shown
+    )
+    return [
+        "",
+        *_table(["Package", "Units resolved", "Effort resolved"], table),
+        *_more(len(rows), len(shown), "package"),
+    ]
+
+
+def _kpi_moves(delta: Mapping[str, Any]) -> list[str]:
+    rows = [k for k in delta.get("kpis") or () if k.get("before") != k.get("after")]
+    shown = rows[:MAX_PACKAGES]
+    if not shown:
+        return []
+    table = (
+        [
+            k.get("repo"),
+            str(k.get("kpi", "")).replace("_", " "),
+            _num(k.get("before")),
+            _num(k.get("after")),
+            "yes" if k.get("comparable") else "no",
+        ]
+        for k in shown
+    )
+    return [
+        "",
+        *_table(["Repository", "KPI", "Before", "After", "Comparable"], table),
+        *_more(len(rows), len(shown), "KPI move"),
+    ]
 
 
 def _executive(doc: _Doc) -> list[str]:
@@ -361,8 +408,10 @@ def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
     def names(disposition: str) -> str:
         return ", ".join(r["repo"] for r in rows if r.get("disposition") == disposition) or "none"
 
+    from repowise.core.report.remediation.portfolio import HEALTH_LINE
+
     return _table(
-        ["", "Health below 7.0", "Health 7.0 or above"],
+        ["", f"Health below {HEALTH_LINE:g}", f"Health {HEALTH_LINE:g} or above"],
         [
             ["Active", f"Invest: {names('invest')}", f"Maintain: {names('maintain')}"],
             ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
@@ -448,10 +497,12 @@ def _roadmap(doc: _Doc) -> list[str]:
         if not pkgs:
             out.append("No package.")
             continue
+        shown = pkgs[:MAX_PACKAGES]
         out += _table(
             ["Package", "Title", "Effort", "Depends on"],
-            ([doc.label(p["id"]), p["title"], _effort([p]), _depends(doc, p)] for p in pkgs),
+            ([doc.label(p["id"]), p["title"], _effort([p]), _depends(doc, p)] for p in shown),
         )
+        out += _more(len(pkgs), len(shown), "package")
     return out
 
 
@@ -514,23 +565,47 @@ def _package_tests(pkg: Mapping[str, Any]) -> str:
     return _line(text + ".")
 
 
-def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
-    plans = pkg.get("agent_plans") or {}
-    out = [
+def _card_head(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    owner = f" · owner team {_line(pkg['owner_team'])}" if pkg.get("owner_team") else ""
+    return [
         "",
         f"### {doc.label(pkg['id'])} · {_line(pkg['title'])} · Phase {pkg['phase']}",
         "",
-        f"`{pkg['id']}`"
-        + (f" · owner team {_line(pkg['owner_team'])}" if pkg.get("owner_team") else ""),
+        f"`{pkg['id']}`{owner}",
         "",
         f"**Scope.** {_line(pkg.get('scope') or '')}",
-        "",
-        f"**Effort**: {_effort([pkg])}",
-        "",
-        *_unit_rows(doc, pkg),
+    ]
+
+
+def _files_line(pkg: Mapping[str, Any]) -> list[str]:
+    files = pkg.get("files") or []
+    shown = files[:MAX_UNITS_PER_PACKAGE]
+    if not shown:
+        return []
+    text = ", ".join(
+        f"{f['path']} ({', '.join(f.get('functions') or []) or 'whole file'})" for f in shown
+    )
+    left = len(files) - len(shown)
+    tail = f", and {_plural(left, 'more file')}" if left > 0 else ""
+    return ["", _line(f"**Files**: {text}{tail}.")]
+
+
+def _effort_lines(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    breakdown = (pkg.get("effort") or {}).get("breakdown") or {}
+    shown = {k: v for k, v in breakdown.items() if k != "units"}
+    lines = ["", f"**Effort**: {_effort([pkg])}"]
+    if shown:
+        lines += ["", _line(f"Breakdown: {_value(shown)}.")]
+    return [*lines, "", *_unit_rows(doc, pkg)]
+
+
+def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    plans = pkg.get("agent_plans") or {}
+    risks = pkg.get("risk_if_not_done") or ["No risk evidence recorded."]
+    out = [
         "",
         "**Risk if not done**",
-        *(f"- {_line(r)}" for r in pkg.get("risk_if_not_done") or ["No risk evidence recorded."]),
+        *(f"- {_line(r)}" for r in risks),
         "",
         f"**Depends on**: {_depends(doc, pkg)}",
         "",
@@ -542,13 +617,23 @@ def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         "**Done when** (checked by the next run):",
         *(f"- {_line(a)}" for a in pkg.get("acceptance") or ()),
     ]
-    if pkg.get("phase_override"):
-        o = pkg["phase_override"]
+    override = pkg.get("phase_override")
+    if override:
         out += [
             "",
-            f"Phase set by the sizing profile: computed {o['computed']}, asked {o['requested']}.",
+            f"Phase set by the sizing profile: computed {override['computed']}, "
+            f"asked {override['requested']}.",
         ]
     return out
+
+
+def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    return [
+        *_card_head(doc, pkg),
+        *_files_line(pkg),
+        *_effort_lines(doc, pkg),
+        *_card_tail(doc, pkg),
+    ]
 
 
 def _packages(doc: _Doc) -> list[str]:
@@ -603,7 +688,7 @@ def _observations(doc: _Doc) -> list[str]:
                         i.get("theme"),
                         i.get("kind"),
                         i.get("reason"),
-                        i.get("path") or i.get("title"),
+                        i.get("path") or i.get("title") or "",
                     ]
                     for i in shown
                 ),

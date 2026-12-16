@@ -19,13 +19,14 @@ is listed the way ``report estate`` lists it), reads its evidence
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 import yaml
 
+from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.backlog import (
     DEFAULT_GROUPING_HOURS,
     DEFAULT_GROUPING_POINTS,
@@ -34,9 +35,11 @@ from repowise.core.report.remediation.backlog import (
     link_tests_first,
     plan_backlog,
     roadmap,
+    settle_phases,
+    sum_hours,
     unit_weight,
 )
-from repowise.core.report.remediation.backlog_links import is_open
+from repowise.core.report.remediation.backlog_links import dependency_edges, is_open
 from repowise.core.report.remediation.backlog_package import package_effort, quick_wins
 from repowise.core.report.remediation.finding_precision import (
     FindingPrecision,
@@ -155,6 +158,39 @@ def _rerun_suffix(backlog: Backlog, run: int, held: set[str], taken: set[str]) -
     return kept
 
 
+def _relink(packages: list[Package], units: list[Unit], new: set[str], ctx: BacklogContext) -> None:
+    """Dependencies of the *new* packages over every package, then phases settled.
+
+    A frozen package keeps the edges the baseline gave it; a new package can
+    depend on a frozen one (a live secret in a baseline package, say), and is
+    never placed in an earlier phase than what it depends on.
+    """
+    pkg_of = {u: p["id"] for p in packages for u in p["units"]}
+    sold = [u for u in units if u["id"] in pkg_of and is_open(u)]
+    edges = dependency_edges(sold, pkg_of, ctx.cycle_files)
+    for pkg in packages:
+        if pkg["id"] in new:
+            pkg["depends_on"] = edges.get(pkg["id"], [])
+    deps = {p["id"]: p["depends_on"] for p in packages}
+    phases = settle_phases({p["id"]: p["phase"] for p in packages}, deps)
+    for pkg in packages:
+        pkg["phase"] = phases[pkg["id"]]
+
+
+def _freeze(baseline: Mapping[str, Any], units: list[Unit], payoff: Any) -> tuple[list, list]:
+    """Baseline packages over the open units of this run, and the units left over."""
+    from repowise.core.report.remediation.delta import freeze_packages, relocations
+
+    moved = relocations(baseline.get("units") or (), units, payoff=payoff)
+    frozen, fresh = freeze_packages(baseline, units, relocated=moved)
+    by_id = {u["id"]: u for u in units}
+    for pkg in frozen:
+        # Ceiling: scope, files and risks stay the baseline's; effort follows the open units.
+        pkg["units"] = [u for u in pkg["units"] if is_open(by_id[u])]
+        pkg["effort"] = package_effort([by_id[u] for u in pkg["units"]])
+    return frozen, fresh
+
+
 def _plan_against_baseline(
     units: list[Unit],
     baseline: Mapping[str, Any],
@@ -164,22 +200,18 @@ def _plan_against_baseline(
     payoff: Any,
 ) -> Backlog:
     """Baseline packages frozen over *units*; new units planned into ``-r<k>`` packages."""
-    from repowise.core.report.remediation.delta import freeze_packages, relocations, run_number
+    from repowise.core.report.remediation.delta import run_number
 
-    moved = relocations(baseline.get("units") or (), units, payoff=payoff)
-    frozen, fresh = freeze_packages(baseline, units, relocated=moved)
-    by_id = {u["id"]: u for u in units}
-    for pkg in frozen:
-        pkg["effort"] = package_effort([by_id[u] for u in pkg["units"]])
+    frozen, fresh = _freeze(baseline, units, payoff)
     planned = plan_backlog(
         cast(list[Unit], fresh), context=context, grouping=grouping, weight=unit_weight
     )
     held = {u for p in frozen for u in p["units"]}
-    taken = {p["id"] for p in frozen}
-    new = _rerun_suffix(planned, run_number(baseline) + 1, held, taken)
+    new = _rerun_suffix(planned, run_number(baseline) + 1, held, {p["id"] for p in frozen})
     all_units = list({u["id"]: u for u in [*units, *planned.units]}.values())
-    wins = quick_wins([u for u in all_units if is_open(u)])
     packages = [*cast(list[Package], frozen), *new]
+    _relink(packages, all_units, {p["id"] for p in new}, context)
+    wins = quick_wins([u for u in all_units if is_open(u)])
     return Backlog(all_units, packages, wins, roadmap(packages))
 
 
@@ -201,9 +233,9 @@ def _backlog_column(alias: str, backlog: Backlog) -> dict[str, Any]:
         "packages": len(packages),
         "size_points": sum(p["effort"]["size_points"] for p in packages),
     }
-    hours = [p["effort"]["hours"] for p in packages if p["effort"].get("hours")]
+    hours = sum_hours([p["effort"]["hours"] for p in packages if p["effort"].get("hours")])
     if hours:
-        out["hours"] = [round(sum(h[i] for h in hours), 1) for i in range(3)]
+        out["hours"] = hours
     return out
 
 
@@ -246,9 +278,14 @@ def _delta(
     )
 
 
-def check_document(document: Mapping[str, Any]) -> None:
+def check_document(document: Any) -> None:
     """Raise :class:`RemediationError` listing every shape error in *document*."""
-    errors = validate(dict(document))
+    if not isinstance(document, Mapping):
+        raise RemediationError("not a valid remediation document: the top level is not an object")
+    try:
+        errors = validate(dict(document))
+    except (AttributeError, TypeError) as exc:  # a list or a field of the wrong type
+        errors = [f"malformed field ({exc})"]
     if errors:
         shown = "; ".join(errors[:10])
         more = f" (and {len(errors) - 10} more)" if len(errors) > 10 else ""
@@ -257,84 +294,73 @@ def check_document(document: Mapping[str, Any]) -> None:
 
 async def _read_all(
     members: Sequence[tuple[str | None, Path]],
-    finding_precision: FindingPrecision,
-    include_observations: bool,
-    baseline: Mapping[str, Any] | None,
+    read: Callable[[ReportContext], Awaitable[MemberEvidence]],
+    contexts: Mapping[Path, Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[MemberEvidence]]:
     from repowise.core.report.estate import read_member
 
     entries: list[dict[str, Any]] = []
-    read: list[MemberEvidence] = []
+    found: list[MemberEvidence] = []
     for alias, root in members:
-        name = alias or Path(root).name
-        entry, ev = await read_member(
-            name,
-            Path(root),
-            lambda ctx: read_member_evidence(
-                ctx,
-                finding_precision,
-                include_observations=include_observations,
-                baseline=baseline,
-            ),
-        )
+        root = Path(root)
+        entry, ev = await read_member(alias or root.name, root, read, **contexts.get(root, {}))
         entries.append(ev.entry if ev is not None else entry)
         if ev is not None:
-            read.append(ev)
-    return entries, read
+            found.append(ev)
+    return entries, found
 
 
-async def build_remediation(
-    members: Sequence[tuple[str | None, Path]],
+def load_profile(sizer: str | None, sizing: Path | None) -> tuple[Sizer, dict[str, Any]]:
+    """The sizer and its loaded profile. A profile that cannot be read raises
+    :class:`RemediationError`; an unknown sizer raises ``KeyError``."""
+    try:
+        _, chosen = resolve_sizer(sizer, sizing)
+        return chosen, chosen.load(sizing)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        name = Path(sizing).name if sizing else "the sizing profile"
+        raise RemediationError(f"{name}: {exc}") from exc
+
+
+def _plan(
+    read: list[MemberEvidence],
+    sizer: Sizer,
+    profile: dict[str, Any],
+    baseline: Mapping[str, Any] | None,
+) -> Backlog:
+    """Units linked and sized, planned (against *baseline* when given), packages sized."""
+    units = link_tests_first([u for m in read for u in m.units])
+    for unit in units:
+        unit["effort"] = cast(Any, sizer.size_unit(cast(dict[str, Any], unit), profile))
+    context = _context(read, units, profile)
+    grouping = _grouping(units, profile)
+    if baseline is None:
+        backlog = plan_backlog(units, context=context, grouping=grouping, weight=unit_weight)
+    else:
+        payoff = _per_repo(read, "payoff", None)
+        backlog = _plan_against_baseline(
+            units, baseline, context=context, grouping=grouping, payoff=payoff
+        )
+    _size_packages(backlog.packages, backlog.units, sizer, profile)
+    for m in read:
+        m.row["backlog"] = _backlog_column(m.alias, backlog)
+    return backlog
+
+
+def _document(
     scope: Mapping[str, Any],
-    *,
-    sizer: str | None = None,
-    sizing: Path | None = None,
-    client: str | None = None,
-    include_observations: bool = False,
-    baseline: Mapping[str, Any] | None = None,
-    finding_precision: FindingPrecision | None = None,
-    generated_at: datetime | None = None,
+    client: str | None,
+    entries: list[dict[str, Any]],
+    read: list[MemberEvidence],
+    backlog: Backlog,
+    sizing: dict[str, Any],
+    precision: FindingPrecision,
+    generated_at: datetime | None,
 ) -> dict[str, Any]:
-    """The remediation document over *members* (``(alias, repo root)`` pairs).
-
-    *scope* is ``{"kind": "repo"|"workspace", "name": ...}``. *sizer* names a
-    registered ``remediation-sizer`` (default: the one *sizing* names, else
-    ``buckets``); *sizing* is the profile path handed to its ``load``.
-    *baseline* is an earlier document: its packages are kept and a ``delta``
-    block is added. Raises :class:`RemediationError` when the result (or
-    *baseline*) does not validate, ``KeyError`` for an unknown sizer.
-    """
     from repowise.core import __version__
     from repowise.core.events.snapshot import current_stamp
     from repowise.core.report.build import NOTICE
 
-    if baseline is not None:
-        check_document(baseline)
-    _, chosen = resolve_sizer(sizer, sizing)
-    profile = chosen.load(sizing)
-    table = finding_precision or load_finding_precision()
-    entries, read = await _read_all(members, table, include_observations, baseline)
-
-    units = link_tests_first([u for m in read for u in m.units])
-    for unit in units:
-        unit["effort"] = cast(Any, chosen.size_unit(cast(dict[str, Any], unit), profile))
-    context = _context(read, units, profile)
-    grouping = _grouping(units, profile)
-    if baseline is not None:
-        backlog = _plan_against_baseline(
-            units,
-            baseline,
-            context=context,
-            grouping=grouping,
-            payoff=_per_repo(read, "payoff", None),
-        )
-    else:
-        backlog = plan_backlog(units, context=context, grouping=grouping, weight=unit_weight)
-    _size_packages(backlog.packages, backlog.units, chosen, profile)
-    for m in read:
-        m.row["backlog"] = _backlog_column(m.alias, backlog)
-
-    document: dict[str, Any] = {
+    return {
         "schema_version": REMEDIATION_SCHEMA_VERSION,
         "kind": REMEDIATION_KIND,
         "generated_at": (generated_at or datetime.now(UTC)).replace(microsecond=0).isoformat(),
@@ -349,16 +375,63 @@ async def build_remediation(
         "packages": backlog.packages,
         "quick_wins": backlog.quick_wins,
         "roadmap": roadmap(backlog.packages),
-        "sizing": chosen.describe(profile),
-        "finding_precision": table.summary(),
+        "sizing": sizing,
+        "finding_precision": precision.summary(),
         "coverage": {"repos": {m.alias: m.coverage for m in read}},
         "sections": [s for m in read for s in m.sections],
         "delta": None,
     }
+
+
+async def build_remediation(
+    members: Sequence[tuple[str | None, Path]],
+    scope: Mapping[str, Any],
+    *,
+    sizer: str | None = None,
+    sizing: Path | None = None,
+    client: str | None = None,
+    include_observations: bool = False,
+    baseline: Mapping[str, Any] | None = None,
+    contexts: Mapping[Path, Mapping[str, Any]] | None = None,
+    finding_precision: FindingPrecision | None = None,
+    generated_at: datetime | None = None,
+) -> dict[str, Any]:
+    """The remediation document over *members* (``(alias, repo root)`` pairs).
+
+    *scope* is ``{"kind": "repo"|"workspace", "name": ...}``. *sizer* names a
+    registered ``remediation-sizer`` (default: the one *sizing* names, else
+    ``buckets``); *sizing* is the profile path handed to its ``load``.
+    *baseline* is an earlier document: its packages are kept and a ``delta``
+    block is added. *contexts* maps a member root to extra
+    :class:`ReportContext` arguments (``cross_repo`` for a workspace member).
+    Raises :class:`RemediationError` when the profile cannot be read or the
+    result (or *baseline*) does not validate, ``KeyError`` for an unknown sizer.
+    """
     if baseline is not None:
-        document["delta"] = _delta(baseline, document, read)
+        check_document(baseline)
+    chosen, profile = load_profile(sizer, sizing)
+    table = finding_precision or load_finding_precision()
+
+    def read(ctx: ReportContext) -> Awaitable[MemberEvidence]:
+        return read_member_evidence(
+            ctx, table, include_observations=include_observations, baseline=baseline
+        )
+
+    entries, found = await _read_all(members, read, contexts or {})
+    backlog = _plan(found, chosen, profile, baseline)
+    document = _document(
+        scope, client, entries, found, backlog, chosen.describe(profile), table, generated_at
+    )
+    if baseline is not None:
+        document["delta"] = _delta(baseline, document, found)
     check_document(document)
     return document
 
 
-__all__ = ["RemediationError", "build_remediation", "check_document", "resolve_sizer"]
+__all__ = [
+    "RemediationError",
+    "build_remediation",
+    "check_document",
+    "load_profile",
+    "resolve_sizer",
+]

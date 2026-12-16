@@ -159,7 +159,7 @@ def _base_phase(group: Group, wins: set[str], ctx: BacklogContext) -> int:
     return 2 if dispositions - {"contain", "leave"} else 3
 
 
-def _settle(phases: dict[str, int], deps: Mapping[str, list[Dependency]]) -> dict[str, int]:
+def settle_phases(phases: dict[str, int], deps: Mapping[str, list[Dependency]]) -> dict[str, int]:
     """Raise each phase to its dependencies' latest. Terminates: phases only rise, to 3."""
     out = dict(phases)
     changed = True
@@ -184,9 +184,9 @@ def _phases(
     """Final phases, and ``{package: {"computed", "requested"}}`` for each override applied."""
     _check_overrides(ctx.phase_overrides)
     base = {g.id: _base_phase(g, wins, ctx) for g in groups}
-    computed = _settle(base, deps)
+    computed = settle_phases(base, deps)
     applied = {pid: p for pid, p in ctx.phase_overrides.items() if pid in base}
-    final = _settle({**base, **applied}, deps)
+    final = settle_phases({**base, **applied}, deps)
     record = {pid: PhaseOverride(computed=computed[pid], requested=p) for pid, p in applied.items()}
     return final, record
 
@@ -227,12 +227,13 @@ def _ordered(packages: list[Package], ctx: BacklogContext) -> list[Package]:
     return out
 
 
+def sum_hours(ranges: list[list[float]]) -> list[float] | None:
+    """``[lo, point, hi]`` summed over *ranges*, or ``None`` when there is none."""
+    return [round(sum(h[i] for h in ranges), 1) for i in range(3)] if ranges else None
+
+
 def _phase_hours(packages: list[Package]) -> list[float] | None:
-    """Summed ``[lo, point, hi]`` hours of *packages*, or ``None`` when none has hours."""
-    sized = [p["effort"]["hours"] for p in packages if p["effort"].get("hours")]
-    if not sized:
-        return None
-    return [round(sum(h[i] for h in sized), 1) for i in range(3)]
+    return sum_hours([p["effort"]["hours"] for p in packages if p["effort"].get("hours")])
 
 
 def roadmap(packages: list[Package]) -> list[Phase]:
@@ -305,5 +306,7 @@ __all__ = [
     "link_tests_first",
     "plan_backlog",
     "roadmap",
+    "settle_phases",
+    "sum_hours",
     "unit_weight",
 ]

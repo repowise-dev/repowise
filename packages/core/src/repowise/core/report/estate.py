@@ -26,14 +26,18 @@ T = TypeVar("T")
 
 
 async def read_member(
-    alias: str | None, root: Path, read: Callable[[ReportContext], Awaitable[T]]
+    alias: str | None,
+    root: Path,
+    read: Callable[[ReportContext], Awaitable[T]],
+    **options: Any,
 ) -> tuple[dict[str, Any], T | None]:
     """``(repos entry, read(ctx))`` for one member, ``None`` when its index was not read.
 
     The entry is ``indexed: False`` with no index at all, else ``index_state``
     ``behind`` or ``unreadable`` (:data:`INDEX_STATES`). Storage errors,
     including one raised by *read*, become that state; any other error
-    propagates, so a defect is never reported as a missing index.
+    propagates, so a defect is never reported as a missing index. *options*
+    go to the :class:`ReportContext` (``cross_repo``, for instance).
     """
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -56,7 +60,9 @@ async def read_member(
             repo = await checkout_repository(session, root)
             if repo is None:
                 return unreadable
-            ctx = ReportContext(session, repo.id, root, alias=alias, head_commit=repo.head_commit)
+            ctx = ReportContext(
+                session, repo.id, root, alias=alias, head_commit=repo.head_commit, **options
+            )
             return entry, await read(ctx)
     except (SQLAlchemyError, OSError):
         return unreadable
