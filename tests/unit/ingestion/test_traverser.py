@@ -1125,6 +1125,36 @@ class TestNestedGitignore:
         # b/artifacts is not excluded — different directory, no .gitignore there
         assert any("keep.py" in p for p in paths)
 
+    def test_nested_gitignore_applies_below_its_own_directory(self, tmp_path: Path) -> None:
+        # Git matches a nested .gitignore against every path under its
+        # directory, relative to it, not only against its direct children.
+        pkg = tmp_path / "pkg"
+        (pkg / "src" / "gen").mkdir(parents=True)
+        (pkg / "docs" / "build").mkdir(parents=True)
+        (pkg / ".gitignore").write_text(
+            "gen/\n*.generated.ts\nsrc/local_settings.py\ndocs/build/\n"
+        )
+        (pkg / "src" / "main.py").write_text("pass")
+        (pkg / "src" / "gen" / "out.py").write_text("pass")
+        (pkg / "src" / "types.generated.ts").write_text("export type T = string;")
+        (pkg / "src" / "local_settings.py").write_text("pass")
+        (pkg / "docs" / "build" / "page.py").write_text("pass")
+        traverser = FileTraverser(tmp_path)
+        paths = {f.path for f in traverser.traverse()}
+        assert paths == {"pkg/src/main.py"}
+        assert traverser.dir_chain_skipped(Path("pkg/src/gen"))
+        assert traverser.dir_chain_skipped(Path("pkg/docs/build"))
+
+    def test_deeper_nested_gitignore_negation_wins(self, tmp_path: Path) -> None:
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("*.py\n")
+        (pkg / "src" / ".gitignore").write_text("!keep.py\n")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (pkg / "src" / "drop.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/keep.py"}
+
     def test_nested_gitignore_and_repowise_ignore_merge(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"
         pkg.mkdir()

@@ -115,7 +115,7 @@ class SkippedSourceFile(NamedTuple):
 
 
 class _DirIgnore(NamedTuple):
-    """One directory's nested ignore rules, matched against a child's name.
+    """One directory's nested ignore rules.
 
     Kept apart because they differ in authority: git never ignores a tracked
     file, so a ``.gitignore`` rule yields to the tracked set while a
@@ -727,9 +727,10 @@ class FileTraverser:
     def _get_dir_ignore(self, dirpath: Path) -> _DirIgnore:
         """Return the per-directory ignore specs, loading and caching on first access.
 
-        The directory's nested ``.gitignore`` and ``.repowiseIgnore``, as git
-        applies a ``.gitignore`` to its own directory. Patterns are matched
-        against the immediate child name.
+        The directory's nested ``.gitignore`` and ``.repowiseIgnore``. The
+        ``.gitignore`` applies to every path below the directory, as in git
+        (see :meth:`_nested_gitignored`); ``.repowiseIgnore`` patterns are
+        matched against the immediate child name.
 
         Read outside the lock and written under it, like
         :meth:`_console_script_tables`, since the callers are per-path workers.
@@ -794,8 +795,28 @@ class FileTraverser:
             return True
         if dir_ignore is not None and dir_ignore.extra.match_file(dir_slash):
             return True
-        nested = dir_ignore is not None and dir_ignore.gitignore.match_file(dir_slash)
+        nested = dir_ignore is not None and self._nested_gitignored(Path(rel_str), is_dir=True)
         return self._dir_gitignored(rel_str, nested)
+
+    def _nested_gitignored(self, rel_path: Path, *, is_dir: bool = False) -> bool:
+        """Whether a nested ``.gitignore`` in a directory above *rel_path* matches it.
+
+        Git applies a directory's ``.gitignore`` to everything below it, each
+        pattern matched relative to that directory, so ``pkg/.gitignore``
+        holding ``gen/`` or ``src/local.py`` reaches ``pkg/src/gen`` and
+        ``pkg/src/local.py``, not only ``pkg``'s own children. As in git, the
+        deepest file with a matching rule decides, so a ``!`` rule nearer the
+        path overrides one further up. The repo-root file is
+        :attr:`_gitignore`'s job and is not consulted here.
+        """
+        parts = rel_path.parts
+        suffix = "/" if is_dir else ""
+        for depth in range(len(parts) - 1, 0, -1):
+            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts[:depth])).gitignore
+            include = spec.check_file("/".join(parts[depth:]) + suffix).include
+            if include is not None:
+                return include
+        return False
 
     def _should_skip_dir(
         self,
@@ -935,11 +956,12 @@ class FileTraverser:
         ) and not self._is_tracked(rel_str)
 
     def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
-        """Whether the parent directory's own ignore files drop the file, by name."""
+        """Whether nested ignore files drop the file: the parent's ``.repowiseIgnore``
+        by name, or a ``.gitignore`` in any directory above it."""
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        return dir_ignore.gitignore.match_file(abs_path.name) and not self._is_tracked(rel_str)
+        return self._nested_gitignored(Path(rel_str)) and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
