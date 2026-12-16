@@ -285,6 +285,36 @@ def test_set_validates_type_choices_and_bounds(repo):
     assert _config(repo) == {}
 
 
+def test_set_warns_when_git_bash_rewrote_the_path(repo, tmp_path, monkeypatch):
+    # Git Bash sets MSYSTEM and EXEPATH (the install dir) and rewrites /app
+    # under it before repowise starts. The warning names the fix, and the
+    # stored value and exit code are unchanged either way.
+    install = tmp_path / "git-install"
+    install.mkdir()
+    rewritten = f"{install}/app"
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("EXEPATH", str(install))
+    code, out = _run(repo, "set", "exclude_patterns", rewritten)
+    assert code == 0
+    assert "MSYS_NO_PATHCONV=1" in out
+    assert "looks like Git Bash" in out
+    assert _config(repo)["exclude_patterns"] == [rewritten]
+
+
+def test_set_does_not_warn_for_a_value_outside_the_git_install(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("EXEPATH", str(tmp_path / "git-install"))
+    code, out = _run(repo, "set", "exclude_patterns", f"{tmp_path}/elsewhere/app")
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+
+
+def test_set_does_not_warn_outside_git_bash(repo, monkeypatch):
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.delenv("EXEPATH", raising=False)
+    code, out = _run(repo, "set", "exclude_patterns", "/app")
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+
+
 def test_set_a_list(repo):
     _json(repo, "set", "exclude_patterns", "vendor/,dist/")
     assert _config(repo) == {"exclude_patterns": ["vendor/", "dist/"]}

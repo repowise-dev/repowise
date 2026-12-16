@@ -9,6 +9,7 @@ write through the area's own writer.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -437,6 +438,30 @@ def _print_report(
         console.print(f"  Undo: [bold]{escape(line)}[/bold]")
 
 
+def _msys_rewrite_warning(value: str) -> str | None:
+    """One line naming ``MSYS_NO_PATHCONV=1`` when Git Bash rewrote ``value``.
+
+    Git Bash rewrites a POSIX-looking argument such as ``/app`` into a path
+    under the Git install (``C:/Program Files/Git/app``) before repowise
+    starts, so the file keeps a path nobody typed. MSYS sets ``MSYSTEM`` and
+    ``EXEPATH`` (the install dir) for its children, and together they name
+    exactly that shell, so a value that lives under ``EXEPATH`` is the rewrite
+    until proven otherwise. A plain Windows path that happens to live under
+    the install dir reads the same and the warning still helps.
+    """
+    exepath = os.environ.get("EXEPATH")
+    if not exepath or not os.environ.get("MSYSTEM"):
+        return None
+    install = os.path.normcase(os.fspath(Path(exepath))) + os.sep
+    if not os.path.normcase(value).startswith(install):
+        return None
+    return (
+        f"{value} looks like Git Bash's rewrite of a POSIX path under the Git "
+        "install. Run MSYS_NO_PATHCONV=1 repowise config set ... to store the "
+        "path as typed."
+    )
+
+
 @config_group.command(name="set")
 @click.argument("key")
 @click.argument("value")
@@ -448,6 +473,9 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
     VALUE is read as the setting's type: true or false for a switch, a
     number, a,b or [a, b] for a list (use [a, b] when an item holds a comma).
     """
+    warning = _msys_rewrite_warning(value)
+    if warning:
+        console.print(f"  [yellow]{escape(warning)}[/yellow]")
     _write("set", key, value, path, fmt)
 
 
