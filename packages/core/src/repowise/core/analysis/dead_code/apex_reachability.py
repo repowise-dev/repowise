@@ -170,6 +170,20 @@ def _dispatched_by_shape(sym: Mapping[str, Any], parent: str) -> bool:
     )
 
 
+def _with_foreign_ancestor(parents: Mapping[str, set[str]], declared: set[str]) -> frozenset[str]:
+    """The types in *parents* (``type -> base types``) with a base outside
+    *declared*, directly or through a declared base."""
+    contract: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for child, bases in parents.items():
+            if child not in contract and any(b not in declared or b in contract for b in bases):
+                contract.add(child)
+                changed = True
+    return frozenset(contract)
+
+
 def _is_page_bound(sym: Mapping[str, Any]) -> bool:
     """A Visualforce shape: an action returning ``PageReference``, or an extension
     constructor taking a standard controller.
@@ -478,15 +492,7 @@ class ApexLiveness:
                 parents.setdefault((relation.child_name or "").casefold(), set()).add(
                     (relation.parent_name or "").casefold()
                 )
-        contract: set[str] = set()
-        changed = True
-        while changed:
-            changed = False
-            for child, bases in parents.items():
-                if child not in contract and any(b not in declared or b in contract for b in bases):
-                    contract.add(child)
-                    changed = True
-        return frozenset(contract)
+        return _with_foreign_ancestor(parents, declared)
 
 
 def _token_lines(blob: bytes) -> dict[bytes, list[int]]:
