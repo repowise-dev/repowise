@@ -124,6 +124,22 @@ def test_a_post_commit_that_cannot_be_decoded_is_reported_not_raised(repo: Path)
     assert post_commit.read_bytes() == b"\xff\xfe#!/bin/sh\nexit 0\n"
 
 
+def test_a_post_commit_that_cannot_be_written_is_reported_not_raised(repo: Path) -> None:
+    """A readable post-commit whose write fails is not misreported as a read failure (#7468)."""
+    post_commit = _hook(repo, "post-commit")
+    post_commit.parent.mkdir(parents=True, exist_ok=True)
+    post_commit.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    post_commit.chmod(0o444)
+    try:
+        assert (
+            hooks.install(repo)
+            == "not installed: the existing post-commit hook could not be read or updated"
+        )
+    finally:
+        post_commit.chmod(0o644)
+    assert post_commit.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+
+
 def test_uninstall_removes_a_sibling_left_without_post_commit(repo: Path) -> None:
     hooks.install(repo)
     _hook(repo, "post-commit").unlink()

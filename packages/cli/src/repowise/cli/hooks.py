@@ -425,8 +425,12 @@ def install(repo_path: Path) -> str:
 
     try:
         state = _write_sync_block(hooks_dir / "post-commit", script)
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return "not installed: the existing post-commit hook could not be read"
+    except OSError:
+        # The read and the write both raise OSError; only the read can raise
+        # UnicodeDecodeError. Name both causes instead of blaming the read.
+        return "not installed: the existing post-commit hook could not be read or updated"
     if state.startswith("not installed"):
         return state
     notes = [pending] if pending else []
