@@ -202,6 +202,8 @@ namespaces = true
 "repowise.core.savings" = ["_data/output_calibration.json"]
 # The remediation report's selling gate: which (layer, kind, language family) it sells.
 "repowise.core.report.remediation" = ["_data/finding_precision.yaml"]
+# Runtime and framework end-of-life snapshot read by repowise.core.inventory.eol.
+"repowise.core.inventory" = ["_data/eol.json"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
