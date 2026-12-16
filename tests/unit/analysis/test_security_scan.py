@@ -2570,6 +2570,7 @@ class TestValueNamesSomething:
             "const REDACTED_LINK_TOKEN = '[link removed]';\n",
             'private const string IdToken = "[GTM_ID]";\n',
             'builder.Password = "(removed)";\n',
+            'const string CacheBusterToken = "%CACHE_BUSTER%";\n',
             'String password = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";\n',
             'private const string PrivateDataToken = "PrivateData";\n',
             'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',

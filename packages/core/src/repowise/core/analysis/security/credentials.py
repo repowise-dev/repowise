@@ -121,11 +121,11 @@ _REFERENCE_PATH_VALUE = re.compile(
 # Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
 # uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
 # markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
-# An Ant filter's marker (``#version#``, ``@version@``, ``<!-- insert here -->``)
+# A build's marker (``#version#``, ``@version@``, ``%CACHE_BUSTER%``, ``<!-- insert here -->``)
 # is what the build replaces.
 _FILLED_IN_VALUE = re.compile(
     r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}"
-    r"|([#@])[A-Za-z]+(?:[._-][A-Za-z]+)*\1|(?:<|&lt;)!--.*--(?:>|&gt;)"
+    r"|([#@%])[A-Za-z]+(?:[._-][A-Za-z]+)*\1|(?:<|&lt;)!--.*--(?:>|&gt;)"
 )
 
 # A shell or CI variable anywhere in a value (``"Bearer $ACTIONS_ID_TOKEN"``,
