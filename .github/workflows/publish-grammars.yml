@@ -83,8 +83,9 @@ jobs:
         shell: bash
         run: |
           uv venv --python 3.12 .grammars-venv
-          uv pip install --python .grammars-venv --find-links dist --only-binary repowise-grammars \
-            repowise-grammars "tree-sitter>=0.25,<0.26"
+          # Only from dist, so the check is of these artifacts, never PyPI's.
+          uv pip install --python .grammars-venv --no-index --find-links dist repowise-grammars
+          uv pip install --python .grammars-venv "tree-sitter-language-pack==$(sed -n 's/^PACK_VERSION = "\(.*\)"$/\1/p' scripts/build_grammar_wheels.py)" "tree-sitter>=0.25,<0.26"
 
       # The way repowise loads them (parser/grammars.py _configure_grammar_dir),
       # cache-only and with the network blocked: every grammar loads and parses
@@ -113,7 +114,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [build, verify]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/grammars-v')
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

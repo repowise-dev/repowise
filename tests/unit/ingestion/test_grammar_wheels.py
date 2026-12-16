@@ -65,26 +65,12 @@ def test_the_wheels_come_from_the_pack_release_uv_lock_installs(build: ModuleTyp
     )
 
 
-def test_a_linux_wheel_needs_no_older_glibc_than_the_pack_wheel_it_pins(
-    build: ModuleType,
-) -> None:
-    """Older glibc must miss the platform wheel, or its pin would build the pack from source."""
-    import re
-
-    floors = {
-        tuple(map(int, m.groups()))
-        for wheel in _locked_pack().get("wheels", [])
-        if (m := re.search(r"manylinux_(\d+)_(\d+)_", wheel["url"]))
-    }
-    assert floors and max(floors) <= build._GLIBC_FLOOR
-
-
 @pytest.mark.parametrize(
     ("symbols", "tag"),
     [
-        ([b"GLIBC_2.2.5", b"GLIBC_2.4"], "manylinux_2_34_x86_64"),
-        ([b"GLIBC_2.4", b"GLIBC_2.35"], "manylinux_2_35_x86_64"),
-        ([], "manylinux_2_34_x86_64"),
+        ([b"GLIBC_2.2.5", b"GLIBC_2.4"], "manylinux_2_17_x86_64"),
+        ([b"GLIBC_2.4", b"GLIBC_2.28"], "manylinux_2_28_x86_64"),
+        ([], "manylinux_2_17_x86_64"),
     ],
 )
 def test_a_linux_wheel_is_tagged_with_the_newest_glibc_its_libraries_need(
@@ -123,9 +109,9 @@ def test_the_wheel_holds_the_libraries_and_a_record_that_matches(
         wheel_meta = archive.read("repowise_grammars-0.1.0.dist-info/WHEEL").decode()
         assert "Tag: py3-none-win_amd64" in wheel_meta
         assert "Root-Is-Purelib: false" in wheel_meta
+        # Every artifact of one version carries the same dependencies: none.
         metadata = archive.read("repowise_grammars-0.1.0.dist-info/METADATA").decode()
-        # The pack finds the libraries only in its own version's cache folder.
-        assert f"Requires-Dist: tree-sitter-language-pack=={build.PACK_VERSION}" in metadata
+        assert "Requires-Dist" not in metadata
         record = archive.read("repowise_grammars-0.1.0.dist-info/RECORD").decode()
         for line in filter(None, record.splitlines()):
             path, digest, size = line.split(",")
@@ -138,19 +124,13 @@ def test_the_wheel_holds_the_libraries_and_a_record_that_matches(
         assert names == {line.split(",")[0] for line in record.splitlines() if line}
 
 
-def test_the_any_wheel_holds_no_libraries_and_pins_no_pack(
-    build: ModuleType, tmp_path: Path
-) -> None:
-    """Every other platform keeps whatever pack it resolves and downloads on first use."""
+def test_the_any_wheel_holds_no_libraries(build: ModuleType, tmp_path: Path) -> None:
+    """Every other platform installs it with no build step and downloads on first use."""
     wheel = build.write_wheel(tmp_path, "any", {})
 
     assert wheel.name == "repowise_grammars-0.1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel) as archive:
         assert not [n for n in archive.namelist() if "/cache/" in n]
-        assert (
-            "Requires-Dist"
-            not in archive.read("repowise_grammars-0.1.0.dist-info/METADATA").decode()
-        )
         assert (
             "Root-Is-Purelib: true"
             in archive.read("repowise_grammars-0.1.0.dist-info/WHEEL").decode()
@@ -172,8 +152,11 @@ def test_a_bundle_missing_a_grammar_fails_the_build(build: ModuleType) -> None:
         build.extract_libraries("linux-x86_64", zstd.compress(buffer.getvalue()))
 
 
-def _package(tmp_path: Path, pack_version: str | None) -> Path:
-    """A repowise-grammars install, with COBOL in *pack_version*'s cache folder unless ``None``."""
+def _package(tmp_path: Path, pack_version: str | None, skip: str = "") -> Path:
+    """A repowise-grammars install, every grammar but *skip* in *pack_version*'s cache folder.
+
+    ``None`` installs no libraries, as a build from the sdist or the any wheel does.
+    """
     package = tmp_path / "repowise_grammars"
     package.mkdir()
     source = _ROOT / "packages" / "grammars" / "src" / "repowise_grammars" / "__init__.py"
@@ -181,7 +164,9 @@ def _package(tmp_path: Path, pack_version: str | None) -> Path:
     if pack_version is not None:
         libs = package / "cache" / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
         libs.mkdir(parents=True)
-        (libs / "tree_sitter_cobol.dll").write_bytes(b"")
+        for _tag, _loader, name in grammars._runtime_grammars():
+            if name != skip:
+                (libs / f"tree_sitter_{name}.dll").write_bytes(b"")
     return package
 
 
@@ -196,7 +181,7 @@ def installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     grammars._bundled_grammar_dir.cache_clear()
     configured: list[str] = []
     monkeypatch.setattr(pack, "configure", lambda config: configured.append(config.cache_dir))
-    yield (lambda version: _package(tmp_path, version)), configured
+    yield (lambda version, skip="": _package(tmp_path, version, skip)), configured
     grammars._bundled_grammar_dir.cache_clear()
 
 
@@ -225,15 +210,19 @@ def test_the_grammar_dir_setting_wins_over_the_wheel(
     assert configured == ["/staged"]
 
 
-@pytest.mark.parametrize("version", [None, "0.0.1"], ids=["sdist", "other-pack-release"])
-def test_a_wheel_without_this_packs_libraries_leaves_the_download_in_place(
-    installed, version: str | None
+@pytest.mark.parametrize(
+    ("version", "skip"),
+    [(None, ""), ("0.0.1", ""), ("current", "tcl")],
+    ids=["no-libraries", "other-pack-release", "missing-a-grammar"],
+)
+def test_a_wheel_without_every_grammar_for_this_pack_leaves_the_download_in_place(
+    installed, version: str | None, skip: str
 ) -> None:
-    """A build from the sdist, or for another pack release, must not hide the download."""
+    """Else the pack would download the rest into site-packages."""
     import tree_sitter_language_pack as pack
 
     make, configured = installed
-    make(version)
+    make(pack.__version__ if version == "current" else version, skip)
 
     grammars._configure_grammar_dir(pack)
 

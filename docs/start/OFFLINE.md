@@ -84,7 +84,7 @@ instead.
    ```
 
 3. The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come in the
-   `repowise-grammars` wheel, so step 1 brings them on Linux (glibc 2.34+), macOS
+   `repowise-grammars` wheel, so step 1 brings them on Linux (glibc), macOS
    15 or newer and Windows. On another platform, run `repowise grammars fetch
    grammars/` on a connected machine, copy `grammars/` across and set
    `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor` reports where each grammar

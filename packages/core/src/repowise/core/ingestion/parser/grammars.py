@@ -246,9 +246,27 @@ def _bundled_grammar_dir(pack_version: str) -> str | None:
     except ImportError:
         return None
     libs = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
-    if libs.is_dir() and any(libs.iterdir()):
-        return str(repowise_grammars.CACHE_DIR)
-    return None
+    held = {path.name for path in libs.iterdir()} if libs.is_dir() else set()
+    # Every grammar, so the pack never downloads a missing one into site-packages.
+    for _tag, _loader, name in _runtime_grammars():
+        if not any(f"tree_sitter_{name}." in file for file in held):
+            return None
+    return str(repowise_grammars.CACHE_DIR)
+
+
+def _runtime_grammars() -> list[tuple[str, str, str]]:
+    """``(tag, loader, name)`` for every grammar repowise loads from the language pack."""
+    names = [
+        (
+            spec.tag,
+            spec.grammar_loader,
+            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
+        )
+        for spec in _LANG_REGISTRY.all_specs()
+        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    ]
+    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
+    return names
 
 
 def _configure_grammar_dir(pack: object) -> None:
@@ -282,18 +300,8 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 
     # Not $REPOWISE_GRAMMAR_DIR: this stages a cache for another machine.
     pack.configure(pack.PackConfig(cache_dir=cache_dir))
-    names = [
-        (
-            spec.tag,
-            spec.grammar_loader,
-            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
-        )
-        for spec in _LANG_REGISTRY.all_specs()
-        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
-    ]
-    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
     results: list[tuple[str, bool, str]] = []
-    for tag, loader, name in names:
+    for tag, loader, name in _runtime_grammars():
         try:
             _download_with_retry(pack, loader, name)
         except Exception as exc:
