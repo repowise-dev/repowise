@@ -112,13 +112,15 @@ def test_a_spring_controller_records_every_reference_by_fqn(tmp_path: Path) -> N
         (20, "new", "java.lang.Thread", "<init>", "implicit"),
         (21, "call", "java.lang.Thread", "stop", "implicit"),
         (22, "call", "java.lang.Thread", "interrupt", "implicit"),
-        (23, "type", "javax.persistence.Query", "", "wildcard"),
         (23, "call", "javax.persistence.EntityManager", "createQuery", "explicit"),
         (24, "static_call", "java.lang.System", "exit", "implicit"),
-        (25, "static_call", "org.junit.Assert", "assertEquals", "explicit"),
         (28, "static_call", "java.util.Objects", "requireNonNull", "qualified"),
     }
     assert expected <= rows
+    # The class extends a Spring type, whose member types and methods are in
+    # scope by name: neither the wildcard's Query nor the static import's
+    # assertEquals is proven.
+    assert not {r for r in rows if r[0] in (23, 25) and r[1] != "call"}
     # The repo's own types are never recorded: not Helper, not the Runtime of
     # the same package that shadows java.lang.Runtime.
     assert not {r for r in rows if "Runtime" in r[2] or "Helper" in r[2] or "acme" in r[2]}
@@ -250,3 +252,38 @@ class A {
     # calls the instance method of the type it builds.
     assert calls == {(10, "call", "org.lib.Widget", "run", "explicit")}
     assert (7, "type", "java.util.Map.Entry", "", "explicit") in rows
+
+
+def test_a_class_with_repo_parents_binds_wildcards_and_static_imports(tmp_path: Path) -> None:
+    src = """package p;
+
+import javax.persistence.*;
+import java.lang.*;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.hamcrest.Matchers.assertTrue;
+
+class Repo {
+    void f(EntityManager em) {
+        Query q = em.createQuery("x");
+        assertEquals(1, 2);
+        assertTrue(true);
+        Runnable r = Api::send;
+        Object l = new ApplicationListener() { };
+    }
+    <List> void g(List x) {}
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/Repo.java": src}), "src/p/Repo.java")
+    # java.lang.* adds no second on-demand import, so the wildcard still decides.
+    assert (11, "type", "javax.persistence.Query", "", "wildcard") in rows
+    assert (12, "static_call", "org.junit.Assert", "assertEquals", "explicit") in rows
+    # Two static imports of assertTrue: overload resolution, not read, decides.
+    assert not {r for r in rows if r[0] == 13}
+    # A method reference names a method without calling it.
+    assert not {r for r in rows if r[0] == 14 and r[1] != "type"}
+    # An anonymous class extends its type; no constructor of it is known to run.
+    assert (15, "extends", "javax.persistence.ApplicationListener", "", "wildcard") in rows
+    assert not {r for r in rows if r[0] == 15 and r[1] == "new"}
+    # The type parameter List is g's alone.
+    assert not {r for r in rows if r[0] == 17}

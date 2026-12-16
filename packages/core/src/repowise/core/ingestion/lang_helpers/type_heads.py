@@ -802,13 +802,18 @@ def _java_written_type(node: Node, src: str) -> str | None:
 
 
 def _java_mention_kind(node: Node, capture: str) -> str:
-    """``new``, ``extends`` or ``annotation`` from the captured node's parent, else ``type``."""
+    """``new``, ``extends`` or ``annotation`` from the captured node's parent, else ``type``.
+
+    ``new X() { ... }`` declares an anonymous class extending or implementing
+    ``X``, so it is ``extends``: no constructor of ``X`` is known to run.
+    """
     parent = node.parent
     kind = parent.type if parent is not None else ""
     if kind in _JAVA_ANNOTATION_NODES:
         return "annotation"
     if kind == "object_creation_expression" and capture == "param.type":
-        return "new"
+        anonymous = any(c.type == "class_body" for c in parent.children)  # type: ignore[union-attr]
+        return "extends" if anonymous else "new"
     if kind == "superclass":
         return "extends"
     holder = parent.parent if parent is not None else None
@@ -819,19 +824,15 @@ def _java_mention_kind(node: Node, capture: str) -> str:
 
 def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     """Every type a Java file names, from its ``@param.type`` and
-    ``@type.mention`` captures, builtins included. A name the file declares as
-    a type parameter anywhere is left out: it shadows any type of that name."""
-    params = {
-        node_text(n, src) for match in matches for n in match.get("type.param", ())
-    }
-    params.add("var")
+    ``@type.mention`` captures, builtins included. A type parameter is kept:
+    the binder asks the scope of each mention whether it declares one."""
     seen: set[tuple[str, int, str]] = set()
     out: list[TypeMention] = []
     for match in matches:
         for capture in ("param.type", "type.mention"):
             for node in match.get(capture, ()):
                 name = _java_written_type(node, src)
-                if not name or name.split(".", 1)[0] in params:
+                if not name or name == "var":
                     continue
                 key = (name, node.start_point[0] + 1, _java_mention_kind(node, capture))
                 if key not in seen:

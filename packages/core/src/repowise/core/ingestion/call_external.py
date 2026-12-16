@@ -148,6 +148,9 @@ class ExternalCallsMixin:
         ``((X) x).m()``). Ceiling: a field declared in a repo ancestor's file,
         a field path (``a.b.m()``) and an untyped local (``var``) are not read.
         """
+        # No argument list: the site names a method without calling it (``Api::send``).
+        if call.argument_count is None:
+            return None
         caller_id = call.caller_symbol_id or ""
         receiver = call.receiver_name
         if not receiver:

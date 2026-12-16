@@ -171,9 +171,14 @@ class JavaImports:
 
 
 def java_imports(imports: list[Import]) -> JavaImports:
-    """The non-repo imports of a Java file, read off its parsed statements."""
+    """The non-repo imports of a Java file, read off its parsed statements.
+
+    A name two static imports of different types bind is left out of
+    ``members``: overload resolution, not read here, picks between them. A
+    ``java.lang.*`` import adds nothing to the implicit one.
+    """
     types: dict[str, BoundType] = {}
-    members: dict[str, tuple[BoundType, str]] = {}
+    statics: dict[str, set[BoundType]] = {}
     wildcards: list[BoundType] = []
     rows: list[tuple[int, str, BoundType, str]] = []
     for imp in imports:
@@ -182,19 +187,18 @@ def java_imports(imports: list[Import]) -> JavaImports:
             continue
         static = _STATIC_IMPORT.match(imp.raw_statement) is not None
         path, _, last = imp.module_path.rpartition(".")
+        binding = "wildcard" if last == "*" else "explicit"
+        fqn = imp.module_path if binding == "explicit" and not static else path
+        target = BoundType(fqn, java_package_of(fqn), binding, node)
+        rows.append((imp.line, last, target, last if static and last != "*" else ""))
         if last == "*":
-            target = BoundType(path, java_package_of(path), "wildcard", node)
-            rows.append((imp.line, "*", target, ""))
-            if not static:
+            if not static and path != "java.lang":
                 wildcards.append(target)
         elif static:
-            target = BoundType(path, java_package_of(path), "explicit", node)
-            rows.append((imp.line, last, target, last))
-            members[last] = (target, last)
+            statics.setdefault(last, set()).add(target)
         else:
-            target = BoundType(imp.module_path, java_package_of(imp.module_path), "explicit", node)
-            rows.append((imp.line, last, target, ""))
             types[last] = target
+    members = {name: (next(iter(t)), name) for name, t in statics.items() if len(t) == 1}
     return JavaImports(types, members, tuple(wildcards), tuple(rows))
 
 

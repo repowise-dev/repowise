@@ -418,7 +418,8 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     """:func:`~.vuln_reach.tier_advisory` for every joined advisory, with *calls* as call evidence."""
     out: list[TieredAdvisory] = []
     for p in joined.packages:
-        pkg_calls = [c for c in calls if c.external_node in p.nodes]
+        # A type an on-demand import may supply is not proof enough for a call.
+        pkg_calls = [c for c in calls if c.external_node in p.nodes and c.binding != "wildcard"]
         known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(

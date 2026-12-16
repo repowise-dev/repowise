@@ -6,6 +6,7 @@ import posixpath
 import re
 
 from ..external_calls import BoundType
+from ..language_data import get_builtin_parents
 from ..models import CallSite, Symbol
 from ..resolvers.java import JavaImports, bind_java_type_name, java_imports
 from ..return_types import declared_return_type
@@ -431,7 +432,27 @@ class JavaTypeVisibility:
             return None
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
+        # A member type a non-repo superclass declares (``Thread.State``) is
+        # in scope by name, ahead of any on-demand import.
+        if found.binding == "wildcard" and self._java_extends_outside_repo(file_path):
+            return None
         return found
+
+    def _java_extends_outside_repo(self, file_path: str) -> bool:
+        """Whether a class of the file extends or implements a non-repo type
+        that may declare members (``java.lang.Object``-like parents aside), so
+        its inherited member types and methods are names no import explains."""
+        held = getattr(self, "_java_outside_super_held", None)
+        if held is None or held[0] != file_path:
+            parsed = self._parsed_files.get(file_path)
+            plain = get_builtin_parents("java")
+            parents = {bare_type_name(h.parent_name) for h in (parsed.heritage if parsed else ())}
+            outside = any(
+                p not in plain and self._visible_top_level_type(file_path, p) is None
+                for p in parents
+            )
+            held = self._java_outside_super_held = (file_path, outside)
+        return held[1]
 
     def _java_scope_shadows(self, file_path: str, scope_id: str, name: str) -> bool:
         """Whether a type parameter or a repo type *scope_id* sees is named *name*."""
@@ -452,6 +473,8 @@ class JavaTypeVisibility:
 
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""
+        if self._java_extends_outside_repo(file_path):
+            return None  # an inherited method of that name would win
         return self._java_file_bindings(file_path)[0].members.get(name)
 
     def _java_import_rows(self, file_path: str) -> tuple[tuple[int, str, BoundType, str], ...]:

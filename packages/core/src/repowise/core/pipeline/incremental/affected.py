@@ -119,6 +119,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.calls,
             parsed.heritage,
             parsed.type_refs,
+            parsed.type_mentions,
             parsed.references,
             parsed.registrars,
             parsed.schema_refs,
