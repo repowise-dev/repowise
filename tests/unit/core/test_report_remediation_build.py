@@ -658,3 +658,12 @@ def test_an_override_that_is_not_a_mapping_is_a_usage_error(tmp_path: Path, line
     profile.write_text(line + "\n", encoding="utf-8")
     result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
     assert result.exit_code == 2 and "expected a mapping" in " ".join(result.output.split())
+
+
+def test_a_live_credential_outside_every_package_is_named_in_the_summary() -> None:
+    doc = _fixture()
+    doc.update(units=[], packages=[], quick_wins=[], roadmap=[])
+    doc["portfolio"][0]["critical_risks"]["live_secrets"] = 1
+    text = render_markdown(doc)
+    assert "No open unit of work" in text and "Check the credentials by hand" in text
+    assert "Check the credentials by hand" not in render_markdown(_fixture())

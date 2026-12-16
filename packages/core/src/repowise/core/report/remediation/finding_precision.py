@@ -120,7 +120,7 @@ def load_finding_precision(path: str | Path | None = None) -> FindingPrecision:
     rows = [
         {**r, "kind": kind}
         for r in data.get("rows") or ()
-        for kind in (r["kind"] if isinstance(r.get("kind"), list) else [r.get("kind")])
+        for kind in (r["kind"] or [None] if isinstance(r.get("kind"), list) else [r.get("kind")])
     ]
     for i, row in enumerate(rows):
         if any(row.get(k) is None for k in ("layer", "kind", "family", "verdict")):

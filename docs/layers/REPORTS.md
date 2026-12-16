@@ -189,9 +189,9 @@ layer, a kind and a language family (for an advisory, its package ecosystem) to
 `sized` or `observation`. A kind is sized only when its row carries a labelled
 sample with at least 95% precision on 50 or more findings. That holds for the
 complexity markers on C#, Java, Python and Go, and for npm and PyPI advisories.
-Test coverage, ownership and profiled hotspots are counted facts, sized wherever
-they are computed. Leaked provider keys are listed as observations and counted under
-critical risks. A
+Test coverage, ownership and profiled hotspots with a next step are counted facts,
+sized on any language. Leaked provider keys are observations. Those in the working
+tree's code also count as critical risks. A
 refactoring plan is attached to a unit only when its plan type is cleared for
 the language. What is not sized is counted under `observations` by theme, kind
 and reason.

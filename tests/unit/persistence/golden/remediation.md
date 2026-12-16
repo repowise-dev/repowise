@@ -365,7 +365,7 @@ A unit is one piece of work read from stored findings: production code only (by 
 
 ### Finding precision table in force
 
-Version 2 (bundled). A kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Test coverage, ownership and profiled hotspots are counted facts and are sized wherever they are computed. Everything else is an observation.
+Version 2 (bundled). A kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Test coverage, ownership and profiled hotspots with a next step are counted facts and are sized on any language. Everything else is an observation.
 
 | layer | kind | family | verdict | precision | n | source | date | applied |
 |---|---|---|---|---|---|---|---|---|

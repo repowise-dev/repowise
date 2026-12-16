@@ -276,11 +276,27 @@ def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
     return ("component" if one else "repository"), out
 
 
+def _containment(doc: _Doc) -> list[str]:
+    """What needs containment first, and where a credential that is no unit is listed."""
+    critical = doc.critical()
+    lines = []
+    if critical["live_secrets"] or critical["reached_advisories"]:
+        lines.append(
+            f"{_plural(critical['live_secrets'], 'live credential')} and "
+            f"{_plural(critical['reached_advisories'], 'reached vulnerable package')} "
+            "need containment first."
+        )
+    if critical["live_secrets"] and not any(u["theme"] == "security" for u in doc.units.values()):
+        lines.append("Check the credentials by hand: they are observations, in no work package.")
+    return lines
+
+
 def _finding(doc: _Doc) -> str:
     what, shares = _shares(doc)
     total = sum(shares.values())
     if not doc.open:
-        return "No open unit of work: nothing in scope cleared the finding precision table."
+        none = "No open unit of work: nothing in scope cleared the finding precision table."
+        return _line(" ".join([none, *_containment(doc)]))
     many = {"repository": "repositories"}.get(what)
     units = sum(len(p["units"]) for p in doc.open)
     lines = [
@@ -296,16 +312,7 @@ def _finding(doc: _Doc) -> str:
         lines.append(
             f"The highest defect risk is in {lead['title']}: {lead['risk_if_not_done'][0]}."
         )
-    critical = doc.critical()
-    if critical["live_secrets"] or critical["reached_advisories"]:
-        lines.append(
-            f"{_plural(critical['live_secrets'], 'live credential')} and "
-            f"{_plural(critical['reached_advisories'], 'reached vulnerable package')} "
-            "need containment first."
-        )
-    if critical["live_secrets"] and not any(u["theme"] == "security" for u in doc.units.values()):
-        lines.append("Check the credentials by hand: they are observations, in no work package.")
-    return _line(" ".join(lines))
+    return _line(" ".join([*lines, *_containment(doc)]))
 
 
 def _roadmap_rows(doc: _Doc) -> list[list[str]]:
@@ -805,8 +812,8 @@ def _precision(doc: _Doc) -> list[str]:
             f"A kind is sized on a language family only at "
             f"{_pct(bar.get('precision', 0.95))} precision or more on at least "
             f"{bar.get('n', 50)} labelled findings. Test coverage, ownership "
-            "and profiled hotspots are counted facts and are sized wherever they are "
-            "computed. Everything else is an observation."
+            "and profiled hotspots with a next step are counted facts and are sized on any "
+            "language. Everything else is an observation."
         ),
     ]
     if rows:
