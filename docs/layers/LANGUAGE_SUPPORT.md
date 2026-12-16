@@ -154,13 +154,19 @@ it reaches, and a `kind`.
 |----------|----------|----------|
 | Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
 | JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
-| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
 
 Java rows carry the fully qualified type (`java.lang.Thread`,
 `javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
 `<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
 package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
-node. Kotlin files are not read for these references.
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
 
 ## Beyond code files
 
