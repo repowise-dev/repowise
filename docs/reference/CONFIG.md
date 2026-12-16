@@ -1518,7 +1518,7 @@ and carries on.
 | `REPOWISE_GIT_INDEX_TIMEOUT_S` | `120` | > 0 | Seconds one file's git history lookup may take. |
 | `REPOWISE_GIT_SCOPE` | `module` |  | Set to repo to index the whole repository's history when indexing one module. |
 | `REPOWISE_GIT_WINDOW_ANCHOR` | unset |  | Set to now to measure git windows (recent churn, prior defects, blame age) from today instead of from the indexed commit's date. |
-| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines. |
+| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines with no `repowise-grammars` wheel. Takes precedence over the wheel. |
 | `REPOWISE_WORKTREE_FALLBACK` | on | on unless `0`, `false`, `no`, `off` | Let a git worktree read its main checkout's index; 0 turns it off. |
 | `REPOWISE_INDEX_INFORMATION_FLOOR` | `0` | >= 0 | Least characters of real prose a wiki page needs to be found by semantic search. Shorter pages stay readable, just not in that search. 0 is off. |
 <!-- END GENERATED settings:env-indexing -->
