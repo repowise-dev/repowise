@@ -136,9 +136,11 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     )
 
 
-def truncated_embed_warning(count: int) -> str | None:
+def truncated_embed_warning(count: int, *, embedder: object | None = None) -> str | None:
     """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``."""
-    if count <= 0:
+    from repowise.core.providers.embedding import is_semantic_embedder
+
+    if count <= 0 or not is_semantic_embedder(embedder):
         return None
     from repowise.core.persistence.vector_store import EMBED_TEXT_MAX_CHARS
 
@@ -153,13 +155,13 @@ def truncated_embed_warning(count: int) -> str | None:
     )
 
 
-def warn_truncated_embed_pages() -> int:
+def warn_truncated_embed_pages(*, embedder: object | None = None) -> int:
     """Emit one ``warn()`` line when embedded inputs were capped, returning the count."""
     from repowise.cli._helpers.console import warn
     from repowise.core.persistence.vector_store import consume_truncated_embed_count
 
     count = consume_truncated_embed_count()
-    message = truncated_embed_warning(count)
+    message = truncated_embed_warning(count, embedder=embedder)
     if message is not None:
         warn(message)
     return count

@@ -17,10 +17,13 @@ from repowise.core.persistence.vector_store import (
     cap_embed_text,
     reset_truncated_embed_count,
 )
+from repowise.core.providers.embedding.base import KeylessEmbedder, MockEmbedder
 
 
 def test_truncated_embed_warning_formats_singular_and_plural() -> None:
     assert truncated_embed_warning(0) is None
+    assert truncated_embed_warning(1, embedder=KeylessEmbedder()) is None
+    assert truncated_embed_warning(1, embedder=MockEmbedder()) is not None
     assert truncated_embed_warning(1) == (
         "1 page was longer than the 16,000-character embedding input "
         "and was embedded from its start. Run with -v to list it."
@@ -47,11 +50,55 @@ def _git_commit_big_repo(repo: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
 
 
+def test_keyless_init_emits_no_truncation_warning(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    _git_commit_big_repo(tmp_path)
+
+    core_logger = logging.getLogger("repowise.core")
+    prev_level = core_logger.level
+    try:
+        with caplog.at_level(logging.DEBUG, logger="repowise.core"):
+            result = CliRunner(mix_stderr=False).invoke(
+                cli,
+                [
+                    "init",
+                    str(tmp_path),
+                    "--no-workspace",
+                    "--no-prose",
+                    "--embedder",
+                    "mock",
+                    "-y",
+                    "--no-editor-setup",
+                    "--no-hook",
+                    "--no-distill-hook",
+                ],
+            )
+    finally:
+        core_logger.setLevel(prev_level)
+        reset_truncated_embed_count()
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    normalized_stderr = " ".join(result.stderr.split())
+    assert "longer than the 16,000-character embedding input" not in normalized_stderr
+    assert not any("embed_text_truncated" in r.getMessage() for r in caplog.records)
+
+
 def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
     monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    monkeypatch.setattr(
+        "repowise.cli.providers.build_embedder",
+        lambda *_a, **_k: MockEmbedder(),
+    )
+    monkeypatch.setattr(
+        "repowise.cli.commands.init_cmd.generation.build_embedder",
+        lambda *_a, **_k: MockEmbedder(),
+    )
     _git_commit_big_repo(tmp_path)
 
     core_logger = logging.getLogger("repowise.core")
@@ -90,6 +137,14 @@ def test_init_verbose_surfaces_per_page_truncation_log(
 ) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
     monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    monkeypatch.setattr(
+        "repowise.cli.providers.build_embedder",
+        lambda *_a, **_k: MockEmbedder(),
+    )
+    monkeypatch.setattr(
+        "repowise.cli.commands.init_cmd.generation.build_embedder",
+        lambda *_a, **_k: MockEmbedder(),
+    )
     _git_commit_big_repo(tmp_path)
 
     core_logger = logging.getLogger("repowise.core")
