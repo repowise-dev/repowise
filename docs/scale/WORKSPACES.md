@@ -447,7 +447,7 @@ Architecture metrics give one read of the whole system: how coupled it is, where
 
 Workspace init registers the MCP server with your editors (skip with `--no-editor-setup`). The server is workspace-aware:
 
-- **Default repo**: queries go to the primary repo unless you name another.
+- **Default repo**: a query without `repo` goes to the repo the client works in, else the primary repo. On one shared HTTP daemon, register `http://host:7338/mcp?repo=<alias>` per project ([details](../agent/MCP_TOOLS.md#workspace-mode)).
 - **Target routing**: `get_context`, `get_symbol`, `get_risk` and `get_health` send a path only another repo has to that repo, and accept `<alias>:<path>` targets ([details](../agent/MCP_TOOLS.md#workspace-mode)).
 - **Cross-repo context**: single-repo tools add co-change and contract evidence from the other repos.
 - **Repo parameter**: most tools take an optional `repo`. Four also accept `"all"`: `get_overview` (cross-repo topology), `search_codebase`, `get_dead_code` and `get_why` with a query. See [MCP_TOOLS.md](../agent/MCP_TOOLS.md#workspace-mode).
