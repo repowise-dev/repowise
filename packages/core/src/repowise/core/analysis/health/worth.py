@@ -204,25 +204,26 @@ def measured_nloc(shape: Mapping[str, int]) -> int:
 FIX_SHARE = 0.8
 
 
-def fix_lines(
-    marker: str | None, shape: Mapping[str, int], start: int | None, end: int | None
-) -> int:
-    """The code lines fixing a finding touches, which ``effort.effort_bucket``
+def fix_lines(finding: Any, shape: Mapping[str, int]) -> int:
+    """The code lines fixing ``finding`` touches, which ``effort.effort_bucket``
     sizes: the one rule for a fix no plan has sized.
 
     A size finding's fix touches :data:`FIX_SHARE` of its function's code lines
-    (:func:`measured_nloc` of ``shape``, from :func:`measure`). A condition or an error site is fixed in
-    the lines the finding names, ``start`` to ``end``. 0 when lines cannot size
-    the fix: none are stored, or it reaches past them (a parameter group's
+    (:func:`measured_nloc` of ``shape``, from :func:`measure`). A complex
+    condition is stored as its first line and its operator count, so it counts
+    one line per term. 0 when nothing stored bounds the fix: an error site has
+    no extent, and other fixes reach past their lines (a parameter group's
     callers, a duplicate's other copies, the tests a coverage gap needs).
 
     Ceiling: lines alone. Callers and the tests to run are not counted.
     """
+    marker = field(finding, "biomarker_type")
     if marker in SIZE_MARKERS:
         return round(FIX_SHARE * measured_nloc(shape))
-    if marker not in _LOCAL_MARKERS or not start:
-        return 0
-    return max((end or start) - start, 0) + 1
+    if marker == "complex_conditional":
+        operators = detail_map(finding).get("operator_count")
+        return operators + 1 if operators else 0
+    return 0
 
 
 def large_function(shape: Mapping[str, int]) -> bool:

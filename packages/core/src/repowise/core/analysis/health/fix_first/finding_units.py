@@ -212,8 +212,7 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
 def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -> FixEffortEstimate:
     """The whole fix's size, from the lines it touches (``worth.fix_lines``).
     A stored plan sizes its first lift only, so it never sizes the item."""
-    marker = field(lead, "biomarker_type")
-    lines = fix_lines(marker, shape, field(lead, "line_start"), field(lead, "line_end"))
+    lines = fix_lines(lead, shape)
     plan = (
         "no stored plan covers this finding"
         if led is None
@@ -221,11 +220,11 @@ def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -
     )
     if not lines:
         return FixEffortEstimate("M", f"not sized; no measured lines bound the fix, and {plan}")
-    if marker in SIZE_MARKERS:
+    if field(lead, "biomarker_type") in SIZE_MARKERS:
         ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
         what = f"about {lines} of the {measured_nloc(shape)} lines of {where}{ccn}"
     else:
-        what = f"the {text.plural(lines, 'line')} the finding names"
+        what = f"the condition's {lines} terms"
     return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}", lines)
 
 

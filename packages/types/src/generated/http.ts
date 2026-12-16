@@ -2634,6 +2634,7 @@ export interface FixContext {
 export interface FixEffortEstimate {
   bucket: "S" | "M" | "L" | "XL";
   basis: string;
+  lines?: number | null;
 }
 
 export interface FixFact {
