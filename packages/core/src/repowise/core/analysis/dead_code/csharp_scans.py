@@ -5,12 +5,14 @@ assignable to ``IConsumer`` and names none of them. This module reads the
 scanned types off the calls; :mod:`.csharp_reachability` decides which classes
 reach them.
 
-Four kinds of scan are read, from code with comments and strings blanked:
+Five kinds of scan are read, from code with comments and strings blanked:
 
 - a type finder: a library's (:data:`_LIBRARY_FINDERS`) or the repository's
   own, recognised by what its body does (:func:`_type_finders`);
 - a reflection loop that tests a set of types against one it spells out
   (:func:`_looped_types`);
+- a registration of an assembly's types by name suffix
+  (:func:`_registered_suffixes`), which scans for a name, not a type;
 - a library's assembly registration
   (:func:`~repowise.core.ingestion.framework_edges.dotnet_discovery.registered_bases`);
 - a wildcard ``@addTagHelper`` in a Razor view.
@@ -24,10 +26,10 @@ project does not reference.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from functools import cached_property
-from typing import Any
+from typing import Any, NamedTuple
 
 from ...code_origin import path_origin
 from ...ingestion.framework_edges.dotnet_discovery import code_text, registered_bases
@@ -70,6 +72,15 @@ _TEST_HINTS: tuple[bytes, ...] = (b"IsAssignable", b"IsSubclassOf")
 #: ``typeof(IFoo<>)`` as an argument. ``typeof(Host).Assembly`` says where to
 #: look, not what for.
 _TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?!\s*\.)")
+#: ``typeof(IFoo<>)`` as an element of a collection: the types a loop hands a
+#: finder by variable (``foreach (var t in openTypes) ...AsClosedTypesOf(t)``).
+_TYPEOF_ELEMENT = re.compile(r"(?<=[\[{,])\s*typeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?=\s*[,}\]])")
+_VARIABLE = re.compile(r"\s*[A-Za-z_]\w*\s*")
+#: ``builder.RegisterAssemblyTypes(asm).Where(t => t.Name.EndsWith("Repository"))``
+#: (Autofac), ``AddClasses(c => c.Where(...))`` (Scrutor) or a loop over
+#: ``GetTypes()``.
+_SUFFIX_FILTER = re.compile(r"""\bName\s*\.\s*EndsWith\s*\(\s*"(\w+)\"""")
+_TYPE_REGISTRATION = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses)\b")
 #: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
 _TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: ``@addTagHelper *, Assembly`` loads every tag helper of that assembly. The
@@ -137,6 +148,10 @@ class _Source:
     def _lines(self) -> list[str]:
         return self.code.split("\n")
 
+    @cached_property
+    def _text_lines(self) -> list[str]:
+        return self.text.split("\n")
+
     def _spans(self, kinds: AbstractSet[str] | None = None) -> Iterator[tuple[str, int, int]]:
         """``(name, first line index, end)`` of each member, or of the given *kinds*."""
         for data in self._symbols:
@@ -151,30 +166,47 @@ class _Source:
             if name:
                 yield name, "\n".join(self._lines[start:end])
 
-    def regions(self) -> Iterator[str]:
-        """The code of each member, then each statement outside all of them."""
+    def regions(self) -> Iterator[tuple[str, str]]:
+        """``(code, source)`` of each member, then of the statements outside them.
+
+        The source keeps the strings the code blanks.
+        """
         rest = list(self._lines)
         for _name, start, end in self._spans():
-            yield "\n".join(self._lines[start:end])
+            yield "\n".join(self._lines[start:end]), "\n".join(self._text_lines[start:end])
             rest[start:end] = [""] * len(rest[start:end])
-        yield from "\n".join(rest).split(";")
+        for statement in "\n".join(rest).split(";"):
+            yield statement, statement
 
 
-def scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]:
-    """Simple names of the types a scan collects implementations of."""
+class Scans(NamedTuple):
+    """What a repository's source scans assemblies for."""
+
+    #: Simple names of types whose implementations are collected.
+    types: frozenset[str]
+    #: Class-name endings an assembly's types are registered by.
+    suffixes: tuple[str, ...]
+
+
+def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
+    """The types and class-name endings the product's source scans for."""
     run = [(p, b) for p, b in source_map.items() if _is_run(graph, p)]
-    names: set[str] = set()
-    if any(_loads_tag_helpers(blob) for path, blob in run if path.endswith(VIEW_SUFFIXES)):
-        names.add(TAG_HELPER_CONTRACT)
     sources = [_Source(graph, path, blob) for path, blob in run if path.endswith(CSHARP_SUFFIX)]
     finders = _type_finders(sources)
-    for source in sources:
-        names |= registered_bases(source.text)
-        for raw in (*_found_types(source, finders), *_looped_types(source)):
-            name = simple_type_name(raw)
-            if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
-                names.add(name)
-    return names
+    types = {name for source in sources for name in _source_types(source, finders)}
+    if any(_loads_tag_helpers(blob) for path, blob in run if path.endswith(VIEW_SUFFIXES)):
+        types.add(TAG_HELPER_CONTRACT)
+    suffixes = {suffix for source in sources for suffix in _registered_suffixes(source)}
+    return Scans(frozenset(types), tuple(sorted(suffixes)))
+
+
+def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:
+    """Simple names of the types the scans in *source* collect."""
+    yield from registered_bases(source.text)
+    for raw in (*_found_types(source, finders), *_looped_types(source)):
+        name = simple_type_name(raw)
+        if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
+            yield name
 
 
 def _is_run(graph: Any, path: str) -> bool:
@@ -217,6 +249,8 @@ class _Finders:
             arguments, end = _bracketed(code, match.end())
             if code[match.end()] == "(":
                 yield from _TYPEOF_ARGUMENT.findall(arguments)
+                if _VARIABLE.fullmatch(arguments):
+                    yield from _TYPEOF_ELEMENT.findall(code)
             elif code[end : end + 1] == "(":
                 yield from _top_level_types(arguments)
 
@@ -253,8 +287,19 @@ def _top_level_types(arguments: str) -> Iterator[str]:
         part += char
 
 
-def _found_types(source: _Source, finders: _Finders) -> Iterable[str]:
-    return finders.types(source.code) if finders.in_source(source) else ()
+def _found_types(source: _Source, finders: _Finders) -> Iterator[str]:
+    if finders.in_source(source):
+        for code, _text in source.regions():
+            yield from finders.types(code)
+
+
+def _registered_suffixes(source: _Source) -> Iterator[str]:
+    """``Repository`` where an assembly's types are registered by that name ending."""
+    if b"EndsWith" not in source.blob:
+        return
+    for code, text in source.regions():
+        if _TYPE_REGISTRATION.search(code) or _TYPE_ENUMERATION.search(code):
+            yield from _SUFFIX_FILTER.findall(text)
 
 
 def _type_finders(sources: list[_Source]) -> _Finders:
@@ -312,12 +357,9 @@ def _looped_types(source: _Source) -> Iterator[str]:
     """
     if not any(hint in source.blob for hint in _TEST_HINTS):
         return
-    for region in source.regions():
-        tests = [m.groups() for m in _REFLECTION_TEST.finditer(region)]
-        if not tests:
-            continue
-        enumerates = _TYPE_ENUMERATION.search(region) is not None
-        loop_variables = {a or b for a, b in _LOOP_VARIABLE.findall(region)}
-        for from_type, from_subject, to_subject, to_type in tests:
+    for code, _text in source.regions():
+        enumerates = _TYPE_ENUMERATION.search(code) is not None
+        loop_variables = {a or b for a, b in _LOOP_VARIABLE.findall(code)}
+        for from_type, from_subject, to_subject, to_type in _REFLECTION_TEST.findall(code):
             if enumerates or (from_subject or to_subject) in loop_variables:
                 yield from_type or to_type

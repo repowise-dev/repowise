@@ -50,8 +50,8 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .constants import never_flag_match
-from .csharp_scans import TAG_HELPER_CONTRACT, scanned_type_names, simple_type_name
+from .constants import VIEW_SUFFIXES, never_flag_match
+from .csharp_scans import TAG_HELPER_CONTRACT, read_scans, simple_type_name
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
 #: Sources a C# type can be named from. ``.vb`` because a mixed solution can
@@ -67,7 +67,12 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 _STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*.*?\*/|//[^\n]*', re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
-_ATTRIBUTE = b"Attribute"
+#: Endings a use leaves off: ``[NotNullWhen(...)]`` names
+#: ``NotNullWhenAttribute``, ``Component.InvokeAsync("CategoryMenu")`` names
+#: ``CategoryMenuViewComponent``.
+_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", b"ViewComponent")
+#: ``<vc:category-menu>``, the tag form of a view component.
+_VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
 #: An extension method's first parameter; a long signature wraps after ``(``.
 _THIS_PARAM = re.compile(r"\(\s*this\s")
 #: ``delegate void Handler(...)``: the parser emits no symbol for a delegate.
@@ -314,11 +319,24 @@ def _declared_names(graph: Any, path: str, blob: bytes | None) -> tuple[set[byte
             extensions.add(name)
     if blob and b"delegate" in blob:
         types.update(m.group(1) for m in _DELEGATE_DECL.finditer(_code_only(blob)))
-    # ``[NotNullWhen(...)]`` names ``NotNullWhenAttribute``.
-    types.update(name[: -len(_ATTRIBUTE)] for name in list(types) if name.endswith(_ATTRIBUTE))
+    types.update(*map(_short_names, list(types)))
     types.discard(b"")
     extensions.discard(b"")
     return types, extensions
+
+
+def _short_names(name: bytes) -> list[bytes]:
+    """*name* without an ending its uses may leave off."""
+    return [name[: -len(ending)] for ending in _DROPPED_ENDINGS if name.endswith(ending)]
+
+
+def _written_names(path: str, blob: bytes) -> set[bytes]:
+    """Every identifier *blob* writes, a view's ``<vc:my-menu>`` as ``MyMenu``."""
+    names = set(_IDENT.findall(blob))
+    if path.endswith(VIEW_SUFFIXES):
+        for tag in _VIEW_COMPONENT_TAG.findall(blob):
+            names.add(b"".join(part.capitalize() for part in tag.split(b"-")))
+    return names
 
 
 def _defined_symbols(graph: Any, path: str) -> Iterable[dict]:
@@ -420,11 +438,8 @@ def build_csharp_named_types(
             if holder in group
         }
         types = {name.encode("ascii", "ignore"): (path, name) for name in group}
-        # ``[NotNullWhen(...)]`` names ``NotNullWhenAttribute``.
         types.update(
-            (token[: -len(_ATTRIBUTE)], owner)
-            for token, owner in list(types.items())
-            if token.endswith(_ATTRIBUTE)
+            (short, owner) for token, owner in list(types.items()) for short in _short_names(token)
         )
         names.add(path, types, extensions)
     names.scan_corpus(graph, source_map, dotnet_index, repo_root)
@@ -512,7 +527,8 @@ def scanned_implementations(
     """``(file, class)`` for each concrete C# class the runtime discovers by type.
 
     A class qualifies when it inherits, directly or transitively, from a type a
-    scan collects (:func:`.csharp_scans.scanned_type_names`), carries MEF ``[Export]``, or
+    scan collects (:func:`.csharp_scans.read_scans`), carries MEF ``[Export]``, ends in a name
+    an assembly's types are registered by, or
     derives from a type carrying ``[InheritedExport]``. Above the class itself
     the walk is by simple name, so same-named bases union their parents, and a
     type parameter (``GetExports<T>`` inside the host's own generic method)
@@ -539,7 +555,8 @@ def scanned_implementations(
             if name.endswith("Attribute"):
                 inherited_export_attr_names.add(name[: -len("Attribute")])
 
-    bases = scanned_type_names(graph, source_map) | {
+    scans = read_scans(graph, source_map)
+    bases = scans.types | {
         data.get("name") or ""
         for data in types
         if _attribute_bases(data) & inherited_export_attr_names
@@ -547,7 +564,11 @@ def scanned_implementations(
     if TAG_HELPER_CONTRACT in bases:
         export_attr_names |= _TAG_HELPER_ATTRIBUTES
     classes = [data for data in types if _is_concrete_class(data)]
-    out = {_class_key(d) for d in classes if _attribute_bases(d) & export_attr_names}
+    out = {
+        _class_key(d)
+        for d in classes
+        if _attribute_bases(d) & export_attr_names or (d.get("name") or "").endswith(scans.suffixes)
+    }
     if not bases:
         return frozenset(out)
     out.update(
@@ -635,7 +656,7 @@ class _NameIndex:
 
     def _claimable(self, path: str, project: str | None, blob: bytes) -> set[Any]:
         found: set[Any] = set()
-        for token in set(_IDENT.findall(blob)) & self.types.keys():
+        for token in _written_names(path, blob) & self.types.keys():
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
                 found.update(self._visible(self.types[token], path, project))

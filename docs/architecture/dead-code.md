@@ -153,12 +153,16 @@ only at `>= 0.7` with no risk factor.
   from a type the source scans for (`csharp_scans.py`): the argument of
   `GetExports<T>`, `AssignableTo<T>`, `AsClosedTypesOf(typeof(T))` or of the
   repository's own type finder (a method that enumerates types and tests each
-  against a type it was handed, or passes its type parameter to one), the `T`
+  against a type it was handed, or passes its type parameter to one), the types
+  a loop hands such a call by variable, the `T`
   of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
   types, the bases a library registration in
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
   FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit and others), and
-  tag helpers under a wildcard `@addTagHelper`. A test of one type in hand
+  tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
+  as an assembly registration asks (`t.Name.EndsWith("Repository")`). A view
+  names `CategoryMenuViewComponent` as `"CategoryMenu"` or
+  `<vc:category-menu>`. A test of one type in hand
   loads nothing, so it keeps no class alive. Finders are matched by method
   name, so an unrelated method of the same name also counts. MEF `[Export]`
   classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is

@@ -18,7 +18,7 @@ import networkx as nx
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.csharp_scans import (
     _is_type_finder,
-    scanned_type_names,
+    read_scans,
     simple_type_name,
 )
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -178,7 +178,7 @@ def test_classes_no_production_scan_reaches_are_still_flagged(tmp_path: Path) ->
 
 def test_generic_arguments_and_namespaces_are_dropped_from_a_base_name() -> None:
     blob = b"var p = host.GetExports<Model.IRemoteMetadataProvider<Episode, EpisodeInfo>>();\n"
-    assert scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == {"IRemoteMetadataProvider"}
+    assert read_scans(nx.DiGraph(), {"Host.cs": blob}).types == {"IRemoteMetadataProvider"}
     assert simple_type_name("Model.IFoo<A, B>") == "IFoo"
 
 
@@ -189,7 +189,7 @@ def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
         b"Assert.That(x, Is.AssignableTo<IPlugin>());\n"
         b"x.Should().BeAssignableTo<IPlugin>();\n"
     )
-    assert scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == set()
+    assert read_scans(nx.DiGraph(), {"Host.cs": blob}).types == set()
 
 
 def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
@@ -393,7 +393,7 @@ def _scans(source: str, path: str = "Host.cs") -> set[str]:
             name = line.split("(")[0].split("<")[0].split()[-1]
             graph.add_node(symbol, kind="method", name=name, start_line=number, end_line=number)
             graph.add_edge(path, symbol, edge_type="defines")
-    return scanned_type_names(graph, {path: source.encode()})
+    return read_scans(graph, {path: source.encode()}).types
 
 
 def test_a_type_test_is_a_scan_only_over_a_set_of_types() -> None:
@@ -428,7 +428,7 @@ def test_declaring_a_method_named_like_a_registration_registers_nothing() -> Non
 
 def test_a_razor_directive_loads_tag_helpers_unless_commented_or_for_the_framework() -> None:
     def scans(view: str) -> set[str]:
-        return scanned_type_names(nx.DiGraph(), {"_ViewImports.cshtml": view.encode()})
+        return read_scans(nx.DiGraph(), {"_ViewImports.cshtml": view.encode()}).types
 
     assert scans("@addTagHelper *, App\n") == {"ITagHelper"}
     assert scans("@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n") == set()
@@ -444,3 +444,44 @@ def test_a_script_tag_in_a_razor_comment_serves_nothing(tmp_path: Path) -> None:
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert "wwwroot/js/old.js" in flagged
     assert "wwwroot/js/site.js" not in flagged
+
+
+def test_types_handed_to_a_finder_by_variable_or_registered_by_name_ending(tmp_path: Path) -> None:
+    """Autofac module shapes: a loop over open generic types, and a name filter."""
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Module.cs": (
+            "namespace App;\npublic interface ICommandHandler<T> {}\npublic interface IIdle {}\n"
+            "public interface IOrders {}\npublic class Module {\n"
+            "    protected void Load(ContainerBuilder builder) {\n"
+            "        var open = new[] { typeof(ICommandHandler<>), typeof(IValidator<>) };\n"
+            "        foreach (var type in open)\n"
+            "            builder.RegisterAssemblyTypes(asm).AsClosedTypesOf(type);\n"
+            '        builder.RegisterAssemblyTypes(asm).Where(t => t.Name.EndsWith("Repository"));\n'
+            "    }\n"
+            "    public object[] Other() => new[] { typeof(IIdle) };\n"
+            '    public bool IsStore(object t) => t.Name.EndsWith("Store");\n}\n'
+        ),
+        "PayHandler.cs": "namespace App;\ninternal class PayOrder : ICommandHandler<int> {}\n",
+        "CityRules.cs": "namespace App;\ninternal class CityRules : AbstractValidator<City> {}\n",
+        "OrderRepository.cs": "namespace App;\npublic class OrderRepository : IOrders {}\n",
+        "OrderStore.cs": "namespace App;\npublic class OrderStore : IOrders {}\n",
+        "Sleeper.cs": "namespace App;\npublic class Sleeper : IIdle {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Module.cs", "OrderStore.cs", "Sleeper.cs"}
+
+
+def test_a_view_names_a_component_without_its_ending_or_as_a_tag(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Views/Home.cshtml": '@await Component.InvokeAsync("CategoryMenu")\n<vc:cart-badge />\n',
+        "bundleconfig.json": '[{"outputFileName": "a.min.js", "inputFiles": ["wwwroot/js/a.js"]}]\n',
+        "wwwroot/js/a.js": "function a() { return 1; }\n",
+    }
+    for name in ("CategoryMenu", "CartBadge", "Forgotten"):
+        files[f"Components/{name}ViewComponent.cs"] = (
+            f"namespace App;\npublic class {name}ViewComponent : ViewComponent {{}}\n"
+        )
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Components/ForgottenViewComponent.cs"}
