@@ -457,7 +457,10 @@ def test_csharp_call_is_plainly_awaited_when_an_await_keeps_the_context(replacem
     [
         ("await foreach (var x in session.S(r).ConfigureAwait(false)) { total += x; }", True),
         ("await foreach (var x in session.S(r)) { total += x.ConfigureAwait(false); }", False),
-        ("await using (session.S(r).ConfigureAwait(continueOnCapturedContext: false)) { total += 1; }", True),
+        (
+            "await using (session.S(r).ConfigureAwait(continueOnCapturedContext: false)) { total += 1; }",
+            True,
+        ),
         ("await using var t = session.S(r).ConfigureAwait(false);", True),
         ("Func<Task> f = async () => await session.S(r);", False),
         ("await session.S(r).ConfigureAwait(true);", False),
