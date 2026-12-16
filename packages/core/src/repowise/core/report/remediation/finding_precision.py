@@ -26,15 +26,15 @@ DEFAULT_PATH = Path(__file__).parent / "_data" / "finding_precision.yaml"
 #: Sources that may be sized without audit numbers.
 _UNNUMBERED_SIZED = frozenset({"measured", "policy"})
 
-#: Language id (``ingestion.models.EXTENSION_TO_LANGUAGE``) to family.
+#: Language id (``ingestion.models.EXTENSION_TO_LANGUAGE``) to family. An
+#: advisory is judged on its package ecosystem, which is its own family.
 _FAMILY: dict[str, str] = {
-    **dict.fromkeys(("java", "kotlin", "scala"), "jvm"),
-    **dict.fromkeys(("csharp", "vbnet", "fsharp", "razor", "xaml"), "dotnet"),
-    "python": "python",
+    **{k: k for k in ("java", "kotlin", "csharp", "apex", "python")},
     **dict.fromkeys(TS_JS_LANGUAGES, "js_ts"),
     "go": "go",
     **dict.fromkeys(("cobol", "jcl", "bms", "csd"), "cobol"),
     **dict.fromkeys(("c", "cpp", "objectivec"), "c_cpp"),
+    **{k: k for k in ("npm", "pypi", "cargo", "maven", "nuget")},
 }
 FAMILIES: tuple[str, ...] = (*dict.fromkeys(_FAMILY.values()), "other")
 
@@ -117,9 +117,13 @@ def load_finding_precision(path: str | Path | None = None) -> FindingPrecision:
     file = Path(path) if path is not None else DEFAULT_PATH
     raw = file.read_bytes()
     data = yaml.safe_load(raw) or {}
-    rows = [dict(r) for r in data.get("rows") or ()]
+    rows = [
+        {**r, "kind": kind}
+        for r in data.get("rows") or ()
+        for kind in (r["kind"] if isinstance(r.get("kind"), list) else [r.get("kind")])
+    ]
     for i, row in enumerate(rows):
-        if any(k not in row for k in ("layer", "kind", "family", "verdict")):
+        if any(row.get(k) is None for k in ("layer", "kind", "family", "verdict")):
             raise ValueError(f"{file.name} row {i}: needs layer, kind, family and verdict")
         if row["verdict"] not in ("sized", "observation"):
             raise ValueError(f"{file.name} row {i}: verdict {row['verdict']!r}")

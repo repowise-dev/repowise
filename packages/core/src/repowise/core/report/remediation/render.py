@@ -800,11 +800,11 @@ def _precision(doc: _Doc) -> list[str]:
         "",
         _line(
             f"Version {table.get('version', 'unknown')} ({table.get('source', 'bundled')}). "
-            f"An inferred kind is sized on a language family only at "
+            f"A kind is sized on a language family only at "
             f"{_pct(bar.get('precision', 0.95))} precision or more on at least "
-            f"{bar.get('n', 50)} labelled findings. Measured facts are sized wherever "
-            "they are computed, unless a row holds a language family back. Everything else "
-            "is an observation."
+            f"{bar.get('n', 50)} labelled findings. Test coverage, ownership "
+            "and profiled hotspots are counted facts and are sized wherever they are "
+            "computed. Everything else is an observation."
         ),
     ]
     if rows:
@@ -824,7 +824,7 @@ def _method(doc: _Doc) -> list[str]:
         "### Unit rules",
         "",
         "A unit is one piece of work read from stored findings: production code only (by code "
-        "origin, a leaked provider key in any file), confidence high or medium, and a kind the "
+        "origin, a provider key in any file), confidence high or medium, and a kind the "
         "finding precision table sizes for its language. Units group into work packages by "
         "repository, component and theme. A unit a reviewer marked false positive or "
         "acknowledged leaves the scope and stays counted.",

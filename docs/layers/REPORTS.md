@@ -185,11 +185,13 @@ exception, because a leaked key leaks wherever it sits.
 
 Whether a unit is sized or listed as an observation is decided by one table,
 `finding_precision.yaml`, which ships with Repowise. Each row maps a source
-layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`,
-`cobol`, `c_cpp`, `other`) to `sized` or `observation`. Measured facts are
-sized wherever they are computed, except the complexity markers on JavaScript and
-TypeScript, which wait for a larger labelled sample. An inferred claim is sized only when its row
-carries a labelled sample with at least 95% precision on 50 or more findings. A
+layer, a kind and a language family (for an advisory, its package ecosystem) to
+`sized` or `observation`. A kind is sized only when its row carries a labelled
+sample with at least 95% precision on 50 or more findings. That holds for the
+complexity markers on C#, Java, Python and Go, and for npm and PyPI advisories.
+Test coverage, ownership and profiled hotspots are counted facts, sized wherever
+they are computed. Leaked provider keys are listed as observations and counted under
+critical risks. A
 refactoring plan is attached to a unit only when its plan type is cleared for
 the language. What is not sized is counted under `observations` by theme, kind
 and reason.

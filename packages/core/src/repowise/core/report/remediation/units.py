@@ -175,9 +175,21 @@ class _Collector:
         if self.include:
             self.items.append({"theme": theme, "kind": kind, "reason": reason, **item})
 
-    def sells(self, theme: str, layer: str, kind: str, language: str | None, **item: Any) -> bool:
-        """Whether ``finding_precision.yaml`` clears *kind*; an observation when it does not."""
-        verdict, reason = self.finding_precision.verdict(layer, kind, language)
+    def sells(
+        self,
+        theme: str,
+        layer: str,
+        kind: str,
+        language: str | None,
+        *,
+        ecosystem: str | None = None,
+        **item: Any,
+    ) -> bool:
+        """Whether ``finding_precision.yaml`` clears *kind*; an observation when it does not.
+
+        An advisory has no language: it is judged on its package *ecosystem*.
+        """
+        verdict, reason = self.finding_precision.verdict(layer, kind, ecosystem or language)
         if verdict == "sized":
             return True
         self.observe(theme, kind, reason, layer=layer, language=language, **item)
@@ -558,6 +570,7 @@ async def _dependencies(c: _Collector) -> None:
                 "advisories",
                 a.shown_tier,
                 None,
+                ecosystem=ecosystem,
                 package=package,
                 advisory=a.advisory.id,
             )

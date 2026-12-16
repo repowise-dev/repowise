@@ -455,7 +455,7 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
         "".join(
             f"  - {{layer: dead_code, kind: {k}, family: {f}, verdict: sized, source: measured}}\n"
             for k in ("unused_export", "unreachable_file")
-            for f in ("jvm", "python")
+            for f in ("java", "python")
         ),
     )
     units, _ = await collect_units(ctx, finding_precision)
@@ -537,28 +537,30 @@ def test_every_bundled_row_names_its_evidence_once() -> None:
             assert row.get("date"), row
 
 
-def test_the_sized_provider_keys_are_the_kinds_the_security_layer_calls_provider_keys() -> None:
-    sized = {
-        r["kind"]
-        for r in load_finding_precision().rows
-        if r["layer"] == "security" and r["verdict"] == "sized"
-    }
-    assert sized == {k for k in SECRET_KINDS if is_provider_key(k)}
-
-
-def test_audited_cells_read_as_below_the_bar() -> None:
+def test_every_provider_key_kind_is_read_as_the_audited_cell() -> None:
     table = load_finding_precision()
-    below = ("observation", "below_bar")
-    assert table.verdict("dead_code", "unreachable_file", "java") == below  # 3 of 3, n short
-    assert table.verdict("dead_code", "unused_export", "csharp") == below
+    read = {
+        k for k in SECRET_KINDS if table.verdict("security", k, "python")[1] == "below_bar"
+    } - {"hardcoded_secret", "hardcoded_password"}
+    assert read == {k for k in SECRET_KINDS if is_provider_key(k)}
+
+
+def test_audited_cells_decide_what_is_sized() -> None:
+    table = load_finding_precision()
+    below, audited = ("observation", "below_bar"), ("sized", "audited")
+    for language in ("java", "csharp", "python", "go"):
+        assert table.verdict("health", "complex_method", language) == audited
+    for language in ("typescript", "apex", "cobol", "kotlin"):
+        assert table.verdict("health", "complex_method", language) == below
+    # A language nobody sampled borrows no number from a relative.
+    for language in ("scala", "vbnet", "rust"):
+        assert table.verdict("health", "complex_method", language) == ("observation", "unaudited")
+    assert table.verdict("advisories", "imported", "npm") == audited
+    assert table.verdict("advisories", "imported", "maven") == below
+    assert table.verdict("advisories", "imported", "nuget") == ("observation", "unaudited")
+    assert table.verdict("advisories", "unknown", "npm") == ("observation", "unaudited")
+    assert table.verdict("dead_code", "unused_export", "java") == below
     assert table.verdict("refactoring", "extract_method", "csharp") == below
-    assert table.verdict("health", "complex_method", "typescript") == below
-    assert table.verdict("health", "complex_method", "java") == ("sized", "measured")
-    # No cell is claimed for a family the audit only touched at one corner.
-    assert table.verdict("dead_code", "unreachable_file", "javascript") == (
-        "observation",
-        "unaudited",
-    )
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
@@ -573,7 +575,7 @@ def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) 
 def test_families_and_sizes() -> None:
     assert [
         family_of(x) for x in ("kotlin", "csharp", "typescript", "cobol", "cpp", "rust", None)
-    ] == ["jvm", "dotnet", "js_ts", "cobol", "c_cpp", "other", "other"]
+    ] == ["kotlin", "csharp", "js_ts", "cobol", "c_cpp", "other", "other"]
     assert semver_distance("1.2.0", "1.2.5") == "patch"
     assert semver_distance("1.2.0", "1.4") == "minor"
     assert semver_distance("v1.2", "2.0.0") == "major"
