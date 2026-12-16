@@ -194,7 +194,7 @@ def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
 
 #: A version a condition decides. Read as a property nothing sets, so it
 #: expands to None, and unlike None it never falls back to the central version.
-_CONDITIONED_VERSION = "$(conditioned_version)"
+_SET_BY_CONDITION = "$(set_by_condition)"
 
 
 def _own_version(elem: ET.Element, conditioned: set[int]) -> str | None:
@@ -205,7 +205,7 @@ def _own_version(elem: ET.Element, conditioned: set[int]) -> str | None:
         children = [c for c in elem if _local(c.tag) == tag and c.text]
         if children:
             varies = any(id(c) in conditioned for c in children)
-            return _CONDITIONED_VERSION if varies else children[-1].text
+            return _SET_BY_CONDITION if varies else children[-1].text
     return None
 
 
