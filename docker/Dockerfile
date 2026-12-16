@@ -73,7 +73,10 @@ ENV REPOWISE_OFFLINE=${OFFLINE}
 # on first use. Any build but OFFLINE=0 fails if one does not load, so a platform
 # with no such wheel is caught here and not on the offline host. (The image
 # installs no local-embed extra, so there is no embedding model to stage.)
-RUN [ "$OFFLINE" = "0" ] || REPOWISE_OFFLINE=1 python -c "from repowise.core.ingestion.parser import unavailable_runtime_grammars as check; failed = check(['apex', 'cobol', 'perl', 'tcl']); raise SystemExit(str(failed) if failed else 0)"
+RUN [ "$OFFLINE" = "0" ] || REPOWISE_OFFLINE=1 python -c "from repowise.core.ingestion.parser import grammars as g; \
+failed = [tag for tag, _ in g.unavailable_runtime_grammars(['apex', 'cobol', 'perl', 'tcl'])]; \
+failed += [name for name in g.EMBEDDED_RUNTIME_GRAMMARS if g.get_embedded_grammar(name) is None]; \
+raise SystemExit(f'grammars that do not load: {failed}' if failed else 0)"
 
 # Copy built Next.js standalone output
 COPY --from=frontend-builder /app/packages/web/.next/standalone /app/web
