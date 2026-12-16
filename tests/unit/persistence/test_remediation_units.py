@@ -794,3 +794,25 @@ async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
     monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
     await collect_units(ctx, load_finding_precision())
     assert set(opened) == {"scripts/tool.py", "README.md"}
+
+
+async def test_a_unit_carries_its_hotspot_and_defect_window_facts(ctx) -> None:
+    """The heat map, the unit's value and a sizer's churn multiplier read these."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.report.remediation.portfolio import unit_risk_level
+
+    await ctx.session.execute(
+        update(GitMetadata)
+        .where(GitMetadata.file_path == "src/core.py")
+        .values(is_hotspot=True, prior_defect_count=3)
+    )
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["hotspot"] is True and unit["facts"]["fix_count_6m"] == 3
+    assert unit_risk_level(unit) == "high"

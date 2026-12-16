@@ -516,7 +516,8 @@ def _kpis(
             was = read(before.get(repo) or {})
             now = read(after.get(repo) or {})
             if was is not None or now is not None:
-                rows.append(_kpi(repo, name, was, now, better, comparable))
+                known = was is not None and now is not None
+                rows.append(_kpi(repo, name, was, now, better, comparable and known))
         rows.append(_dead_kpi(baseline, current, repo, comparable, states))
     return rows
 
@@ -587,7 +588,9 @@ def compute_delta(
         rows = [_not_comparable(r, why or "") for r in rows]
     states = {r["id"]: r["state"] for r in rows}
     skip = {u["id"] for u in baseline_units} | set(moved.values())
-    new_units = [u["id"] for u in current_units if u["id"] not in skip]
+    new_units = [
+        u["id"] for u in current_units if u["id"] not in skip and u.get("status") not in _WITHDRAWN
+    ]
     repos = _repos_block(baseline, current)
     counts = Counter({s: 0 for s in DELTA_STATES}) + Counter(states.values())
     return {
@@ -668,7 +671,9 @@ def freeze_packages(
         frozen = list(pkg.get("baseline_units") or pkg.get("units") or ())
         sizes = sizes_of[pkg["id"]]
         known = [*(pkg.get("units") or ()), *frozen, *(rec["now"] for rec in sizes.values())]
-        now = [i for i in dict.fromkeys(moved.get(i, i) for i in known) if owner.get(i) == pkg["id"]]
+        now = [
+            i for i in dict.fromkeys(moved.get(i, i) for i in known) if owner.get(i) == pkg["id"]
+        ]
         for rec in sizes.values():
             if owner.get(moved.get(rec["now"], "")) == pkg["id"]:
                 rec["now"] = moved[rec["now"]]

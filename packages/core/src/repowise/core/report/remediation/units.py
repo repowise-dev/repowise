@@ -143,6 +143,10 @@ class _Collector:
     files: Any
     include: bool
     paths: dict[str, str] = field(default_factory=dict)
+    #: Files with high recent churn, and each file's bug-fix commits in the
+    #: defect window (about six months): the rows the portfolio counts.
+    hotspots: set[str] = field(default_factory=set)
+    fixes: dict[str, int] = field(default_factory=dict)
     #: Each sold unit (a :class:`~.model.Unit`) with the stored rows it stands for.
     units: list[tuple[dict[str, Any], tuple[Member, ...]]] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
@@ -206,6 +210,10 @@ class _Collector:
                 if value is not None:
                     out[key] = value
             extra.setdefault("fix_commits_90d", found.fix_commits_90d)
+        if path in self.hotspots:
+            out["hotspot"] = True
+        if path in self.fixes:
+            out["fix_count_6m"] = self.fixes[path]
         out["extra"] = extra
         return out
 
@@ -538,7 +546,7 @@ def _upgrade(c: _Collector, ecosystem: str | None, package: str, advisories: lis
     unit["component"] = c.component(paths[0] if paths else None)
     unit["risk_if_not_done"] = [
         f"{len(sold)} advisory(ies) on {package}, tier {tier}",
-        *([f"{len(sites)} call site(s) in production code"] if sites else []),
+        *([f"{len(sites)} place(s) in production code import or call it"] if sites else []),
     ]
 
 
@@ -1162,12 +1170,26 @@ async def _statuses(c: _Collector) -> None:
         unit["status"] = _STATUS.get(found[unit["id"]].status, "open")
 
 
+async def _churn(ctx: ReportContext) -> tuple[set[str], dict[str, int]]:
+    from repowise.core.persistence.crud import get_hotspot_file_paths
+    from repowise.core.persistence.models import GitMetadata as G
+
+    fixes = await ctx.session.execute(
+        select(G.file_path, G.prior_defect_count).where(
+            G.repository_id == ctx.repository_id, G.prior_defect_count > 0
+        )
+    )
+    hotspots = await get_hotspot_file_paths(ctx.session, ctx.repository_id)
+    return hotspots, {path: int(n) for path, n in fixes}
+
+
 async def _collect(ctx: ReportContext, finding_precision: FindingPrecision, include: bool) -> _Collector:
     from repowise.core.report.first_look.context import load_context
 
     files = await load_context(ctx.session, ctx.repository_id, ctx.repo_root)
     c = _Collector(ctx, finding_precision, await _repo_alias(ctx), files, include)
     c.paths = await _component_paths(ctx)
+    c.hotspots, c.fixes = await _churn(ctx)
     for themes, source in SOURCES:
         try:
             async with ctx.session.begin_nested():

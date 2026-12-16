@@ -235,15 +235,18 @@ def _test_reach(whole: dict[str, Any] | None) -> dict[str, Any]:
     return {"pct": None, "basis": "inferred", "share": reach["share"]}
 
 
-def _bus_factor_1(components: list[Any], rollups: dict[Any, dict[str, Any]]) -> int:
+def _bus_factor_1(components: list[Any], rollups: dict[Any, dict[str, Any]]) -> int | None:
+    """Critical components one person holds; ``None`` when no critical one has an owner count."""
     from repowise.core.components.ownership import CRITICAL_LEVELS
 
-    return sum(
-        1
+    values = [
+        (rollups.get(c.name) or {}).get("bus_factor", {}).get("value")
         for c in components
         if c.criticality in CRITICAL_LEVELS
-        and (rollups.get(c.name) or {}).get("bus_factor", {}).get("value") == 1
-    )
+    ]
+    if values and all(v is None for v in values):
+        return None
+    return sum(v == 1 for v in values)
 
 
 def _risk_counts(risks: dict[str, Any]) -> dict[str, int | None]:
@@ -480,6 +483,18 @@ def unit_risk_level(unit: Mapping[str, Any]) -> str:
     return "medium" if hot or fixed else "low"
 
 
+def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
+    """Where a package sits inside one repository: its component, or what it has instead.
+
+    A repo's small-fixes package folds several components, so it names none.
+    """
+    if pkg.get("component"):
+        return str(pkg["component"])
+    if any((units.get(u) or {}).get("component") for u in pkg.get("units") or ()):
+        return "small fixes in several components"
+    return "code outside any component"
+
+
 def _worst(levels: Iterable[str]) -> str:
     return min(levels, key=RISK_LEVELS.index, default="low")
 
@@ -487,7 +502,8 @@ def _worst(levels: Iterable[str]) -> str:
 def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     """Rows by themes, each cell the effort in it and its worst risk level.
 
-    Rows are repos, or a single repo's components (``"(root)"`` for none).
+    Rows are repos, or a single repo's components (:func:`package_place` for a
+    package with none).
     The measure is ``hours`` (the point estimate, with ``range``) when every
     package with a unit has hours, else ``size_points``. Returns ``{"by",
     "measure", "rows", "columns", "cells"}``; ``cells[row][theme]`` is
@@ -501,7 +517,7 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     hours = bool(sized) and all(sized)
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
-        row = pkg["repo"] if by == "repo" else (pkg.get("component") or "(root)")
+        row = pkg["repo"] if by == "repo" else package_place(pkg, units)
         cell = cells.setdefault(row, {}).setdefault(
             pkg["theme"], {"value": 0, "level": "low", "packages": 0}
         )
@@ -544,6 +560,7 @@ __all__ = [
     "component_dispositions",
     "coverage_for",
     "heat_map",
+    "package_place",
     "portfolio_row",
     "unit_risk_level",
 ]

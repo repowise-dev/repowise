@@ -140,7 +140,9 @@ class _Doc:
         self.labels = {p["id"]: f"WP-{i:02d}" for i, p in enumerate(self.packages, 1)}
         #: Packages with work left. A re-run keeps a closed baseline package, with no unit.
         self.open = [p for p in self.packages if p.get("units")]
-        self.in_hours = any(_unit_hours(u) for u in self.units.values())
+        self.in_hours = any(_unit_hours(u) for u in self.units.values()) or any(
+            (p.get("effort") or {}).get("hours") for p in self.packages
+        )
 
     def phase(self, phase: int) -> list[Mapping[str, Any]]:
         return [p for p in self.packages if p["phase"] == phase]
@@ -234,7 +236,7 @@ def _cover(doc: _Doc) -> list[str]:
 
 def _risk_count(count: int, unknown: int, total: int, word: str, many: str) -> str:
     """``3 reached advisories``, saying where nothing was there to check."""
-    if unknown and unknown == total:
+    if unknown == total:  # no repository was read, or none had evidence
         return f"{many} not checked"
     text = _plural(count, word, many)
     return f"{text}, not checked in {unknown} of {total} repositories" if unknown else text
@@ -250,13 +252,15 @@ def _critical_cells(doc: _Doc) -> tuple[str, str, str]:
     advisories, no_advisories = doc.risk("reached_advisories")
     hotspots, no_history = doc.risk("at_risk_hotspots_fixed")
     known = secrets + advisories
-    gap = bool(no_secrets or no_advisories)
+    gap = bool(no_secrets or no_advisories or not total)
     return (
         (f"{known} or more" if known else "not fully checked") if gap else str(known),
         _risk_count(secrets, no_secrets, total, "live secret", "live secrets")
         + "; "
         + _risk_count(advisories, no_advisories, total, "reached advisory", "reached advisories"),
-        "n/a" if no_history and no_history == total else str(hotspots),
+        "n/a"
+        if no_history == total
+        else str(hotspots) + (f" (no history in {no_history} of {total})" if no_history else ""),
     )
 
 
@@ -313,14 +317,35 @@ def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
 
     One measure for all: hours when every open unit has them, else size points.
     """
+    from repowise.core.report.remediation.portfolio import package_place
+
     one = len({p["repo"] for p in doc.open}) == 1
     hours = doc.in_hours and not doc.unsized(doc.open)
     out: dict[str, float] = {}
     for pkg in doc.open:
-        name = (pkg.get("component") or "code outside any component") if one else pkg["repo"]
+        name = package_place(pkg, doc.units) if one else pkg["repo"]
         effort = pkg.get("effort") or {}
         out[name] = out.get(name, 0) + (effort["hours"][1] if hours else effort["size_points"])
     return ("component" if one else "repository"), out
+
+
+def _places(doc: _Doc, what: str) -> int:
+    """How many repositories, or components, the open units sit in."""
+    units = [doc.units[u] for p in doc.open for u in p["units"]]
+    return len({u.get("component" if what == "component" else "repo") for u in units} - {None})
+
+
+def _containment(doc: _Doc) -> str:
+    """The critical risks found; one with none, or never checked, is not mentioned."""
+    secrets, advisories = doc.risk("live_secrets")[0], doc.risk("reached_advisories")[0]
+    found = [
+        *([_plural(secrets, "live credential")] if secrets else []),
+        *([_plural(advisories, "reached advisory", "reached advisories")] if advisories else []),
+    ]
+    if not found:
+        return ""
+    verb = "needs" if secrets + advisories == 1 else "need"
+    return f"{' and '.join(found)} {verb} containment first."
 
 
 def _finding(doc: _Doc) -> str:
@@ -330,25 +355,24 @@ def _finding(doc: _Doc) -> str:
         return "No open unit of work: nothing in scope cleared the finding precision table."
     many = {"repository": "repositories"}.get(what)
     units = sum(len(p["units"]) for p in doc.open)
-    lines = [
-        f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')} "
-        f"across {_plural(len(shares), what, many)}"
-    ]
+    places = _places(doc, what)
+    lines = [f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')}"]
+    if places:  # none when no open unit belongs to a component
+        lines[0] += f" across {_plural(places, what, many)}"
     top = max(shares, key=lambda r: shares[r])
+    measure = "effort in size points" if doc.in_hours and doc.unsized(doc.open) else "effort"
     lines[0] += (
-        f", and {shares[top] / total * 100:.0f}% of the effort sits in {top}." if total else "."
+        f", and {shares[top] / total * 100:.0f}% of the {measure} sits in {top}." if total else "."
     )
     weakest = doc.weakest()
     if weakest:
         pkg, health = weakest
-        lines.append(f"The lowest file health is in {pkg['title']}: {health:.1f} of 10.")
-    secrets, advisories = doc.risk("live_secrets")[0], doc.risk("reached_advisories")[0]
-    if secrets or advisories:
         lines.append(
-            f"{_plural(secrets, 'live credential')} and "
-            f"{_plural(advisories, 'reached advisory', 'reached advisories')} "
-            "need containment first."
+            f"Of the files to work on, the lowest health is in {pkg['title']}: {health:.1f} of 10."
         )
+    contain = _containment(doc)
+    if contain:
+        lines.append(contain)
     return _line(" ".join(lines))
 
 
@@ -655,7 +679,16 @@ def _tests_text(unit: Mapping[str, Any]) -> str:
     if unit.get("safe_to_delete"):
         return "safe to delete"
     nearest = tests.get("nearest_test_file")
-    return f"none reaching, nearest test file {nearest}" if nearest else "none reaching"
+    if nearest:
+        return f"none reaching, nearest test file {nearest}"
+    return _NO_TEST_FILE.get(tests.get("basis"), "none reaching")
+
+
+#: What a unit with no named test file says, by how its tests were looked up.
+_NO_TEST_FILE = {
+    "measured": "see the coverage report, which names no test file",
+    "unknown": "not looked up",
+}
 
 
 def _quick_wins(doc: _Doc) -> list[str]:
@@ -696,9 +729,16 @@ def _unit_rows(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _package_tests(pkg: Mapping[str, Any]) -> str:
+def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     tests = pkg.get("protecting_tests") or {}
-    text = f"{_plural(tests.get('reaching', 0), 'test file')} reach these units"
+    count = tests.get("reaching") or 0
+    bases = {(doc.units[u].get("tests") or {}).get("basis") for u in pkg["units"]}
+    if count or "graph" in bases:
+        text = f"{_plural(count, 'test file')} reach these units"
+    elif "measured" in bases:
+        text = "measured by the coverage report, which names no test file"
+    else:
+        text = "not looked up"
     if tests.get("top_files"):
         text += f" ({', '.join(tests['top_files'][:3])})"
     if tests.get("missing"):
@@ -750,7 +790,7 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         "",
         f"**Depends on**: {_depends(doc, pkg)}",
         "",
-        f"**Tests that protect it**: {_package_tests(pkg)}",
+        f"**Tests that protect it**: {_package_tests(doc, pkg)}",
         "",
         f"**Agent-executable plans**: {len(plans.get('units') or [])} of "
         f"{len(pkg.get('units') or [])} units ({_pct(plans.get('share'))} of the effort).",
@@ -961,6 +1001,7 @@ CSV_COLUMNS = (
     "symbol",
     "first_step",
     "depends_on",
+    "units_without_hours",
 )
 
 
@@ -993,10 +1034,11 @@ def _unit_csv(unit: Mapping[str, Any], pkg: Mapping[str, Any] | None) -> list[An
         loc.get("symbol"),
         unit.get("first_step"),
         None,
+        None,
     ]
 
 
-def _package_csv(pkg: Mapping[str, Any]) -> list[Any]:
+def _package_csv(doc: _Doc, pkg: Mapping[str, Any]) -> list[Any]:
     effort = pkg.get("effort") or {}
     return [
         "package",
@@ -1010,7 +1052,7 @@ def _package_csv(pkg: Mapping[str, Any]) -> list[Any]:
         pkg["phase"],
         None,
         None,
-        None,
+        "open" if pkg.get("units") else "closed",
         None,
         None,
         None,
@@ -1020,6 +1062,7 @@ def _package_csv(pkg: Mapping[str, Any]) -> list[Any]:
         None,
         None,
         " ".join(d["package"] for d in pkg.get("depends_on") or ()),
+        doc.unsized([pkg]) if doc.in_hours else None,
     ]
 
 
@@ -1027,11 +1070,12 @@ def render_csv(document: dict[str, Any], options: RenderOptions | None = None) -
     """One row per package, then one per unit with the package that holds it."""
     packages = document.get("packages") or []
     holder = {u: p for p in packages for u in p.get("units") or ()}
+    doc = _Doc(document)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(CSV_COLUMNS)
     for pkg in packages:
-        writer.writerow(spreadsheet_cell(v) for v in _package_csv(pkg))
+        writer.writerow(spreadsheet_cell(v) for v in _package_csv(doc, pkg))
     for unit in document.get("units") or ():
         writer.writerow(spreadsheet_cell(v) for v in _unit_csv(unit, holder.get(unit["id"])))
     return buf.getvalue()
