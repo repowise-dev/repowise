@@ -176,10 +176,10 @@ async def test_portfolio_row_reads_production_health_risks_and_activity(ctx):
     # Production only: the test file (score 2.0) is in no figure.
     assert row["nloc"] == 250
     assert row["health"] == {"avg": 6.4, "hotspot": 3.0, "worst": 3.0}
-    assert row["at_risk_share"] == 0.4
+    assert row["at_risk_share"] == 0.4 and row["scored_nloc"] == 250
     assert row["critical_risks"] == {
         "live_secrets": 1,
-        "reached_advisories": 0,
+        "reached_advisories": None,  # no advisory file imported
         "at_risk_hotspots_fixed": 1,
     }
     assert row["activity_90d"] == {"commits": 3, "authors": 2}
@@ -324,6 +324,15 @@ def test_declared_critical_with_live_risks_moves_quiet_to_invest():
         "declared criticality critical with 1 critical risk(s) open" in risky["disposition_basis"]
     )
     assert calm["disposition"] == "leave"
+
+
+def test_the_quadrant_is_the_measured_cell_whatever_the_disposition():
+    risks = {"live_secrets": 1, "reached_advisories": None}
+    core = _row("core", 1, avg=9.0, criticality="critical", risks=risks)
+    rows = [core, _row("busy", 90), _row("busier", 95), _row("new", None)]
+    assign_dispositions(rows, {"busy": "leave"})
+    assert [r["quadrant"] for r in rows] == ["leave", "maintain", "maintain", None]
+    assert [r["disposition"] for r in rows] == ["invest", "leave", "maintain", None]
 
 
 def test_profile_override_wins_and_is_recorded():

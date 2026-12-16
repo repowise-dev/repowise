@@ -457,7 +457,7 @@
           "one person is the primary owner of over half its files",
           "criticality high"
         ],
-        "scope": "1 unit in 0 files. Lead finding: Spread knowledge of payments.",
+        "scope": "1 unit. Lead finding: Spread knowledge of payments.",
         "theme": "knowledge",
         "title": "Spread knowledge in payments (shop)",
         "units": [
@@ -546,7 +546,9 @@
           "java"
         ],
         "nloc": 840,
+        "quadrant": "contain",
         "repo": "shop",
+        "scored_nloc": 840,
         "test_reach": {
           "basis": "inferred",
           "pct": null,
@@ -1245,6 +1247,7 @@
           "churn_90d": 0,
           "extra": {
             "call_sites": 3,
+            "file_health": 3.0,
             "fix_commits_90d": 0,
             "fix_first_id": "fix1_perf",
             "tier": "now"
@@ -1301,6 +1304,7 @@
           "extra": {
             "basis_paths": 20,
             "crap": 120,
+            "file_health": 3.0,
             "fix_commits_90d": 0
           },
           "language": "python",
@@ -1397,6 +1401,7 @@
           "ccn": 30,
           "churn_90d": 0,
           "extra": {
+            "file_health": 3.0,
             "fix_commits_90d": 0,
             "fix_first_id": "fix1_run",
             "tier": "now"
@@ -1507,6 +1512,7 @@
         "facts": {
           "ccn": 30,
           "extra": {
+            "file_health": 3.0,
             "fix_first_id": "fix1_java",
             "tier": "now"
           },

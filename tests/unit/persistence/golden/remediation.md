@@ -11,11 +11,11 @@ This report is evidence about code and components, gathered from the index. It i
 | Backlog | Work packages | Quick wins | Critical risks open | At-risk hotspots | Code at risk |
 |---|---|---|---|---|---|
 | 8 size points | 4 | 0 | 3 | 0 | 100% |
-| 4 units of work | across 3 phases | small, safe first changes | 1 live secret, 2 reached advisories | often changed, low health, a bug fix in 6 months | "Needs work" or "At risk", production NLOC |
+| 4 units of work | across 3 phases | small, safe first changes | 1 live secret; 2 reached advisories | often changed, low health, a bug fix in 6 months | "Needs work" or "At risk", scored production NLOC |
 
 A size point is a relative size, not hours. Each unit counts by its size: S 1, M 2, L 3, XL 5.
 
-**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. 1 live credential and 2 reached vulnerable packages need containment first. Check the credentials by hand: they are observations, in no work package.
+**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. The lowest file health is in Add a test safety net in payments (shop): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
 
 **Proposed first engagement**: phases 0 and 1, 2 work packages, 5 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
 
@@ -158,7 +158,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 `wp-shop-payments-knowledge` · owner team payments
 
-**Scope.** 1 unit in 0 files. Lead finding: Spread knowledge of payments.
+**Scope.** 1 unit. Lead finding: Spread knowledge of payments.
 
 **Effort**: 1 size point
 
@@ -365,7 +365,7 @@ A unit is one piece of work read from stored findings: production code only (by 
 
 ### Finding precision table in force
 
-Version 2 (bundled). A kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Test coverage, ownership and profiled hotspots with a next step are counted facts and are sized on any language. Everything else is an observation.
+Version 2 (bundled). A kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. A row marked measured or policy is sized without a sample: test coverage, ownership and profiled hotspots are counted facts. Everything else is an observation.
 
 | layer | kind | family | verdict | precision | n | source | date | applied |
 |---|---|---|---|---|---|---|---|---|

@@ -164,17 +164,37 @@ class _Doc:
             hours += f", partial: {_plural(unsized, 'unit')} with no estimate"
         return hours
 
-    def critical(self) -> dict[str, int]:
-        out = {"live_secrets": 0, "reached_advisories": 0, "at_risk_hotspots_fixed": 0}
-        for row in self.d.get("portfolio") or ():
-            for key, value in (row.get("critical_risks") or {}).items():
-                out[key] = out.get(key, 0) + int(value or 0)
-        return out
+    def risk(self, key: str) -> tuple[int, int]:
+        """``(count, repositories with no evidence on it)`` of one critical risk."""
+        values = [(r.get("critical_risks") or {}).get(key) for r in self.d.get("portfolio") or ()]
+        return sum(v or 0 for v in values), sum(v is None for v in values)
 
     def at_risk_share(self) -> float | None:
-        rows = [r for r in self.d.get("portfolio") or () if r.get("at_risk_share") is not None]
-        nloc = sum(r.get("nloc") or 0 for r in rows)
-        return sum(r["at_risk_share"] * (r.get("nloc") or 0) for r in rows) / nloc if nloc else None
+        """Over the scored code: a repository weighs what its share was measured on."""
+        rows = [
+            (r["at_risk_share"], r.get("scored_nloc", r.get("nloc")) or 0)
+            for r in self.d.get("portfolio") or ()
+            if r.get("at_risk_share") is not None
+        ]
+        nloc = sum(n for _, n in rows)
+        return sum(share * n for share, n in rows) / nloc if nloc else None
+
+    def weakest(self) -> tuple[Mapping[str, Any], float] | None:
+        """The open package holding the lowest file health, and that health.
+
+        A tie goes to the package with the most bug-fix commits in 90 days.
+        """
+        ranked = []
+        for pkg in self.open:
+            facts = [self.units[u]["facts"].get("extra") or {} for u in pkg["units"]]
+            health = [f["file_health"] for f in facts if f.get("file_health") is not None]
+            if health:
+                fixes = max(f.get("fix_commits_90d") or 0 for f in facts)
+                ranked.append((min(health), -fixes, self.labels[pkg["id"]], pkg))
+        if not ranked:
+            return None
+        low = min(ranked, key=lambda r: r[:3])
+        return low[3], low[0]
 
     def label(self, package_id: str) -> str:
         return self.labels.get(package_id, package_id)
@@ -212,8 +232,36 @@ def _cover(doc: _Doc) -> list[str]:
     ]
 
 
+def _risk_count(count: int, unknown: int, total: int, word: str, many: str) -> str:
+    """``3 reached advisories``, saying where nothing was there to check."""
+    if unknown and unknown == total:
+        return f"{many} not checked"
+    text = _plural(count, word, many)
+    return f"{text}, not checked in {unknown} of {total} repositories" if unknown else text
+
+
+def _critical_cells(doc: _Doc) -> tuple[str, str, str]:
+    """The critical risk and hotspot headline numbers, and what the first one counts.
+
+    Missing evidence never reads as a zero.
+    """
+    total = len(doc.d.get("portfolio") or ())
+    secrets, no_secrets = doc.risk("live_secrets")
+    advisories, no_advisories = doc.risk("reached_advisories")
+    hotspots, no_history = doc.risk("at_risk_hotspots_fixed")
+    known = secrets + advisories
+    gap = bool(no_secrets or no_advisories)
+    return (
+        (f"{known} or more" if known else "not fully checked") if gap else str(known),
+        _risk_count(secrets, no_secrets, total, "live secret", "live secrets")
+        + "; "
+        + _risk_count(advisories, no_advisories, total, "reached advisory", "reached advisories"),
+        "n/a" if no_history and no_history == total else str(hotspots),
+    )
+
+
 def _kpis(doc: _Doc) -> list[str]:
-    critical = doc.critical()
+    risks, risk_detail, hotspots = _critical_cells(doc)
     wins = doc.d.get("quick_wins") or []
     phases = {p["phase"] for p in doc.open}
     work = [u for u in doc.units.values() if u.get("status", "open") == "open"]
@@ -232,18 +280,17 @@ def _kpis(doc: _Doc) -> list[str]:
                 doc.effort(doc.packages),
                 str(len(doc.open)),
                 str(len(wins)),
-                str(critical["live_secrets"] + critical["reached_advisories"]),
-                str(critical["at_risk_hotspots_fixed"]),
+                risks,
+                hotspots,
                 _pct(doc.at_risk_share()),
             ],
             [
                 _plural(len(work), "unit") + " of work",
                 f"across {_plural(len(phases), 'phase')}",
                 "small, safe first changes",
-                f"{_plural(critical['live_secrets'], 'live secret')}, "
-                f"{_plural(critical['reached_advisories'], 'reached advisory', 'reached advisories')}",
+                risk_detail,
                 "often changed, low health, a bug fix in 6 months",
-                '"Needs work" or "At risk", production NLOC',
+                '"Needs work" or "At risk", scored production NLOC',
             ],
         ],
     )
@@ -264,13 +311,13 @@ def _size_note(doc: _Doc) -> list[str]:
 def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
     """``(what, effort per name)``: by repository, or by component in a single one.
 
-    One measure for all: hours when every open package has them, else size points.
+    One measure for all: hours when every open unit has them, else size points.
     """
     one = len({p["repo"] for p in doc.open}) == 1
-    hours = all((p.get("effort") or {}).get("hours") for p in doc.open)
+    hours = doc.in_hours and not doc.unsized(doc.open)
     out: dict[str, float] = {}
     for pkg in doc.open:
-        name = (pkg.get("component") or "the repository root") if one else pkg["repo"]
+        name = (pkg.get("component") or "code outside any component") if one else pkg["repo"]
         effort = pkg.get("effort") or {}
         out[name] = out.get(name, 0) + (effort["hours"][1] if hours else effort["size_points"])
     return ("component" if one else "repository"), out
@@ -278,15 +325,15 @@ def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
 
 def _containment(doc: _Doc) -> list[str]:
     """What needs containment first, and where a credential that is no unit is listed."""
-    critical = doc.critical()
+    secrets, advisories = doc.risk("live_secrets")[0], doc.risk("reached_advisories")[0]
     lines = []
-    if critical["live_secrets"] or critical["reached_advisories"]:
+    if secrets or advisories:
         lines.append(
-            f"{_plural(critical['live_secrets'], 'live credential')} and "
-            f"{_plural(critical['reached_advisories'], 'reached vulnerable package')} "
+            f"{_plural(secrets, 'live credential')} and "
+            f"{_plural(advisories, 'reached advisory', 'reached advisories')} "
             "need containment first."
         )
-    if critical["live_secrets"] and not any(u["theme"] == "security" for u in doc.units.values()):
+    if secrets and not any(u["theme"] == "security" for u in doc.units.values()):
         lines.append("Check the credentials by hand: they are observations, in no work package.")
     return lines
 
@@ -307,11 +354,10 @@ def _finding(doc: _Doc) -> str:
     lines[0] += (
         f", and {shares[top] / total * 100:.0f}% of the effort sits in {top}." if total else "."
     )
-    lead = next((p for p in doc.phase(2) if p.get("risk_if_not_done")), None)
-    if lead:
-        lines.append(
-            f"The highest defect risk is in {lead['title']}: {lead['risk_if_not_done'][0]}."
-        )
+    weakest = doc.weakest()
+    if weakest:
+        pkg, health = weakest
+        lines.append(f"The lowest file health is in {pkg['title']}: {health:.1f} of 10.")
     return _line(" ".join([*lines, *_containment(doc)]))
 
 
@@ -456,6 +502,13 @@ def _reach_text(reach: Mapping[str, Any] | None) -> str:
     return "n/a"
 
 
+def _row_risks(risks: Mapping[str, Any]) -> str:
+    known = [risks.get(k) for k in ("live_secrets", "reached_advisories")]
+    count = str(sum(v or 0 for v in known))
+    missing = [n for n, v in zip(("secrets", "advisories"), known, strict=True) if v is None]
+    return f"{count} ({' and '.join(missing)} not checked)" if missing else count
+
+
 def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
     health = row.get("health") or {}
     risks = row.get("critical_risks") or {}
@@ -465,7 +518,7 @@ def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
         _num(row.get("nloc")),
         " / ".join(_num(health.get(k)) for k in ("avg", "hotspot", "worst")),
         _pct(row.get("at_risk_share")),
-        str(int(risks.get("live_secrets") or 0) + int(risks.get("reached_advisories") or 0)),
+        _row_risks(risks),
         _num(risks.get("at_risk_hotspots_fixed")),
         _reach_text(row.get("test_reach")),
         _num(row.get("bus_factor_1_critical")),
@@ -476,8 +529,14 @@ def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
 
 
 def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
-    def names(disposition: str) -> str:
-        return ", ".join(r["repo"] for r in rows if r.get("disposition") == disposition) or "none"
+    def names(cell: str) -> str:
+        """Placed by what was measured; a disposition set otherwise is named beside it."""
+        found = []
+        for r in rows:
+            final = r.get("disposition")
+            if r.get("quadrant", final) == cell:
+                found.append(r["repo"] if final == cell else f"{r['repo']} (set to {final})")
+        return ", ".join(found) or "none"
 
     from repowise.core.report.remediation.portfolio import HEALTH_LINE
 
@@ -488,6 +547,13 @@ def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
             ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
         ],
     )
+
+
+def _unplaced(rows: list[Mapping[str, Any]]) -> list[str]:
+    names = [r["repo"] for r in rows if r.get("quadrant", r.get("disposition")) is None]
+    if not names:
+        return []
+    return ["", _line(f"Not placed, with no history or no health score: {', '.join(names)}.")]
 
 
 def _heat_map(doc: _Doc) -> list[str]:
@@ -546,6 +612,7 @@ def _portfolio(doc: _Doc) -> list[str]:
         "**Disposition quadrant**",
         "",
         *_quadrant(rows),
+        *_unplaced(rows),
         "",
         DISPOSITION_NOTE,
         "",
@@ -811,9 +878,9 @@ def _precision(doc: _Doc) -> list[str]:
             f"Version {table.get('version', 'unknown')} ({table.get('source', 'bundled')}). "
             f"A kind is sized on a language family only at "
             f"{_pct(bar.get('precision', 0.95))} precision or more on at least "
-            f"{bar.get('n', 50)} labelled findings. Test coverage, ownership "
-            "and profiled hotspots with a next step are counted facts and are sized on any "
-            "language. Everything else is an observation."
+            f"{bar.get('n', 50)} labelled findings. A row marked "
+            "measured or policy is sized without a sample: test coverage, ownership and "
+            "profiled hotspots are counted facts. Everything else is an observation."
         ),
     ]
     if rows:

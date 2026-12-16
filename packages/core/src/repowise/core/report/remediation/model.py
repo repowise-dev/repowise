@@ -336,14 +336,19 @@ class PortfolioRow(TypedDict, total=False):
     files: int
     languages: list[str]
     health: dict[str, float | None]  # avg, hotspot, worst
-    at_risk_share: float | None
-    critical_risks: dict[str, int]
+    at_risk_share: float | None  # of ``scored_nloc``
+    scored_nloc: int
+    #: ``None`` for a risk the index holds no evidence on (no advisory file, no git history).
+    critical_risks: dict[str, int | None]
     test_reach: dict[str, Any]
     bus_factor_1_critical: int
     activity_90d: dict[str, int]  # commits, authors (counted)
     backlog: dict[str, Any]  # units, packages, hours or size_points
     disposition: Disposition | None
     disposition_basis: str
+    #: Where activity and health alone place the repo, before an override or a
+    #: declared criticality. ``None`` when either is unknown.
+    quadrant: Disposition | None
     coverage_caveat: str | None
 
 
