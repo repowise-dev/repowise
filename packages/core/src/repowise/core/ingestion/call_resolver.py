@@ -675,7 +675,7 @@ class CallResolver(
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
 
-        self._init_workspace_indexes(repo_path)
+        self._init_workspace_indexes(repo_path, jvm_index)
         if cpp_index is not None:
             # The C/C++ workspace index the build's warmup already made over
             # these files; without it one is built here on first use.
@@ -683,9 +683,6 @@ class CallResolver(
         if rails_index is not None:
             # The Zeitwerk index the type-reference pass already built.
             self._rails_index, self._rails_index_built = rails_index, True
-        if jvm_index is not None:
-            # The JVM package index the warmup already made over these files.
-            self._jvm_index, self._jvm_index_built = jvm_index, True
 
         self._build_indices(parsed_files)
         self._follow_barrel_exports()

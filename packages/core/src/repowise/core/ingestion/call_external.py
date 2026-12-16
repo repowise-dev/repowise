@@ -187,10 +187,11 @@ class ExternalCallsMixin:
             file_path, caller_id, language, head, call.line
         )
         if declared is not None or self._body_binds(file_path, caller_id, language, head):  # type: ignore[attr-defined]
-            written = _written_type(declared) if "." not in receiver else None
-            if written is None or declared_in != file_path:
+            # ``a.b.m()``, or a field typed in another file: not read.
+            if "." in receiver or declared_in != file_path:
                 return None
-            return written, "call"
+            written = _written_type(declared)
+            return (written, "call") if written is not None else None
         if not _type_path(receiver):
             return None  # ``System.out``, ``Foo.CONSTANT``: a field, typed by nothing here
         # ``new X().m()``, ``((X) x).m()``: X's instance method.
@@ -496,13 +497,13 @@ def _type_site(
 
 
 def _written_type(declared: str | None) -> str | None:
-    """A declared type as a dotted name, generics and array marks dropped; None
-    for a repo type id or an untyped ``var``. A builtin the scan marked
-    (``external:Thread``) is its name."""
+    """A declared type as a dotted name, generics dropped; None for a repo type
+    id, an untyped ``var``, or an array, whose members are not its element's. A
+    builtin the scan marked (``external:Thread``) is its name."""
     declared = external_type_name(declared) or declared
-    if declared is None or "::" in declared:
+    if declared is None or "::" in declared or declared.endswith(("]", "...")):
         return None
-    name = strip_type_arguments(declared).replace("[]", "").replace("...", "").strip()
+    name = strip_type_arguments(declared).strip()
     if name == "var" or not all(part.isidentifier() for part in name.split(".")):
         return None
     return name
@@ -524,13 +525,8 @@ def _type_path(written: str) -> bool:
 
 def _receiver_is_value(data: bytes, name_start: int) -> bool:
     """Whether the receiver before the method name at *name_start* ends in a
-    bracket (``new X().m()``, ``((X) x).m()``), so the call is on an instance.
-    Ceiling: a comment before the dot hides the bracket, and the call reads as static."""
-    at = name_start - 1
-    for expected in b".)":
-        while at >= 0 and data[at] in b" \t\r\n":
-            at -= 1
-        if at < 0 or data[at] != expected:
-            return False
-        at -= 1
-    return True
+    bracket (``new X().m()``, ``((X) x).m()``, ``new X() { }.m()``), so the call
+    is on an instance. Ceiling: a comment before the dot hides the bracket, and
+    the call reads as static."""
+    before = data[max(0, name_start - 400) : name_start].rstrip()
+    return before.endswith(b".") and before[:-1].rstrip().endswith((b")", b"}"))

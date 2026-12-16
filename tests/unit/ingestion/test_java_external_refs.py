@@ -286,7 +286,7 @@ class Repo {
     # An anonymous class extends its type; no constructor of it is known to run.
     assert (15, "extends", "javax.persistence.ApplicationListener", "", "wildcard") in rows
     assert not {r for r in rows if r[0] == 15 and r[1] == "new"}
-    # The type parameter List is g's alone.
+    # List is a type parameter of the file.
     assert not {r for r in rows if r[0] == 17}
 
 
@@ -430,3 +430,33 @@ def test_the_call_resolver_reuses_the_builds_package_index(tmp_path: Path, monke
     )
     _build(tmp_path, _FILES)
     assert built == [1]
+
+
+def test_calls_the_types_package_does_not_run_are_not_credited_to_it(tmp_path: Path) -> None:
+    src = """package p;
+
+import java.util.*;
+import java.util.Date;
+import static java.util.Objects.toString;
+import org.lib.Widget;
+
+class A {
+    static class Owner { class Date {} }
+    void f(Owner o, String[] xs) {
+        o.new Date();
+        xs.clone();
+        toString();
+        new Widget() { }.run();
+    }
+    @SuppressWarnings({"unchecked"})
+    <T> T g(T t) { return t; }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    # Owner's own Date, an array's clone, and the toString every class inherits.
+    assert not {r for r in rows if r[0] in (11, 12, 13)}
+    assert {r for r in rows if r[0] == 14} == {
+        (14, "extends", "org.lib.Widget", "", "explicit"),
+        (14, "call", "org.lib.Widget", "run", "explicit"),
+    }
+    assert not {r for r in rows if r[2].endswith(".T")}

@@ -26,6 +26,9 @@ _JAVA_TYPE_PARAMETERS = re.compile(
 )
 
 
+#: Methods every class inherits: a static import of the name never wins over them.
+_OBJECT_METHODS = frozenset({"clone", "equals", "finalize", "getClass", "hashCode", "notify", "notifyAll", "toString", "wait"})
+
 # Kotlin words that can precede a type parameter's name: variance and ``reified``.
 _TYPE_PARAMETER_MODIFIERS = frozenset({"in", "out", "reified"})
 
@@ -150,12 +153,13 @@ class JavaTypeVisibility:
         if type_file == file_path or self._import_names.get(file_path, {}).get(bare) == type_file:
             return True
         index = self._get_jvm_index()
-        if index is None:
+        package = index.package_for_file(type_file) if index is not None else None
+        if not package:
             return False
-        if type_file in index.same_package_files(file_path):
+        if package == index.package_for_file(file_path):
             return True
-        parsed, package = self._parsed_files.get(file_path), index.package_for_file(type_file)
-        if not wildcard or parsed is None or not package:
+        parsed = self._parsed_files.get(file_path)
+        if not wildcard or parsed is None:
             return False
         return any(imp.module_path == f"{package}.*" for imp in parsed.imports)
 
@@ -393,9 +397,11 @@ class JavaTypeVisibility:
 
     def _java_file_bindings(
         self, file_path: str
-    ) -> tuple[JavaImports, dict[tuple[str, str], BoundType | None]]:
+    ) -> tuple[JavaImports, frozenset[str], dict[tuple[str, str], BoundType | None]]:
         """The file's imports of non-repo code and its answers so far, kept for
-        one file at a time: the graph build asks file by file."""
+        one file at a time: the graph build asks file by file. A name the file
+        declares as a type parameter is answered None throughout it. Ceiling: a
+        type of that name elsewhere in the file gets no row."""
         held = getattr(self, "_java_imports_held", None)
         if held is None or held[0] != file_path:
             parsed = self._parsed_files.get(file_path)
@@ -407,14 +413,9 @@ class JavaTypeVisibility:
                 for imp in (parsed.imports if parsed else ())
                 if imp.resolved_file or not self._java_fqn_in_repo(imp.module_path)
             ]
-            held = (file_path, java_imports(outside), {}, params)
+            held = (file_path, java_imports(outside), params, {})
             self._java_imports_held = held
-        return held[1], held[2]
-
-    def _java_declared_parameters(self, file_path: str) -> frozenset[str]:
-        """Names the file declares as type parameters anywhere."""
-        self._java_file_bindings(file_path)
-        return self._java_imports_held[3]
+        return held[1], held[2], held[3]
 
     def _java_external_type(self, file_path: str, scope_id: str, written: str) -> BoundType | None:
         """The non-repo type *written* names in *scope_id*, or None.
@@ -426,7 +427,9 @@ class JavaTypeVisibility:
         member of a non-repo superclass is known, so either one named like a
         ``java.lang`` type or a single-type import reads as that type.
         """
-        imports, answers = self._java_file_bindings(file_path)
+        imports, type_parameters, answers = self._java_file_bindings(file_path)
+        if written.partition(".")[0] in type_parameters:
+            return None
         key = (scope_id, written)
         if key not in answers:
             answers[key] = self._bind_java_external(file_path, scope_id, written, imports)
@@ -441,7 +444,12 @@ class JavaTypeVisibility:
         if found.binding == "qualified":
             return None if self._java_fqn_in_repo(written) else found
         head = written.partition(".")[0]
-        if self._java_scope_shadows(file_path, scope_id, head):
+        # The scope lookup runs only when the repo declares a type of the name.
+        if (
+            scope_id in self._symbols_by_id
+            and self._declared_types_named(head)
+            and self._java_class_named(file_path, scope_id, head) is not None
+        ):
             return None
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
@@ -488,21 +496,6 @@ class JavaTypeVisibility:
             index.files_for_fqn(fqn) or index.files_for_member_fqn(fqn)
         )
 
-    def _java_scope_shadows(self, file_path: str, scope_id: str, name: str) -> bool:
-        """Whether a type parameter or a repo type *scope_id* sees is named *name*.
-
-        Each check runs only when it can hit: the file declares a type
-        parameter of the name somewhere, or the repo declares a type of it.
-        """
-        if scope_id not in self._symbols_by_id:
-            return False
-        declared = self._java_declared_parameters(file_path)
-        if name in declared and name in self._java_type_parameters(file_path, scope_id):
-            return True
-        if not self._declared_types_named(name):
-            return False
-        return self._java_class_named(file_path, scope_id, name) is not None
-
     def _repo_type_visible(self, file_path: str, name: str) -> bool:
         """Whether a repo type *name* is visible in *file_path* without a
         single-type import: a top-level one of its own, its package or a wildcard
@@ -526,8 +519,9 @@ class JavaTypeVisibility:
 
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""
-        if self._java_extends_outside_repo(file_path):
-            return None  # an inherited method of that name would win
+        # An inherited method of that name would win, ``Object``'s in every class.
+        if name in _OBJECT_METHODS or self._java_extends_outside_repo(file_path):
+            return None
         return self._java_file_bindings(file_path)[0].members.get(name)
 
     def _java_import_rows(self, file_path: str) -> tuple[tuple[int, str, BoundType, str], ...]:
