@@ -241,6 +241,19 @@ def test_a_plugin_mcp_tool_must_be_async_and_documented(make_module, monkeypatch
     assert [f.rule for f in bad.failures] == ["kit_sync is not async", "kit_sync has no docstring"]
 
 
+def test_a_tool_on_a_plugins_own_registry_is_left_alone(make_module):
+    own = make_module("""
+        from repowise.core.registry.mcp_tool_registry import MCPToolRegistry
+
+        def register():
+            @MCPToolRegistry().register(default=False)
+            def kit_own_tool():
+                pass
+        """)
+    [check] = check_plugin(f"{own}:register")
+    assert (check.kind, check.name, check.status) == ("mcp-tool", "kit_own_tool", "pass")
+
+
 def test_check_plugin_undoes_only_what_the_plugin_registered(make_module):
     from repowise.core.registry.plugins import SeamRegistry
 
