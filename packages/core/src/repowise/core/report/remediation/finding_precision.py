@@ -64,12 +64,15 @@ class FindingPrecision:
 
     def _judge(self, row: dict[str, Any]) -> tuple[str, str]:
         precision, n = row.get("precision"), row.get("n")
+        numbered = precision is not None or n is not None
+        if numbered and not (
+            (precision or 0) >= self.bar["precision"] and (n or 0) >= self.bar["n"]
+        ):
+            return "observation", "below_bar"
         if row["verdict"] != "sized":
             return "observation", str(row.get("source") or "unaudited")
-        if precision is not None or n is not None:
-            if (precision or 0) >= self.bar["precision"] and (n or 0) >= self.bar["n"]:
-                return "sized", "audited"
-            return "observation", "below_bar"
+        if numbered:
+            return "sized", "audited"
         if row.get("source") in _UNNUMBERED_SIZED:
             return "sized", str(row["source"])
         return "observation", "no_audit_numbers"

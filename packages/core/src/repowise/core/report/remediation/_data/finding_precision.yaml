@@ -16,6 +16,11 @@
 #   audit ...  or benchmark: a labelled sample. Fill `precision` and `n`.
 #   unaudited, preview: no labelled sample yet. Always an observation.
 #
+# precision is TP over TP + FP on the n hand-labelled findings of that exact
+# cell. A sample that covers one corner of a family (Apex inside `other`, a
+# Salesforce static resource inside js_ts) is written in a comment, not as that
+# family's row, so no row claims a precision for code nobody sampled.
+#
 # The bar: a sized row carrying `precision` or `n` is sized only when
 # precision is at least bar.precision on at least bar.n labelled findings. A
 # sized row with neither number is sized only when its source is measured or
@@ -24,7 +29,7 @@
 # numbers. Filling in an audit is a data change: add the row with verdict
 # sized, precision, n, source and date.
 
-version: 1
+version: 2
 bar:
   precision: 0.95
   n: 50
@@ -47,17 +52,32 @@ rows:
   - {layer: advisories, kind: imported, family: "*", verdict: sized, source: policy, date: 2026-12-16}
   - {layer: advisories, kind: unknown, family: "*", verdict: observation, source: unaudited}
 
-  # Health findings: the size and complexity markers are measurements.
+  # Health findings: the size and complexity markers are measurements. The audit
+  # of 2026-12 checked target, lines and metrics of 69 of them by hand: Java 20
+  # of 20, C# 19 of 19, Apex 20 of 20, COBOL paragraphs 10 of 10. Each cell
+  # is under the 50-label bar, so the rows carry no precision and stand on
+  # `measured`.
   - {layer: health, kind: complex_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   - {layer: health, kind: nested_complexity, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   - {layer: health, kind: brain_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   - {layer: health, kind: large_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   - {layer: health, kind: repeated_nesting, family: "*", verdict: sized, source: measured, date: 2026-12-16}
+  # JavaScript and TypeScript: the one audited item was a vendored library that
+  # read as production code, so a measurement there waits for a larger sample.
+  - {layer: health, kind: complex_method, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: nested_complexity, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: brain_method, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: large_method, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: repeated_nesting, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
   # Inferred smells (god_class, low_cohesion, duplication, ...) wait for the audit.
   - {layer: health, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Refactoring plans, by plan type. No plan type has a published accuracy
-  # sample yet, so no plan is attached and no structure unit is sized.
+  # Refactoring plans, by plan type. No plan type is near the bar, so no plan is
+  # attached and no structure unit is sized. Extract Method is the one type the
+  # audit saw (3 of the 5 C# plans drop `async` from a helper that awaits). Apex
+  # has no family of its own: its 5 of 5 stay out of `other`.
+  - {layer: refactoring, kind: extract_method, family: jvm, verdict: observation, precision: 1.0, n: 5, source: audit 2026-12, date: 2026-12-16}
+  - {layer: refactoring, kind: extract_method, family: dotnet, verdict: observation, precision: 0.4, n: 5, source: audit 2026-12, date: 2026-12-16}
   - {layer: refactoring, kind: "*", family: jvm, verdict: observation, source: preview}
   - {layer: refactoring, kind: "*", family: dotnet, verdict: observation, source: preview}
   - {layer: refactoring, kind: "*", family: c_cpp, verdict: observation, source: preview}
@@ -68,7 +88,17 @@ rows:
   - {layer: performance, kind: measured_hotspot, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   - {layer: performance, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Dead code, high tier.
+  # Dead code. The audited rows were sampled over every tier; a report reads the
+  # high tier only. Not given a row: Apex (unused_export 7 of 7, unreachable_file
+  # 1 of 2, no family of its own) and JavaScript (nopCommerce unreachable_file 0
+  # of 1; Salesforce static resources unreachable_file 6 of 6, unused_export 2 of
+  # 3), since one number over either mix would hide its bad cell.
+  - {layer: dead_code, kind: unused_export, family: jvm, verdict: observation, precision: 0.655, n: 29, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: jvm, verdict: observation, precision: 1.0, n: 3, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unused_export, family: dotnet, verdict: observation, precision: 0.063, n: 16, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: dotnet, verdict: observation, precision: 0.125, n: 8, source: audit 2026-12, date: 2026-12-16}
+  # Robot Framework page objects read as production code.
+  - {layer: dead_code, kind: "*", family: python, verdict: observation, precision: 0.0, n: 11, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: "*", family: jvm, verdict: observation, source: preview}
   - {layer: dead_code, kind: "*", family: dotnet, verdict: observation, source: preview}
   - {layer: dead_code, kind: "*", family: c_cpp, verdict: observation, source: preview}

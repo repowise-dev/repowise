@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.analysis.security.paths import is_provider_key
+from repowise.core.analysis.security.patterns import SECRET_KINDS
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitMetadata,
@@ -27,7 +29,11 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.model import ReportContext
-from repowise.core.report.remediation.finding_precision import family_of, load_finding_precision
+from repowise.core.report.remediation.finding_precision import (
+    FAMILIES,
+    family_of,
+    load_finding_precision,
+)
 from repowise.core.report.remediation.model import unit_id, validate
 from repowise.core.report.remediation.units import collect_units, semver_distance, size
 from tests.unit.persistence.helpers import insert_repo
@@ -373,7 +379,7 @@ def _custom(tmp_path: Path, rows: str) -> object:
     path.write_text(
         "version: 1\nbar: {precision: 0.95, n: 50}\nrows:\n"
         + rows
-        + "".join(f"  - {json.dumps({k: str(v) for k, v in r.items()})}\n" for r in base),
+        + "".join(f"  - {json.dumps(r, default=str)}\n" for r in base),
         encoding="utf-8",
     )
     return load_finding_precision(path)
@@ -409,7 +415,7 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     }
     java = next(u for u in complexity if u["locations"][0]["path"].endswith(".java"))
     assert java["plan"] is None  # Java plans stay observations (D4)
-    assert counts["complexity:plan:extract_method:preview"] == 1
+    assert counts["complexity:plan:extract_method:below_bar"] == 1
     assert counts["complexity:god_class:unaudited"] == 1
 
     perf = by[("performance", "io_in_loop")]
@@ -418,8 +424,8 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert counts["performance:io_in_loop:no_next_step"] == 1  # investigate
 
     assert counts["structure:split_file:unaudited"] == 1
-    assert counts["dead-code:unused_export:unaudited"] == 1
-    assert counts["dead-code:unreachable_file:preview"] == 1
+    assert counts["dead-code:unused_export:below_bar"] == 1
+    assert counts["dead-code:unreachable_file:below_bar"] == 1
 
     crap = by[("tests", "untested_complexity")]
     assert crap["layer"] == "coverage" and crap["size"] == size("basis_paths", 20)
@@ -436,12 +442,13 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
 
 
 async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
-    # An exact kind outranks the Java preview row, which names only a family.
+    # The first row of a cell wins, so these replace the audited Java and Python rows.
     finding_precision = _custom(
         ctx.repo_root,
         "".join(
-            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sized, source: measured}}\n"
+            f"  - {{layer: dead_code, kind: {k}, family: {f}, verdict: sized, source: measured}}\n"
             for k in ("unused_export", "unreachable_file")
+            for f in ("jvm", "python")
         ),
     )
     units, _ = await collect_units(ctx, finding_precision)
@@ -486,7 +493,65 @@ def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, v
         f"verdict: sized, precision: {precision}, n: {n}, source: audit}}\n",
     )
     assert finding_precision.verdict("dead_code", "unused_export", "python") == (verdict, reason)
-    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "preview")
+    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "below_bar")
+
+
+def _under_bar_but_sized(rows: list[dict], bar: dict) -> list[dict]:
+    """Rows that carry numbers under *bar* and still say ``sized``."""
+    return [
+        r
+        for r in rows
+        if r["verdict"] == "sized"
+        and (r.get("precision") is not None or r.get("n") is not None)
+        and not ((r.get("precision") or 0) >= bar["precision"] and (r.get("n") or 0) >= bar["n"])
+    ]
+
+
+def test_no_row_of_the_bundled_table_is_sized_under_the_bar() -> None:
+    table = load_finding_precision()
+    assert table.bar == {"precision": 0.95, "n": 50}
+    assert _under_bar_but_sized(table.rows, table.bar) == []
+    short = {"layer": "x", "kind": "y", "family": "go", "verdict": "sized"}
+    assert _under_bar_but_sized([{**short, "precision": 1.0, "n": 49}], table.bar)
+    assert _under_bar_but_sized([{**short, "precision": 0.9, "n": 500}], table.bar)
+    assert _under_bar_but_sized([{**short, "precision": 1.0}], table.bar)
+    assert not _under_bar_but_sized([{**short, "precision": 0.95, "n": 50}], table.bar)
+
+
+def test_every_bundled_row_names_its_evidence_once() -> None:
+    table = load_finding_precision()
+    cells = [(r["layer"], r["kind"], r["family"]) for r in table.rows]
+    assert len(cells) == len(set(cells))  # a second row for a cell would never be read
+    assert {r["family"] for r in table.rows} <= {*FAMILIES, "*"}
+    for row in table.rows:
+        audited = str(row["source"]).startswith("audit")
+        assert audited == ("precision" in row) == ("n" in row), row
+        if audited or row["verdict"] == "sized":
+            assert row.get("date"), row
+
+
+def test_the_sized_provider_keys_are_the_kinds_the_security_layer_calls_provider_keys() -> None:
+    sized = {
+        r["kind"]
+        for r in load_finding_precision().rows
+        if r["layer"] == "security" and r["verdict"] == "sized"
+    }
+    assert sized == {k for k in SECRET_KINDS if is_provider_key(k)}
+
+
+def test_audited_cells_read_as_below_the_bar() -> None:
+    table = load_finding_precision()
+    below = ("observation", "below_bar")
+    assert table.verdict("dead_code", "unreachable_file", "java") == below  # 3 of 3, n short
+    assert table.verdict("dead_code", "unused_export", "csharp") == below
+    assert table.verdict("refactoring", "extract_method", "csharp") == below
+    assert table.verdict("health", "complex_method", "typescript") == below
+    assert table.verdict("health", "complex_method", "java") == ("sized", "measured")
+    # No cell is claimed for a family the audit only touched at one corner.
+    assert table.verdict("dead_code", "unreachable_file", "javascript") == (
+        "observation",
+        "unaudited",
+    )
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
