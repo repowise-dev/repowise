@@ -361,6 +361,6 @@
 (base_list (_) @type.mention)
 (attribute name: (_) @type.mention)
 (explicit_interface_specifier (_) @type.mention)
-(constant_pattern [(identifier) (member_access_expression)] @type.mention)
+(constant_pattern (identifier) @type.mention)
 (type_parameter name: (identifier) @type.param)
 (member_access_expression expression: (identifier) @type.head)

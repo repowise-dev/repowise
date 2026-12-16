@@ -348,6 +348,7 @@ class C
         var e = System.Environment.SpecialFolder.Desktop;
         text.Append("a");
         mock.Setup();
+        switch (x) { case Serilog.Level.Debug: break; }
     }
 }
 """,

@@ -877,12 +877,9 @@ def _csharp_written_type(type_node: Node, src: str) -> str | None:
         return f"{node_text(name, src)}`{count}"
     if kind == "alias_qualified_name":  # ``global::System``, ``Alias::Type``
         return node_text(node, src).replace(" ", "")
-    if kind == "qualified_name":
-        parts = [node.child_by_field_name("qualifier"), node.child_by_field_name("name")]
-    elif kind == "member_access_expression":  # ``x is System.Uri``
-        parts = [node.child_by_field_name("expression"), node.child_by_field_name("name")]
-    else:
+    if kind != "qualified_name":
         return None
+    parts = (node.child_by_field_name("qualifier"), node.child_by_field_name("name"))
     written = [_csharp_written_type(part, src) if part is not None else None for part in parts]
     return ".".join(written) if all(written) else None  # type: ignore[arg-type]
 
