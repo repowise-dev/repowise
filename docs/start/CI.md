@@ -222,8 +222,8 @@ each pull request, then post one thread with every gate's result:
 steps:
   - checkout: self
     fetchDepth: 0
-  - script: pip install repowise
-  - script: |
+  - bash: pip install repowise
+  - bash: |
       set +e
       export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
       repowise doc-drift --check --format markdown; drift=$?
@@ -240,8 +240,8 @@ steps:
   pull-request build it posts nothing.
 - **Token.** The pipeline's `System.AccessToken` reaches a script only when
   mapped into `env:` as above. Its build service account needs Contribute to
-  pull requests on the repository. A personal access token with the Code (Read
-  & write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`, takes
+  pull requests on the repository. A personal access token with the Code (read
+  and write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`, takes
   its place. A run edits only a thread its own token's account posted.
 - **Azure DevOps Server** works the same way. The collection URL comes from
   the pipeline (`System.CollectionUri`), so an on-prem path such as

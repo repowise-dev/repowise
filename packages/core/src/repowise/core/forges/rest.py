@@ -1,6 +1,6 @@
 """One JSON request against a code host's REST API, retried the way a CI poster needs.
 
-The GitLab, Azure DevOps and Bitbucket posters behind ``repowise ci-summary``
+The GitLab and Azure DevOps posters behind ``repowise ci-summary``
 share this. A busy or briefly failing host (429, a 5xx, a dropped connection)
 is retried with backoff; see :meth:`ForgeApi._send`. Redirects are never
 followed, so the token goes only to the API root the caller named. Errors raise
@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, Self, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -71,7 +71,7 @@ class ForgeApi:
     def close(self) -> None:
         self._http.close()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -191,29 +191,15 @@ def _reason(response: httpx.Response) -> str:
     except ValueError:
         return response.text[:200] or response.reason_phrase
     if isinstance(doc, dict):
-        reason = (
-            doc.get("message")
-            or doc.get("error_description")
-            or doc.get("error")
-            or _first_error(doc.get("errors"))
-        )
-        if isinstance(reason, dict):  # Bitbucket Cloud: {"error": {"message": ...}}
-            reason = reason.get("message") or reason
+        reason = doc.get("message") or doc.get("error_description") or doc.get("error")
         if reason:
             return str(reason)
     return str(doc)[:200]
 
 
-def _first_error(errors: Any) -> Any:
-    """Bitbucket Data Center's ``{"errors": [{"message": ...}]}``."""
-    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
-        return errors[0].get("message")
-    return None
-
-
 #: Answers to an edit that mean "not this comment": another account wrote it
-#: (403, or 400 where a host reports it that way), or it was deleted (404).
-NOT_OURS = frozenset({400, 403, 404})
+#: (403), or it was deleted (404).
+NOT_OURS = frozenset({403, 404})
 
 C = TypeVar("C")
 
@@ -225,13 +211,13 @@ def edit_own_or_post(
     render: Callable[[str | None], str],
     edit: Callable[[C, str], Any],
     post: Callable[[str], Any],
+    not_ours: frozenset[int] = NOT_OURS,
 ) -> tuple[Any, bool]:
     """Edit the first of *candidates* this token may edit, or post a new comment.
 
-    For hosts where a token cannot reliably name its own account (a Bitbucket
-    access token has no ``/user``, an Azure build identity differs by
-    collection), the host itself decides: only a comment's author may edit
-    it, so an edit refused as :data:`NOT_OURS` moves on to the next one.
+    The host decides which comment is ours, so no call has to name the
+    token's own account: only a comment's author may edit it, and an edit
+    refused with a status in *not_ours* moves on to the next candidate.
     Anyone can post a comment that starts with the marker; the host refuses
     our edit of it. *render* gets the candidate's body as the previous run, so
     findings resolved since then are counted. Returns the answer and whether
@@ -241,6 +227,6 @@ def edit_own_or_post(
         try:
             return edit(candidate, render(previous(candidate))), False
         except ForgeApiError as exc:
-            if exc.status not in NOT_OURS:
+            if exc.status not in not_ours:
                 raise
     return post(render(None)), True

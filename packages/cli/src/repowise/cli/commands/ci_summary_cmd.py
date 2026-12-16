@@ -99,6 +99,7 @@ def post_azure_thread(
     alone decide the job.
     """
     from repowise.core.forges.azure_api import (
+        NOT_OURS,
         AzureDevOpsClient,
         edit_comment,
         post_thread,
@@ -136,13 +137,14 @@ def post_azure_thread(
                 edit_comment(client, threads, thread_id, comment["id"], body)
                 return {"id": thread_id}
 
-            answer, created = _edit_own_or_post(
+            answer, created = _post_with_reference_markers(
                 key,
                 summary_comments(client, threads, _reference_marker(key)),
                 rows,
                 edit=edit,
                 post=lambda body: post_thread(client, threads, body),
                 previous=lambda found: found[1].get("content"),
+                not_ours=NOT_OURS,
             )
         return answer["id"], created
 
@@ -155,7 +157,7 @@ def _reference_marker(key: str) -> str:
     return with_reference_markers(comment_marker(key)).rstrip("\n")
 
 
-def _edit_own_or_post(key, candidates, rows, *, edit, post, previous):
+def _post_with_reference_markers(key, candidates, rows, *, edit, post, previous, not_ours):
     """The comment in reference-marker form, edited into the token's own one or posted."""
     from repowise.core.ci.summary import (
         from_reference_markers,
@@ -168,7 +170,9 @@ def _edit_own_or_post(key, candidates, rows, *, edit, post, previous):
         before = from_reference_markers(earlier) if earlier is not None else None
         return with_reference_markers(render_comment(rows, previous=before, key=key))
 
-    return edit_own_or_post(candidates, previous=previous, render=render, edit=edit, post=post)
+    return edit_own_or_post(
+        candidates, previous=previous, render=render, edit=edit, post=post, not_ours=not_ours
+    )
 
 
 def _report(what: str, run) -> None:

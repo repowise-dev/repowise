@@ -188,7 +188,7 @@ _REFERENCE_MARKER = re.compile(r"^\[//\]: # \(([A-Za-z0-9_.:/-]+)\)$", re.MULTIL
 def with_reference_markers(body: str) -> str:
     """*body* (from :func:`render_comment`) for a host that shows HTML comments as text.
 
-    Bitbucket escapes raw HTML, and Azure DevOps renders only some of it. A link
+    Azure DevOps renders only some raw HTML, and other hosts escape it. A link
     reference definition (``[//]: # (marker)``) is hidden by every CommonMark
     renderer, so the comment marker becomes the first line and each finding's
     marker moves to a block of them after a blank line at the end.

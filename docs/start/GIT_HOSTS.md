@@ -37,8 +37,8 @@ telling bots from people, and matching webhooks.
 | Gitea / Forgejo | As a generic host | Any [listed CI](#ci-systems) | Yes | `/api/webhooks/gitea` | No | No |
 | Other git hosts (cgit, plain ssh) | As a generic host | Any [listed CI](#ci-systems) | Yes | No | No | No |
 
-Azure DevOps Server needs an override too, except for the pull-request thread,
-which reads the collection URL from the pipeline. Bot accounts and noreply addresses
+Azure DevOps Server needs an override too. The pull-request thread needs none,
+since it reads the collection URL from the pipeline. Bot accounts and noreply addresses
 from every host are recognised on every repository, since history can predate
 a move between hosts. Remote URLs shown in the dashboard and returned by the
 server have their credentials removed.
