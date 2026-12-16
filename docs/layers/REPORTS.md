@@ -278,7 +278,7 @@ analysed again, with a plan payoff of `applied`, a measure that moved the right 
 change to the file since the baseline commit),
 `resolved_removed` (its file was deleted), `open`, `withdrawn` (marked a false positive or
 acknowledged, with the reason), `not_assessed` (its repo, its layer's input or the
-`sellable.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
+`finding_precision.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
 counted as progress). A unit that moved to another file, as a Split File does, stays open
 under its new id instead of reading as resolved plus new. Two runs under different analyzer
 stamps set `comparable: false`, and nothing counts as progress.
@@ -286,7 +286,7 @@ stamps set `comparable: false`, and nothing counts as progress.
 Baseline work packages keep their ids and units. Units new since the baseline go to new
 packages with an `-r2` suffix on the first re-run, `-r3` on the next. Each package reports
 units resolved and the size points or hours resolved, read from the baseline's own
-estimate. KPIs (health, at-risk share, live secrets, reached advisories, high-tier dead
+estimate. A unit resolved in one re-run stays in its package's total on the next. KPIs (health, at-risk share, live secrets, reached advisories, high-tier dead
 lines, test reach, bus factor 1 components) are compared over the repos in both runs, and
 the block names the repos left out. A KPI row says whether it is comparable.
 

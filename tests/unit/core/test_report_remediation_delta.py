@@ -146,12 +146,17 @@ def test_lost_input_makes_its_layer_not_assessed() -> None:
     assert delta["inputs"]["lost"] == {"lending": ["coverage"]}
 
 
-def test_another_sellable_version_never_resolves_a_vanished_unit() -> None:
+def test_another_finding_precision_version_never_resolves_a_vanished_unit() -> None:
     current = _drop(_doc(), OLD_RATE)
-    current["sellable"]["version"] = "2027-01-10"
+    current["finding_precision"]["version"] = "2027-01-10"
     delta = compute_delta(_doc(), current, file_state=_analysed)
     assert _states(delta)[OLD_RATE] == "not_assessed"
-    assert delta["inputs"]["sellable"] == {"baseline": "2026-12-16", "current": "2027-01-10"}
+    # A unit still detected under another table was judged by other rules too.
+    assert set(_states(delta).values()) == {"not_assessed"}
+    assert delta["inputs"]["finding_precision"] == {
+        "baseline": "2026-12-16",
+        "current": "2027-01-10",
+    }
 
 
 def test_split_file_relocates_rather_than_resolving() -> None:
@@ -472,6 +477,43 @@ def test_frozen_unit_lists_carry_over_from_a_rerun_baseline() -> None:
     kept, _ = freeze_packages(run2, run3_units)
     dead = next(p for p in kept if p["id"] == "wp-lending-loans-dead-code")
     assert dead["baseline_units"] == [OLD_RATE] and dead["units"] == []
+
+
+_FRESH = {"file_state": _analysed, "file_changed": _changed}
+
+
+def _applied(_repo: str, _plan: str) -> dict:
+    return {"outcome": "applied"}
+
+
+def _rerun(base: dict, current: dict) -> dict:
+    delta = compute_delta(base, current, payoff=_applied, **_FRESH)
+    current["packages"], _ = freeze_packages(base, current["units"], relocated=delta["relocated"])
+    current["delta"] = compute_delta(base, current, payoff=_applied, **_FRESH)
+    return next(p for p in current["delta"]["packages"] if p["id"] == "wp-lending-loans-complexity")
+
+
+def test_a_second_rerun_keeps_units_resolved_in_the_first() -> None:
+    run2, run3, back = _drop(_doc(), ALLOCATE), _drop(_doc(), ALLOCATE, LATE_FEE), _doc()
+    first = _rerun(_doc(), run2)
+    assert (first["units_resolved"], first["units_total"]) == (1, 2)
+    # LATE_FEE is sized anew in the first re-run: the baseline size still counts.
+    _unit(run2, LATE_FEE)["size"]["bucket"] = "XL"
+    second = _rerun(run2, run3)
+    assert (second["units_resolved"], second["units_total"]) == (2, 2)
+    assert (second["size_points_resolved"], second["size_points_total"]) == (4, 4)
+    # A unit that comes back is not resolved any more.
+    assert _rerun(run2, back)["resolved_units"] == []
+
+
+def test_a_relocated_unit_resolved_later_counts_once() -> None:
+    run2 = _drop(_doc(), ALLOCATE)
+    run2["units"].append(
+        _moved_unit(_doc(), ALLOCATE, "ru_aaaaaaaaaaaa", "src/loans/allocation.py", "allocate")
+    )
+    assert _rerun(_doc(), run2)["resolved_units"] == []
+    row = _rerun(run2, _drop(_doc(), ALLOCATE))
+    assert row["resolved_units"] == [ALLOCATE] and row["units_total"] == 2
 
 
 def test_malformed_estimates_and_locations_do_not_crash() -> None:
