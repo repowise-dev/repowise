@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+# The leading numeric release parts (``0.15.2`` -> ``(0, 15, 2)``), one parser for every version.
+from repowise.core.inventory.versions import release_parts as parse_release
 from repowise.core.platform.telemetry import update_check_disabled
 
 from .changelog import (
@@ -66,26 +68,6 @@ _NEWER_NOTES_CACHE_PATH = Path.home() / ".repowise" / "release-notes.json"
 
 
 # --- version comparison ---------------------------------------------------
-
-
-def parse_release(version: str) -> tuple[int, ...] | None:
-    """Parse the leading numeric release parts of *version* (``0.15.2`` -> ``(0,15,2)``).
-
-    Pre-release/local suffixes (``-rc1``, ``+local``) are ignored. Returns
-    ``None`` when no numeric component can be parsed.
-    """
-    parts: list[int] = []
-    for chunk in version.strip().split("."):
-        digits = ""
-        for ch in chunk:
-            if ch.isdigit():
-                digits += ch
-            else:
-                break
-        if not digits:
-            break
-        parts.append(int(digits))
-    return tuple(parts) or None
 
 
 def is_newer_version(latest: str, current: str) -> bool:
