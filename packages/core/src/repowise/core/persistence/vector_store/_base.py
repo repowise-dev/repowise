@@ -354,7 +354,7 @@ class VectorStore(ABC):
         if not texts:
             return []
         out: list[list[float]] = []
-        for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts]):
+        for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts], embedder):
             out.extend(await embedder.embed(capped_texts, kind=kind))
         return out
 
