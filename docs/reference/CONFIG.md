@@ -833,11 +833,16 @@ agent_provenance:
 | `kinds.decision_stale` | `true` |  | Record when a decision goes stale. |
 | `kinds.dead_code_growth` | `true` |  | Record when dead code grows. |
 | `kinds.test_reach_drop` | `true` |  | Record when test reach drops. |
+| `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
+| `kinds.health_regression` | `true` |  | Record when a production file falls below good health or gains a high finding. |
+| `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 
 - Each index run is compared with the previous one. After an upgrade that
   changes the analysis, the next run starts a new baseline.
+- `new_error_group` is recorded when `repowise evidence add` stores a
+  production error run, not at an index run.
 - Owners are stored as digests made with `.repowise/events.key`, and a
   declared owner is named only when it is a group. Severity follows
   `repowise.dev/criticality`.

@@ -2226,7 +2226,10 @@
           "contract_broken": "有使用方的契约消失",
           "decision_stale": "治理决策已过时",
           "dead_code_growth": "死代码发现增多",
-          "test_reach_drop": "测试覆盖下降"
+          "test_reach_drop": "测试覆盖下降",
+          "security_finding_introduced": "出现新的高危安全发现",
+          "health_regression": "健康度下降",
+          "new_error_group": "生产环境出现新的错误分组"
         },
         "severities": {
           "critical": "严重",
