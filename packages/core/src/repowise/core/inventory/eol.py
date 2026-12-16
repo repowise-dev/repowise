@@ -180,7 +180,13 @@ def lookup(product: str, declared: str | None) -> EolMatch | None:
     if not _RANGE_CHARS.search(text):
         row = _cycle_of(rows, text)
         return EolMatch(declared, row, False) if row is not None else None
-    bounds = _lower_bounds(declared)
+    row = _lowest_cycle(rows, product, declared)
+    return EolMatch(declared, row, True) if row is not None else None
+
+
+def _lowest_cycle(rows: tuple[EolCycle, ...], product: str, spec: str) -> EolCycle | None:
+    """The lowest cycle the range *spec* admits, or ``None`` when a bound names no cycle."""
+    bounds = _lower_bounds(spec)
     if bounds is None:
         return None
     order = {row.cycle: i for i, row in enumerate(rows)}
@@ -191,7 +197,7 @@ def lookup(product: str, declared: str | None) -> EolMatch | None:
             return None
         # Within one alternative every constraint holds: the highest start binds.
         lowest.append(max(found, key=lambda c: order[c.cycle]))
-    return EolMatch(declared, min(lowest, key=lambda c: order[c.cycle]), True)
+    return min(lowest, key=lambda c: order[c.cycle])
 
 
 __all__ = [
