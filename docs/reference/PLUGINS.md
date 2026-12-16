@@ -203,6 +203,7 @@ Everything below gets you from nothing to a working, published plugin.
 | Jira or another tracker's issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in, Linear is [`repowise-linear`](#linear)), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
 | Internal vulnerability feed | `advisory-source` | Reads advisories from your own feed for `repowise packages import` |
 | Compliance report section or format | `report-section`, `report-renderer` | Adds evidence your auditors ask for, or writes the report in their text format |
+| Firm effort model for remediation | `remediation-sizer` | Turns each remediation unit's measured size into hours, a range and cost from your own rates |
 | Internal API as an agent tool | `mcp-tool` | Gives agents a read-only tool that queries an internal service |
 | Team shortcut command | `cli-command` | Wraps a repowise workflow your team runs often in one command |
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
@@ -297,6 +298,7 @@ each seam's registry, timing, failure rule and source file.
 | `index-persistence` | Write your own records inside each index write's transaction |
 | `report-section`, `report-renderer` | Add a section to `repowise report`, or write it in another format |
 | `first-look-section` | Add a section to `repowise report repo` |
+| `remediation-sizer`, `remediation-renderer` | Size `repowise report remediation` units in hours, or write that report in another format (a branded file, Word) |
 | `change-outcome`, `change-metadata` | Supply outcomes and metadata for change records |
 | `profile-format` | Read a profile or benchmark file format in `repowise evidence add` |
 | `evidence-source` | Fetch runtime evidence from a service ([guide](PLUGINS_REFERENCE.md#writing-an-evidence-source)) |

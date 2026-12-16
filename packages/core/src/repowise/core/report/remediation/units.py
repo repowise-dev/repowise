@@ -104,6 +104,16 @@ def size(driver: str, value: int) -> dict[str, Any]:
     return {"driver": driver, "value": value, "bucket": bucket}
 
 
+def size_ladders() -> dict[str, dict[str, int]]:
+    """The S, M and L ceilings of every size driver: ``lines`` and each count ladder."""
+    from repowise.core.analysis.health.effort import _CEILINGS, EFFORT_ORDER
+
+    ladders = {"lines": {label: ceiling for ceiling, label in _CEILINGS}}
+    for driver, ceilings in _LADDERS.items():
+        ladders[driver] = dict(zip(EFFORT_ORDER, ceilings, strict=False))
+    return ladders
+
+
 def _span(start: int | None, end: int | None) -> int:
     return end - start + 1 if start and end and end >= start else 0
 
@@ -1178,4 +1188,5 @@ __all__ = [
     "language_of",
     "semver_distance",
     "size",
+    "size_ladders",
 ]

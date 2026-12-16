@@ -265,7 +265,8 @@ def _acceptance(group: Group) -> list[str]:
     return lines
 
 
-def _effort(units: list[Unit]) -> PackageEffort:
+def package_effort(units: list[Unit]) -> PackageEffort:
+    """Summed size points and bucket counts; ``hours`` stay ``None`` for the sizer."""
     counts = Counter(u["size"]["bucket"] for u in units)
     return {
         "hours": None,
@@ -296,7 +297,7 @@ def build_package(
         "scope": _scope(group, files, ordered[0]),
         "units": [u["id"] for u in group.units],
         "files": files,
-        "effort": _effort(group.units),
+        "effort": package_effort(group.units),
         "risk_if_not_done": _risk(ordered),
         "depends_on": depends_on,
         "protecting_tests": _protecting_tests(group.units),

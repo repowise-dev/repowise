@@ -26,6 +26,7 @@ repowise check main..HEAD
 repowise report assessment --format html --out assessment.html
 repowise report changes --since 2026-07-01 --format markdown --out q3-changes.md
 repowise report inventory --format csv --out inventory.csv
+repowise report remediation --workspace --format json --out remediation.json
 repowise report --since-last
 ```
 
@@ -138,6 +139,7 @@ opens offline.
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
 | `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams, where to start and what the analysis could not see in each repo | Platform lead, acquirer, team taking over an estate |
+| `report remediation` | Units of work from stored findings, grouped into work packages with dependencies, quick wins, a phased roadmap, the estate portfolio with dispositions, and what the analysis could not see. Sized in size points, or in hours with a sizer plugin | Delivery lead, services firm scoping a remediation engagement |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`
@@ -192,6 +194,17 @@ the language. What is not sized is counted under `observations` by theme, kind
 and reason.
 `repowise mark` takes a unit id as it takes a repo report item id. The answer
 goes to the same stored rows, so it shows in both reports.
+
+`repowise report remediation` builds the document over a repository or every
+workspace member. Units are sized by a sizer on the `remediation-sizer` seam.
+The default, `buckets`, writes no hours. Packages and phases are counted in
+size points (S 1, M 2, L 3, XL 5). A sizer plugin writes hours per unit and per
+package, and packages then group in hours. The `sizing` block records the sizer, its profile
+and every value it used. JSON is the canonical document. Markdown, CSV and any
+`remediation-renderer` plugin render that document and never read the index,
+so `--from remediation.json` renders it on another machine. Each repository
+also carries the `components`, `hotspots`, `bus-factor`, `test-reach` and
+`dead-code` sections of the assessment report.
 
 #### What the analysis could not see
 

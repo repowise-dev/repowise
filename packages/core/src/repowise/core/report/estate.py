@@ -9,9 +9,9 @@ the workspace-scope sections once over the stored workspace artifacts.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from repowise.core.report.build import assemble, available_sections, collect_repo, collect_workspace
 from repowise.core.report.model import ReportContext, Section, WorkspaceReportContext
@@ -22,13 +22,17 @@ from repowise.core.report.model import ReportContext, Section, WorkspaceReportCo
 #: it holds no repository row. ``indexed: False`` is kept for no index at all.
 INDEX_STATES = ("behind", "unreadable")
 
+T = TypeVar("T")
 
-async def _member(
-    alias: str, root: Path, sections: Sequence[tuple[str, Section]]
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """``(repos entry, repo-scope sections)`` for one member.
 
-    Storage errors become the member's ``index_state``; any other error
+async def read_member(
+    alias: str | None, root: Path, read: Callable[[ReportContext], Awaitable[T]]
+) -> tuple[dict[str, Any], T | None]:
+    """``(repos entry, read(ctx))`` for one member, ``None`` when its index was not read.
+
+    The entry is ``indexed: False`` with no index at all, else ``index_state``
+    ``behind`` or ``unreadable`` (:data:`INDEX_STATES`). Storage errors,
+    including one raised by *read*, become that state; any other error
     propagates, so a defect is never reported as a missing index.
     """
     from sqlalchemy.exc import SQLAlchemyError
@@ -39,25 +43,33 @@ async def _member(
 
     entry: dict[str, Any] = {"alias": alias, "name": root.name}
     if not repo_db_path(root).is_file():
-        return {**entry, "indexed": False}, []
-    unreadable = ({**entry, "index_state": "unreadable"}, [])
+        return {**entry, "indexed": False}, None
+    unreadable = ({**entry, "index_state": "unreadable"}, None)
     try:
         engine, sessions = await open_repo_db(root)
     except (SQLAlchemyError, OSError):
         return unreadable
     try:
         if await schema_behind(engine):
-            return {**entry, "index_state": "behind"}, []
+            return {**entry, "index_state": "behind"}, None
         async with sessions() as session:
             repo = await checkout_repository(session, root)
             if repo is None:
                 return unreadable
             ctx = ReportContext(session, repo.id, root, alias=alias, head_commit=repo.head_commit)
-            return await collect_repo(ctx, list(sections))
+            return entry, await read(ctx)
     except (SQLAlchemyError, OSError):
         return unreadable
     finally:
         await engine.dispose()
+
+
+async def _member(
+    alias: str, root: Path, sections: Sequence[tuple[str, Section]]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``(repos entry, repo-scope sections)`` for one member."""
+    entry, got = await read_member(alias, root, lambda ctx: collect_repo(ctx, list(sections)))
+    return got if got is not None else (entry, [])
 
 
 async def build_estate_document(
@@ -78,4 +90,4 @@ async def build_estate_document(
     return document
 
 
-__all__ = ["INDEX_STATES", "build_estate_document"]
+__all__ = ["INDEX_STATES", "build_estate_document", "read_member"]

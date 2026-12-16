@@ -227,17 +227,29 @@ def _ordered(packages: list[Package], ctx: BacklogContext) -> list[Package]:
     return out
 
 
-def _roadmap(packages: list[Package]) -> list[Phase]:
-    return [
-        {
-            "phase": phase,
-            "name": name,
-            "packages": [p["id"] for p in packages if p["phase"] == phase],
-            "hours": None,
-            "size_points": sum(p["effort"]["size_points"] for p in packages if p["phase"] == phase),
-        }
-        for phase, name in PHASES.items()
-    ]
+def _phase_hours(packages: list[Package]) -> list[float] | None:
+    """Summed ``[lo, point, hi]`` hours of *packages*, or ``None`` when none has hours."""
+    sized = [p["effort"]["hours"] for p in packages if p["effort"].get("hours")]
+    if not sized:
+        return None
+    return [round(sum(h[i] for h in sized), 1) for i in range(3)]
+
+
+def roadmap(packages: list[Package]) -> list[Phase]:
+    """One entry per phase: its packages, size points and, once a sizer wrote them, hours."""
+    out: list[Phase] = []
+    for phase, name in PHASES.items():
+        members = [p for p in packages if p["phase"] == phase]
+        out.append(
+            {
+                "phase": phase,
+                "name": name,
+                "packages": [p["id"] for p in members],
+                "hours": _phase_hours(members),
+                "size_points": sum(p["effort"]["size_points"] for p in members),
+            }
+        )
+    return out
 
 
 def plan_backlog(
@@ -280,7 +292,7 @@ def plan_backlog(
             pkg["phase_override"] = overrides[g.id]
         packages.append(pkg)
     packages = _ordered(packages, context)
-    return Backlog(all_units, packages, wins, _roadmap(packages))
+    return Backlog(all_units, packages, wins, roadmap(packages))
 
 
 __all__ = [
@@ -292,5 +304,6 @@ __all__ = [
     "BacklogContext",
     "link_tests_first",
     "plan_backlog",
+    "roadmap",
     "unit_weight",
 ]
