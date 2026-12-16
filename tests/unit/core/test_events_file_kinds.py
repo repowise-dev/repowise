@@ -476,11 +476,16 @@ def _renamed_in_git(root, top):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("score", "fired"),
-    [(8.0, []), (5.0, [("band_drop", "app/new.py", "good", "needs_work")])],
+    ("score", "severity", "fired"),
+    [
+        (8.0, "critical", []),
+        (5.0, "critical", [("band_drop", "app/new.py", "good", "needs_work")]),
+        # No tracked finding moved, so the score alone has to look the rename up.
+        (5.0, "low", [("band_drop", "app/new.py", "good", "needs_work")]),
+    ],
 )
 async def test_a_renamed_file_regresses_only_when_its_health_fell(
-    repo_db, monkeypatch, score, fired
+    repo_db, monkeypatch, score, severity, fired
 ):
     from sqlalchemy import update
 
@@ -496,7 +501,7 @@ async def test_a_renamed_file_regresses_only_when_its_health_fell(
             _health_file(repo_id, "app/old.py", "production"),
             _health_file(repo_id, "app/new.py", "production"),
             _health_snapshot(repo_id, {"app/old.py": 7.5}, t0),
-            _health_finding(repo_id, "hf_old", "app/old.py", "critical"),
+            _health_finding(repo_id, "hf_old", "app/old.py", severity),
         ],
     )
     assert await _snapshot(factory, repo_id, first, monkeypatch, t0) == []
