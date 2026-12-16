@@ -623,7 +623,7 @@ def complete_setup(run: InitRun) -> None:
     run.first_look = first_look
     from repowise.cli.providers.vector_store import warn_truncated_embed_pages
 
-    warn_truncated_embed_pages()
+    warn_truncated_embed_pages(getattr(run.result, "vector_store", None) and getattr(run.result.vector_store, "_embedder", None))
 
 
 def _gaps(run: InitRun) -> list[str]:

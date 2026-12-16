@@ -136,10 +136,20 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     )
 
 
-def truncated_embed_warning(count: int) -> str | None:
-    """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``."""
+def truncated_embed_warning(count: int, embedder: Any = None) -> str | None:
+    """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``.
+
+    Only warns for semantic embedders (real embedding models). Keyless embedder
+    uses hash vectors with no semantic meaning, so truncation is not a signal loss.
+    """
     if count <= 0:
         return None
+    from repowise.core.providers.embedding import is_semantic_embedder
+
+    # Only warn if embedder is semantic (real model). None defaults to True (fail-safe).
+    if embedder is not None and not is_semantic_embedder(embedder):
+        return None
+
     from repowise.core.persistence.vector_store import EMBED_TEXT_MAX_CHARS
 
     if count == 1:
@@ -153,13 +163,17 @@ def truncated_embed_warning(count: int) -> str | None:
     )
 
 
-def warn_truncated_embed_pages() -> int:
-    """Emit one ``warn()`` line when embedded inputs were capped, returning the count."""
+def warn_truncated_embed_pages(embedder: Any = None) -> int:
+    """Emit one ``warn()`` line when embedded inputs were capped, returning the count.
+
+    Only warns for semantic embedders (real embedding models). Keyless embedder
+    uses hash vectors with no semantic meaning, so truncation is not a signal loss.
+    """
     from repowise.cli._helpers.console import warn
     from repowise.core.persistence.vector_store import consume_truncated_embed_count
 
     count = consume_truncated_embed_count()
-    message = truncated_embed_warning(count)
+    message = truncated_embed_warning(count, embedder)
     if message is not None:
         warn(message)
     return count

@@ -2311,6 +2311,8 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         run.degraded,
         required=_vector_refresh_required(run),
     )
+    # Store embedder for truncation warning
+    run.vector_store_embedder = getattr(vector_store, "_embedder", None) if vector_store else None
     if config.generation_changed and pages.pages and vector_store is not None:
         failed = _embed_config_pages(vector_store, pages.pages)
         if failed:
@@ -2856,7 +2858,7 @@ def run_update(
         return outcome
     finally:
         if not opts.dry_run:
-            warn_truncated_embed_pages()
+            warn_truncated_embed_pages(getattr(run, "vector_store_embedder", None))
 
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:

@@ -47,7 +47,7 @@ def _git_commit_big_repo(repo: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
 
 
-def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
+def test_init_emits_no_warning_for_keyless_embedder(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
@@ -80,9 +80,10 @@ def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
     assert "embed_text_truncated" not in result.stdout
     assert "embed_text_truncated" not in result.stderr
     normalized_stderr = " ".join(result.stderr.split())
-    assert "Warning:" in normalized_stderr
-    assert "longer than the 16,000-character embedding input" in normalized_stderr
-    assert "Run with -v to list" in normalized_stderr
+    # keyless embedder (mock) should NOT emit truncation warning per issue #7438
+    assert "Warning:" not in normalized_stderr
+    assert "longer than the 16,000-character embedding input" not in normalized_stderr
+    assert "Run with -v to list" not in normalized_stderr
 
 
 def test_init_verbose_surfaces_per_page_truncation_log(
