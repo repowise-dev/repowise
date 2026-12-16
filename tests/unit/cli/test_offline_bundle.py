@@ -124,3 +124,25 @@ def test_wheels_runs_pip_download_for_this_version_and_platform(
     assert "--only-binary=:all:" in cmd
     assert cmd[-4:] == ["--platform", "manylinux2014_x86_64", "--python-version", "3.12"]
     assert "repowise[local-embed]" in result.output
+
+
+def test_rebundling_from_the_bundle_itself_keeps_the_tarball(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "bundle"
+    assert _run(str(out)).exit_code == 0
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(out / "web"))
+
+    result = _run(str(out))
+
+    assert result.exit_code == 0, result.output
+    assert (out / "web" / "repowise-web.tar.gz").read_bytes() == b"web-ui-bytes"
+    assert not (out / "web" / "repowise-web.tar.gz.part").exists()
+
+
+def test_printed_variables_keep_brackets_in_paths(tmp_path: Path) -> None:
+    out = tmp_path / "[x]" / "bundle"
+    result = _run(str(out))
+
+    assert result.exit_code == 0, result.output
+    assert f"REPOWISE_WEB_BUNDLE={out / 'web'}" in result.output

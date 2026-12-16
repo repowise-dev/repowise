@@ -227,7 +227,7 @@ def fetch_web_tarball(source: str, dest: Path) -> str | None:
 def _download_web(version: str) -> bool:
     """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
     source = web_bundle_source(version)
-    console.print(f"[dim]Fetching web UI ({source})...[/dim]")
+    console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         tmp_path = tmp.name
     error = fetch_web_tarball(source, Path(tmp_path))

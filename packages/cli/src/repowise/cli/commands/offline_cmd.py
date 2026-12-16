@@ -90,7 +90,7 @@ def bundle_command(
     for step in steps:
         env.update(step.env)
     for key, value in env.items():
-        console.print(f"  {key}={value}", soft_wrap=True, highlight=False)
+        console.print(escape(f"  {key}={value}"), soft_wrap=True, highlight=False)
     if any(step.status == "FAIL" for step in steps):
         raise SystemExit(1)
 
@@ -142,10 +142,14 @@ def _stage_web(target: Path) -> _Step:
     target.mkdir(parents=True, exist_ok=True)
     dest = target / WEB_TARBALL
     source = web_bundle_source(__version__)
-    error = fetch_web_tarball(source, dest)
+    # Through a temp name: a failed fetch keeps a tarball already in the bundle,
+    # and a source that is the bundle itself never deletes its only copy.
+    partial = dest.with_name(dest.name + ".part")
+    error = fetch_web_tarball(source, partial)
     if error is not None:
-        dest.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
         return _Step("web UI", "FAIL", f"{source}: {error}")
+    partial.replace(dest)
     return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
 
 
