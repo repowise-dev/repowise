@@ -142,6 +142,17 @@ def test_a_token_turns_on_the_pull_request_comment(tmp_path, fake_repowise, env,
     assert calls[-1] == f"ci-summary repowise-summary --gate security=0{flags}"
 
 
+def test_an_earlier_builds_gate_row_is_removed_before_the_gate_runs(
+    tmp_path, fake_repowise
+) -> None:
+    rows = tmp_path / "repo" / "repowise-summary"
+    rows.mkdir(parents=True)
+    (rows / "security.json").write_text("{}", encoding="utf-8")
+    (rows / "keep.txt").write_text("", encoding="utf-8")
+    _run(tmp_path, fake_repowise, REPOWISE_CHECKS="security")
+    assert not (rows / "security.json").exists() and (rows / "keep.txt").exists()
+
+
 def test_a_named_policy_file_that_is_missing_is_a_setup_error(tmp_path, fake_repowise) -> None:
     code, calls = _run(tmp_path, fake_repowise, REPOWISE_POLICIES="policy.yaml")
     assert (code, calls) == (2, [])

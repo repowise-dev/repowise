@@ -90,6 +90,7 @@ run() {
   local name=$1
   shift
   echo "=== repowise $name"
+  rm -f "$REPOWISE_GATE_SUMMARY_DIR/$name.json" # never read an earlier build's row
   repowise "$@" --format markdown >"repowise-$name.md"
   local code=$?
   cat "repowise-$name.md"
