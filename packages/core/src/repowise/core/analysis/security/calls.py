@@ -46,17 +46,13 @@ _EXEC_EXPORT = re.compile(r"exec(?:Sync)?")
 
 # One literal, whole: a template with no ``${`` is one, ``"a" + b`` is not.
 _CONSTANT_COMMAND = re.compile(
-    r"""\s*(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$]|\\.|\$(?!\{))*`)\s*[,)]"""
+    r"""(?:\s|/\*.*?\*/)*(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$]|\\.|\$(?!\{))*`)\s*[,)]""",
+    re.S,
 )
 
 
-def _runs_constant_command(source: str, offset: int) -> bool:
-    """Whether the call at *offset* runs a command written out in full."""
-    return _CONSTANT_COMMAND.match(source, source.find("(", offset) + 1) is not None
-
-
-def _child_process_exec_calls(source: str, masked: str) -> list[int]:
-    """Offsets of ``child_process`` exec-family calls, found through the file's own bindings.
+def _child_process_exec_calls(source: str, masked: str) -> list[tuple[int, int]]:
+    """Where each ``child_process`` exec-family call starts and its arguments open, found through the file's own bindings.
 
     Imports are read from raw source because the module name is a string
     literal, which masking blanks; calls are read from masked source, so a
@@ -70,15 +66,15 @@ def _child_process_exec_calls(source: str, masked: str) -> list[int]:
             parts = re.split(r"\s+as\s+|\s*:\s*", item.strip().removeprefix("type "))
             if parts[0] and _EXEC_EXPORT.fullmatch(parts[0]):
                 functions.add(parts[-1].strip())
-    offsets = [m.start() for m in _CP_REQUIRE_CALL.finditer(source) if not masked[m.start()].isspace()]
+    spans = [m.span() for m in _CP_REQUIRE_CALL.finditer(source) if not masked[m.start()].isspace()]
     names = [re.escape(n) for n in namespaces]
     if names:
         receiver = rf"(?<![\w$.])(?:{'|'.join(names)})\s*\.\s*exec(?:Sync)?\s*\("
-        offsets += [m.start() for m in re.finditer(receiver, masked)]
+        spans += [m.span() for m in re.finditer(receiver, masked)]
     if functions:
         bare = rf"(?<![\w$.])(?:{'|'.join(map(re.escape, functions))})\s*\("
-        offsets += [m.start() for m in re.finditer(bare, masked)]
-    return sorted(offsets)
+        spans += [m.span() for m in re.finditer(bare, masked)]
+    return sorted(spans)
 
 
 # ``verify=False`` turns TLS off only when an HTTP client receives it, so the
@@ -339,13 +335,17 @@ _JVM_SCRIPT_ENGINE = re.compile(
 # A wrapper's own ``eval``, told by its receiver (``script.eval(bindings)``).
 _JVM_SCRIPT_RECEIVER = re.compile(r"(?i:script|engine)\s*(?:\(\s*\)\s*)?\.\s*\Z")
 
+# ``fun eval(`` and ``def eval(``: no ``;`` ends the import or statement above.
+_JVM_FUNCTION = re.compile(r"\b(?:fun|def)\b[^\n=(]*\Z")
+
 
 def _runs_jvm_script(before: str, masked_source: str) -> bool:
     """Whether the JVM ``eval`` after *before* is a script engine's, not another type's own."""
     has_engine = _JVM_SCRIPT_ENGINE.search(masked_source) is not None
     if before.rstrip().endswith("."):
         return has_engine or _JVM_SCRIPT_RECEIVER.search(before) is not None
-    return has_engine and not _is_native_declaration(before)
+    is_declaration = _JVM_FUNCTION.search(before) or _is_native_declaration(before)
+    return has_engine and not is_declaration
 
 
 def _is_lexical_method_or_declaration(
@@ -428,7 +428,8 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
                 add(kind, severity, match.start())
 
     if not is_python:
-        for offset in _child_process_exec_calls(source, masked_source):
-            add("exec_call", "low" if _runs_constant_command(source, offset) else "high", offset)
+        for offset, arguments in _child_process_exec_calls(source, masked_source):
+            is_constant = _CONSTANT_COMMAND.match(source, arguments) is not None
+            add("exec_call", "low" if is_constant else "high", offset)
 
     return findings

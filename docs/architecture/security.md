@@ -35,10 +35,10 @@ A keyword secret whose value names something is skipped too, in any language:
 
 - A settings path or an identifier made of joined words (`"db.password"`,
   `".data-api"`, `"logout+jwt"`). For a password only a path that ends in the
-  setting's own name counts, since `correct.horse` can be one.
+  setting's name counts, since `correct.horse` can be one.
 - A value that repeats the words of the constant it is assigned to
   (`INVALID_PASSWORD = "invalidPasswordMessage"`, `AuthToken = "Twilio.AuthToken"`).
-- A URI or URN made of words, with no long random part and no credentials.
+- A URI or URN made of words, with no random part and no credentials.
 - A message of six or more words, and bracketed text such as `[link removed]`.
 - A value filled in later: a format slot (`"api.%s.access"`, `"{api_token}"`), a
   build marker (`#version#`), a Razor expression (`@Model.Token`) or a CSS
@@ -93,7 +93,8 @@ Severity is fixed per kind, with these exceptions, which the user page
 summarises.
 
 - **Test, docs and sample material** is decided by the file's code origin, so
-  an Apex `@IsTest` class counts wherever it sits. A finding there, or under a
+  an Apex `@IsTest` class counts wherever it sits. A finding there, in a
+  Markdown, reStructuredText or AsciiDoc page, or under a
   directory named `test`, `tests`, `__tests__`, `__test__`, `fixtures`,
   `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`, `example` or
   `examples`, is recorded at `low`, as is a key file named as a test or demo
@@ -105,9 +106,11 @@ summarises.
   finding there is `low`. A secret keeps its severity.
 - **Constant commands.** An `exec_call` through `child_process` whose command is
   one literal (`execSync("git status")`) is `low`.
-- **Values that may be a name.** A keyword secret made of words that repeat its
-  own name or name a credential (`API_TOKEN = "productionAccessKey"`) is `low`,
-  and so is a vendor's public client key (`phc_`, `pk_live_`, `pk.eyJ`).
+- **Values that may be a name.** A keyword secret made of words is `low` when the
+  words repeat its own name or name a credential
+  (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
+  identifier (`CLAIM_TOKEN`, `USER_PROPERTY_PASSWORD`). So is a vendor's public
+  client key (`phc_`, `pk_live_`, `pk.eyJ`).
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).
 - **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase

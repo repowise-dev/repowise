@@ -17,12 +17,13 @@ from .patterns import _KEYWORD_KINDS
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
 # Letters and the marks that join the words of a name.
-_JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/]?[A-Za-z]+)*")
+_JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/][A-Za-z]+)*")
 _WORD_MAX = 20  # a longer run of letters is as random as any key
 
 # ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``.
 _JOINED_LOWER_WORDS = re.compile(
-    rf"[._-]?[a-z]{{1,{_WORD_MAX}}}(?:[-_.:+/][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}})?"
+    rf"[._-]?[a-z]{{1,{_WORD_MAX}}}"
+    rf"(?:[+/][a-z]{{1,{_WORD_MAX}}}|(?:[-_.:][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}})?)"
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
@@ -67,6 +68,9 @@ _GRAMMAR_WORDS = frozenset(
      "to", "was", "with"}
 )  # fmt: skip
 _MESSAGE_WORDS_MIN = 6
+# A word, a number, an error code (``PL00073``) or a format slot: a password's
+# mixed segment (``8Qv2#N4r``) is none of them.
+_MESSAGE_WORD = re.compile(r"[A-Za-z][A-Za-z_'/-]*|[A-Z]*\d*|%\(\w+|[%{]\w*[}]?")
 
 
 def words_of(name: str) -> list[str]:
@@ -75,15 +79,18 @@ def words_of(name: str) -> list[str]:
 
 
 def _is_wordy(run: str) -> bool:
-    """Whether an alphanumeric *run* reads as words, a short part or a date, not a key."""
-    if len(run) <= 5 or (run.isdigit() and len(run) <= 8):
-        return True
-    run = re.sub(r"(?<=[A-Za-z]{2})\d{1,2}\Z", "", run)  # ``oauth2``
+    """Whether an alphanumeric *run* reads as words, a version or a date, not a key.
+
+    ``oauth2`` and ``v1`` do, ``7f3a`` does not.
+    """
+    if run.isdigit():
+        return len(run) <= 8
+    run = re.sub(r"\d{1,2}\Z", "", run)
     words = words_of(run)
-    return (
-        run.isalpha()
-        and all(2 <= len(word) <= _WORD_MAX for word in words)
-        and len(run) >= 3 * len(words)
+    return run.isalpha() and (
+        len(run) <= 5
+        or (all(2 <= len(word) <= _WORD_MAX for word in words)
+        and len(run) >= 3 * len(words))
     )
 
 
@@ -128,9 +135,11 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
 
 def _is_message(value: str) -> bool:
     """A text of six or more words with a grammar word: an error message or a label."""
-    words = value.split()
-    return len(words) >= _MESSAGE_WORDS_MIN and not _GRAMMAR_WORDS.isdisjoint(
-        word.strip(".,;:!?").lower() for word in words
+    words = [word.strip(".,;:!?\"'()") for word in value.split()]
+    return (
+        len(words) >= _MESSAGE_WORDS_MIN
+        and not _GRAMMAR_WORDS.isdisjoint(word.lower() for word in words)
+        and all(_MESSAGE_WORD.fullmatch(word) for word in words)
     )
 
 
@@ -151,9 +160,7 @@ def _is_named_after(is_password: bool, value: str, name: str) -> bool:
         # may be the password (:func:`_may_name_something`).
         goes_on = len(name_words) > 1 and words[-1] not in _CREDENTIAL_WORDS
         return is_constant and goes_on and repeats
-    if repeats:
-        return is_constant or not value.isalpha()
-    return len(words) > 1 and not _ROLE_WORDS.isdisjoint(name_words) and _is_all_wordy(value)
+    return repeats and (is_constant or not value.isalpha())
 
 
 def names_something(kind: str, value: str, name: str) -> bool:
@@ -173,17 +180,18 @@ def _may_name_something(kind: str, value: str, name: str) -> bool:
     """Whether *value* reads as an identifier but could be a weak credential.
 
     A password that repeats its own name (``DB_ADMIN_PASSWORD =
-    "myDbAdminPassword"``), or a key made of words that names a credential
-    (``API_TOKEN = "productionAccessKey"``).
+    "myDbAdminPassword"``), a key made of words that names a credential
+    (``API_TOKEN = "productionAccessKey"``), or either under a name that says it
+    holds an identifier (``CLAIM_TOKEN``, ``USER_PROPERTY_PASSWORD``).
     """
     words, name_words = words_of(value), words_of(name)
     if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value) or not _is_all_wordy(value):
         return False
-    if kind != "hardcoded_password":
-        return not _CREDENTIAL_WORDS.isdisjoint(words)
-    return not _ROLE_WORDS.isdisjoint(name_words) or (
-        len(name_words) > 1 and _repeats(words, name_words)
-    )
+    if not _ROLE_WORDS.isdisjoint(name_words):
+        return True
+    if kind == "hardcoded_password":
+        return len(name_words) > 1 and _repeats(words, name_words)
+    return not _CREDENTIAL_WORDS.isdisjoint(words)
 
 
 def secret_severity(kind: str, value: str, name: str, severity: str) -> str:
