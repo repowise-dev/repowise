@@ -47,7 +47,7 @@ def children(node: Node) -> list[Node]:
 
 def _interpolated_value(hole: Node) -> Node:
     """The expression inside ``{value:format}``."""
-    return next(c for c in children(hole) if not c.type.startswith("interpolation_"))
+    return next((c for c in children(hole) if not c.type.startswith("interpolation_")), hole)
 
 
 def walk(node: Node) -> Iterator[Node]:
@@ -109,9 +109,13 @@ class SourceTree:
         return [self._unwrapped(a) for a in children(arguments)]
 
     def _unwrapped(self, node: Node) -> Node:
+        """*node* without brackets or a cast to text; ``(int) id`` is kept, as no text."""
         while node.type in ("argument", "parenthesized_expression", "cast_expression"):
             inner = children(node)
-            if not inner:
+            cast = node.child_by_field_name("type")
+            if not inner or (
+                node.type == "cast_expression" and self.type_name(cast) not in self.spec.text_types
+            ):
                 break
             node = inner[-1]
         return node
@@ -131,6 +135,12 @@ class SourceTree:
 
     def binding(self, node: Node, name: str) -> Binding | None:
         """The declaration *name* reads at *node*: a local, a parameter, then a field."""
+        closure = self.enclosing(node, self.spec.lambdas | self.spec.functions)
+        while closure is not None and closure.type in self.spec.lambdas:
+            parameters = closure.child_by_field_name("parameters")
+            if parameters is not None and name in map(self.text, walk(parameters)):
+                return self._lambda_parameter(parameters, name)
+            closure = self.enclosing(closure, self.spec.lambdas | self.spec.functions)
         function = self.enclosing(node, self.spec.functions)
         while function is not None:
             found = self._locals_of(function).get(name)
@@ -143,6 +153,15 @@ class SourceTree:
             if name in (fields := self._fields_of(owner)):
                 return fields[name]
             owner = self.enclosing(owner, self.spec.types)
+        return None
+
+    def _lambda_parameter(self, parameters: Node, name: str) -> Binding | None:
+        """A lambda's own parameter, which hides an outer name; None without a written type."""
+        for node in walk(parameters):
+            if node.type in self.spec.parameters:
+                found, bound = self._bound(node, node, None, parameter=True)
+                if found == name and bound.type:
+                    return bound
         return None
 
     def _locals_of(self, function: Node) -> dict[str, list[Binding]]:

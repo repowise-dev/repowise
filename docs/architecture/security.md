@@ -27,7 +27,9 @@ comment or a quoted string can fire it.
 ### Java and C# sinks
 
 `sinks.py` holds the rules and `sink_specs.py` the syntax and library names of
-each language. A file is parsed only when its text names a sink or holds SQL.
+each language. A file is parsed only when its text names a sink or builds
+SQL. Built SQL is reported on the lines that put the value in, not on the call
+that sends it, so an ignore marker goes there.
 
 | Kind | Fires on | Stays silent on |
 |---|---|---|

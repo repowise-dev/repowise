@@ -45,12 +45,12 @@ _STATEMENT = re.compile(
 )
 # Where a bound parameter belongs: after a comparison, or in a list of values.
 _COMPARED = re.compile(r"(?:[=<>]|\b(?:LIKE|ILIKE|BETWEEN))\s*\(?\s*\Z", re.I)
-_QUOTED = re.compile(r"(?:[=<>(,|+]|\b(?:LIKE|ILIKE|BETWEEN|AND|SELECT))\s*N?'%?\Z", re.I)
+_QUOTED = re.compile(r"(?:[=<>(,|+]|\b(?:LIKE|ILIKE|BETWEEN|AND|SELECT))\s*N?'%*\Z", re.I)
 # Values that cannot carry SQL: escaped, hashed, or a number by the call's name.
 _SAFE_CALL = re.compile(
     r"(?i)escape|quote|sanit|encode|hash|\A(?:size|length|count|ordinal|name|hashcode|nameof"
     r"|parse(?:int|long)|(?:get|next|to)?(?:int|long|u?int\d*|double|decimal|boolean|date\w*|time\w*)"
-    r"(?:value|exact)?|currenttimemillis|nanotime|randomuuid|newguid|getclass|format)\Z"
+    r"(?:value|exact)?|currenttimemillis|getid|nanotime|randomuuid|newguid|getclass|format)\Z"
 )
 _SAFE_MEMBER = re.compile(r"(?i)\A(?:count|length|now|utcnow|today|id|ticks|year|month|day|value)\Z")
 # A name that says the text is a piece of SQL, which has no bound form.
@@ -91,8 +91,15 @@ def _may_hold_text(tree: SourceTree, node: Node) -> bool:
     """
     if node.type == "identifier":
         bound = tree.binding(node, tree.text(node))
-        return bound is not None and (
-            bound.type in tree.spec.text_types or not bound.type[:1].isupper()
+        if bound is None or bound.type in tree.spec.text_types:
+            return bound is not None
+        # ``var``: what its first value is. A loop's variable is an element.
+        value = bound.value if bound.node.type == "variable_declarator" else None
+        return (
+            bound.type == "var"
+            and value is not None
+            and value.type != "identifier"
+            and _may_hold_text(tree, value)
         )
     if node.type in tree.spec.calls:
         receiver, name = tree.callee(node)
@@ -229,11 +236,12 @@ def _is_built_command_line(tree: SourceTree, node: Node) -> bool:
     )
 
 
-def _is_shell_start(tree: SourceTree, arguments: list[Node]) -> bool:
+def _is_shell_start(tree: SourceTree, node: Node, arguments: list[Node]) -> bool:
     argv = _elements(tree, arguments[0]) if len(arguments) == 1 else None
     if tree.spec.process_command_line:
         if argv is None and len(arguments) == 1:
-            return _is_built_command_line(tree, arguments[0])
+            # Only a call splits the line; ``new ProcessBuilder(path)`` names a program.
+            return node.type in tree.spec.calls and _is_built_command_line(tree, arguments[0])
         return _runs_shell_text(tree, argv or arguments)
     return len(arguments) > 1 and _runs_shell_line(tree, arguments[0], arguments[1])
 
@@ -254,7 +262,7 @@ def _process_sinks(tree: SourceTree) -> Iterator[tuple[str, Node]]:
         else:
             continue
         arguments = tree.arguments(node)
-        if starts and arguments and _is_shell_start(tree, arguments):
+        if starts and arguments and _is_shell_start(tree, node, arguments):
             yield "exec_call", node
 
 
@@ -320,7 +328,9 @@ def _accepts_all(tree: SourceTree, node: Node) -> bool:
         return len(arguments) == 1 and _accepts_all(tree, arguments[0])
     if node.type in tree.spec.lambdas:
         return tree.is_accepted_everywhere(node.child_by_field_name("body") or children(node)[-1])
-    if node.type != "identifier":
+    if node.type == "cast_expression":  # ``(TrustStrategy) (chain, type) -> true``
+        return _accepts_all(tree, children(node)[-1])
+    if node.type != "identifier" or tree.binding(node, tree.text(node)) is not None:
         return False
     methods = [
         m
@@ -439,11 +449,8 @@ def find_sinks(spec: SinkSpec, source: str) -> list[Sink]:
     found: dict[tuple[str, int], Sink] = {}
     for rule in rules:
         for kind, node in rule(tree):
-            # Counted in ``\n`` as git does, like every line the scan reports.
             # A method is on its name's line, not its annotation's.
             named = node.child_by_field_name("name") if node.type in spec.functions else None
-            line = raw.count(b"\n", 0, (named or node).start_byte) + 1
-            found.setdefault(
-                (kind, line), (kind, line, raw.count(b"\n", 0, node.end_byte) + 1)
-            )
+            line = (named or node).start_point[0] + 1
+            found.setdefault((kind, line), (kind, line, node.end_point[0] + 1))
     return sorted(found.values(), key=lambda sink: sink[1])

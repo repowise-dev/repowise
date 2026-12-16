@@ -117,7 +117,7 @@ JAVA = SinkSpec(
     arrays=frozenset({"array_creation_expression", "array_initializer"}),
     list_calls=frozenset({"Arrays.asList", "List.of", "Lists.newArrayList", "ImmutableList.of"}),
     format_calls=frozenset({"String.format"}),
-    format_slot=re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]"),
+    format_slot=re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-mo-zA-Z]"),
     text_types=frozenset({"String", "CharSequence", "Object"}),
     inert_types=_INERT_NAMES
     | frozenset({"int", "long", "short", "byte", "float", "double", "boolean", "char", "Integer",

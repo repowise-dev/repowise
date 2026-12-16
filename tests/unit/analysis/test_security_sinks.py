@@ -72,6 +72,19 @@ class TestJavaSql:
         body = 's.executeQuery("SELECT * FROM t WHERE id = \'" + id + "\'");'
         assert _found("src/Dao.java", _java(body, parameters=f"{kind} id")) == []
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            's.executeQuery("SELECT * FROM t WHERE a = \'" + (int) o + "\'");',
+            'for (var x : ids) s.executeQuery("SELECT * FROM t WHERE a = \'" + x + "\'");',
+            'var n = repo.count(); s.executeQuery("SELECT * FROM t WHERE a = \'" + n + "\'");',
+            'IntConsumer f = id -> s.executeQuery("SELECT * FROM t WHERE a = \'" + id + "\'");',
+        ],
+    )
+    def test_a_value_of_a_number_or_no_known_type_is_not(self, body: str) -> None:
+        source = _java(body, parameters="String id, Object o, List<Integer> ids")
+        assert _found("src/Dao.java", source) == []
+
     def test_the_finding_spans_the_built_text(self) -> None:
         source = _java('String sql = "SELECT * FROM t "\n+ "WHERE n = \'" + id + "\'";\ns.execute(sql);')
         (finding,) = scan_source("src/Dao.java", source)
@@ -108,6 +121,8 @@ class TestCSharpSql:
             'new SqlCommand($"SELECT * FROM {id} WHERE kind = 1", c);',
             # EF Core turns an interpolated string here into parameters.
             'ctx.Users.FromSqlInterpolated($"SELECT * FROM users WHERE id = \'{id}\'");',
+            'db.Query($"SELECT * FROM t WHERE a = {(int)id}");',
+            'ids.ForEach(id => db.Execute($"DELETE FROM t WHERE a = \'{id}\'"));',
             'ctx.Database.ExecuteSql($"DELETE FROM users WHERE id = \'{id}\'");',
         ],
     )
@@ -136,6 +151,7 @@ class TestProcesses:
             'Runtime.getRuntime().exec("kill -9 " + pid);',
             'new ProcessBuilder("sh", "-c", "ls /tmp").start();',
             'new ProcessBuilder("git", "log", id).start();',
+            'new ProcessBuilder("chmod +x " + id).start();',
             'new ProcessBuilder("sh", "run.sh", id).start();',
             "new ProcessBuilder(argv).start();",
             'db.exec("sh -c " + id);',
@@ -213,6 +229,7 @@ class TestTls:
             ("src/T.java", _java("conn.setHostnameVerifier((h, s) -> true);")),
             ("src/T.java", _java("HostnameVerifier v = (h, s) -> { return true; };")),
             ("src/T.java", _java("client.setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE);")),
+            ("src/T.java", _java("b.loadTrustMaterial(null, (TrustStrategy) (c, a) -> true);")),
             ("src/T.java", _java("init(" + _MANAGER.replace("BODY", "// all trusted\n") + ");")),
             ("src/T.java", "class V implements HostnameVerifier {\n"
                            "  @Override\n  public boolean verify(String h, SSLSession s) { return true; }\n}\n"),
@@ -233,6 +250,8 @@ class TestTls:
         [
             ("src/T.java", _java("conn.setHostnameVerifier((h, s) -> h.equals(id));")),
             ("src/T.java", _java("conn.setHostnameVerifier(verifier);")),
+            ("src/T.java", _java("HostnameVerifier ok = strict(); c.setHostnameVerifier(ok);",
+                                 extra="boolean ok(String h, S s) { return true; }")),
             ("src/T.java", _java("list.removeIf(x -> true);")),
             ("src/T.java", _java("init(" + _MANAGER.replace("BODY", "base.checkServerTrusted(c, a);") + ");")),
             ("src/T.cs", _csharp("S.ServerCertificateValidationCallback = (a, b, c, e) => e == Errors.None;")),
