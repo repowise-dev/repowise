@@ -245,3 +245,48 @@ def test_a_wheel_without_every_grammar_for_this_pack_leaves_the_download_in_plac
     grammars._configure_grammar_dir(pack)
 
     assert configured == []
+
+
+def test_offline_a_wheel_for_another_pack_release_names_both_and_the_fix(
+    installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tree_sitter_language_pack as pack
+
+    from repowise.cli.commands.doctor_cmd._checks import core
+
+    make, _configured = installed
+    make("0.0.1")
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    monkeypatch.setattr(pack, "downloaded_languages", lambda: [])
+    monkeypatch.setattr(grammars, "_GRAMMAR_FAILURES", {})
+
+    assert grammars._load_language("cobol") is None
+
+    doctor = core._runtime_grammar_row("cobol", "1 files would index without symbols")
+    assert not doctor.ok
+    for text in (grammars._GRAMMAR_FAILURES["cobol"], doctor.detail):
+        assert "built for tree-sitter-language-pack 0.0.1" in text
+        assert f"but {pack.__version__} is installed" in text
+        assert "tree-sitter-language-pack==0.0.1" in text
+
+
+@pytest.mark.parametrize("version", [None, "current"], ids=["no-libraries", "same-release"])
+def test_no_pack_mismatch_without_a_wheel_for_another_release(
+    installed, version: str | None
+) -> None:
+    import tree_sitter_language_pack as pack
+
+    make, _configured = installed
+    make(pack.__version__ if version == "current" else version)
+
+    assert grammars.grammar_pack_mismatch() == ""
+
+
+def test_staged_grammars_make_the_wheel_release_irrelevant(
+    installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make, _configured = installed
+    make("0.0.1")
+    monkeypatch.setenv(grammars.GRAMMAR_DIR_ENV, "/staged")
+
+    assert grammars.grammar_pack_mismatch() == ""

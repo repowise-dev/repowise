@@ -2810,7 +2810,8 @@ class ComponentSnapshot(Base):
 
 
 class EngineEventRecord(Base):
-    """A typed event from two consecutive same-stamp snapshot runs.
+    """A typed event from two consecutive same-stamp snapshot runs, or a new
+    production error group from a stored evidence run.
 
     ``id`` is derived from the commit pair, kind, component and subject, so a
     re-delivered event keeps its id. Events outlive the runs they came from.
@@ -3577,6 +3578,9 @@ class BuildUnitRow(Base):
     manifest: Mapped[str] = mapped_column(Text, nullable=False)
     # The reader that produced the unit (``npm-workspace``, ``manifest-root``).
     source: Mapped[str] = mapped_column(String(32), nullable=False)
+    # JSON ``UnitFacts``: the runtime and framework versions the unit's build
+    # files declare, each with file and line. NULL when they declare none.
+    facts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
