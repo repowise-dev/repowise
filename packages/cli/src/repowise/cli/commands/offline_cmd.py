@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
-import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -21,6 +20,7 @@ from rich.markup import escape
 
 from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import console
+from repowise.core.fs_walk import walk_repo
 
 MANIFEST_NAME = "MANIFEST"
 
@@ -184,14 +184,11 @@ def _stage_wheels(
     return _Step("wheels", "OK", detail)
 
 
-def _raise(error: OSError) -> None:
-    raise error  # an unreadable folder must not drop out of the manifest silently
-
-
 def write_manifest(directory: Path) -> int:
     """Write ``MANIFEST`` (``sha256  relative/path`` per file) and return the file count."""
     lines = []
-    for root, dirs, files in os.walk(directory, onerror=_raise):
+    # Nothing pruned: every file in the bundle is listed.
+    for root, dirs, files in walk_repo(directory, prune_dirs=frozenset(), prune_nested_git=False):
         dirs.sort()
         for name in sorted(files):
             path = Path(root) / name
