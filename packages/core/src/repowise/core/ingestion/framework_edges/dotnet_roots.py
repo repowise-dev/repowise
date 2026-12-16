@@ -8,9 +8,11 @@ Four kinds of file have no caller in source and are used all the same:
   ``[EfCoreConverter<T>]`` class is the generator's input);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
   ``[Generator]``, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
-  Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
+  Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
-  ``.svc`` file or ``web.config`` names it, never a C# source);
+  ``.svc`` file or ``web.config`` names it, never a C# source), or a Harmony
+  ``[HarmonyPatch]`` class in a project that calls ``PatchAll(``, which scans
+  the assembly for them;
 * a file-based app, started by ``dotnet run <file>``: it opens with ``#:``
   directives (``#:sdk``, ``#:package``), as Polly's Cake script ``cake.cs`` does;
 * a class classic ASP.NET (System.Web) runs with no ``Program.cs``: the one a
@@ -32,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.fs_walk import glob_via
 
 from ..decorator_names import decorator_base
+from ..resolvers.dotnet.index import get_or_build_index
 from ..type_names import bare_type_name
 from .base import DetectionContext, FrameworkHandler, read_text
 
@@ -71,6 +74,16 @@ _GENERATOR_MARKER_ATTRIBUTES: dict[str, frozenset[str]] = {
 _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
     _LANGUAGE: frozenset({"Cmdlet", "Generator"})
 }
+
+#: Harmony applies every class carrying this when the assembly calls
+#: ``harmony.PatchAll()``: the call scans for the attribute, so no source names
+#: the class. Unlike the attributes above it is live only where that call is
+#: made, so a patch class in a project with no ``PatchAll(`` keeps the usual
+#: checks. Ceiling: ``PatchAll(`` matches by name, so another library's method
+#: of that name in the same project roots the patch classes too, which can only
+#: hide a finding.
+_HARMONY_PATCH_ATTRIBUTE = "HarmonyPatch"
+_PATCH_ALL_RE = re.compile(r"\bPatchAll\s*\(")
 
 #: BenchmarkDotNet runs every class that has a method carrying one of these.
 _BENCHMARK_METHOD_ATTRIBUTES: dict[str, frozenset[str]] = {_LANGUAGE: frozenset({"Benchmark"})}
@@ -232,6 +245,7 @@ def _is_consumed(
     symbols: list[Any],
     services: set[str],
     hosted: frozenset[str] = frozenset(),
+    patched: bool = False,
 ) -> bool:
     namespace = _namespace_of(sym, modules)
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
@@ -243,12 +257,52 @@ def _is_consumed(
     loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE]
     if any(_attribute_name(d) in loaded for d in sym.decorators):
         return True
+    if patched and _is_harmony_patch(sym):
+        return True
     if sym.name in services or (
         sym.kind == "class"
         and any(_attribute_name(d) == _SERVICE_CONTRACT_ATTRIBUTE for d in sym.decorators)
     ):
         return True
     return _has_host_run_method(sym, symbols)
+
+
+def _is_harmony_patch(sym: Any) -> bool:
+    return sym.kind == "class" and any(
+        _attribute_name(d) == _HARMONY_PATCH_ATTRIBUTE for d in sym.decorators
+    )
+
+
+def _harmony_patched_files(parsed_files: dict[str, Any], ctx: ResolverContext) -> frozenset[str]:
+    """C# files of a project that calls ``PatchAll(``.
+
+    Files with no project (a repository without a ``.csproj``) count as one
+    scope, as the registration scans do when there is no project to check.
+    """
+    sources = {
+        path: parsed
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language == _LANGUAGE
+    }
+    if not any(_is_harmony_patch(s) for parsed in sources.values() for s in parsed.symbols):
+        return frozenset()
+    callers = [
+        path
+        for path, parsed in sources.items()
+        if _PATCH_ALL_RE.search(_COMMENT_OR_STRING.sub(" ", read_text(parsed, encoding="utf-8-sig")))
+    ]
+    if not callers:
+        return frozenset()
+    index = get_or_build_index(ctx) if ctx.repo_path is not None else None
+
+    def project_of(path: str) -> Any | None:
+        if index is None:
+            return None
+        project = index.project_for_file(ctx.repo_path / path)
+        return None if project is None else project.path
+
+    patched = {project_of(path) for path in callers}
+    return frozenset(path for path in sources if project_of(path) in patched)
 
 
 def _is_generator_input(parsed: Any) -> bool:
@@ -265,7 +319,10 @@ def _is_file_based_app(parsed: Any) -> bool:
 
 
 def _is_consumed_file(
-    parsed: Any, contracts: frozenset[str], markup: frozenset[str] = frozenset()
+    parsed: Any,
+    contracts: frozenset[str],
+    markup: frozenset[str] = frozenset(),
+    patched: bool = False,
 ) -> bool:
     if _is_file_based_app(parsed):
         return True
@@ -285,29 +342,36 @@ def _is_consumed_file(
             for s in types
             if s.kind == "class" and s.name.endswith(_CONTROLLER_SUFFIX)
         }
-    return all(_is_consumed(s, modules, parsed.symbols, services, hosted) for s in types)
+    return all(
+        _is_consumed(s, modules, parsed.symbols, services, hosted, patched) for s in types
+    )
 
 
 def consumed_files(
-    parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()
+    parsed_files: dict[str, Any],
+    markup: frozenset[str] = frozenset(),
+    patched: frozenset[str] = frozenset(),
 ) -> list[str]:
     """C# files the compiler or a tool uses with no reference in source.
 
-    *markup* is the classes System.Web markup names (see ``_markup_classes``).
+    *markup* is the classes System.Web markup names (see ``_markup_classes``);
+    *patched* is the files of a project that calls Harmony's ``PatchAll(`` (see
+    ``_harmony_patched_files``).
     """
     contracts = _service_contracts(parsed_files)
     return [
         path
         for path, parsed in parsed_files.items()
         if parsed.file_info.language == _LANGUAGE
-        and _is_consumed_file(parsed, contracts, markup)
+        and _is_consumed_file(parsed, contracts, markup, path in patched)
     ]
 
 
 def _mark_roots(
     graph: nx.DiGraph, parsed_files: dict[str, Any], path_set: set[str], ctx: ResolverContext
 ) -> None:
-    for path in consumed_files(parsed_files, _markup_classes(ctx)):
+    patched = _harmony_patched_files(parsed_files, ctx)
+    for path in consumed_files(parsed_files, _markup_classes(ctx), patched):
         node = graph.nodes.get(path)
         if path in path_set and node is not None:
             node["is_reachability_root"] = True
