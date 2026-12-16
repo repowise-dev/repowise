@@ -29,6 +29,8 @@ import ipaddress
 import json
 import logging
 import os
+import re
+import shlex
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -594,7 +596,7 @@ def check_repo_base_url(
     if _is_loopback(url) or base_url_trusted(repo_path, url):
         return
     confirm = (
-        f"To confirm it, run `repowise config set {provider}.base_url {url}` "
+        f"To confirm it, run `repowise config set {provider}.base_url {_shell_word(url)}` "
         "yourself in a terminal in this repo"
     )
     if key_source is None:
@@ -608,6 +610,19 @@ def check_repo_base_url(
         "which has not been confirmed on this machine, so your API key was not sent "
         f"there. {confirm}, or put the key in the repo's .repowise/.env."
     )
+
+
+#: Characters no common shell gives a meaning to inside one word.
+_SHELL_SAFE = re.compile(r"[A-Za-z0-9._~:/-]+")
+
+
+def _shell_word(url: str) -> str:
+    """*url* as it can be pasted into a shell: quoted when it holds anything else.
+
+    The URL comes from a committed file, so a printed command must not run
+    whatever ``;`` or ``$(...)`` it carries.
+    """
+    return url if _SHELL_SAFE.fullmatch(url) else shlex.quote(url)
 
 
 def _is_loopback(url: str) -> bool:

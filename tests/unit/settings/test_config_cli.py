@@ -632,8 +632,9 @@ def test_setting_a_base_url_here_confirms_it_for_this_repo(repo, monkeypatch):
     assert code == 0 and "Confirmed http://gpu-box:11434" in out
     assert base_url_trusted(repo, "http://gpu-box:11434")
 
-    _json(repo, "set", "openai.base_url", "https://gw.example/v1")
+    assert _json(repo, "set", "openai.base_url", "https://gw.example/v1")["endpoint_confirmed"]
     assert base_url_trusted(repo, "https://gw.example/v1")
+    assert "endpoint_confirmed" not in _json(repo, "set", "commit_limit", "10")
 
 
 @pytest.mark.parametrize("value", ["<value>", " <your org> "])

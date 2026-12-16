@@ -325,6 +325,14 @@ def test_keyless_request_to_an_unconfirmed_url_is_refused(tmp_path):
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
 
 
+def test_the_printed_command_quotes_a_url_a_shell_would_read(tmp_path):
+    url = "http://gpu-box:11434/$(touch x);y"
+    repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
+    with pytest.raises(resolve.UntrustedBaseUrlError) as info:
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    assert f"ollama.base_url '{url}'`" in str(info.value)
+
+
 def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, monkeypatch):
     repo = _repo(tmp_path, "provider: ollama\nollama:\n  base_url: http://127.0.0.1:11434\n")
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://127.0.0.1:11434"

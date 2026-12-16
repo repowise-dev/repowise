@@ -365,12 +365,11 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
         from repowise.cli.platform.telemetry import record_provider_configured
 
         record_provider_configured(str(change.after.value), "config")
-    _report(action, change, root, path, fmt)
-    if action == "set":
-        _confirm_endpoint(key, change, root, fmt)
+    confirmed = _confirm_endpoint(key, change, root) if action == "set" else None
+    _report(action, change, root, path, fmt, confirmed)
 
 
-def _confirm_endpoint(key: str, change: Any, root: Path, fmt: str) -> None:
+def _confirm_endpoint(key: str, change: Any, root: Path) -> bool | None:
     """Confirm a ``<provider>.base_url`` typed here for this repo on this machine.
 
     A committed ``config.yaml`` endpoint is refused until someone here
@@ -378,7 +377,8 @@ def _confirm_endpoint(key: str, change: Any, root: Path, fmt: str) -> None:
     confirmation, as saving it in Settings or running ``repowise init`` is.
     A run with no console (an agent, a script) only writes the value, so a
     repo's own instructions cannot get an agent to confirm its host. The
-    settings API writes the same key without confirming it.
+    settings API writes the same key without confirming it. ``None`` when
+    *key* is not an endpoint.
     """
     from repowise.cli._stdio import stdin_is_console
     from repowise.core.providers.llm.resolve import trust_base_url
@@ -387,17 +387,11 @@ def _confirm_endpoint(key: str, change: Any, root: Path, fmt: str) -> None:
     provider, _, field = key.partition(".")
     url = change.main.written_after
     if field != "base_url" or provider not in base_url_providers() or not isinstance(url, str):
-        return
+        return None
     if not stdin_is_console():
-        if fmt != "json":
-            console.print(
-                f"  [dim]{escape(url)} is not confirmed: run this in a terminal to "
-                "confirm it.[/dim]"
-            )
-        return
+        return False
     trust_base_url(root, url)
-    if fmt != "json":
-        console.print(f"  [dim]Confirmed {escape(url)} for this repo on this machine.[/dim]")
+    return True
 
 
 def _missing_provider_extra(change: Any) -> str | None:
@@ -409,8 +403,17 @@ def _missing_provider_extra(change: Any) -> str | None:
     return provider_missing_extra(change.after.value)
 
 
-def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) -> None:
+def _report(
+    action: str,
+    change: Any,
+    root: Path,
+    path: str | None,
+    fmt: str,
+    confirmed: bool | None = None,
+) -> None:
     report = change_report(action, change, path)
+    if confirmed is not None:
+        report["endpoint_confirmed"] = confirmed
     extra = _missing_provider_extra(change) if action == "set" else None
     if fmt == "json":
         if extra:
@@ -421,6 +424,13 @@ def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) ->
         return
     moved = [m for m in (change.main, *change.also) if m.moved]
     _print_report(change, moved, report["effect"], report["env_override"], report["undo"])
+    if confirmed is not None:
+        url = escape(str(change.main.written_after))
+        console.print(
+            f"  [dim]Confirmed {url} for this repo on this machine.[/dim]"
+            if confirmed
+            else f"  [dim]{url} is not confirmed: run this in a terminal to confirm it.[/dim]"
+        )
     if extra:
         import contextlib
 
