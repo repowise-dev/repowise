@@ -38,7 +38,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, get_args
 
-from ..dataflow.dialects.csharp import CSHARP_TAGS
 from .naming import split_words
 
 ParamMode = Literal["in", "inout"]
@@ -518,20 +517,18 @@ def list_plan(plan: dict) -> dict:
     return out
 
 
-#: How every async note for a helper with no header starts (``async_note``).
+#: How every note asking for an async helper starts.
 ASYNC_NOTE_LEAD = "The lines await"
 
 
-def async_note(language: str | None, *, returns_value: bool, context_free: bool = False) -> str:
-    """What an awaiting span's helper is declared as, said in words where no
-    header is rendered. C# names the awaitable return type, which the
-    ``async`` modifier alone does not give. *context_free*: every await in the
-    span is ``ConfigureAwait(false)``, so the call keeps it."""
-    if language in CSHARP_TAGS:
-        task = "`async Task<T>`, T the type it returns" if returns_value else "`async Task`"
-        call = " with `.ConfigureAwait(false)`, as the lines do" if context_free else ""
-        return f"{ASYNC_NOTE_LEAD}, so declare the helper {task}, and await its call{call}."
-    return f"{ASYNC_NOTE_LEAD}, so declare the helper async and await its call."
+def csharp_async_note(*, returns_value: bool, context_free: bool) -> str:
+    """What an awaiting C# span's helper is declared as, in words as no C#
+    header is rendered: the awaitable return type, which ``async`` alone does
+    not give. *context_free*: every await in the span is
+    ``ConfigureAwait(false)``, so the call keeps it."""
+    task = "`async Task<T>`, T the type it returns" if returns_value else "`async Task`"
+    call = " with `.ConfigureAwait(false)`, as the lines do" if context_free else ""
+    return f"{ASYNC_NOTE_LEAD}, so declare the helper {task}, and await its call{call}."
 
 
 def brief(name: str | None, params: list[str], returns: list[str], *, is_async: bool) -> str:
@@ -554,9 +551,9 @@ __all__ = [
     "ParamMode",
     "Rendered",
     "Slot",
-    "async_note",
     "brief",
     "context_name",
+    "csharp_async_note",
     "list_plan",
     "private_name",
     "render",

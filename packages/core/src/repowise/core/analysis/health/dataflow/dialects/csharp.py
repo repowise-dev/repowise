@@ -75,8 +75,8 @@ CSHARP_TAGS = frozenset({"csharp", "razor"})
 # The modifiers of a parameter that aliases the caller's variable.
 _BY_REF = frozenset({"ref", "out"})
 # The types only a stack frame may hold: no async method takes or returns one.
-_STACK_ONLY = re.compile(r"(?:^|[\s.])(?:ReadOnly)?Span<")
-_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*false\s*\)$")
+_STACK_ONLY = re.compile(r"(?:^|[\s.])(?:ReadOnly)?Span\s*<")
+_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*(?:continueOnCapturedContext\s*:\s*)?false\s*\)$")
 
 # Callee node kinds that name a function/method, not a variable.
 _CALLEE_NAME_KINDS = frozenset({"generic_name", "qualified_name"})

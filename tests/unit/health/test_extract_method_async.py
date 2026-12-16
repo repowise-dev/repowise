@@ -457,7 +457,7 @@ def test_csharp_call_is_plainly_awaited_when_an_await_keeps_the_context(replacem
     [
         ("await foreach (var x in session.S(r).ConfigureAwait(false)) { total += x; }", True),
         ("await foreach (var x in session.S(r)) { total += x.ConfigureAwait(false); }", False),
-        ("await using (session.S(r).ConfigureAwait( false )) { total += 1; }", True),
+        ("await using (session.S(r).ConfigureAwait(continueOnCapturedContext: false)) { total += 1; }", True),
         ("await using var t = session.S(r).ConfigureAwait(false);", True),
         ("Func<Task> f = async () => await session.S(r);", False),
         ("await session.S(r).ConfigureAwait(true);", False),
@@ -485,7 +485,7 @@ def _csharp_refusals(src: str) -> tuple[list[RefactoringSuggestion], set[str]]:
 
 @pytest.mark.parametrize(
     "declaration",
-    ["ReadOnlySpan<int> data = Get();", "System.Span<int> data = Get();"],
+    ["ReadOnlySpan<int> data = Get();", "System.Span <int> data = Get();"],
 )
 def test_csharp_awaiting_span_never_passes_a_stack_only_value(declaration: str):
     src = _CSHARP.replace("var total = 0;", f"{declaration}\n        var total = 0;", 1)

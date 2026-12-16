@@ -15,7 +15,7 @@ from repowise.core.analysis.health.refactoring.recipe import (
     RENAME_NOTE,
     build_recipe,
 )
-from repowise.core.analysis.health.refactoring.render import async_note
+from repowise.core.analysis.health.refactoring.render import csharp_async_note
 
 _CASES = json.loads(
     (
@@ -164,6 +164,9 @@ def test_a_pascal_case_placeholder_still_gets_the_rename_note() -> None:
     assert step["text"].endswith(RENAME_NOTE)
 
 
+_ASYNC_NOTE = "The lines await, so declare the helper async and await its call."
+
+
 def _untexted_async(notes: list[str] | None) -> dict:
     """``extract_method_typed`` as a language without a header renders it: an
     awaiting span with no ``signature_text``."""
@@ -177,9 +180,9 @@ def _untexted_async(notes: list[str] | None) -> dict:
 
 def test_an_awaiting_helper_without_a_header_is_told_to_be_async_once() -> None:
     (stored,) = build_recipe(_untexted_async(None))["steps"]
-    assert stored["new_symbol"]["notes"].count(async_note(None, returns_value=False)) == 1
-    csharp = async_note("csharp", returns_value=True)
+    assert stored["new_symbol"]["notes"].count(_ASYNC_NOTE) == 1
+    csharp = csharp_async_note(returns_value=True, context_free=False)
     assert "`async Task<T>`" in csharp
-    assert "`async Task`," in async_note("csharp", returns_value=False)
+    assert "`async Task`," in csharp_async_note(returns_value=False, context_free=False)
     (planned,) = build_recipe(_untexted_async([csharp]))["steps"]
     assert [n for n in planned["new_symbol"]["notes"] if "await" in n] == [csharp]

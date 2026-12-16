@@ -749,14 +749,10 @@ def _render_fields(
         "return_text": texts.returns if texts else None,
     }
     notes = [*(texts.notes if texts else ()), *_undeclared_outputs_note(analysis, extraction)]
-    if texts is None and extraction.needs_async:
-        span_lines = (extraction.start_line, extraction.end_line)
+    if extraction.needs_async and language in CSHARP_TAGS:
+        context_free = awaits_context_free(fn_node, extraction.start_line, extraction.end_line)
         notes.append(
-            render.async_note(
-                language,
-                returns_value=bool(returns),
-                context_free=language in CSHARP_TAGS and awaits_context_free(fn_node, *span_lines),
-            )
+            render.csharp_async_note(returns_value=bool(returns), context_free=context_free)
         )
     if notes:
         rendered["notes"] = notes

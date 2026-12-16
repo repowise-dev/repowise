@@ -223,7 +223,8 @@ Most plans answer a health finding, so per-path marker rules in
 - An Extract Method plan writes out the new helper's header and the line that
   replaces the span, in the file's language. `<type>` marks a type for you to
   fill in. An awaiting span carries `needs_async: true`, and its helper is
-  async with an awaited call (in C#, `async Task` or `async Task<T>`).
+  async with an awaited call. A C# plan has no written header, so a note names
+  the form: `async Task` or `async Task<T>`.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.
