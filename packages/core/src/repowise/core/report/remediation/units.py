@@ -46,8 +46,8 @@ from repowise.core.report.first_look.model import (
 )
 from repowise.core.report.model import ReportContext
 
-from .model import Observations, Unit, unit_id
 from .finding_precision import FindingPrecision
+from .model import Observations, Unit, unit_id
 
 logger = logging.getLogger(__name__)
 
