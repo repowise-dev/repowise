@@ -97,8 +97,9 @@ def extract_libraries(platform: str, bundle: bytes) -> dict[str, bytes]:
     with tarfile.open(fileobj=io.BytesIO(_decompress_zstd(bundle))) as tar:
         for member in tar.getmembers():
             name = Path(member.name).name
-            if member.isfile() and name in wanted:
-                found[name] = tar.extractfile(member).read()  # type: ignore[union-attr]
+            extracted = tar.extractfile(member) if name in wanted else None
+            if extracted is not None:
+                found[name] = extracted.read()
     missing = sorted(wanted - found.keys())
     if missing:
         raise SystemExit(f"{platform}: bundle has no {', '.join(missing)}")

@@ -22,8 +22,9 @@ _ROOT = Path(__file__).resolve().parents[3]
 def build() -> ModuleType:
     path = _ROOT / "scripts" / "build_grammar_wheels.py"
     spec = importlib.util.spec_from_file_location("build_grammar_wheels", path)
-    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     return module
 
 
