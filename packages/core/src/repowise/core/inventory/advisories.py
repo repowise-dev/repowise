@@ -5,10 +5,15 @@ names. Four shapes are recognised:
 
 * Syft JSON (``artifacts[]``: name, version, purl);
 * SPDX 2.x JSON (``packages[]``: name, versionInfo, a purl external ref);
-* CycloneDX JSON (``components[]``: name, version, purl);
+* CycloneDX JSON (``components[]``: name, version, purl; and ``vulnerabilities[]``,
+  each placed on the components its ``affects[]`` refs name);
 * OSV JSON: one record, a list of records, ``{"vulns": [...]}``, or OSV-Scanner
   output (``results[].packages[]``). Each record's ``affected[].package`` is a
   package, carrying the record's id and aliases.
+
+A document with no vulnerability section (Syft, SPDX, a plain CycloneDX SBOM) lists
+packages and judges none of them: :attr:`StoredAdvisories.judges` is False for it,
+so no reader takes its silence for a clean result.
 
 Each advisory keeps what the record says about the package: severity, the
 affected package paths and symbols, the affected ranges and the fixed versions
@@ -27,8 +32,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import textwrap
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +47,7 @@ from repowise.core.inventory.osv import (
     affected_ranges,
     affected_versions,
     cve_aliases,
+    cvss_base_score,
     fixed_versions,
     group_by_cve,
     label_for_score,
@@ -52,6 +59,11 @@ from repowise.core.registry.plugins import SeamRegistry
 
 #: Larger inputs are refused rather than parsed into memory.
 MAX_FILE_BYTES = 200_000_000
+
+#: A CycloneDX document with a filled ``vulnerabilities[]`` section.
+CYCLONEDX_VEX = "cyclonedx-vex"
+#: Formats that list packages and say nothing about vulnerabilities.
+_PACKAGE_LISTS = frozenset({"syft", "spdx", "cyclonedx"})
 
 #: OSV ecosystem names and purl types to the manifest ecosystems the index uses.
 _ECOSYSTEMS = {
@@ -120,10 +132,12 @@ class PackageMention:
 
 @dataclass(frozen=True)
 class SourceDocument:
-    format: str  # "syft" | "spdx" | "cyclonedx" | "osv"
+    format: str  # "syft" | "spdx" | "cyclonedx" | "cyclonedx-vex" | "osv", or a plugin's own
     mentions: tuple[PackageMention, ...]
     #: SHA-256 of the file read, when the source read one.
     sha256: str | None = None
+    #: Vulnerabilities the document itself marks as not affecting a component.
+    cleared: int = 0
 
 
 class AdvisorySource(Protocol):
@@ -223,8 +237,17 @@ def cyclonedx_transitive(doc: dict) -> dict[str, bool]:
     return {ref: ref not in direct for ref in direct | depended_on}
 
 
-def _cyclonedx(doc: dict) -> list[PackageMention]:
+def _rows(value: Any) -> list[dict]:
+    """The objects in a JSON list; empty for anything else."""
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _cyclonedx(
+    doc: dict, advisories: dict[str, list[Advisory]] | None = None
+) -> list[PackageMention]:
+    """The components, each taking (and removing) its ``bom-ref``'s entry in *advisories*."""
     transitive = cyclonedx_transitive(doc)
+    advisories = {} if advisories is None else advisories
     out: list[PackageMention] = []
     stack = deque(doc.get("components") or [])
     while stack:
@@ -234,10 +257,120 @@ def _cyclonedx(doc: dict) -> list[PackageMention]:
         stack.extend(comp.get("components") or [])
         if (m := _mention(comp.get("name"), comp.get("version"), comp.get("purl"))) is not None:
             ref = comp.get("bom-ref")
-            if isinstance(ref, str) and ref in transitive:
-                m = PackageMention(m.name, m.ecosystem, m.version, direct=not transitive[ref])
+            if isinstance(ref, str):
+                direct = not transitive[ref] if ref in transitive else None
+                m = replace(m, direct=direct, advisories=tuple(advisories.pop(ref, ())))
             out.append(m)
     return out
+
+
+#: ``analysis.state`` values that say the component is not, or no longer, affected.
+_CDX_CLEARED = frozenset({"not_affected", "false_positive", "resolved", "resolved_with_pedigree"})
+#: ``ratings[].method`` to its OSV name, in order of preference.
+_CDX_CVSS = {"CVSSv4": "CVSS_V4", "CVSSv31": "CVSS_V3", "CVSSv3": "CVSS_V3", "CVSSv2": "CVSS_V2"}
+_SEVERITIES = ("critical", "high", "medium", "low")
+
+
+def _cdx_score(rating: dict) -> float | None:
+    """A CVSS rating's score, else its vector's; ``None`` for another method (OWASP, SSVC)."""
+    method, score, vector = _CDX_CVSS.get(str(rating.get("method"))), rating.get("score"), rating.get("vector")
+    if method is None:
+        return None
+    if isinstance(score, (int, float)) and not isinstance(score, bool) and 0.0 < score <= 10.0:
+        return float(score)
+    return cvss_base_score(method, vector) if isinstance(vector, str) else None
+
+
+def _cdx_severity(vuln: dict) -> tuple[float | None, str | None]:
+    """``(score, severity)``: the newest CVSS version's highest score, else the worst label given."""
+    ratings = _rows(vuln.get("ratings"))
+    for method in dict.fromkeys(_CDX_CVSS.values()):
+        scored = [
+            (score, r)
+            for r in ratings
+            if _CDX_CVSS.get(str(r.get("method"))) == method and (score := _cdx_score(r))
+        ]
+        if scored:
+            score, rating = max(scored, key=lambda s: s[0])
+            label = rating.get("severity")
+            return score, label if label in _SEVERITIES else label_for_score(score)
+    labels = {r.get("severity") for r in ratings if isinstance(r.get("severity"), str)}
+    return None, next((s for s in _SEVERITIES if s in labels), None)
+
+
+def _cdx_advisory(vuln: dict) -> Advisory:
+    """No ranges and no fixed version: CycloneDX gives a fix only as prose, so none is claimed."""
+    score, severity = _cdx_severity(vuln)
+    ids = [vuln.get("id"), vuln.get("bom-ref")]
+    name = next((i for i in ids if isinstance(i, str) and i), "unidentified")
+    aliases = [r.get("id") for r in _rows(vuln.get("references"))]
+    description = vuln.get("description")
+    return Advisory(
+        name,
+        tuple(dict.fromkeys(a for a in aliases if isinstance(a, str) and a and a != name)),
+        textwrap.shorten(description, 200, placeholder="...") if isinstance(description, str) else None,
+        severity=severity,
+        score=score,
+    )
+
+
+def _cdx_target(ref: str, serial: Any, known: Collection[str]) -> str:
+    """The ``bom-ref`` or purl *ref* names. A BOM-Link (``urn:cdx:serial/1#ref``)
+    reaches this document's component only when the serial is this document's own."""
+    if ref in known or not ref.startswith("urn:cdx:"):
+        return ref
+    bom, _, fragment = ref.partition("#")
+    fragment = unquote(fragment)
+    own = isinstance(serial, str) and bom.split(":", 2)[2].split("/", 1)[0] == serial.removeprefix("urn:uuid:")
+    return fragment if (own and fragment in known) or fragment.startswith("pkg:") else ref
+
+
+def _cdx_refs(doc: dict) -> dict[str, dict]:
+    """Every component by ``bom-ref``, the application (``metadata.component``) included."""
+    meta = doc.get("metadata")
+    stack = [*_rows(doc.get("components")), *_rows([meta.get("component")] if isinstance(meta, dict) else None)]
+    out: dict[str, dict] = {}
+    while stack:
+        comp = stack.pop()
+        stack.extend(_rows(comp.get("components")))
+        if isinstance(comp.get("bom-ref"), str):
+            out[comp["bom-ref"]] = comp
+    return out
+
+
+def _cdx_unaffected(entry: dict, version: Any) -> bool:
+    """An ``affects[]`` entry listing the component's own version as ``unaffected``."""
+    return isinstance(version, str) and any(
+        v.get("version") == version and v.get("status") == "unaffected" for v in _rows(entry.get("versions"))
+    )
+
+
+def _cyclonedx_vex(doc: dict) -> SourceDocument:
+    """Components with the advisories ``vulnerabilities[]`` places on them.
+
+    A vulnerability naming no component of the document is kept under the purl
+    or ref it gives, so it is listed rather than dropped.
+    """
+    components = _cdx_refs(doc)
+    placed: dict[str, list[Advisory]] = {}
+    cleared = 0
+    for vuln in _rows(doc["vulnerabilities"]):
+        advisory, analysis = _cdx_advisory(vuln), vuln.get("analysis")
+        state = analysis.get("state") if isinstance(analysis, dict) else None
+        targets = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"]]
+        for entry in targets or [{"ref": "(no component named)"}]:
+            ref = _cdx_target(entry["ref"], doc.get("serialNumber"), components.keys())
+            if state in _CDX_CLEARED or _cdx_unaffected(entry, components.get(ref, {}).get("version")):
+                cleared += 1
+            else:
+                placed.setdefault(ref, []).append(advisory)
+    mentions = _cyclonedx(doc, placed)
+    for ref, advisories in placed.items():
+        comp = components.get(ref, {})
+        m = _mention(comp.get("name") or ref, comp.get("version"), comp.get("purl") or ref)
+        if m is not None:
+            mentions.append(replace(m, advisories=tuple(advisories)))
+    return SourceDocument(CYCLONEDX_VEX, tuple(mentions), cleared=cleared)
 
 
 def _canonical(ecosystem: str | None, name: str) -> str:
@@ -352,6 +485,9 @@ def parse_document(data: Any) -> SourceDocument:
     if str(data.get("spdxVersion", "")).startswith("SPDX-"):
         return SourceDocument("spdx", tuple(_spdx(data)))
     if data.get("bomFormat") == "CycloneDX":
+        # Scanners write an empty list for a plain SBOM too, so only a filled one judges.
+        if _rows(data.get("vulnerabilities")):
+            return _cyclonedx_vex(data)
         return SourceDocument("cyclonedx", tuple(_cyclonedx(data)))
     if isinstance(data.get("results"), list):
         return SourceDocument("osv", tuple(_osv_scanner(data)))
@@ -383,7 +519,7 @@ class FileAdvisorySource:
             document = parse_document(data)
         except RecursionError as exc:
             raise ValueError(f"{location}: document nested too deeply to read") from exc
-        return SourceDocument(document.format, document.mentions, hashlib.sha256(raw).hexdigest())
+        return replace(document, sha256=hashlib.sha256(raw).hexdigest())
 
 
 @dataclass(frozen=True)
@@ -412,8 +548,18 @@ class StoredAdvisories:
     imported_at: datetime
     packages: tuple[PackageAdvisories, ...]
 
+    @property
+    def judges(self) -> bool:
+        """Whether the document says anything about vulnerabilities, or only lists packages."""
+        return self.format not in _PACKAGE_LISTS
+
     def get(self, ecosystem: str | None, name: str) -> PackageAdvisories | None:
-        """The package's entry, matching the name as the document's ecosystem spells it."""
+        """The package's entry, matching the name as the document's ecosystem spells it.
+
+        ``None`` for every package when the document :attr:`judges` none.
+        """
+        if not self.judges:
+            return None
         want = _canonical(ecosystem, name)
         return next(
             (
@@ -615,6 +761,9 @@ async def join_usage(
         "method": "joined by package name (and ecosystem when the file gives one); "
         "a document naming no version is checked against each exact version the "
         "manifests pin, and stays undecided (affected: null) for a range spec",
+        # False: the document only lists packages, so no advisory here means nothing.
+        "judges": document.format not in _PACKAGE_LISTS,
+        "cleared": document.cleared,
         "stored": store,
         **({"sha256": document.sha256} if store else {}),
     }
