@@ -133,6 +133,22 @@ def test_samply_legacy_per_thread_tables() -> None:
     assert by_stack == {(0, 1): 6, (0,): 2}
 
 
+def test_samply_float_start_time_still_measures() -> None:
+    doc = json.loads(_data())
+    doc["meta"]["startTime"] = 1765000000000.5
+    run = profile_formats.get("samply").read(json.dumps(doc).encode())
+    assert run.measured_at is not None
+    assert run.measured_at.isoformat().startswith("2025-12-06T05:46:40.000")
+
+
+def test_samply_string_pids_still_count_processes() -> None:
+    doc = json.loads(_data())
+    doc["threads"][0]["pid"] = "4242"
+    doc["threads"][1]["pid"] = "4243"
+    run = profile_formats.get("samply").read(json.dumps(doc).encode())
+    assert run.processes == 2
+
+
 def test_samply_refuses_bytes_weights_and_broken_files() -> None:
     doc = json.loads(_data())
     doc["threads"][0]["samples"]["weightType"] = "bytes"

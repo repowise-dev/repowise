@@ -25,6 +25,7 @@ import json
 import math
 import re
 import zlib
+from datetime import datetime
 from typing import Any
 
 from repowise.core.frame_resolver import ProfileFrame
@@ -136,8 +137,6 @@ class _Tables:
     def stack_frames(self, index: int) -> list[int] | None:
         """The frame indices of stack *index*, root first; None when malformed."""
         frame_col = self.stacks.get("frame") or []
-        offsets = self.stacks.get("prefixOffset")
-        prefixes = self.stacks.get("prefix")
         chain: list[int] = []
         seen: set[int] = set()
         at: Any = index
@@ -147,18 +146,25 @@ class _Tables:
             if not _whole(frame):
                 return None
             chain.append(frame)
-            if offsets is not None:
-                offset = _at(offsets, at)
-                if not _whole(offset) or offset < 0:
-                    return None
-                at = at - offset if offset else None
-            elif prefixes is not None:
-                at = _at(prefixes, at)
-            else:
-                at = None
+            ok, at = self._prefix(at)
+            if not ok:
+                return None
         if at is not None:
             return None  # a cycle, or a prefix outside the table
         return chain[::-1]
+
+    def _prefix(self, at: int) -> tuple[bool, Any]:
+        """The stack above *at*; ``(False, None)`` when its prefix is malformed."""
+        offsets = self.stacks.get("prefixOffset")
+        if offsets is not None:
+            offset = _at(offsets, at)
+            if not _whole(offset) or offset < 0:
+                return False, None
+            return True, at - offset if offset else None
+        prefixes = self.stacks.get("prefix")
+        if prefixes is not None:
+            return True, _at(prefixes, at)
+        return True, None
 
 
 class _Profile:
@@ -173,19 +179,9 @@ class _Profile:
         tally = StackTally()
         skipped: dict[str, int] = {}
         unit: str | None = None
-        pids: set[Any] = set()
         threads = [t for t in self.doc["threads"] if isinstance(t, dict)]
         for thread in threads:
-            tables = self.shared if self.shared is not None else _Tables(thread)
-            samples = _columns(thread.get("samples"))
-            weight_type = _weight_type(thread)
-            if weight_type == "bytes":
-                raise EvidenceFormatError(
-                    "this samply profile weighs allocations in bytes, not time",
-                    "record a CPU profile: samply record --save-only "
-                    "--unstable-presymbolicate -o profile.json.gz <command>",
-                )
-            thread_unit = "ms" if weight_type == "tracing-ms" else "samples"
+            thread_unit = self._read_thread(thread, frames, frame_ids, tally, skipped)
             if unit is None:
                 unit = thread_unit
             elif unit != thread_unit:
@@ -193,36 +189,7 @@ class _Profile:
                     "the profile's threads measure different units",
                     "pass the file samply wrote, unedited",
                 )
-            if _whole(thread.get("pid")):
-                pids.add(thread["pid"])
-            stacks = samples.get("stack") or []
-            weights = samples.get("weight")
-            for i, stack_at in enumerate(stacks):
-                weight = _weight(_at(weights, i)) if weights is not None else 1.0
-                if weight is None:
-                    skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
-                    continue
-                if stack_at is None:
-                    # An empty stack is a sample all the same: it counts in the total.
-                    tally.add((), weight, _count(weight, unit))
-                    continue
-                local = tables.stack_frames(stack_at) if _whole(stack_at) else None
-                if local is None:
-                    skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
-                    continue
-                global_frames = []
-                for frame_at in local:
-                    frame = tables.frame(frame_at)
-                    if frame is None:
-                        skipped["bad_frame"] = skipped.get("bad_frame", 0) + 1
-                        frame = ProfileFrame(path="", line=0, language="unknown")
-                    if frame not in frame_ids:
-                        frame_ids[frame] = len(frames)
-                        frames.append(frame)
-                    global_frames.append(frame_ids[frame])
-                tally.add(tuple(global_frames), weight, _count(weight, unit))
-        meta = self.doc.get("meta") if isinstance(self.doc.get("meta"), dict) else {}
-        start = meta.get("startTime")
+        measured_at, processes = self._metadata(threads)
         return ProfileRun(
             frames=tuple(frames),
             stacks=tally.stacks(),
@@ -230,9 +197,98 @@ class _Profile:
             value_kind="cpu",
             tool_name="samply",
             skipped=skipped,
-            measured_at=epoch_time(int(start) * 1_000_000) if _whole(start) else None,
-            processes=len(pids) if threads and all(_whole(t.get("pid")) for t in threads) else None,
+            measured_at=measured_at,
+            processes=processes,
         )
+
+    def _read_thread(
+        self,
+        thread: dict[str, Any],
+        frames: list[ProfileFrame],
+        frame_ids: dict[ProfileFrame, int],
+        tally: StackTally,
+        skipped: dict[str, int],
+    ) -> str:
+        """Tally one thread's samples into the run; returns its weight unit."""
+        tables = self.shared if self.shared is not None else _Tables(thread)
+        unit = _thread_unit(thread)
+        samples = _columns(thread.get("samples"))
+        weights = samples.get("weight")
+        for i, stack_at in enumerate(samples.get("stack") or []):
+            weight = _weight(_at(weights, i)) if weights is not None else 1.0
+            if weight is None:
+                skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
+                continue
+            if stack_at is None:
+                # An empty stack is a sample all the same: it counts in the total.
+                tally.add((), weight, _count(weight, unit))
+                continue
+            local = tables.stack_frames(stack_at) if _whole(stack_at) else None
+            if local is None:
+                skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
+                continue
+            tally.add(
+                _intern_frames(tables, local, frames, frame_ids, skipped),
+                weight,
+                _count(weight, unit),
+            )
+        return unit
+
+    def _metadata(self, threads: list[dict[str, Any]]) -> tuple[datetime | None, int | None]:
+        """When the profile was measured, and how many processes it spans."""
+        meta = self.doc.get("meta") if isinstance(self.doc.get("meta"), dict) else {}
+        return _measured_at(meta), _process_count(threads)
+
+
+def _thread_unit(thread: dict[str, Any]) -> str:
+    weight_type = _weight_type(thread)
+    if weight_type == "bytes":
+        raise EvidenceFormatError(
+            "this samply profile weighs allocations in bytes, not time",
+            "record a CPU profile: samply record --save-only "
+            "--unstable-presymbolicate -o profile.json.gz <command>",
+        )
+    return "ms" if weight_type == "tracing-ms" else "samples"
+
+
+def _intern_frames(
+    tables: _Tables,
+    local: list[int],
+    frames: list[ProfileFrame],
+    frame_ids: dict[ProfileFrame, int],
+    skipped: dict[str, int],
+) -> tuple[int, ...]:
+    """One stack's frames as run-wide frame ids, interning new frames."""
+    global_frames = []
+    for frame_at in local:
+        frame = tables.frame(frame_at)
+        if frame is None:
+            skipped["bad_frame"] = skipped.get("bad_frame", 0) + 1
+            frame = ProfileFrame(path="", line=0, language="unknown")
+        if frame not in frame_ids:
+            frame_ids[frame] = len(frames)
+            frames.append(frame)
+        global_frames.append(frame_ids[frame])
+    return tuple(global_frames)
+
+
+def _measured_at(meta: dict[str, Any]) -> datetime | None:
+    start = meta.get("startTime")
+    return epoch_time(int(start * 1_000_000)) if _number(start) else None
+
+
+def _process_count(threads: list[dict[str, Any]]) -> int | None:
+    pids = [_pid(t.get("pid")) for t in threads]
+    if not threads or any(pid is None for pid in pids):
+        return None
+    return len(set(pids))
+
+
+def _pid(value: Any) -> str | None:
+    """A thread's pid, written as a JSON integer or a string."""
+    if _whole(value):
+        return str(value)
+    return value if isinstance(value, str) and value else None
 
 
 def _columns(table: Any) -> dict[str, list[Any]]:
@@ -277,6 +333,11 @@ def _at(column: list[Any] | None, index: int) -> Any:
 
 def _whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _number(value: Any) -> bool:
+    """A finite number; JSON's NaN and Infinity are not."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _weight(value: Any) -> float | None:
