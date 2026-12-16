@@ -51,7 +51,10 @@ class BucketsSizer:
         out["name"] = str(data.get("name") or NAME)
         out["sha256"] = hashlib.sha256(raw).hexdigest()
         for key in _KEYS:
-            out[key] = {**out[key], **(data.get(key) or {})}
+            section = data.get(key) or {}
+            if not isinstance(section, dict):
+                raise ValueError(f"{key}: expected a mapping, got {type(section).__name__}")
+            out[key] = {**out[key], **section}
         return out
 
     def size_unit(self, unit: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any] | None:
