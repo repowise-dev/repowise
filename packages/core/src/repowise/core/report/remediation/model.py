@@ -264,7 +264,20 @@ class PackageEffort(TypedDict, total=False):
     buckets: dict[str, int]
 
 
-class Package(TypedDict):
+class PhaseOverride(TypedDict):
+    #: The phase the rules gave the package.
+    computed: int
+    #: The phase the profile asked for. The package's ``phase`` is this, or
+    #: later when a package it depends on sits later.
+    requested: int
+
+
+class _PackageOptional(TypedDict, total=False):
+    #: Present only when the profile overrode the package's phase.
+    phase_override: PhaseOverride
+
+
+class Package(_PackageOptional):
     id: str
     repo: str
     component: str | None
@@ -363,7 +376,7 @@ class Document(TypedDict):
 
 _DOC_KEYS = tuple(Document.__annotations__)
 _UNIT_KEYS = tuple(Unit.__annotations__)
-_PACKAGE_KEYS = tuple(Package.__annotations__)
+_PACKAGE_KEYS = tuple(Package.__required_keys__)
 
 
 def _vocab(errors: list[str], where: str, value: Any, allowed: tuple[Any, ...]) -> None:

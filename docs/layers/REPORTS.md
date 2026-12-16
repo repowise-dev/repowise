@@ -181,6 +181,23 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 - A change with no kept evidence checklist gets one built and stored first. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
 - `--workspace` covers every workspace repo, `--repo ALIAS` one of them, and `--no-workspace` forces single-repo mode.
 
+#### Remediation work packages
+
+The remediation backlog groups its units of work by repo, component and theme. A
+package over the size cap (160 hours, or 40 size points without a sizer) splits by
+directory, keeping files that change together in one part. Packages under the floor
+(8 hours, or 2 points) fold into the repo's "small fixes" package of the same theme.
+Each dependency names its rule: characterization tests come before refactoring an
+untested function (`dep.tests_first`), dead code before refactoring in the same
+component (`dep.dead_first`), live secrets before anything else in the repo
+(`dep.secrets_first`), and breaking a cycle before splitting a file inside it
+(`dep.cycle_before_split`). Quick wins are small, high-confidence, tested or
+safe-to-delete units with a local blast radius, ranked by value times confidence over
+effort, at most 15 and 5 per theme. Live secrets are never quick wins. Phases run from
+0 (contain live secrets, high security findings and reached advisories) to 3 (cycles,
+splits and knowledge transfer), and a package never sits in an earlier phase than a
+package it depends on, or before it inside a phase.
+
 #### How to read them
 
 Every item says how it is known: `measured`, `inferred`, `declared` or `unresolved`.
