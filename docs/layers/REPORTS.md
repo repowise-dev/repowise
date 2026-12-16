@@ -181,14 +181,15 @@ lines touched, lines removed or distinct secrets) and its status. Units come
 from production code only, by each file's stored code origin. A secret is the
 exception, because a leaked key leaks wherever it sits.
 
-Whether a unit is sold or listed as an observation is decided by one table,
-`sellable.yaml`, which ships with Repowise. Each row maps a source layer, a
-kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`, `cobol`,
-`c_cpp`, `other`) to `sell` or `observe`. Measured facts sell wherever they are
-computed. An inferred claim sells only when its row carries a labelled sample
-with at least 95% precision on 50 or more findings. A refactoring plan is
-attached to a unit only when its plan type is cleared for the language. What is
-not sold is counted under `observations` by theme, kind and reason.
+Whether a unit is sized or listed as an observation is decided by one table,
+`finding_precision.yaml`, which ships with Repowise. Each row maps a source
+layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`,
+`cobol`, `c_cpp`, `other`) to `sized` or `observation`. Measured facts are
+sized wherever they are computed. An inferred claim is sized only when its row
+carries a labelled sample with at least 95% precision on 50 or more findings. A
+refactoring plan is attached to a unit only when its plan type is cleared for
+the language. What is not sized is counted under `observations` by theme, kind
+and reason.
 `repowise mark` takes a unit id as it takes a repo report item id. The answer
 goes to the same stored rows, so it shows in both reports.
 

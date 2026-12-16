@@ -28,7 +28,7 @@ from repowise.core.persistence.models import (
 )
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.model import unit_id, validate
-from repowise.core.report.remediation.sellable import family_of, load_sellable
+from repowise.core.report.remediation.finding_precision import family_of, load_finding_precision
 from repowise.core.report.remediation.units import collect_units, semver_distance, size
 from tests.unit.persistence.helpers import insert_repo
 
@@ -368,15 +368,15 @@ async def ctx(async_session, tmp_path, monkeypatch):
 
 
 def _custom(tmp_path: Path, rows: str) -> object:
-    base = load_sellable().rows
-    path = tmp_path / "sellable.yaml"
+    base = load_finding_precision().rows
+    path = tmp_path / "finding_precision.yaml"
     path.write_text(
         "version: 1\nbar: {precision: 0.95, n: 50}\nrows:\n"
         + rows
         + "".join(f"  - {json.dumps({k: str(v) for k, v in r.items()})}\n" for r in base),
         encoding="utf-8",
     )
-    return load_sellable(path)
+    return load_finding_precision(path)
 
 
 def _by(units: list[dict]) -> dict[tuple[str, str], dict]:
@@ -384,7 +384,7 @@ def _by(units: list[dict]) -> dict[tuple[str, str], dict]:
 
 
 async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
-    units, obs = await collect_units(ctx, load_sellable())
+    units, obs = await collect_units(ctx, load_finding_precision())
     by = _by(units)
     counts = obs["counts"]
 
@@ -437,14 +437,14 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
 
 async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     # An exact kind outranks the Java preview row, which names only a family.
-    sellable = _custom(
+    finding_precision = _custom(
         ctx.repo_root,
         "".join(
-            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sell, source: measured}}\n"
+            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sized, source: measured}}\n"
             for k in ("unused_export", "unreachable_file")
         ),
     )
-    units, _ = await collect_units(ctx, sellable)
+    units, _ = await collect_units(ctx, finding_precision)
     paths = {loc["path"] for u in units if u["theme"] != "security" for loc in u["locations"]}
     assert not paths & {"scripts/tool.py", "tests/test_x.py"}
     dead = {u["locations"][0]["path"]: u for u in units if u["theme"] == "dead-code"}
@@ -456,46 +456,46 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
 
 
 async def test_a_cleared_plan_type_attaches_its_plan(ctx) -> None:
-    sellable = _custom(
+    finding_precision = _custom(
         ctx.repo_root,
-        "  - {layer: refactoring, kind: split_file, family: python, verdict: sell, "
+        "  - {layer: refactoring, kind: split_file, family: python, verdict: sized, "
         "precision: 0.97, n: 80, source: audit 2026-12, date: 2026-12-20}\n",
     )
-    units, _ = await collect_units(ctx, sellable)
+    units, _ = await collect_units(ctx, finding_precision)
     split = _by(units)[("structure", "split_file")]
     assert split["plan"]["plan_id"] == "refac_split"
     assert split["plan"]["command"] == "repowise health --plan refac_split"
     assert split["size"]["driver"] == "lines_touched" and split["size"]["value"] == 400
-    used = sellable.summary()["rows_used"]
-    assert any(r["kind"] == "split_file" and r["applied"] == "sell" for r in used)
+    used = finding_precision.summary()["rows_used"]
+    assert any(r["kind"] == "split_file" and r["applied"] == "sized" for r in used)
 
 
 @pytest.mark.parametrize(
     ("precision", "n", "verdict", "reason"),
     [
-        (0.97, 80, "sell", "audited"),
-        (0.97, 40, "observe", "below_bar"),
-        (0.94, 500, "observe", "below_bar"),
-        (0.95, 50, "sell", "audited"),
+        (0.97, 80, "sized", "audited"),
+        (0.97, 40, "observation", "below_bar"),
+        (0.94, 500, "observation", "below_bar"),
+        (0.95, 50, "sized", "audited"),
     ],
 )
 def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, verdict, reason):
-    sellable = _custom(
+    finding_precision = _custom(
         tmp_path,
         f"  - {{layer: dead_code, kind: unused_export, family: python, "
-        f"verdict: sell, precision: {precision}, n: {n}, source: audit}}\n",
+        f"verdict: sized, precision: {precision}, n: {n}, source: audit}}\n",
     )
-    assert sellable.verdict("dead_code", "unused_export", "python") == (verdict, reason)
-    assert sellable.verdict("dead_code", "unused_export", "java") == ("observe", "preview")
+    assert finding_precision.verdict("dead_code", "unused_export", "python") == (verdict, reason)
+    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "preview")
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
-    sellable = _custom(
+    finding_precision = _custom(
         tmp_path,
-        "  - {layer: security, kind: eval_call, family: '*', verdict: sell, source: benchmark}\n",
+        "  - {layer: security, kind: eval_call, family: '*', verdict: sized, source: benchmark}\n",
     )
-    assert sellable.verdict("security", "eval_call", "python") == ("observe", "no_audit_numbers")
-    assert load_sellable().verdict("nothing", "x", None) == ("observe", "no_row")
+    assert finding_precision.verdict("security", "eval_call", "python") == ("observation", "no_audit_numbers")
+    assert load_finding_precision().verdict("nothing", "x", None) == ("observation", "no_row")
 
 
 def test_families_and_sizes() -> None:
@@ -513,8 +513,8 @@ def test_families_and_sizes() -> None:
 
 
 async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
-    first, _ = await collect_units(ctx, load_sellable())
-    second, obs = await collect_units(ctx, load_sellable(), include_observations=True)
+    first, _ = await collect_units(ctx, load_finding_precision())
+    second, obs = await collect_units(ctx, load_finding_precision(), include_observations=True)
     assert [u["id"] for u in first] == [u["id"] for u in second]
     assert len({u["id"] for u in first}) == len(first)
     assert unit_id("shop", "security", "aws_access_key", "scripts/tool.py:aws_access_key") in {
@@ -527,7 +527,7 @@ async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
 async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
     from repowise.core.report.first_look.marks import MarkError, mark_item
 
-    units, _ = await collect_units(ctx, load_sellable())
+    units, _ = await collect_units(ctx, load_finding_precision())
     by = _by(units)
     secret = by[("security", "aws_access_key")]
     finding = next(
@@ -563,13 +563,13 @@ async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
             repo_root=ctx.repo_root,
         )
 
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_sellable()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
     assert again[secret["id"]] == "ack"
     assert again[finding["id"]] == "false_positive"
 
 
 async def test_a_document_built_from_the_units_validates(ctx) -> None:
-    units, obs = await collect_units(ctx, load_sellable())
+    units, obs = await collect_units(ctx, load_finding_precision())
     doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
     doc = copy.deepcopy(doc)
     doc.update(
@@ -578,7 +578,7 @@ async def test_a_document_built_from_the_units_validates(ctx) -> None:
         packages=[],
         quick_wins=[],
         roadmap=[],
-        sellable=load_sellable().summary(),
+        finding_precision=load_finding_precision().summary(),
     )
     assert validate(json.loads(json.dumps(doc))) == []
 
@@ -608,7 +608,7 @@ async def test_a_provider_key_dismissal_matches_by_its_matched_line(ctx) -> None
     )
     dismissals_path(ctx.repo_root).parent.mkdir(parents=True, exist_ok=True)
     dismissals_path(ctx.repo_root).write_text(render_dismissals([entry]), encoding="utf-8")
-    units, _ = await collect_units(ctx, load_sellable())
+    units, _ = await collect_units(ctx, load_finding_precision())
     assert ("security", "aws_access_key") not in _by(units)
 
 
@@ -617,7 +617,7 @@ async def test_a_performance_unit_marks_its_cause_and_unfixed_advisories_stay_ou
 
     _ADVISORIES.append(_advisory("requests", "GHSA-9", "imported", None))
     try:
-        units, obs = await collect_units(ctx, load_sellable())
+        units, obs = await collect_units(ctx, load_finding_precision())
     finally:
         _ADVISORIES.pop()
     upgrade = _by(units)[("dependencies", "upgrade")]
@@ -658,7 +658,7 @@ def test_the_upgrade_target_clears_every_advisory_it_folds() -> None:
 async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) -> None:
     from repowise.core.report.first_look.marks import mark_item
 
-    units, obs = await collect_units(ctx, load_sellable())
+    units, obs = await collect_units(ctx, load_finding_precision())
     assert _by(units)[("security", "github_token")]["locations"][0]["path"] == "README.md"
     assert obs["counts"]["tests:untested_complexity:calls_for_refactor"] == 1
     crap = _by(units)[("tests", "untested_complexity")]
@@ -670,18 +670,18 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
         reason="covered by e2e",
         repo_root=ctx.repo_root,
     )
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_sellable()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
     assert again[crap["id"]] == "ack"
     await mark_item(ctx.session, ctx.repository_id, crap["id"], "done", repo_root=ctx.repo_root)
 
     # A unit only a custom table sells is still markable, and the mark lands
     # in the dead-code store the repo report reads.
-    sellable = _custom(
+    finding_precision = _custom(
         ctx.repo_root,
         "  - {layer: dead_code, kind: unused_export, family: python, "
-        "verdict: sell, source: measured}\n",
+        "verdict: sized, source: measured}\n",
     )
-    dead = _by((await collect_units(ctx, sellable))[0])[("dead-code", "unused_export")]
+    dead = _by((await collect_units(ctx, finding_precision))[0])[("dead-code", "unused_export")]
     out = await mark_item(
         ctx.session,
         ctx.repository_id,
@@ -691,5 +691,5 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
         repo_root=None,
     )
     assert out["store"] == "dead_code"
-    listed = _by((await collect_units(ctx, sellable))[0])[("dead-code", "unused_export")]
+    listed = _by((await collect_units(ctx, finding_precision))[0])[("dead-code", "unused_export")]
     assert listed["status"] == "false_positive"

@@ -201,7 +201,7 @@ namespaces = true
 # Per-model benchmark rows the output-savings estimate is calibrated from.
 "repowise.core.savings" = ["_data/output_calibration.json"]
 # The remediation report's selling gate: which (layer, kind, language family) it sells.
-"repowise.core.report.remediation" = ["sellable.yaml"]
+"repowise.core.report.remediation" = ["_data/finding_precision.yaml"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)

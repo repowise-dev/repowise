@@ -85,8 +85,8 @@ DELTA_STATES: tuple[str, ...] = get_args(DeltaState)
 #: Calibration status a sizer reports for its profile.
 Calibration = Literal["none", "uncalibrated_default", "calibrated"]
 
-#: The verdicts ``sellable.yaml`` gives a (layer, kind, language family).
-Verdict = Literal["sell", "observe"]
+#: The verdicts ``finding_precision.yaml`` gives a (layer, kind, language family).
+Verdict = Literal["sized", "observation"]
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +210,7 @@ class Unit(TypedDict):
     rule: str
     #: The source layer the unit came from (``security``, ``advisories``,
     #: ``health``, ``performance``, ``refactoring``, ``dead_code``,
-    #: ``coverage``, ``test_reach``, ``ownership``). Read by ``sellable.yaml``.
+    #: ``coverage``, ``test_reach``, ``ownership``). Read by ``finding_precision.yaml``.
     layer: str
     #: The source identity :func:`unit_id` hashed; kept for the delta and for marks.
     identity: str
@@ -350,8 +350,8 @@ class Document(TypedDict):
     quick_wins: list[str]
     roadmap: list[Phase]
     sizing: Sizing
-    #: ``sellable.yaml`` in force: its version and the rows used.
-    sellable: dict[str, Any]
+    #: ``finding_precision.yaml`` in force: its version and the rows used.
+    finding_precision: dict[str, Any]
     coverage: dict[str, Any]
     sections: list[dict[str, Any]]
     delta: dict[str, Any] | None

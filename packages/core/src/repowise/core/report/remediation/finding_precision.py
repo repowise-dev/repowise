@@ -1,12 +1,13 @@
-"""The selling gate: which (layer, kind, language family) a remediation report sells.
+"""Finding precision: which (layer, kind, language family) a remediation report sizes.
 
-``sellable.yaml`` beside this module is the one table. Each row maps a source
-layer, a kind and a language family to ``sell`` or ``observe`` with the
-evidence behind it (``precision``, ``n``, ``source``, ``date``). The loader
-applies the precision bar from the file itself, so filling in an audit is a
-data change: a ``sell`` row carrying numbers sells only at or above the bar,
-a ``sell`` row without numbers sells only when its source is a measurement or
-the published sell-now policy, and an ``observe`` row always observes.
+``_data/finding_precision.yaml`` beside this module is the one table. Each row
+maps a source layer, a kind and a language family to ``sized`` or
+``observation`` with the evidence behind it (``precision``, ``n``, ``source``,
+``date``). The loader applies the precision bar from the file itself, so
+filling in an audit is a data change: a ``sized`` row carrying numbers is sized
+only at or above the bar, a ``sized`` row without numbers is sized only when
+its source is a measurement or the published policy, and an ``observation``
+row always stays an observation.
 """
 
 from __future__ import annotations
@@ -18,17 +19,19 @@ from typing import Any
 
 import yaml
 
-DEFAULT_PATH = Path(__file__).with_name("sellable.yaml")
+from repowise.core.ingestion.models import TS_JS_LANGUAGES
 
-#: Sources that may sell without audit numbers.
-_UNNUMBERED_SELL = frozenset({"measured", "policy"})
+DEFAULT_PATH = Path(__file__).parent / "_data" / "finding_precision.yaml"
+
+#: Sources that may be sized without audit numbers.
+_UNNUMBERED_SIZED = frozenset({"measured", "policy"})
 
 #: Language id (``ingestion.models.EXTENSION_TO_LANGUAGE``) to family.
 _FAMILY: dict[str, str] = {
     **dict.fromkeys(("java", "kotlin", "scala"), "jvm"),
     **dict.fromkeys(("csharp", "vbnet", "fsharp", "razor", "xaml"), "dotnet"),
     "python": "python",
-    **dict.fromkeys(("typescript", "javascript", "svelte", "vue", "astro", "arkts"), "js_ts"),
+    **dict.fromkeys(TS_JS_LANGUAGES, "js_ts"),
     "go": "go",
     **dict.fromkeys(("cobol", "jcl", "bms", "csd"), "cobol"),
     **dict.fromkeys(("c", "cpp", "objectivec"), "c_cpp"),
@@ -42,7 +45,7 @@ def family_of(language: str | None) -> str:
 
 
 @dataclass
-class Sellable:
+class FindingPrecision:
     """The loaded table. :meth:`verdict` records each row it used for :meth:`summary`."""
 
     rows: list[dict[str, Any]]
@@ -61,33 +64,33 @@ class Sellable:
 
     def _judge(self, row: dict[str, Any]) -> tuple[str, str]:
         precision, n = row.get("precision"), row.get("n")
-        if row["verdict"] != "sell":
-            return "observe", str(row.get("source") or "unaudited")
+        if row["verdict"] != "sized":
+            return "observation", str(row.get("source") or "unaudited")
         if precision is not None or n is not None:
             if (precision or 0) >= self.bar["precision"] and (n or 0) >= self.bar["n"]:
-                return "sell", "audited"
-            return "observe", "below_bar"
-        if row.get("source") in _UNNUMBERED_SELL:
-            return "sell", str(row["source"])
-        return "observe", "no_audit_numbers"
+                return "sized", "audited"
+            return "observation", "below_bar"
+        if row.get("source") in _UNNUMBERED_SIZED:
+            return "sized", str(row["source"])
+        return "observation", "no_audit_numbers"
 
     def verdict(self, layer: str, kind: str, language: str | None) -> tuple[str, str]:
-        """``(sell | observe, reason)`` for *kind* from *layer* on *language*.
+        """``(sized | observation, reason)`` for *kind* from *layer* on *language*.
 
         The reason is a short slug: ``measured``, ``policy``, ``audited``, or
-        for observe ``unaudited``, ``preview``, ``below_bar``,
+        for an observation ``unaudited``, ``preview``, ``below_bar``,
         ``no_audit_numbers`` or ``no_row``.
         """
         found = self._row(layer, kind, family_of(language))
         if found is None:
-            return "observe", "no_row"
+            return "observation", "no_row"
         i, row = found
         verdict, reason = self._judge(row)
         self._used[i] = {**_plain(row), "applied": verdict}
         return verdict, reason
 
     def summary(self) -> dict[str, Any]:
-        """The document's ``sellable`` block: the table in force and the rows it used."""
+        """The document's ``finding_precision`` block: the table in force and the rows it used."""
         return {
             "version": self.version,
             "source": self.source,
@@ -102,11 +105,11 @@ def _plain(row: dict[str, Any]) -> dict[str, Any]:
     return {k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()}
 
 
-def load_sellable(path: str | Path | None = None) -> Sellable:
-    """The table at *path*, else the bundled ``sellable.yaml``.
+def load_finding_precision(path: str | Path | None = None) -> FindingPrecision:
+    """The table at *path*, else the bundled ``finding_precision.yaml``.
 
     Raises :class:`ValueError` on a row missing ``layer``, ``kind``,
-    ``family`` or ``verdict``, or a verdict other than sell or observe.
+    ``family`` or ``verdict``, or a verdict other than sized or observation.
     """
     file = Path(path) if path is not None else DEFAULT_PATH
     raw = file.read_bytes()
@@ -115,10 +118,10 @@ def load_sellable(path: str | Path | None = None) -> Sellable:
     for i, row in enumerate(rows):
         if any(k not in row for k in ("layer", "kind", "family", "verdict")):
             raise ValueError(f"{file.name} row {i}: needs layer, kind, family and verdict")
-        if row["verdict"] not in ("sell", "observe"):
+        if row["verdict"] not in ("sized", "observation"):
             raise ValueError(f"{file.name} row {i}: verdict {row['verdict']!r}")
     bar = data.get("bar") or {}
-    return Sellable(
+    return FindingPrecision(
         rows=rows,
         bar={"precision": float(bar.get("precision", 0.95)), "n": int(bar.get("n", 50))},
         version=int(data.get("version", 1)),
@@ -127,4 +130,4 @@ def load_sellable(path: str | Path | None = None) -> Sellable:
     )
 
 
-__all__ = ["DEFAULT_PATH", "FAMILIES", "Sellable", "family_of", "load_sellable"]
+__all__ = ["DEFAULT_PATH", "FAMILIES", "FindingPrecision", "family_of", "load_finding_precision"]

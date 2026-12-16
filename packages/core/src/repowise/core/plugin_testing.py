@@ -50,6 +50,8 @@ CONTRACTS: dict[str, str] = {
     "index-persistence": "repowise.core.pipeline.index_persistence:IndexPersistence",
     "issue-source": "repowise.core.issues.sources:IssueSource",
     "profile-format": "repowise.core.evidence.profile_formats:ProfileFormat",
+    "remediation-renderer": "repowise.core.report.remediation.seams:RemediationRenderer",
+    "remediation-sizer": "repowise.core.report.remediation.seams:Sizer",
     "report-renderer": "repowise.core.report.render:Renderer",
     "report-section": "repowise.core.report.model:Section",
     "suspect-signal": "repowise.core.suspects.rank:SuspectSignal",

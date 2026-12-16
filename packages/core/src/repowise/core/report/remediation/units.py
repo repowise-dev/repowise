@@ -1,4 +1,4 @@
-"""Remediation units: one unit of sellable work per stored finding, read, never recomputed.
+"""Remediation units: one unit of sized work per stored finding, read, never recomputed.
 
 :func:`collect_units` runs one source per theme over what the index stores
 (the Fix-first queue, refactoring plans, dead-code findings, security
@@ -8,8 +8,8 @@ findings on test gaps, component ownership) and turns each candidate into a
 stored ``code_origin`` (``path_origin()`` for a file with no health row).
 Secrets are the one exception: a provider key leaks wherever it sits.
 
-A candidate is sold when ``sellable.yaml`` clears its ``(layer, kind,
-language family)`` (:mod:`.sellable`). Everything else is counted in
+A candidate is sized when ``finding_precision.yaml`` clears its ``(layer, kind,
+language family)`` (:mod:`.finding_precision`). Everything else is counted in
 ``observations`` under ``"<theme>:<kind>:<reason>"``, and listed there with
 ``include_observations``. A plan is attached only when its plan type is
 cleared for the language, so a unit on a preview language stays finding-led.
@@ -47,7 +47,7 @@ from repowise.core.report.first_look.model import (
 from repowise.core.report.model import ReportContext
 
 from .model import Observations, Unit, unit_id
-from .sellable import Sellable
+from .finding_precision import FindingPrecision
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ def _details(raw: Any) -> dict[str, Any]:
 @dataclass
 class _Collector:
     report: ReportContext
-    sellable: Sellable
+    finding_precision: FindingPrecision
     repo: str
     #: :class:`~repowise.core.report.first_look.context.FirstLookContext`: origins,
     #: health metrics and per-file facts, the rows ``repowise next`` reads.
@@ -166,9 +166,9 @@ class _Collector:
             self.items.append({"theme": theme, "kind": kind, "reason": reason, **item})
 
     def sells(self, theme: str, layer: str, kind: str, language: str | None, **item: Any) -> bool:
-        """Whether ``sellable.yaml`` clears *kind*; an observation when it does not."""
-        verdict, reason = self.sellable.verdict(layer, kind, language)
-        if verdict == "sell":
+        """Whether ``finding_precision.yaml`` clears *kind*; an observation when it does not."""
+        verdict, reason = self.finding_precision.verdict(layer, kind, language)
+        if verdict == "sized":
             return True
         self.observe(theme, kind, reason, layer=layer, language=language, **item)
         return False
@@ -679,8 +679,8 @@ def _complexity_one(c: _Collector, fix: Any, plans: _Plans) -> None:
     if not c.sells("complexity", "health", kind, language, path=path, symbol=fix.target.symbol):
         return
     if plan is not None:
-        verdict, reason = c.sellable.verdict("refactoring", plan_type or "", language)
-        if verdict != "sell":
+        verdict, reason = c.finding_precision.verdict("refactoring", plan_type or "", language)
+        if verdict != "sized":
             c.observe("complexity", f"plan:{plan_type}", reason, path=path)
             plan = None
     identity = (
@@ -1106,11 +1106,11 @@ async def _statuses(c: _Collector) -> None:
         unit["status"] = _STATUS.get(found[unit["id"]].status, "open")
 
 
-async def _collect(ctx: ReportContext, sellable: Sellable, include: bool) -> _Collector:
+async def _collect(ctx: ReportContext, finding_precision: FindingPrecision, include: bool) -> _Collector:
     from repowise.core.report.first_look.context import load_context
 
     files = await load_context(ctx.session, ctx.repository_id, ctx.repo_root)
-    c = _Collector(ctx, sellable, await _repo_alias(ctx), files, include)
+    c = _Collector(ctx, finding_precision, await _repo_alias(ctx), files, include)
     c.paths = await _component_paths(ctx)
     for themes, source in SOURCES:
         try:
@@ -1125,14 +1125,14 @@ async def _collect(ctx: ReportContext, sellable: Sellable, include: bool) -> _Co
 
 
 async def collect_units(
-    ctx: ReportContext, sellable: Sellable, *, include_observations: bool = False
+    ctx: ReportContext, finding_precision: FindingPrecision, *, include_observations: bool = False
 ) -> tuple[list[Unit], Observations]:
     """Every sold unit of *ctx*'s repository, and the observations not sold.
 
     Reads stored results only. ``observations["items"]`` is filled only with
     *include_observations*; the counts always are.
     """
-    c = await _collect(ctx, sellable, include_observations)
+    c = await _collect(ctx, finding_precision, include_observations)
     units = cast(list[Unit], [u for u, _ in c.units])
     return units, {"counts": dict(sorted(c.counts.items())), "items": c.items}
 
@@ -1150,7 +1150,7 @@ async def find_unit_item(
     # Every candidate, whatever table sold it, under each alias a report may
     # have named the repository by (its name, its folder). Ceiling: a workspace
     # alias that is neither is not tried.
-    c = await _collect(ReportContext(session, repository_id, root), _SellAll.make(), False)
+    c = await _collect(ReportContext(session, repository_id, root), _SizeAll.make(), False)
     aliases = {a for a in (repo.name if repo is not None else None, root.name) if a}
     for unit, members in c.units:
         ids = {unit_id(a, unit["theme"], unit["kind"], unit["identity"]) for a in aliases}
@@ -1159,15 +1159,15 @@ async def find_unit_item(
     return None
 
 
-class _SellAll(Sellable):
+class _SizeAll(FindingPrecision):
     """A table that sells every candidate: a mark may name any unit a report sold."""
 
     @classmethod
-    def make(cls) -> _SellAll:
+    def make(cls) -> _SizeAll:
         return cls(rows=[], bar={"precision": 0.0, "n": 0}, version=0, source="lookup", sha256="")
 
     def verdict(self, layer: str, kind: str, language: str | None) -> tuple[str, str]:
-        return "sell", "lookup"
+        return "sized", "lookup"
 
 
 __all__ = [
