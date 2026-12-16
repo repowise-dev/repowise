@@ -369,7 +369,7 @@ def _finding(doc: _Doc) -> str:
     what, shares = _shares(doc)
     total = sum(shares.values())
     if not doc.open:
-        return _no_work(doc)
+        return _line(f"{_no_work(doc)} {_containment(doc)}")
     many = {"repository": "repositories"}.get(what)
     units = sum(len(p["units"]) for p in doc.open)
     places = _places(doc, what)
