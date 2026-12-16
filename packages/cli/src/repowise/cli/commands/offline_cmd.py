@@ -19,6 +19,7 @@ from pathlib import Path
 import click
 from rich.markup import escape
 
+from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import console
 
 MANIFEST_NAME = "MANIFEST"
@@ -92,7 +93,7 @@ def bundle_command(
     for key, value in env.items():
         console.print(escape(f"  {key}={value}"), soft_wrap=True, highlight=False)
     if any(step.status == "FAIL" for step in steps):
-        raise SystemExit(1)
+        raise failed_exit("bundle_incomplete")
 
 
 def _stage_grammars(target: Path) -> _Step:
