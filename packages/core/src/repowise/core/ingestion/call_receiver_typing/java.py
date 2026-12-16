@@ -12,7 +12,7 @@ from ..models import CallSite, Symbol
 from ..resolvers.java import JavaImports, bind_java_type_name, java_imports
 from ..return_types import declared_return_type
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
-from ..type_names import bare_type_name, strip_type_arguments, type_qualifier
+from ..type_names import bare_type_name, dotted_type_segments, strip_type_arguments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
 # Where a JVM declaration header opens its type-parameter list: after a type's
@@ -427,23 +427,22 @@ class JavaTypeVisibility:
         member of a non-repo superclass is known, so either one named like a
         ``java.lang`` type or a single-type import reads as that type.
         """
-        imports, type_parameters, answers = self._java_file_bindings(file_path)
-        if written.partition(".")[0] in type_parameters:
-            return None
+        answers = self._java_file_bindings(file_path)[2]
         key = (scope_id, written)
         if key not in answers:
-            answers[key] = self._bind_java_external(file_path, scope_id, written, imports)
+            answers[key] = self._bind_java_external(file_path, scope_id, written)
         return answers[key]
 
     def _bind_java_external(
-        self, file_path: str, scope_id: str, written: str, imports: JavaImports
+        self, file_path: str, scope_id: str, written: str
     ) -> BoundType | None:
-        found = bind_java_type_name(written, imports)
+        imports, type_parameters, _ = self._java_file_bindings(file_path)
+        head = dotted_type_segments(written)[0]
+        found = bind_java_type_name(written, imports) if head not in type_parameters else None
         if found is None:
             return None
         if found.binding == "qualified":
             return None if self._java_fqn_in_repo(written) else found
-        head = written.partition(".")[0]
         if self._repo_type_in_scope(file_path, scope_id, head):
             return None
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
