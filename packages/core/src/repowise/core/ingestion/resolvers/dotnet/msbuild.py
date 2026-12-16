@@ -167,14 +167,20 @@ def _compile_items(include: str | None) -> list[str]:
 
 
 def conditioned_ids(root: ET.Element) -> set[int]:
-    """Ids of the elements that apply only to some builds: under a ``Condition``
-    (their own or an ancestor's), a ``<Choose>``'s ``<Otherwise>``, or a ``<Target>``."""
+    """Ids of the elements a ``Condition`` applies to, itself or an ancestor's."""
     return {
         id(element)
         for scope in root.iter()
-        if scope.get("Condition") is not None or _local(scope.tag) in ("Otherwise", "Target")
+        if scope.get("Condition") is not None
         for element in scope.iter()
     }
+
+
+def _build_dependent_ids(root: ET.Element) -> set[int]:
+    """:func:`conditioned_ids`, plus what a ``<Choose>``'s ``<Otherwise>`` or a
+    ``<Target>`` holds: a version read there is not the one every build uses."""
+    scopes = (e for e in root.iter() if _local(e.tag) in ("Otherwise", "Target"))
+    return conditioned_ids(root) | {id(element) for scope in scopes for element in scope.iter()}
 
 
 def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
@@ -186,14 +192,20 @@ def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
         project.project_references.append((project.project_dir / rel).resolve())
 
 
+#: A version a condition decides. Read as a property nothing sets, so it
+#: expands to None, and unlike None it never falls back to the central version.
+_CONDITIONED_VERSION = "$(conditioned_version)"
+
+
 def _own_version(elem: ET.Element, conditioned: set[int]) -> str | None:
-    """An item's ``VersionOverride`` or ``Version``; None when a condition decides it."""
+    """An item's ``VersionOverride`` or ``Version``; None when it writes neither."""
     for tag in ("VersionOverride", "Version"):
         if value := elem.get(tag):
             return value
         children = [c for c in elem if _local(c.tag) == tag and c.text]
         if children:
-            return None if any(id(c) in conditioned for c in children) else children[-1].text
+            varies = any(id(c) in conditioned for c in children)
+            return _CONDITIONED_VERSION if varies else children[-1].text
     return None
 
 
@@ -247,17 +259,20 @@ def _apply_property(project: MSBuildProject, tag: str, elem: ET.Element, conditi
 
 
 def _collect_properties(
-    project: MSBuildProject, group: ET.Element, conditioned: set[int], lines: dict[ET.Element, int]
+    project: MSBuildProject,
+    group: ET.Element,
+    conditioned: set[int],
+    varying: set[int],
+    lines: dict[ET.Element, int],
 ) -> None:
     """Literal ``<PropertyGroup>`` values outside any ``Condition``, and the target framework."""
     for prop in group:
         tag, text = _local(prop.tag), (prop.text or "").strip()
         if tag in _FRAMEWORK_PROPERTIES:
             _record_framework(project, tag, text, lines.get(prop, 0), id(prop) in conditioned)
-        if id(prop) in conditioned:
+        if id(prop) in varying:
             project.conditioned_properties.add(tag.lower())
-            continue
-        if not prop.text:
+        if not prop.text or id(prop) in conditioned:
             continue
         project.properties[tag.lower()] = text
 
@@ -299,6 +314,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
     project.sdk_style = _is_sdk_style(root)
     project.is_test_project = True if "mstest.sdk" in (root.get("Sdk") or "").lower() else None
     conditioned = conditioned_ids(root)
+    varying = _build_dependent_ids(root)
 
     for elem in root.iter():
         tag = _local(elem.tag)
@@ -311,10 +327,10 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             project.compile_includes.extend(_compile_items(elem.get("Include")))
         elif tag == "PackageReference":
             _add_package_reference(
-                project, elem, id(elem) in conditioned, _own_version(elem, conditioned)
+                project, elem, id(elem) in conditioned, _own_version(elem, varying)
             )
         elif tag == "PackageVersion" and (pkg := elem.get("Include") or elem.get("Update")):
-            version = None if id(elem) in conditioned else _own_version(elem, conditioned)
+            version = None if id(elem) in varying else _own_version(elem, varying)
             project.central_versions.setdefault(pkg.strip().casefold(), set()).add(version)
         elif tag in ("Using", "Import"):
             # <Using Include="X"/> is the C# form, <Import Include="X"/> the VB
@@ -323,7 +339,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             if ns:
                 project.project_usings.add(ns.strip())
         elif tag == "PropertyGroup":  # a conditioned group adds only its target framework
-            _collect_properties(project, elem, conditioned, lines)
+            _collect_properties(project, elem, conditioned, varying, lines)
 
     return project
 

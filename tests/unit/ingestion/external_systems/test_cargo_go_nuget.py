@@ -144,6 +144,9 @@ _REFS = """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>
   <PackageReference Include="Polly" />
   <PackageReference Include="Dapper" />
   <PackageReference Include="Moq" />
+  <PackageReference Include="NLog">
+    <VersionOverride Condition="'$(TargetFramework)' == 'net48'">4.0.0</VersionOverride>
+  </PackageReference>
 </ItemGroup></Project>"""
 
 
@@ -158,6 +161,7 @@ def _central(flag: str = "true") -> str:
   <PackageVersion Include="Serilog" Version="3.0.0" />
   <PackageVersion Include="Polly" Version="$(PollyVersion)" />
   <PackageVersion Include="Moq" Version="$(MoqVersion)" />
+  <PackageVersion Include="NLog" Version="5.0.0" />
   <PackageVersion Include="Dapper" Version="2.0.0" Condition="'$(TargetFramework)' == 'net48'" />
   <PackageVersion Include="Dapper" Version="2.1.0" Condition="'$(TargetFramework)' != 'net48'" />
 </ItemGroup></Project>"""
@@ -176,6 +180,7 @@ def test_nuget_reads_central_package_versions(tmp_path):
         "Polly": "8.2.0",
         "Dapper": None,  # one version per target framework
         "Moq": None,  # the property changes under a condition
+        "NLog": None,  # overridden for one target framework only
     }
 
 
