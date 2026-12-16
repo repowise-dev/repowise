@@ -768,8 +768,9 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
         return {"biomarker_type": marker, "line_start": start, "line_end": end}
 
     big = _finding_effort(lead("complex_method"), {"ccn": 94, "nloc": 369}, "updateFrom", None)
-    assert (big.bucket, big.basis) == (
+    assert (big.bucket, big.lines, big.basis) == (
         "L",
+        369,
         "inferred from 369 lines of updateFrom, CCN 94; no stored plan covers this finding",
     )
     # No stored NLOC: the span its size findings place it on bounds it.
@@ -781,4 +782,5 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
     # A fix that reaches past its lines (callers, other copies, tests) is not sized.
     for marker, shape in (("primitive_obsession", {"nloc": 20}), ("complex_method", {})):
         unsized = _finding_effort(lead(marker, 3, 9), shape, "f", None)
-        assert unsized.bucket == "M" and unsized.basis.startswith("not sized")
+        assert (unsized.bucket, unsized.lines) == ("M", None)
+        assert unsized.basis.startswith("not sized")

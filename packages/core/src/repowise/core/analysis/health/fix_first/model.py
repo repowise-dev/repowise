@@ -169,6 +169,9 @@ class FixGain:
 class FixEffortEstimate:
     bucket: FixEffort
     basis: str
+    #: The lines ``bucket`` was sized from (``worth.fix_lines``); ``None`` when
+    #: a plan sized the item or nothing did.
+    lines: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

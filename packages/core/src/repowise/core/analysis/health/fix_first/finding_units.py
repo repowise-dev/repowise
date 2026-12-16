@@ -11,6 +11,7 @@ from repowise.core.analysis.health.scoring import biomarker_dimension, ranked_se
 from repowise.core.analysis.health.suggestions import suggestion_for
 from repowise.core.analysis.health.worth import (
     SIZE_MARKERS,
+    fix_lines,
     low_priority,
     magnitude,
     measured_nloc,
@@ -208,39 +209,25 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
     }
 
 
-#: Findings whose fix stays inside the lines the finding names: one condition,
-#: one handler. Every other marker outside :data:`SIZE_MARKERS` reaches past
-#: them (a parameter group's callers, a duplicate's other copies, the tests a
-#: coverage gap needs, a class split), so its lines do not size it.
-_LINE_BOUNDED = frozenset({"complex_conditional", "error_handling"})
-
-
 def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -> FixEffortEstimate:
-    """The whole fix's size through :func:`~..effort.effort_bucket`, from the
-    lines it touches: the function's code lines for a size finding, which the
-    fix rewrites, or the finding's own lines for a line-bounded one. A stored
-    plan sizes its first lift only, so it never sizes the item.
-
-    Ceiling: lines alone. Callers and tests are the item's risk and verify
-    block, not its size; a finding outside both sets reads "not sized"."""
-    marker = field(lead, "biomarker_type") or ""
+    """The whole fix's size, from the lines it touches (``worth.fix_lines``).
+    A stored plan sizes its first lift only, so it never sizes the item."""
+    marker = field(lead, "biomarker_type")
+    lines = fix_lines(marker, shape, field(lead, "line_start"), field(lead, "line_end"))
     plan = (
         "no stored plan covers this finding"
         if led is None
         else "the plan sizes its first lift only"
     )
-    lines, what = 0, ""
-    if marker in SIZE_MARKERS:
-        lines = measured_nloc(shape)
-        ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
-        what = f"{text.plural(lines, 'line')} of {where}{ccn}"
-    elif marker in _LINE_BOUNDED:
-        start, end = field(lead, "line_start"), field(lead, "line_end")
-        lines = end - start + 1 if start and end and end >= start else 1 if start else 0
-        what = f"the {text.plural(lines, 'line')} the finding names"
     if not lines:
         return FixEffortEstimate("M", f"not sized; no measured lines bound the fix, and {plan}")
-    return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}")
+    counted = text.plural(lines, "line")
+    if marker in SIZE_MARKERS:
+        ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
+        what = f"{counted} of {where}{ccn}"
+    else:
+        what = f"the {counted} the finding names"
+    return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}", lines)
 
 
 def _file_findings_call(path: str) -> ActionCommand:
