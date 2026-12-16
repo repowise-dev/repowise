@@ -151,11 +151,14 @@ only at `>= 0.7` with no risk factor.
 - **C#** (`csharp_reachability.py`): a type named in another file of a
   project that can see it is a use. A concrete class is live when it inherits
   from a type a scan collects: `GetExports<T>`, `AssignableTo<T>`,
-  `typeof(T).IsAssignableFrom`, `IsSubclassOf(typeof(T))`,
-  `AsClosedTypesOf(typeof(T))`, a call to the repository's own type finder (a
-  method that enumerates assembly types and tests each against a type it was
-  handed), the assembly scans of FluentValidation, FluentMigrator, AutoMapper
-  and MediatR, and `@addTagHelper` in a Razor view. MEF `[Export]` classes are
+  `AsClosedTypesOf(typeof(T))`, `typeof(T).IsAssignableFrom` or
+  `IsSubclassOf(typeof(T))` in a file that enumerates types, a call to the
+  repository's own type finder (a method that enumerates assembly types and
+  tests each against a type it was handed), the library registrations listed in
+  `framework_edges/dotnet_discovery.py` (FluentValidation, FluentMigrator,
+  AutoMapper, MediatR, EF Core, MassTransit and others), and a wildcard
+  `@addTagHelper` in a Razor view. A type test outside an enumeration loads
+  nothing, so it keeps no class alive. MEF `[Export]` classes are
   live. A file a .NET reference assembly (`ref/*.cs`) lists is never
   reported, and packaged projects are held at `0.30` by `published_api.py`.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).

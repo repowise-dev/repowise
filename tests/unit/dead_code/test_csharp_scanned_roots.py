@@ -272,6 +272,27 @@ _HOST_FILES = {
     ),
     "Web/PriceTagHelper.cs": "namespace Web;\npublic class PriceTagHelper : TagHelper {}\n",
     "Web/NopTextArea.cs": "namespace Web;\npublic class NopTextArea : TextAreaTagHelper {}\n",
+    "Web/LabelTagHelper.cs": (
+        "namespace Web;\n[HtmlTargetElement(\"label\")]\n"
+        "public class LabelTagHelper : Microsoft.AspNetCore.Mvc.TagHelpers.LabelTagHelper {}\n"
+    ),
+    # A validator through the repository's own base, in a project that the
+    # registering one does not reference: a host loads plugin assemblies.
+    "Core/BaseValidator.cs": (
+        "namespace Core;\npublic abstract class BaseValidator<T> : AbstractValidator<T> {}\n"
+    ),
+    "Extra/Extra.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+    "Extra/CityValidator.cs": (
+        "namespace Extra;\npublic class CityValidator : Core.BaseValidator<City> {}\n"
+    ),
+    # A question about one type in hand, not a scan.
+    "Core/MappingRules.cs": (
+        "namespace Core;\npublic abstract class BaseModel {}\npublic class MappingRules {\n"
+        "    public bool Skip(object map) => typeof(BaseModel).IsAssignableFrom(map.DestinationType)\n"
+        "        || map.SourceType.IsSubclassOf(typeof(BaseModel));\n"
+        "}\n"
+    ),
+    "Unused/OldModel.cs": "namespace Unused;\npublic class OldModel : Core.BaseModel {}\n",
     "Views/_ViewImports.cshtml": (
         "@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n@addTagHelper *, App\n"
     ),
@@ -281,7 +302,7 @@ _HOST_FILES = {
     # finder, one nothing names, and a library base whose scan is absent.
     "Unused/UnfoundImpl.cs": "namespace Unused;\npublic class UnfoundImpl : Core.IUnfound {}\n",
     "Unused/NeverScanned.cs": "namespace Unused;\npublic class NeverScanned : Core.INeverScanned {}\n",
-    "Unused/NotAValidator.cs": "namespace Unused;\npublic class NotAValidator : Profile {}\n",
+    "Unused/NotAProfile.cs": "namespace Unused;\npublic class NotAProfile : Profile {}\n",
 }
 
 
@@ -298,13 +319,16 @@ def test_types_a_repo_type_finder_library_scan_or_razor_loads_are_not_flagged(
             "Plugins/AutoUpgrade.cs",
             "Web/PriceTagHelper.cs",  # @addTagHelper *, App
             "Web/NopTextArea.cs",  # through an ASP.NET Core tag helper base
+            "Web/LabelTagHelper.cs",  # through [HtmlTargetElement]
+            "Extra/CityValidator.cs",  # through the repository's own validator base
             "wwwroot/js/site.js",  # served by a Razor view
         }
     ), flagged
     assert {
         "Unused/UnfoundImpl.cs",
         "Unused/NeverScanned.cs",
-        "Unused/NotAValidator.cs",  # no AutoMapper registration in this repo
+        "Unused/OldModel.cs",  # BaseModel is tested, never scanned for
+        "Unused/NotAProfile.cs",  # no AutoMapper registration in this repo
     } <= flagged, flagged
 
 
@@ -313,20 +337,51 @@ def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_
 ):
     from repowise.core.analysis.dead_code.csharp_reachability import _is_type_finder
 
-    lines = [
-        b"public IEnumerable<Type> Find<T>() {",
-        b"    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));",
-        b"}",
-        b"public Type FindPlugin() {",
-        b"    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));",
-        b"}",
-        b"public IEnumerable<Type> Sub(Type baseType) {",
-        b"    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));",
-        b"}",
-    ]
-    finder = {"name": "Find", "signature": "public IEnumerable<Type> Find<T>()"}
-    plugin = {"name": "FindPlugin", "signature": "public Type FindPlugin()"}
-    sub = {"name": "Sub", "signature": "public IEnumerable<Type> Sub(Type baseType)"}
-    assert _is_type_finder({**finder, "start_line": 1, "end_line": 3}, lines)
-    assert not _is_type_finder({**plugin, "start_line": 4, "end_line": 6}, lines)
-    assert _is_type_finder({**sub, "start_line": 7, "end_line": 9}, lines)
+    generic = (
+        b"public IEnumerable<Type> Find<T>() {\n"
+        b"    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));\n}"
+    )
+    fixed = (
+        b"public Type FindPlugin() {\n"
+        b"    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));\n}"
+    )
+    handed = (
+        b"public IEnumerable<Type> Sub(Type baseType) {\n"
+        b"    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));\n}"
+    )
+    assert _is_type_finder("Find", generic)
+    assert not _is_type_finder("FindPlugin", fixed)
+    assert _is_type_finder("Sub", handed)
+
+
+def test_a_method_handing_its_type_parameter_to_a_type_finder_is_one(tmp_path: Path) -> None:
+    """The shape ShareX registers uploaders with: ``CacheServices<TKey, TService>()``."""
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        # The licence header: blanking a comment must not move the line spans.
+        "Helpers.cs": (
+            "/*\n" + " licence\n" * 12 + "*/\nnamespace App;\npublic static class Helpers {\n"
+            "    public static int Unrelated<T>() { return 1; }\n"
+            "    public static IEnumerable<T> GetInstances<T>() where T : class {\n"
+            "        Type baseType = typeof(T);\n"
+            "        return baseType.Assembly.GetTypes().Where(t => t.IsSubclassOf(baseType))\n"
+            "            .Select(t => Activator.CreateInstance(t) as T);\n"
+            "    }\n}\n"
+        ),
+        "Factory.cs": (
+            "namespace App;\npublic abstract class Service<TKey> {}\n"
+            "public abstract class ImageService : Service<int> {}\n"
+            "public abstract class Idle {}\n"
+            "public static class Factory {\n"
+            "    public static object Images = Cache<int, ImageService>();\n"
+            "    public static object Other = Helpers.Unrelated<Idle>();\n"
+            "    private static object Cache<TKey, TService>() where TService : Service<TKey> {\n"
+            "        return Helpers.GetInstances<TService>();\n"
+            "    }\n}\n"
+        ),
+        "Imgur.cs": "namespace App;\npublic class Imgur : ImageService {}\n",
+        "Sleeper.cs": "namespace App;\npublic class Sleeper : Idle {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Imgur.cs" not in flagged
+    assert "Sleeper.cs" in flagged

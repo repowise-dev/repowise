@@ -136,7 +136,20 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
     # MinimalApi.Endpoint.
     _Discovery(frozenset({"IEndpoint"}), ("AddEndpoints",)),
     # AutoMapper profiles.
-    _Discovery(frozenset({"Profile"}), ("AddAutoMapper",)),
+    _Discovery(frozenset({"Profile"}), ("AddAutoMapper", "AddMaps")),
+    # FluentMigrator: ``ConfigureRunner(rb => rb.ScanIn(assembly).For.Migrations())``.
+    _Discovery(
+        frozenset(
+            {
+                "IMigration",
+                "MigrationBase",
+                "Migration",
+                "ForwardOnlyMigration",
+                "AutoReversingMigration",
+            }
+        ),
+        ("ScanIn",),
+    ),
     # MassTransit consumers and their definitions. A ``...FromNamespaceContaining``
     # call scans one namespace; it is read as the whole project (ceiling: a
     # consumer outside that namespace is wired too, which can only hide a finding).
@@ -196,12 +209,22 @@ _COMMENT_OR_STRING = re.compile(
 )
 
 
-def _calls_made(parsed: Any) -> set[str]:
-    """Registration calls written in *parsed*'s code, comments and strings excluded."""
-    text = read_text(parsed, encoding="utf-8-sig")
-    if not text:
+def _calls_made(text: str | None) -> set[str]:
+    """Registration calls written in *text*'s code, comments and strings excluded."""
+    if not text or not _CALL_RE.search(text):
         return set()
     return set(_CALL_RE.findall(_COMMENT_OR_STRING.sub(" ", text)))
+
+
+def registered_bases(text: str) -> frozenset[str]:
+    """The base types whose subclasses the registration calls in *text* load.
+
+    For a caller that walks heritage further than the direct base wired here:
+    dead code, where a validator may derive the repository's own base class and
+    a host loads plugin assemblies its project does not reference.
+    """
+    calls = _calls_made(text)
+    return frozenset(b for d in _DISCOVERIES if calls.intersection(d.calls) for b in d.bases)
 
 
 class _Projects:
@@ -251,7 +274,7 @@ def _registrars(
     """Discovered base -> ``(file, project)`` of every file registering its framework."""
     by_call: dict[str, list[tuple[str, Any]]] = {}
     for path, parsed in sorted(cs_files, key=lambda item: item[0]):
-        for call in _calls_made(parsed):
+        for call in _calls_made(read_text(parsed, encoding="utf-8-sig")):
             by_call.setdefault(call, []).append((path, projects.of(path)))
     out: dict[str, list[tuple[str, Any]]] = {}
     for discovery in _DISCOVERIES:

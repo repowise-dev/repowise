@@ -38,8 +38,8 @@ that inherits, directly or transitively, from a type passed to one of the
 scanning call shapes in :func:`scanned_implementations`, or that MEF exports,
 counts as named too. The shapes include the repository's own type finder (a
 method that enumerates assembly types and tests each against a type it was
-handed, called as ``FindClassesOfType<IConsumer>()``), the assembly scans of
-FluentValidation, FluentMigrator, AutoMapper and MediatR, and Razor's
+handed, called as ``FindClassesOfType<IConsumer>()``), the library assembly
+scans of :mod:`...ingestion.framework_edges.dotnet_discovery`, and Razor's
 ``@addTagHelper``. A DI registration that names the implementation
 (``AddScoped<IFoo, Foo>()``) needs no rule: the name rescue already sees it.
 """
@@ -54,6 +54,7 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ...ingestion.framework_edges.dotnet_discovery import registered_bases
 from .constants import never_flag_match
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
@@ -96,9 +97,7 @@ _ASSEMBLY_EFFECT = re.compile(
 #: name, so no source names the implementations. Deliberately explicit: the
 #: jellyfin/Emby plugin host (``GetExports<T>``, ``GetExportTypes<T>``), MEF
 #: (``GetExportedValues<T>``), Scrutor (``AssignableTo<T>()``,
-#: ``AssignableTo(typeof(T))``), Autofac (``AsClosedTypesOf(typeof(T<>))``)
-#: and the hand-written reflection loop (``typeof(T).IsAssignableFrom``,
-#: ``t.IsAssignableTo(typeof(T))``, ``t.IsSubclassOf(typeof(T))``).
+#: ``AssignableTo(typeof(T))``) and Autofac (``AsClosedTypesOf(typeof(T<>))``).
 #: Group 1 is the type's name, namespace-qualified or not.
 #: The NUnit constraint ``Is.AssignableTo<T>()`` is an assertion, not a scan,
 #: and FluentAssertions' ``BeAssignableTo<T>()`` never meets the word boundary.
@@ -106,66 +105,61 @@ _ASSEMBLY_EFFECT = re.compile(
 _SCANNING_CALL = re.compile(
     rb"\b(?:GetExports|GetExportTypes|GetExportedValues|(?<!Is\.)AssignableTo)"
     rb"\s*<\s*([A-Za-z_][\w.]*)"
-    rb"|\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)\s*\.\s*IsAssignableFrom\b"
-    rb"|\b(?:IsAssignableTo|IsSubclassOf|AsClosedTypesOf|(?<!Is\.)AssignableTo)"
-    rb"\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+    rb"|\b(?:AsClosedTypesOf|(?<!Is\.)AssignableTo)\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
 )
-_SCANNING_HINTS: tuple[bytes, ...] = (b"GetExport", b"Assignable", b"IsSubclassOf", b"ClosedTypesOf")
+#: The test of a hand-written reflection loop: ``typeof(T).IsAssignableFrom``,
+#: ``t.IsAssignableTo(typeof(T))``, ``t.IsSubclassOf(typeof(T))``. It is a scan
+#: only where types are enumerated (:data:`_TYPE_ENUMERATION`); elsewhere it
+#: asks about one type in hand (``typeof(BaseModel).IsAssignableFrom(map.Type)``
+#: in a mapping rule) and loads nothing.
+_REFLECTION_TEST = re.compile(
+    rb"\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)\s*\.\s*IsAssignableFrom\b"
+    rb"|\b(?:IsAssignableTo|IsSubclassOf)\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+)
+_SCANNING_HINTS: tuple[bytes, ...] = (b"GetExport", b"Assignable", b"ClosedTypesOf")
+#: Reading a set of types: ``assembly.GetTypes()``, ``GetExportedTypes()``, a
+#: helper such as ``GetLoadableTypes()``, the ``DefinedTypes`` property, or a
+#: collection handed in (``Type[]``, ``IEnumerable<Type>``).
+_TYPE_ENUMERATION = re.compile(
+    rb"\b(?:Get\w*Types|DefinedTypes|ExportedTypes)\b|\bType\s*(?:\[\s*\]|>)"
+)
 #: A method body that enumerates an assembly's types and tests each against a
 #: type it was handed is a type finder: ``FindClassesOfType<T>()``,
-#: ``GetImplementations(typeof(T))``. Its callers name the scanned type.
-_TYPE_ENUMERATION = re.compile(rb"\b(?:GetTypes|GetExportedTypes|DefinedTypes|ExportedTypes)\b")
-#: The assignability test of such a body, on a type the method did not spell
+#: ``GetImplementations(typeof(T))``. Its callers name the scanned type. This is
+#: the assignability test of such a body, on a type the method did not spell
 #: out: a variable (``assignTypeFrom.IsAssignableFrom(t)``,
 #: ``t.IsSubclassOf(baseType)``) or a type parameter (``typeof(T)``, group 1).
 _PARAMETRIC_ASSIGNABILITY = re.compile(
     rb"(?:\btypeof\s*\(\s*([A-Za-z_]\w*)\s*\)|\b(?!typeof\b)[A-Za-z_]\w*)\s*\.\s*IsAssignableFrom\b"
     rb"|\b(?:IsAssignableTo|IsSubclassOf)\s*\(\s*(?:typeof\s*\(\s*([A-Za-z_]\w*)\s*\)|(?!typeof\b)\w)"
 )
-#: Library registrations that load every implementation of a contract from an
-#: assembly, with the contract's name: FluentValidation, FluentMigrator,
-#: AutoMapper and MediatR. Classes reach the contract through
-#: :data:`_LIBRARY_HERITAGE` when they derive a library base class instead.
-_LIBRARY_SCANS: tuple[tuple[re.Pattern[bytes], frozenset[str]], ...] = (
-    (re.compile(rb"\bAddValidatorsFrom(?:Assembly|Assemblies|AssemblyContaining)\b"),
-     frozenset({"IValidator"})),
-    (re.compile(rb"\.\s*ScanIn\s*\("), frozenset({"IMigration"})),
-    (re.compile(rb"\b(?:AddAutoMapper|AddMaps)\s*[<(]"), frozenset({"Profile"})),
-    (
-        re.compile(rb"\b(?:AddMediatR|RegisterServicesFromAssembl(?:y|ies|yContaining))\b"),
-        frozenset(
-            {
-                "IRequestHandler",
-                "INotificationHandler",
-                "IStreamRequestHandler",
-                "IRequestPreProcessor",
-                "IRequestPostProcessor",
-                "IRequestExceptionHandler",
-                "IRequestExceptionAction",
-            }
-        ),
-    ),
-)
 #: ``@addTagHelper *, Assembly`` in a Razor view loads every tag helper of that
 #: assembly. The ASP.NET Core assemblies ship their own, so naming one of them
-#: says nothing about the repository's classes.
-_TAG_HELPER_SCAN = re.compile(rb"^[ \t]*@addTagHelper[ \t]+[^\n,]*,[ \t]*(?!Microsoft\.)\w", re.MULTILINE)
+#: says nothing about the repository's classes, and a directive naming one
+#: class is an ordinary use of its name.
+_TAG_HELPER_SCAN = re.compile(
+    rb"^[ \t]*@addTagHelper[ \t]+[^\n,]*\*[^\n,]*,[ \t]*(?!Microsoft\.)\w", re.MULTILINE
+)
 _RAZOR_SUFFIXES: tuple[str, ...] = (".cshtml", ".razor")
-#: Library base classes and the contract each implements, for the walk above a
-#: repository class that derives one: ``AbstractValidator<T>`` is an
-#: ``IValidator``, FluentMigrator's ``Migration`` a ``MigrationBase``. Every
-#: ASP.NET Core tag helper class is named ``*TagHelper`` and is an
-#: ``ITagHelper`` (see :func:`_parents_by_name`).
+#: Library base classes and the contract each implements, so a class deriving
+#: one is found by a scan for the contract: FluentValidation, FluentMigrator.
 _LIBRARY_HERITAGE: Mapping[str, frozenset[str]] = {
     "AbstractValidator": frozenset({"IValidator"}),
-    "InlineValidator": frozenset({"IValidator"}),
     "Migration": frozenset({"MigrationBase"}),
-    "ForwardOnlyMigration": frozenset({"Migration"}),
+    "ForwardOnlyMigration": frozenset({"MigrationBase"}),
     "AutoReversingMigration": frozenset({"MigrationBase"}),
     "MigrationBase": frozenset({"IMigration"}),
-    "TagHelper": frozenset({"ITagHelper"}),
 }
-_TAG_HELPER = "TagHelper"
+#: Every ASP.NET Core tag helper class is named ``*TagHelper`` and implements
+#: this contract (see :func:`_parents_by_name`).
+_TAG_HELPER_SUFFIX = "TagHelper"
+_TAG_HELPER_CONTRACT = "ITagHelper"
+#: The attribute that says which element a tag helper rewrites. It marks one
+#: whose heritage does not (``LabelTagHelper : Microsoft...LabelTagHelper``
+#: reads as a class deriving itself).
+_TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset({"HtmlTargetElement", "HtmlTargetElementAttribute"})
+#: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
+_TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: Framework types nearly any class is assignable to. A scan over one of them
 #: (``typeof(IDisposable).IsAssignableFrom`` in a cleanup loop) says nothing
 #: about which plugin types a host loads, and would rescue every implementer
@@ -528,9 +522,9 @@ def _simple_type_name(name: str) -> str:
 def _scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]:
     """Simple names of the types a scanning call shape collects implementations of.
 
-    The call shapes are :data:`_SCANNING_CALL`, a call to one of the
-    repository's own type finders (:func:`_repo_scanner_call`), a library
-    assembly registration (:data:`_LIBRARY_SCANS`), and ``@addTagHelper`` in a
+    The call shapes are :data:`_SCANNING_CALL`, a reflection loop
+    (:data:`_REFLECTION_TEST`), a call to one of the repository's own type finders (:func:`_repo_scanner_call`), a library
+    assembly registration (:func:`registered_bases`), and ``@addTagHelper`` in a
     Razor view, which collects ``ITagHelper``. Test files are not read: a test
     that scans an assembly checks the host, it does not load plugins.
     """
@@ -545,7 +539,7 @@ def _scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]
     for path, blob in sources:
         if path.endswith(_RAZOR_SUFFIXES):
             if b"@addTagHelper" in blob and _TAG_HELPER_SCAN.search(blob):
-                names.add("ITagHelper")
+                names.add(_TAG_HELPER_CONTRACT)
             continue
         names |= _called_scans(blob, finder_call)
     return names
@@ -553,63 +547,92 @@ def _scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]
 
 def _called_scans(blob: bytes, finder_call: re.Pattern[bytes] | None) -> set[str]:
     """The scanned type names one C# file's calls name."""
+    names = set(registered_bases(blob.decode("utf-8", "ignore")))
     calls = [_SCANNING_CALL] if any(h in blob for h in _SCANNING_HINTS) else []
-    if finder_call is not None:
+    if finder_call is not None and finder_call.search(blob):
         calls.append(finder_call)
-    scans = [(regex, bases) for regex, bases in _LIBRARY_SCANS if regex.search(blob)]
-    if not (calls or scans):
-        return set()
+    if _TYPE_ENUMERATION.search(blob) and _REFLECTION_TEST.search(blob):
+        calls.append(_REFLECTION_TEST)
+    if not calls:
+        return names
     code = _code_only(blob)
-    names = {name for regex, bases in scans if regex.search(code) for name in bases}
-    for call in calls:
-        for match in call.finditer(code):
-            raw = next(group for group in match.groups() if group).decode("utf-8", "ignore")
-            name = _simple_type_name(raw)
-            if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
-                names.add(name)
+    for raw in (raw for call in calls for raw in _named_types(call, code)):
+        name = _simple_type_name(raw)
+        if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
+            names.add(name)
     return names
 
 
-def _repo_scanner_call(
-    graph: Any, sources: Iterable[tuple[str, bytes]]
-) -> re.Pattern[bytes] | None:
-    """A call to one of the repository's own type finders, the scanned type in a group.
+def _named_types(call: re.Pattern[bytes], code: bytes) -> Iterable[str]:
+    """Every type name the matches of *call* in *code* pass, namespace kept."""
+    for match in call.finditer(code):
+        for group in filter(None, match.groups()):
+            for part in group.decode("utf-8", "ignore").split(","):
+                if name := _TYPE_NAME.match(part):
+                    yield name.group(1)
 
-    ``FindClassesOfType<T>()`` and ``FindClassesOfType(typeof(T))`` both, by
-    method name, so every overload and the interface the finder is called
-    through count. None when the repository has no type finder.
+
+def _repo_scanner_call(
+    graph: Any, sources: list[tuple[str, bytes]]
+) -> re.Pattern[bytes] | None:
+    """A call to one of the repository's own type finders, or None when it has none.
+
+    A finder is a method whose body enumerates types and tests each against a
+    type it was handed, or one that hands its own type parameter to a finder
+    (``CacheServices<T>()`` calling ``GetInstances<T>()``), at any depth.
     """
-    finders = sorted(_repo_scanner_names(graph, sources))
-    if not finders:
-        return None
-    alternatives = b"|".join(re.escape(name.encode()) for name in finders)
+    names = {
+        data["name"]
+        for path, blob in sources
+        if _TYPE_ENUMERATION.search(blob) and _PARAMETRIC_ASSIGNABILITY.search(blob)
+        for data, body in _method_bodies(graph, path, blob)
+        if _is_type_finder(data["name"], body)
+    }
+    fresh = names
+    while fresh:
+        call = _finder_call(fresh)
+        fresh = {
+            data["name"]
+            for path, blob in sources
+            if call.search(blob)
+            for data, body in _method_bodies(graph, path, blob)
+            if _type_parameters(data["name"], body).intersection(_named_types(call, body))
+        } - names
+        names |= fresh
+    return _finder_call(names) if names else None
+
+
+def _finder_call(names: AbstractSet[str]) -> re.Pattern[bytes]:
+    """``Find<T>()`` and ``Find(typeof(T))`` for each of *names*, the types in a group.
+
+    By method name, so every overload and the interface a finder is called
+    through count. All of a call's type arguments are read: which of them the
+    finder scans for is not tracked, and a wider match only widens a rescue.
+    """
+    alternatives = b"|".join(re.escape(name.encode()) for name in sorted(names))
     return re.compile(
-        rb"\b(?:" + alternatives + rb")\s*(?:<\s*([A-Za-z_][\w.]*)"
+        rb"\b(?:" + alternatives + rb")\s*(?:<([^()<>;]*(?:<[^()<>;]*>[^()<>;]*)*)>\s*\("
         rb"|\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*))"
     )
 
 
-def _repo_scanner_names(graph: Any, sources: Iterable[tuple[str, bytes]]) -> set[str]:
-    """Names of methods whose body enumerates assembly types and tests each
-    against a type it was handed (a parameter or a type parameter)."""
-    names: set[str] = set()
-    for path, blob in sources:
-        if not (_TYPE_ENUMERATION.search(blob) and _PARAMETRIC_ASSIGNABILITY.search(blob)):
-            continue
-        lines = _code_only(blob).split(b"\n")
-        for data in _defined_symbols(graph, path):
-            if data.get("kind") == "method" and _is_type_finder(data, lines):
-                names.add(data["name"])
-    return names
+def _method_bodies(graph: Any, path: str, blob: bytes) -> Iterable[tuple[dict, bytes]]:
+    """Each method *path* defines with its own source, comments blanked.
+
+    Cut by line before blanking, which joins the lines of a block comment.
+    """
+    lines = blob.split(b"\n")
+    for data in _defined_symbols(graph, path):
+        if data.get("kind") == "method" and data.get("name"):
+            start, end = data.get("start_line") or 0, data.get("end_line") or 0
+            yield data, _code_only(b"\n".join(lines[max(start - 1, 0) : end]))
 
 
-def _is_type_finder(data: dict, lines: list[bytes]) -> bool:
-    """Whether the method *data*, in a file of *lines*, is a type finder."""
-    start, end = data.get("start_line") or 0, data.get("end_line") or 0
-    body = b"\n".join(lines[max(start - 1, 0) : end])
-    if not (data.get("name") and _TYPE_ENUMERATION.search(body)):
+def _is_type_finder(name: str, body: bytes) -> bool:
+    """Whether the method *name* enumerates types and tests them against one it was handed."""
+    if not _TYPE_ENUMERATION.search(body):
         return False
-    type_params = _type_parameters(data.get("name") or "", data.get("signature") or "")
+    type_params = _type_parameters(name, body)
     for match in _PARAMETRIC_ASSIGNABILITY.finditer(body):
         spelled = (match.group(1) or match.group(2) or b"").decode("ascii", "ignore")
         if not spelled or spelled in type_params:
@@ -617,12 +640,12 @@ def _is_type_finder(data: dict, lines: list[bytes]) -> bool:
     return False
 
 
-def _type_parameters(name: str, signature: str) -> frozenset[str]:
-    """``{"T"}`` for ``IEnumerable<Type> FindClassesOfType<T>(bool only)``."""
-    match = re.search(rf"\b{re.escape(name)}\s*<([^<>()]*)>\s*\(", signature)
+def _type_parameters(name: str, body: bytes) -> frozenset[str]:
+    """``{"T"}`` for a method declared ``IEnumerable<Type> Find<T>(bool only)``."""
+    match = re.search(rb"\b" + re.escape(name.encode()) + rb"\s*<([^<>()]*)>\s*\(", body)
     if match is None:
         return frozenset()
-    return frozenset(part.strip() for part in match.group(1).split(","))
+    return frozenset(part.strip().decode("ascii", "ignore") for part in match.group(1).split(b","))
 
 
 def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
@@ -731,6 +754,8 @@ def scanned_implementations(
         for data in types
         if _attribute_bases(data) & inherited_export_attr_names
     }
+    if _TAG_HELPER_CONTRACT in bases:
+        export_attr_names |= _TAG_HELPER_ATTRIBUTES
     classes = [data for data in types if _is_concrete_class(data)]
     out = {_class_key(d) for d in classes if _attribute_bases(d) & export_attr_names}
     if not bases:
@@ -744,17 +769,16 @@ def scanned_implementations(
 def _parents_by_name(heritage: Mapping[tuple[str, str], set[str]]) -> dict[str, set[str]]:
     """``{type name: base names}`` over every declaration, plus the library hops.
 
-    A base the repository does not declare and whose name ends in
-    ``TagHelper`` (``LabelTagHelper``, ``TextAreaTagHelper``) is one of the
-    ASP.NET Core tag helpers, so it leads to ``TagHelper``.
+    A ``*TagHelper`` base the repository does not declare (``TextAreaTagHelper``)
+    is an ASP.NET Core tag helper.
     """
     by_name: dict[str, set[str]] = {}
     for (_path, name), parents in heritage.items():
         by_name.setdefault(name, set()).update(parents)
     external = {p for parents in by_name.values() for p in parents} - by_name.keys()
     for name in external:
-        if name.endswith(_TAG_HELPER) and name not in (_TAG_HELPER, "ITagHelper"):
-            by_name[name] = {_TAG_HELPER}
+        if name.endswith(_TAG_HELPER_SUFFIX):
+            by_name.setdefault(name, set()).add(_TAG_HELPER_CONTRACT)
     for name, parents in _LIBRARY_HERITAGE.items():
         by_name.setdefault(name, set()).update(parents)
     return by_name
