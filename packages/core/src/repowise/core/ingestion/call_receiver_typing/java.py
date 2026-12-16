@@ -444,12 +444,7 @@ class JavaTypeVisibility:
         if found.binding == "qualified":
             return None if self._java_fqn_in_repo(written) else found
         head = written.partition(".")[0]
-        # The scope lookup runs only when the repo declares a type of the name.
-        if (
-            scope_id in self._symbols_by_id
-            and self._declared_types_named(head)
-            and self._java_class_named(file_path, scope_id, head) is not None
-        ):
+        if self._repo_type_in_scope(file_path, scope_id, head):
             return None
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
@@ -494,6 +489,17 @@ class JavaTypeVisibility:
         index = self._get_jvm_index()
         return index is not None and bool(
             index.files_for_fqn(fqn) or index.files_for_member_fqn(fqn)
+        )
+
+    def _repo_type_in_scope(self, file_path: str, scope_id: str, name: str) -> bool:
+        """Whether *scope_id* sees a repo type *name*, a member type included.
+
+        The lookup runs only when the repo declares a type of the name.
+        """
+        return (
+            scope_id in self._symbols_by_id
+            and bool(self._declared_types_named(name))
+            and self._java_class_named(file_path, scope_id, name) is not None
         )
 
     def _repo_type_visible(self, file_path: str, name: str) -> bool:

@@ -234,13 +234,13 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
     generated one, or a package's own from another artifact) reads as the
     wildcard's. A type named in lower case reads as a package.
     """
-    head, _, rest = written.partition(".")
+    head = written.partition(".")[0]
     if head[:1].islower():
         package = java_package_of(written)
         return BoundType(written, package, "qualified", "") if package != written else None
     found = imports.types.get(head)
     if found is not None:
-        return found._replace(fqn=f"{found.fqn}.{rest}" if rest else found.fqn)
+        return found._replace(fqn=found.fqn + written[len(head) :])
     # ``import static java.util.Map.Entry`` imports the member type too.
     member = imports.members.get(head)
     if member is not None:
