@@ -201,6 +201,59 @@ def test_an_edit_refused_for_another_reason_is_not_reposted() -> None:
     assert exc.value.status == 403 and "Reporter role" in str(exc.value)
 
 
+def _merge_request(notes: list[dict], *, user: httpx.Response, calls: list[str]):
+    """GitLab for a Maintainer token: it accepts an edit of anyone's note."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.rsplit("/", 1)[1]
+        calls.append(f"{request.method} {path}")
+        if path == "user":
+            return user
+        if request.method == "GET":
+            return httpx.Response(200, json=notes)
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": 9})
+        return httpx.Response(200, json={"id": int(path)})
+
+    return httpx.MockTransport(handler)
+
+
+def test_a_maintainer_token_never_edits_another_authors_note(capsys) -> None:
+    marker = "<!-- repowise-ci-summary -->"
+    theirs = _note(1, f"{marker}\nposted by someone else", author=7)
+    me = httpx.Response(200, json={"id": 1001})
+
+    calls: list[str] = []
+    post_gitlab_note(
+        _rows(), env=ENV, transport=_merge_request([theirs], user=me, calls=calls)
+    )
+    assert calls == ["GET user", "GET notes", "POST notes"]
+    assert capsys.readouterr().err.strip() == "Posted merge-request note 9."
+
+    calls.clear()
+    ours = _note(4, f"{marker}\nours", author=1001)
+    post_gitlab_note(
+        _rows(), env=ENV, transport=_merge_request([theirs, ours], user=me, calls=calls)
+    )
+    assert calls == ["GET user", "GET notes", "PUT 4"]
+    assert capsys.readouterr().err.strip() == "Updated merge-request note 4."
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"), [(401, "rejected the token (401)"), (403, "may not do this (403)")]
+)
+def test_a_token_that_cannot_read_its_account_writes_nothing(capsys, status, expected) -> None:
+    calls: list[str] = []
+    notes = [_note(1, "<!-- repowise-ci-summary -->\nwhose is it", author=7)]
+    refused = httpx.Response(status, json={"message": "no"})
+    post_gitlab_note(
+        _rows(), env=ENV, transport=_merge_request(notes, user=refused, calls=calls)
+    )
+    assert calls == ["GET user"]
+    said = capsys.readouterr().err
+    assert said.startswith("Could not post the merge-request note.") and expected in said
+
+
 def test_a_next_page_on_another_host_is_refused() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         link = '<https://evil.example/api/v4/next?page=2>; rel="next"'
