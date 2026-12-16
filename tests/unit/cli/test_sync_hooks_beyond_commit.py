@@ -113,6 +113,17 @@ def test_a_sibling_that_is_not_shell_is_named_not_clobbered(repo: Path) -> None:
     assert rewrite.read_text(encoding="utf-8") == "#!/usr/bin/env node\nconsole.log(1)\n"
 
 
+def test_a_post_commit_that_cannot_be_decoded_is_reported_not_raised(repo: Path) -> None:
+    """A non-UTF-8 post-commit leaves install() returning a reason, not crashing (#7467)."""
+    post_commit = _hook(repo, "post-commit")
+    post_commit.parent.mkdir(parents=True, exist_ok=True)
+    post_commit.write_bytes(b"\xff\xfe#!/bin/sh\nexit 0\n")
+    assert (
+        hooks.install(repo) == "not installed: the existing post-commit hook could not be read"
+    )
+    assert post_commit.read_bytes() == b"\xff\xfe#!/bin/sh\nexit 0\n"
+
+
 def test_uninstall_removes_a_sibling_left_without_post_commit(repo: Path) -> None:
     hooks.install(repo)
     _hook(repo, "post-commit").unlink()

@@ -423,7 +423,10 @@ def install(repo_path: Path) -> str:
     pending = husky_pending_reason(hooks_dir)
     script = _hook_script()
 
-    state = _write_sync_block(hooks_dir / "post-commit", script)
+    try:
+        state = _write_sync_block(hooks_dir / "post-commit", script)
+    except (OSError, UnicodeDecodeError):
+        return "not installed: the existing post-commit hook could not be read"
     if state.startswith("not installed"):
         return state
     notes = [pending] if pending else []
@@ -574,7 +577,10 @@ def install_security(repo_path: Path) -> str:
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_path = hooks_dir / "pre-commit"
     pending = husky_pending_reason(hooks_dir)
-    content = hook_path.read_text(encoding="utf-8") if hook_path.exists() else None
+    try:
+        content = hook_path.read_text(encoding="utf-8") if hook_path.exists() else None
+    except (OSError, UnicodeDecodeError):
+        return "not installed: the existing pre-commit hook could not be read"
     if content is not None and not _is_shell_hook(content):
         return "not installed: the existing pre-commit hook is not a shell script"
     content, state = _with_security_block(content)
