@@ -780,46 +780,43 @@ def _java_written_type(node: Node, src: str) -> str | None:
     """The type a Java type expression names, as written: ``Map.Entry`` for
     ``Map.Entry<K, V>[]``, None for a primitive or a wildcard with no bound.
     Ceiling: a type qualified through a generic (``Outer<T>.Inner``) is None."""
-    for _ in range(8):
-        kind = node.type
-        if kind in _JAVA_NAME_NODES or kind in _JAVA_SCOPED_NODES:
-            return _java_dotted(node, src)
-        if kind in _JAVA_PRIMITIVE_TYPES:
-            return None
-        if kind == "annotated_type":
-            nxt = next(
-                (c for c in reversed(node.named_children) if c.type not in _JAVA_ANNOTATION_NODES),
-                None,
-            )
-        elif kind == "wildcard":
-            nxt = node.named_children[-1] if node.named_children else None
-        else:  # generic_type, array_type: the named type comes first
-            nxt = _first_named_child(node)
-        if nxt is None:
-            return None
-        node = nxt
-    return None
+    return _walk_to_head(node, src, _java_written_step, 8)
 
 
-def _java_mention_kind(node: Node, capture: str) -> str:
+def _java_written_step(node: Node, src: str) -> str | Node | None:
+    """:func:`_java_head_step`, with the qualifier kept."""
+    if node.type in _JAVA_NAME_NODES or node.type in _JAVA_SCOPED_NODES:
+        return _java_dotted(node, src)
+    if node.type == "wildcard":
+        return node.named_children[-1] if node.named_children else None
+    return _java_head_step(node, src)
+
+
+def _java_mention_kind(node: Node, capture: str) -> str | None:
     """``new``, ``extends`` or ``annotation`` from the captured node's parent, else ``type``.
 
     ``new X() { ... }`` declares an anonymous class extending or implementing
-    ``X``, so it is ``extends``: no constructor of ``X`` is known to run.
+    ``X``, so it is ``extends``: no constructor of ``X`` is known to run. None
+    for ``outer.new X()``, whose ``X`` is a member of *outer*'s type.
     """
     parent = node.parent
-    kind = parent.type if parent is not None else ""
-    if kind in _JAVA_ANNOTATION_NODES:
+    if parent is None:
+        return "type"
+    if parent.type in _JAVA_ANNOTATION_NODES:
         return "annotation"
-    if kind == "object_creation_expression" and capture == "param.type":
-        anonymous = any(c.type == "class_body" for c in parent.children)  # type: ignore[union-attr]
-        return "extends" if anonymous else "new"
-    if kind == "superclass":
-        return "extends"
-    holder = parent.parent if parent is not None else None
-    if kind == "type_list" and holder is not None and holder.type in _JAVA_HERITAGE_LISTS:
-        return "extends"
-    return "type"
+    if parent.type == "object_creation_expression" and capture == "param.type":
+        if parent.children[0].type != "new":
+            return None
+        return "extends" if any(c.type == "class_body" for c in parent.children) else "new"
+    return "extends" if _in_java_heritage(parent) else "type"
+
+
+def _in_java_heritage(parent: Node) -> bool:
+    """Whether a type under *parent* is a superclass or a listed interface."""
+    if parent.type == "superclass":
+        return True
+    holder = parent.parent if parent.type == "type_list" else None
+    return holder is not None and holder.type in _JAVA_HERITAGE_LISTS
 
 
 def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
@@ -841,9 +838,10 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     )
     for node, capture in captured:
         name = _java_written_type(node, src)
-        if not name or name == "var":
+        kind = _java_mention_kind(node, capture)
+        if not name or name == "var" or kind is None:
             continue
-        key = (name, node.start_point[0] + 1, _java_mention_kind(node, capture))
+        key = (name, node.start_point[0] + 1, kind)
         if key not in seen:
             seen.add(key)
             out.append(TypeMention(*key))  # type: ignore[arg-type]

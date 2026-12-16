@@ -24,7 +24,6 @@ CATALOG_PATH = Path(__file__).parent / "_data" / "types.json.gz"
 
 _FRAMEWORK_TFM = re.compile(r"(?:v|net)[1-4][\d.]*$")
 _CORE_TFM = re.compile(r"net(?:coreapp)?(\d+)\.\d")
-_OBJECT = "System.Object"
 
 #: ``certain``: in every framework the project may target. ``possible``: in some.
 Held = Literal["certain", "possible"]
@@ -109,8 +108,9 @@ class TypeCatalog:
         return None
 
     def _chain(self, full_name: str) -> Iterator[tuple[str, str]]:
-        """The type, its bases and ``System.Object``, nearest first."""
-        queue, seen = [full_name, _OBJECT], {full_name, _OBJECT}
+        """The type and its bases, nearest first. ``System.Object``, which every
+        type derives from, is left out: its members say nothing about the type."""
+        queue, seen = [full_name], {full_name}
         while queue:
             found = self.split(queue.pop(0))
             if found is None:
@@ -119,7 +119,7 @@ class TypeCatalog:
             for base in self._types[found[0]][found[1]][1].split():
                 if base not in seen:
                     seen.add(base)
-                    queue.insert(len(queue) - (queue[-1:] == [_OBJECT]), base)
+                    queue.append(base)
 
     def _members_of(
         self, namespace: str, name: str, column: int

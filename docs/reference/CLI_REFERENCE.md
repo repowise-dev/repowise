@@ -106,7 +106,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 |------|--------------|---------|
 | `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
 | `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`. | auto-detect |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
 | `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
@@ -341,7 +341,8 @@ repowise serve --port 8080 --ui-port 8081
 The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
 (`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
 a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
-it, or its URL on an internal mirror). Unset, it is the matching GitHub release.
+it, or its URL on an internal mirror). Unset, it is the matching GitHub release. With `REPOWISE_OFFLINE` set, only a local
+tarball or folder is used.
 
 ---
 
@@ -1519,13 +1520,14 @@ verdict (`pass`, `warn` or `fail`).
 
 ```bash
 repowise ci-summary DIR --gate NAME=EXIT_CODE... [--comment-file FILE] [--previous FILE] [--comment-key KEY]
-                      [--gitlab-note] [--azure-thread]
+                      [--gitlab-note] [--azure-thread] [--bitbucket-comment]
 ```
 
 - Each gate run with `--format github` or `--format markdown` while `REPOWISE_GATE_SUMMARY_DIR` names `DIR` leaves its result there. Each `--gate NAME=EXIT_CODE` reconciles one with its exit code. A gate that left nothing reads as could not evaluate.
 - `--comment-file` writes a pull-request comment that lists each gate's findings. `--previous` (the comment it replaces) adds how many were resolved since. `--comment-key` keeps one comment per working directory.
 - `--gitlab-note` posts that comment as one merge-request note, edited in place by later pipelines. It needs `REPOWISE_GITLAB_TOKEN`, `CI_API_V4_URL`, `CI_PROJECT_ID` and `CI_MERGE_REQUEST_IID`, and outside a merge request pipeline it posts nothing and says so on stderr.
 - `--azure-thread` posts that comment as one Azure Repos pull-request thread, edited in place by later runs. It needs `REPOWISE_AZURE_TOKEN` or `SYSTEM_ACCESSTOKEN`, and reads the pull request from `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_ID` and `SYSTEM_PULLREQUEST_PULLREQUESTID`. Outside an Azure Repos pull-request build it posts nothing and says so on stderr.
+- `--bitbucket-comment` posts that comment as one Bitbucket pull-request comment, edited in place by later builds. It needs `REPOWISE_BITBUCKET_TOKEN` (and `REPOWISE_BITBUCKET_USER` for an account token). On Bitbucket Cloud it reads `BITBUCKET_PR_ID` and `BITBUCKET_REPO_FULL_NAME`. On Data Center it reads the pull request's address from `REPOWISE_BITBUCKET_PR_URL`, else Jenkins' `CHANGE_URL`. Without a pull request it posts nothing and says so on stderr.
 - Posting never changes the exit code or the printed verdict. A refused token or an unreachable host is reported on stderr.
 
 ---
@@ -1549,9 +1551,18 @@ repowise events --since 7d --kind bus_factor_drop
 | `--format` | `table`, `json` or `jsonl`. | `table` |
 
 **Kinds**: `ownership_shift`, `owner_inactive`, `bus_factor_drop` (critical components), `new_hotspot` (off by default),
-`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`.
+`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`,
+`security_finding_introduced`, `health_regression`, `new_error_group`.
 
-- Each `init` and `update` snapshots every component. What moved since the previous run becomes an event. An analyzer upgrade starts a fresh baseline.
+| Kind | Fires when | Evidence |
+|------|------------|----------|
+| `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
+| `health_regression` | A production file drops a band into Fair, Needs work or At risk, or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
+
+- Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
+- `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.
 
 **Config**: `events:` in `.repowise/config.yaml`.
@@ -2166,7 +2177,7 @@ repowise reindex --embedder gemini --batch-size 50
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`, `auto`. | `auto` |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`, `auto`. | `auto` |
 | `--batch-size` | Batch size. | `32` |
 
 ### `repowise doctor [PATH]`

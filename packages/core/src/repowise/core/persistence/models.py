@@ -2810,7 +2810,8 @@ class ComponentSnapshot(Base):
 
 
 class EngineEventRecord(Base):
-    """A typed event from two consecutive same-stamp snapshot runs.
+    """A typed event from two consecutive same-stamp snapshot runs, or a new
+    production error group from a stored evidence run.
 
     ``id`` is derived from the commit pair, kind, component and subject, so a
     re-delivered event keeps its id. Events outlive the runs they came from.

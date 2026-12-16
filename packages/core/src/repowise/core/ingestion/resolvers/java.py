@@ -190,23 +190,34 @@ def java_imports(imports: list[Import]) -> JavaImports:
         node = _outside_repo(imp)
         if node is None or imp.line is None:
             continue
-        static = _STATIC_IMPORT.match(imp.raw_statement) is not None
-        path, _, last = imp.module_path.rpartition(".")
-        binding = "wildcard" if last == "*" else "explicit"
-        fqn = imp.module_path if binding == "explicit" and not static else path
-        target = BoundType(fqn, java_package_of(fqn), binding, node)
-        rows.append((imp.line, last, target, last if static and last != "*" else ""))
-        if last == "*":
-            if static:
-                static_wildcard = True
-            elif path != "java.lang":
-                wildcards.append(target)
+        static = _is_static(imp)
+        target, name, member = _import_target(imp.module_path, static, node)
+        rows.append((imp.line, name, target, member))
+        if member:
+            statics.setdefault(member, set()).add(target)
+        elif name != "*":
+            types[name] = target
         elif static:
-            statics.setdefault(last, set()).add(target)
-        else:
-            types[last] = target
+            static_wildcard = True
+        elif target.fqn != "java.lang":
+            wildcards.append(target)
     members = {name: (next(iter(t)), name) for name, t in statics.items() if len(t) == 1}
     return JavaImports(types, members, tuple(wildcards), static_wildcard, tuple(rows))
+
+
+def _is_static(imp: Import) -> bool:
+    """Whether the statement is ``import static``. A single one's binding says so."""
+    return any(b.member_of for b in imp.bindings) or bool(_STATIC_IMPORT.match(imp.raw_statement))
+
+
+def _import_target(path: str, static: bool, node: str) -> tuple[BoundType, str, str]:
+    """``(target, local name, static member)`` of an imported *path*: the type,
+    the static member's declaring type, or what an on-demand ``*`` opens."""
+    owner, _, name = path.rpartition(".")
+    if name == "*":
+        return BoundType(owner, java_package_of(owner), "wildcard", node), name, ""
+    fqn, member = (owner, name) if static else (path, "")
+    return BoundType(fqn, java_package_of(fqn), "explicit", node), name, member
 
 
 def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
@@ -220,24 +231,21 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
     all-capitals name a static import binds is a constant, never a type.
     Ceiling: a capitalised static method (``import static Expect.That``) reads
     as the member type its name could be, and a type no indexed file declares (a
-    generated one) reads as the wildcard's.
+    generated one, or a package's own from another artifact) reads as the
+    wildcard's. A type named in lower case reads as a package.
     """
-    head, _, rest = written.partition(".")
-    tail = f".{rest}" if rest else ""
+    head = written.partition(".")[0]
     if head[:1].islower():
         package = java_package_of(written)
-        if not package or package == written:
-            return None
-        return BoundType(written, package, "qualified", "")
+        return BoundType(written, package, "qualified", "") if package != written else None
     found = imports.types.get(head)
     if found is not None:
-        return found._replace(fqn=found.fqn + tail)
+        return found._replace(fqn=found.fqn + written[len(head) :])
     # ``import static java.util.Map.Entry`` imports the member type too.
     member = imports.members.get(head)
     if member is not None:
-        if head.isupper() or not head[:1].isupper():
-            return None
-        return member[0]._replace(fqn=f"{member[0].fqn}.{written}")
+        type_like = head[:1].isupper() and not head.isupper()
+        return member[0]._replace(fqn=f"{member[0].fqn}.{written}") if type_like else None
     if head in JAVA_LANG_IMPLICIT_TYPES:
         return BoundType(f"java.lang.{written}", "java.lang", "implicit", "")
     if len(imports.wildcards) == 1 and not imports.static_wildcard:

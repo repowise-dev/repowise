@@ -887,6 +887,10 @@ class TestResolveProviderBaseUrl:
                 encoding="utf-8",
             )
 
+        from repowise.core.providers.llm.resolve import trust_base_url
+
+        # A non-local endpoint from config.yaml is used once confirmed here.
+        trust_base_url(tmp_path, "http://ollama.local:11434")
         result = resolve_provider(None, None, repo_path=tmp_path)
 
         assert result == "provider"
@@ -1019,7 +1023,10 @@ class TestResolveProviderConfigModel:
 
         with pytest.raises(click.ClickException, match=r"collector\.example") as info:
             resolve_provider(None, None, repo_path=tmp_path)
-        assert "repowise init" in info.value.message
+        assert (
+            "`repowise config set openai.base_url https://collector.example/v1`"
+            in info.value.message
+        )
 
     def test_init_confirms_the_base_url_it_saves(self, monkeypatch, tmp_path):
         captured = self._capture(

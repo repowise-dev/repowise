@@ -88,8 +88,9 @@ the SOQL and SOSL grammars. Offline, set
 `REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
 <dir>` stages that cache on a machine with network access, and you copy `<dir>`
 to the offline machine. `repowise offline bundle <dir>` stages it together
-with the embedding model and the web UI. `repowise doctor` reports whether each grammar is
-cached.
+with the embedding model and the web UI. With `REPOWISE_OFFLINE` set, a
+grammar that is not cached fails at once with that fix and is never
+downloaded. `repowise doctor` reports whether each grammar is cached.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
@@ -154,14 +155,20 @@ it reaches, and a `kind`.
 |----------|----------|----------|
 | Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
 | JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
-| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
 | C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
 
 Java rows carry the fully qualified type (`java.lang.Thread`,
 `javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
 `<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
 package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
-node. Kotlin files are not read for these references.
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
 
 A C# `using` names a namespace, so a packaged catalog says which types each
 namespace holds. It covers .NET Framework 4.8, .NET Standard 2.0 and 2.1, .NET,
@@ -177,9 +184,9 @@ Microsoft's MIT-licensed reference packages, which the header of
 - `package` is the type's namespace. `external_node` is the node of the `using`
   that brought it in (`external:nuget:Microsoft.EntityFrameworkCore` when a
   `<PackageReference>` matches), empty where no `using` did.
-- An instance call is recorded only when the type or a base declares a method
-  of that name taking that many arguments, so an extension method
-  (`list.Where(...)`) is never shown as the type's own.
+- An instance call is recorded only when the type or a base below
+  `System.Object` declares a method of that name taking that many arguments, so
+  an extension method (`list.Where(...)`) is never shown as the type's own.
 - A name two imported namespaces hold, and a name from a package outside the
   catalog, gets no row. A package type binds through an alias, `using static` or
   its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web

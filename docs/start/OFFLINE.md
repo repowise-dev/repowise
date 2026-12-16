@@ -48,7 +48,10 @@ repowise reindex --embedder ollama
 ```
 
 `OLLAMA_BASE_URL` points at an Ollama server other than
-`http://localhost:11434`. Ollama also serves as the documentation model:
+`http://localhost:11434`. An `ollama.base_url` on another host in the repo's
+`.repowise/config.yaml` is used once you confirm it on each machine by
+running `repowise config set ollama.base_url <url>` in a terminal.
+Ollama also serves as the documentation model:
 `repowise generate --provider ollama`.
 
 ## Local semantic search without a service
@@ -101,9 +104,15 @@ instead.
    export REPOWISE_WEB_BUNDLE=/opt/bundle/web
    ```
 
-   `REPOWISE_OFFLINE=1` turns off every network path repowise owns
-   (telemetry, update and release checks, plan status, agent sign-in checks,
-   decision sync). `REPOWISE_WEB_BUNDLE` also takes the tarball's URL on an
+   `REPOWISE_OFFLINE=1` turns off every network path repowise owns:
+   telemetry, update and release checks, plan status, agent sign-in checks,
+   decision sync, repowise.dev account calls, dashboard feedback, the web UI
+   download and runtime grammar downloads. It also keeps fastembed, litellm
+   and Next.js from fetching anything. A grammar that is not staged is
+   reported with the fix, and its files are indexed without symbols.
+
+   With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` has to be a local file
+   or folder. Without it, the variable also takes the tarball's URL on an
    internal mirror, which must serve the tarball for the installed version.
    A bundle folder names its version in `web/VERSION`, and `serve` refuses
    a bundle made for another version.
@@ -111,10 +120,38 @@ instead.
    run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
    model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
+   An install that reaches an internal embedding endpoint (a LiteLLM gateway,
+   or Bedrock or Azure over a private link) can use the `litellm` embedder
+   instead (see
+   [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)).
 5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first
-   run (it needs Node 20 or newer).
+   run (it needs Node 20 or newer). With no bundle and no cached UI, it
+   starts the API only and says why.
+
+The [Docker image](../../docker/README.md) carries the grammars and the web
+UI. Build it with `--build-arg OFFLINE=1` to set `REPOWISE_OFFLINE=1` too.
+That build fails if a grammar cannot be staged, so no language is left to
+download on the offline host.
 
 Every variable: [Config](../reference/CONFIG.md).
+
+### Verify zero egress
+
+Run repowise in a Linux network namespace that has only loopback, so any
+outbound call fails loudly:
+
+```bash
+export REPOWISE_OFFLINE=1
+unshare -rn sh -c 'ip link set lo up
+  repowise init --yes --no-prose && repowise update
+  timeout 30 repowise serve --no-open'
+```
+
+`init` and `update` finish, and `serve` starts on the cached UI (or the API
+alone) until `timeout` stops it. `ip` comes from iproute2. The test suite runs `init`, `update`, a `serve` startup and an
+MCP tool call under a socket guard that fails on any non-loopback connect or
+DNS lookup (`tests/integration/test_offline_zero_egress.py`), on Linux and
+Windows in CI.
 
 ## CI
 

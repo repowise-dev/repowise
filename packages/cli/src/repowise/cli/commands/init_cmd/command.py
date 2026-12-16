@@ -165,9 +165,12 @@ def _check_folder_coverage(
     "--embedder",
     "embedder_name",
     default=None,
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock"]),
+    type=click.Choice(
+        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "litellm", "mock"]
+    ),
     help=(
-        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | mock "
+        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | "
+        "litellm | mock "
         "(default: auto-detect)."
     ),
 )
