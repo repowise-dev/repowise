@@ -802,11 +802,7 @@ class ResolveMixin:
             if progress:
                 progress.on_item_done("graph.calls")
 
-        # Imports and type names into packages, where a language binds them (Java).
-        for path, _parsed in self._scoped_items(scope):
-            refs = resolver.external_refs_of_file(path)
-            if refs:
-                external_sites[path] = refs + external_sites.get(path, [])
+        self._add_external_refs(resolver, scope, external_sites)
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -826,6 +822,19 @@ class ResolveMixin:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
             self._add_registration_edges(resolver, sites or [])
+
+    def _add_external_refs(
+        self,
+        resolver: Any,
+        scope: frozenset[str] | None,
+        external_sites: dict[str, list[ExternalCallSite]],
+    ) -> None:
+        """Add each scoped file's imports and type names into packages, ahead of
+        its calls, where its language binds them by type (Java)."""
+        for path, _parsed in self._scoped_items(scope):
+            refs = resolver.external_refs_of_file(path)
+            if refs:
+                external_sites[path] = refs + external_sites.get(path, [])
 
     def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
         """Finish the call pass of a patch that re-resolves no file, without a resolver.

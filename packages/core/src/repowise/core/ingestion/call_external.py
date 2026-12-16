@@ -158,24 +158,10 @@ class ExternalCallsMixin:
                 file_path, call.line, caller_id, ecosystem, member[0], call.target_name,
                 member[1], "static_call",
             )  # fmt: skip
-        head = receiver.partition(".")[0]
-        if head in _SELF_RECEIVERS or not head.isidentifier():
+        found = self._receiver_written_type(file_path, call, language, receiver)
+        if found is None:
             return None
-        declared, _scope, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
-            file_path, caller_id, language, head, call.line
-        )
-        kind: ExternalRefKind = "static_call"
-        if declared is not None or self._body_binds(file_path, caller_id, language, head):  # type: ignore[attr-defined]
-            written = _written_type(declared) if "." not in receiver else None
-            if written is None or declared_in != file_path:
-                return None
-            kind = "call"
-        else:
-            if not _type_path(receiver):
-                return None  # ``System.out``, ``Foo.CONSTANT``: a field, typed by nothing here
-            written = receiver
-            if _receiver_is_value(self._raw_source(file_path), call.start_byte):  # type: ignore[attr-defined]
-                kind = "call"  # ``new X().m()``, ``((X) x).m()``: X's instance method
+        written, kind = found
         target = binder.bind(self, file_path, caller_id, written)
         # An all-capitals name no import names is a constant far more often than a type.
         if target is None or (target.binding == "wildcard" and written.isupper()):
@@ -184,6 +170,28 @@ class ExternalCallsMixin:
             file_path, call.line, caller_id, ecosystem, target, receiver, call.target_name, kind
         )
 
+    def _receiver_written_type(
+        self, file_path: str, call: CallSite, language: str, receiver: str
+    ) -> tuple[str, ExternalRefKind] | None:
+        """The type *receiver* is written as, and the call's kind: a variable's
+        declared type (``call``), else the receiver as a type name."""
+        caller_id = call.caller_symbol_id or ""
+        head = receiver.partition(".")[0]
+        if head in _SELF_RECEIVERS or not head.isidentifier():
+            return None
+        declared, _scope, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
+            file_path, caller_id, language, head, call.line
+        )
+        if declared is not None or self._body_binds(file_path, caller_id, language, head):  # type: ignore[attr-defined]
+            written = _written_type(declared) if "." not in receiver else None
+            if written is None or declared_in != file_path:
+                return None
+            return written, "call"
+        if not _type_path(receiver):
+            return None  # ``System.out``, ``Foo.CONSTANT``: a field, typed by nothing here
+        # ``new X().m()``, ``((X) x).m()``: X's instance method.
+        on_value = _receiver_is_value(self._raw_source(file_path), call.start_byte)  # type: ignore[attr-defined]
+        return receiver, "call" if on_value else "static_call"
     def external_refs_of_file(self, file_path: str) -> list[ExternalCallSite]:
         """The non-call references of *file_path* to non-repo types: its imports
         and the types it names (:attr:`ParsedFile.type_mentions`), for a

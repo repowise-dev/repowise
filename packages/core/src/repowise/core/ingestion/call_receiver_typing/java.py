@@ -427,14 +427,19 @@ class JavaTypeVisibility:
             )
             return None if in_repo else found
         head = written.partition(".")[0]
-        if scope_id in self._symbols_by_id:
-            if head in self._java_type_parameters(file_path, scope_id):
-                return None
-            if self._java_class_named(file_path, scope_id, head) is not None:
-                return None
+        if self._java_scope_shadows(file_path, scope_id, head):
+            return None
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
         return found
+
+    def _java_scope_shadows(self, file_path: str, scope_id: str, name: str) -> bool:
+        """Whether a type parameter or a repo type *scope_id* sees is named *name*."""
+        if scope_id not in self._symbols_by_id:
+            return False
+        if name in self._java_type_parameters(file_path, scope_id):
+            return True
+        return self._java_class_named(file_path, scope_id, name) is not None
 
     def _repo_type_visible(self, file_path: str, name: str) -> bool:
         """Whether a repo top-level type *name* is visible in *file_path* without
