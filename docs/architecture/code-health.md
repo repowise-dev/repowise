@@ -525,7 +525,8 @@ decided with the performance queue's in `analysis/health/queue/`:
   whole MIT, BSD, ISC or zlib text under someone else's name. Notices are read against the
   repository: a holder named in the root license file or on more than 5% of the source files
   is the repository's own, and so is a license text it writes into more than 1% of them. A
-  company's or a contributor's notice on its own never makes a file vendored.
+  company's or a contributor's notice on its own never makes a file vendored, and neither
+  does a notice that says the file is "based on" something else.
 - Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
   includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
   scripts (`.apex`).

@@ -79,14 +79,19 @@ _LICENSE_TEXTS = (
 )
 
 
+# This repository's own file, crediting what it started from.
+_DERIVED_RE = re.compile(r"\b(?:based (?:(?:in part|partly|loosely|heavily) )?(?:up)?on|inspired by)\b")
+
+
 @dataclass(frozen=True)
 class _Notice:
     holders: frozenset[str]
     project_holders: frozenset[str]
     license_text: str | None
+    derived: bool
 
 
-_NO_NOTICE = _Notice(frozenset(), frozenset(), None)
+_NO_NOTICE = _Notice(frozenset(), frozenset(), None, False)
 
 
 def _leading_comments(head: str) -> Iterator[str]:
@@ -120,6 +125,7 @@ def _notice(head: str) -> _Notice:
         frozenset(key for n in names if (key := squash(n)) not in _NOT_HOLDERS),
         frozenset(squash(n) for n in names if _PROJECT_HOLDER_RE.match(n)),
         next((name for name, phrase in _LICENSE_TEXTS if phrase in words), None),
+        bool(_DERIVED_RE.search(words)),
     )
 
 
@@ -237,10 +243,11 @@ def holds_copied_notice(
     Either its holder is a project that is not this one ("The Android Open
     Source Project" on a class copied into an app), or it carries a whole
     license text under someone else's name in a repository that does not write
-    that text into its own files.
+    that text into its own files. A file that says it is based on another
+    project's is this repository's own work.
     """
     notice = _notice(head)
-    if not notice.project_holders and not notice.license_text:
+    if notice.derived or not (notice.project_holders or notice.license_text):
         return False
     survey = _survey(root, suffixes)
     if not _foreign(notice, survey, squash(project or os.path.basename(root))):

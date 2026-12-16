@@ -1958,6 +1958,7 @@ def test_a_notice_most_of_the_repository_carries_is_its_own(tmp_path) -> None:
         "/*\n * Copyright 2013 The Example Foundation\n */\n",
         "/*\n * Copyright 2013 The Android Open Source Project\n * Copyright 2024 Acme\n */\n",
         "// Permission is hereby granted, free of charge\n",
+        "/*\n * Copyright 2013 The Android Open Source Project\n * Based on BottomSheet.\n */\n",
     ],
 )
 def test_contributor_company_and_shared_notices_stay_production(tmp_path, notice: str) -> None:
