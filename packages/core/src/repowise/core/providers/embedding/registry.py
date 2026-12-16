@@ -10,6 +10,7 @@ Built-in embedders:
     openrouter  -> OpenRouterEmbedder  (google/gemini-embedding-001 default)
     edenai      -> EdenAIEmbedder      (openai/text-embedding-3-small via Eden AI's EU gateway)
     fastembed   -> FastEmbedEmbedder   (BAAI/bge-small-en-v1.5, in-process ONNX, no key; extra local-embed)
+    litellm     -> LiteLLMEmbedder     (Bedrock, Azure OpenAI, Vertex or a gateway; model required; extra litellm)
     mock        -> KeylessEmbedder     (keyless runs and tests; no semantic signal)
 
 Custom embedder registration:
@@ -35,6 +36,7 @@ _BUILTIN_EMBEDDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("repowise.core.providers.embedding.openrouter", "OpenRouterEmbedder"),
     "edenai": ("repowise.core.providers.embedding.edenai", "EdenAIEmbedder"),
     "fastembed": ("repowise.core.providers.embedding.fastembed", "FastEmbedEmbedder"),
+    "litellm": ("repowise.core.providers.embedding.litellm", "LiteLLMEmbedder"),
     "mock": ("repowise.core.providers.embedding.base", "KeylessEmbedder"),
 }
 
@@ -113,6 +115,7 @@ _MISSING_PACKAGE = {
     # The extra stops at Python 3.12 (see local-embed in pyproject.toml).
     # There fastembed installs on its own.
     "fastembed": "repowise[local-embed]" if sys.version_info < (3, 13) else "fastembed",
+    "litellm": "repowise[litellm]",
 }
 
 

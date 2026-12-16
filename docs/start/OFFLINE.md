@@ -48,7 +48,10 @@ repowise reindex --embedder ollama
 ```
 
 `OLLAMA_BASE_URL` points at an Ollama server other than
-`http://localhost:11434`. Ollama also serves as the documentation model:
+`http://localhost:11434`. An `ollama.base_url` on another host in the repo's
+`.repowise/config.yaml` is used once you confirm it on each machine by
+running `repowise config set ollama.base_url <url>` in a terminal.
+Ollama also serves as the documentation model:
 `repowise generate --provider ollama`.
 
 ## Local semantic search without a service
@@ -114,8 +117,17 @@ instead.
    run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
    model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
+   An install that reaches an internal embedding endpoint (a LiteLLM gateway,
+   or Bedrock or Azure over a private link) can use the `litellm` embedder
+   instead (see
+   [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)).
 5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first
    run (it needs Node 20 or newer).
+
+The [Docker image](../../docker/README.md) carries the grammars and the web
+UI. Build it with `--build-arg OFFLINE=1` to set `REPOWISE_OFFLINE=1` too.
+That build fails if a grammar cannot be staged, so no language is left to
+download on the offline host.
 
 Every variable: [Config](../reference/CONFIG.md).
 
