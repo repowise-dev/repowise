@@ -268,6 +268,11 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
+    # True when no source declares this symbol: an annotation processor, the
+    # compiler or a source generator emits it (a Lombok builder, a MapStruct
+    # ``Impl``, a record accessor). It is kept so calls resolve, and the
+    # dead-code passes never report it, since there is nothing to delete.
+    is_synthesized: bool = False
     # C# type and method declarations only: how many type parameters it
     # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
     # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.

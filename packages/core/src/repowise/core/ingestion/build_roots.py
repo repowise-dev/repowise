@@ -96,6 +96,10 @@ class BuildRoots:
         """Does the build at *root* compose the build at *other* in?"""
         return root is not None and other in self._includes.get(root, ())
 
+    def composed_by_another(self, root: str) -> bool:
+        """Does some other build compose the build at *root* in?"""
+        return any(root in included for own, included in self._includes.items() if own != root)
+
     def script_sees(self, script: str, other: str | None) -> bool:
         """Does Gradle Kotlin *script* compile against code in build root *other*?
 

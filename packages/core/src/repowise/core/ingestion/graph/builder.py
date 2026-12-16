@@ -455,6 +455,7 @@ class GraphBuilder(
                 explicit_interface=sym.explicit_interface,
                 is_exported_symbol=sym.is_exported_symbol,
                 is_declaration=sym.is_declaration,
+                is_synthesized=sym.is_synthesized,
                 docstring=sym.docstring,
             )
 

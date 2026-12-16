@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ....code_origin import is_build_file
 from ....entry_candidacy import is_reachability_root
+from ....ingestion.build_roots import BuildRoots
 from ....ingestion.package_roots import package_manifest_names
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
@@ -34,6 +35,7 @@ class ZombiePackagePass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._roots: BuildRoots | None = None
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -58,7 +60,7 @@ class ZombiePackagePass:
         for pkg, files in packages.items():
             if not self._is_package_candidate(pkg, files, whitelist):
                 continue
-            if self._has_cross_package_importer(pkg, files):
+            if self._has_cross_package_importer(pkg, files) or self._build_uses(pkg):
                 continue
 
             # A package total is only as known as its least-known file.
@@ -167,6 +169,33 @@ class ZombiePackagePass:
                     return True
         return False
 
+    def _build_uses(self, pkg: str) -> bool:
+        """Whether a build outside *pkg* depends on it without importing its code.
+
+        A unit elsewhere declares a dependency on a unit in *pkg* (a Gradle
+        ``testImplementation project(':pkg')``, a Maven ``test``-scope
+        dependency), or another Gradle build composes *pkg* in (``includeBuild``,
+        ``buildSrc``), which is how a build loads the plugins it applies.
+        Deleting *pkg* breaks that build either way.
+        """
+        units = self.ctx._build_units
+        if units is not None:
+            inside = [u.id for u in units.units.values() if _within(u.root, pkg)]
+            if any(not _within(d.root, pkg) for uid in inside for d in units.dependents(uid)):
+                return True
+        return self._build_roots().composed_by_another(pkg)
+
+    def _build_roots(self) -> BuildRoots:
+        if self._roots is None:
+            paths = (
+                str(n)
+                for n, data in self.graph.nodes(data=True)
+                if data.get("node_type") != "symbol" and not _is_synthetic_node(str(n))
+            )
+            repo = str(self.ctx._repo_root) if self.ctx._repo_root is not None else None
+            self._roots = BuildRoots(repo, paths)
+        return self._roots
+
     def _package_git_activity(self, files: list[str]) -> dict[str, Any]:
         """Latest commit, 90-day commits, most common owner and age across *files*."""
         pkg_last_commit: datetime | None = None
@@ -196,3 +225,8 @@ class ZombiePackagePass:
             "primary_owner": pkg_owner,
             "age_days": pkg_age_days,
         }
+
+
+def _within(path: str, pkg: str) -> bool:
+    """Whether repo-relative *path* is *pkg* or lies under it."""
+    return path == pkg or path.startswith(f"{pkg}/")

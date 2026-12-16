@@ -235,6 +235,7 @@ def _analyze_live(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport
         repo_root=repo_path,
         unindexed_source_files=graph_builder.traversal_stats.unindexed_source_files(),
         dotnet_index=getattr(graph_builder, "dotnet_index", None),
+        build_units=getattr(graph_builder, "build_units", None),
     )
     return analyzer.analyze(config)
 

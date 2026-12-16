@@ -1278,8 +1278,11 @@ touching the shared pipeline files:
 - **`extractors/synthetic_symbols.py`**: recognise source-generator attributes
   and emit the symbols the generator would produce at compile time. Used today
   for CommunityToolkit MVVM (`[ObservableProperty]`, `[RelayCommand]`) and JVM
-  Lombok / `record` / Kotlin `data class`; the same shape fits Kotlin
-  `@Parcelize`, etc.
+  Lombok / MapStruct / AutoValue / Immutables / `record` / Kotlin `data class`;
+  the same shape fits Kotlin `@Parcelize`, etc. These symbols carry
+  `is_synthesized`, so dead code never reports them. A provider whose symbols
+  the source does declare (an SFC component, a registration macro) goes in
+  `_SOURCE_DECLARED`.
 - **`extractors/visibility.py::refine_<lang>_visibility`**: node-aware visibility
   refinement for languages where access is dictated by AST context (C/C++ access
   specifiers, storage class, export attributes) rather than modifier text alone.

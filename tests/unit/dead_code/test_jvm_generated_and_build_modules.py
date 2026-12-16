@@ -1,0 +1,132 @@
+"""Generator output and build modules are not dead code.
+
+Shapes from Apache Fineract, each reported dead before: a MapStruct
+``XMapperImpl`` and a Lombok ``XBuilder`` (an annotation processor writes
+them, no source declares them), a Gradle plugin build composed in with
+``includeBuild``, a module only a test configuration depends on, and a
+published SDK nothing in the repo imports.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.analysis.dead_code.published_api import PUBLISHED_API_CONFIDENCE
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+_JAVA = "src/main/java/org/sample"
+
+_FILES = {
+    "settings.gradle": (
+        "pluginManagement {\n    includeBuild('codegen-plugin')\n}\n"
+        "rootProject.name = 'sample'\n"
+        "include ':app', ':testkit', ':sdk', ':orphan'\n"
+    ),
+    "build.gradle": "plugins {\n    id 'org.sample.codegen' apply false\n}\n",
+    "app/build.gradle": (
+        "plugins {\n    id 'org.springframework.boot'\n}\n"
+        "dependencies {\n    testImplementation project(':testkit')\n}\n"
+    ),
+    f"app/{_JAVA}/app/App.java": (
+        "package org.sample.app;\n\n"
+        "public class App {\n"
+        "    private final OrderMapper mapper;\n"
+        "    App(OrderMapper mapper) { this.mapper = mapper; }\n"
+        '    Order make() { return Order.builder().id("1").build(); }\n'
+        "    public static void main(String[] args) {}\n}\n"
+    ),
+    f"app/{_JAVA}/app/Order.java": (
+        "package org.sample.app;\n\nimport lombok.Builder;\n\n"
+        "@Builder\npublic class Order {\n    private String id;\n}\n"
+    ),
+    f"app/{_JAVA}/app/OrderMapper.java": (
+        "package org.sample.app;\n\nimport org.mapstruct.Mapper;\n\n"
+        '@Mapper(componentModel = "spring")\n'
+        "public interface OrderMapper {\n    Order copy(Order order);\n}\n"
+    ),
+    f"app/{_JAVA}/app/Leftover.java": ("package org.sample.app;\n\npublic class Leftover {\n}\n"),
+    "codegen-plugin/settings.gradle": "rootProject.name = 'codegen-plugin'\n",
+    "codegen-plugin/build.gradle": (
+        "plugins {\n    id 'java-gradle-plugin'\n}\n"
+        "gradlePlugin {\n    plugins {\n        register('codegen') {\n"
+        "            id = 'org.sample.codegen'\n"
+        "            implementationClass = 'org.sample.codegen.CodegenPlugin'\n"
+        "        }\n    }\n}\n"
+    ),
+    f"codegen-plugin/{_JAVA}/codegen/CodegenPlugin.java": (
+        "package org.sample.codegen;\n\npublic class CodegenPlugin {\n}\n"
+    ),
+    "testkit/build.gradle": "plugins {\n    id 'java-library'\n}\n",
+    f"testkit/{_JAVA}/testkit/Fixtures.java": (
+        "package org.sample.testkit;\n\npublic class Fixtures {\n}\n"
+    ),
+    "sdk/build.gradle": "plugins {\n    id 'java-library'\n    id 'maven-publish'\n}\n",
+    f"sdk/{_JAVA}/sdk/Client.java": "package org.sample.sdk;\n\npublic class Client {\n}\n",
+    "orphan/build.gradle": "plugins {\n    id 'java-library'\n}\n",
+    f"orphan/{_JAVA}/orphan/Unused.java": "package org.sample.orphan;\n\npublic class Unused {\n}\n",
+}
+
+
+@pytest.fixture(scope="module")
+def report(tmp_path_factory: pytest.TempPathFactory):
+    root = tmp_path_factory.mktemp("jvm_generated")
+    for rel, text in _FILES.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=root)
+    source_map: dict[str, bytes] = {}
+    for fi in FileTraverser(root).traverse():
+        source = Path(fi.abs_path).read_bytes()
+        source_map[fi.path] = source
+        builder.add_file(parser.parse_file(fi, source))
+    builder.set_source_map(source_map)
+    graph = builder.build()
+    analyzer = DeadCodeAnalyzer(
+        graph,
+        git_meta_map={},
+        source_map=source_map,
+        repo_root=root,
+        build_units=builder.build_units,
+    )
+    return analyzer.analyze({"min_confidence": 0.0})
+
+
+def _exports(report) -> set[str]:
+    return {f.symbol_name for f in report.findings if f.kind is DeadCodeKind.UNUSED_EXPORT}
+
+
+def _zombies(report) -> dict[str, float]:
+    return {
+        f.file_path: f.confidence for f in report.findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE
+    }
+
+
+def test_annotation_processor_output_is_never_reported(report) -> None:
+    exports = _exports(report)
+    assert "OrderMapperImpl" not in exports
+    assert "OrderBuilder" not in exports
+    assert "Leftover" in exports  # a class the source declares still is
+
+
+def test_a_build_composed_in_with_include_build_is_no_zombie(report) -> None:
+    assert "codegen-plugin" not in _zombies(report)
+
+
+def test_a_module_only_a_test_configuration_depends_on_is_no_zombie(report) -> None:
+    assert "testkit" not in _zombies(report)
+
+
+def test_a_published_module_is_kept_below_the_floor(report) -> None:
+    (finding,) = [f for f in report.findings if f.file_path == "sdk"]
+    assert finding.confidence == PUBLISHED_API_CONFIDENCE
+    assert not finding.safe_to_delete
+    assert any("published package 'sdk'" in line for line in finding.evidence)
+
+
+def test_a_module_nothing_uses_is_still_a_zombie(report) -> None:
+    assert _zombies(report).get("orphan") == 0.5
