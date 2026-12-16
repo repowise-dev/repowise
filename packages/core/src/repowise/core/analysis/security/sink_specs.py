@@ -16,8 +16,9 @@ class SinkSpec:
     """The syntax and library names the rules read in one language."""
 
     grammar: str
-    #: A file with none of these words, and no SQL text, is not parsed.
-    prefilter: re.Pattern[str]
+    #: A file with none of these in its text, and no SQL text, is not parsed.
+    #: Plain words, since searching for them costs far less than a pattern.
+    prefilter: tuple[str, ...]
     calls: frozenset[str]
     creations: frozenset[str]
     #: A lambda or an anonymous function.
@@ -86,11 +87,10 @@ _INERT_NAMES = frozenset({"UUID", "Guid", "LocalDate", "LocalDateTime", "Instant
 
 JAVA = SinkSpec(
     grammar="java",
-    prefilter=re.compile(
-        r"\b(?:getRuntime"
-        r"|ProcessBuilder|ObjectInputStream|HostnameVerifier|X509\w*TrustManager|TrustStrategy"
-        r"|NoopHostnameVerifier|TrustAllStrategy|InsecureTrustManagerFactory"
-        r"|ALLOW_ALL_HOSTNAME_VERIFIER|loadTrustMaterial|hostnameVerifier|set\w*HostnameVerifier)\b"
+    prefilter=(
+        "getRuntime", "ProcessBuilder", "ObjectInputStream", "HostnameVerifier", "TrustManager",
+        "TrustStrategy", "TrustAllStrategy", "ALLOW_ALL_HOSTNAME_VERIFIER", "loadTrustMaterial",
+        "hostnameVerifier",
     ),
     calls=frozenset({"method_invocation"}),
     creations=frozenset({"object_creation_expression"}),
@@ -158,10 +158,10 @@ JAVA = SinkSpec(
 
 CSHARP = SinkSpec(
     grammar="csharp",
-    prefilter=re.compile(
-        r"\bProcess(?:StartInfo|\s*\.\s*Start)\b"
-        r"|\b(?:Binary|Soap|Los|ObjectState)Formatter\b|\bNetDataContractSerializer\b"
-        r"|CertificateValidationCallback|CertificateCustomValidationCallback|\bSslStream\b"
+    prefilter=(
+        "ProcessStartInfo", "Process.Start", "BinaryFormatter", "SoapFormatter", "LosFormatter",
+        "ObjectStateFormatter", "NetDataContractSerializer", "CertificateValidationCallback",
+        "CertificateCustomValidationCallback", "SslStream",
     ),
     calls=frozenset({"invocation_expression"}),
     creations=frozenset({"object_creation_expression"}),

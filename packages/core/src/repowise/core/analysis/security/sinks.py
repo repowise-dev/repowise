@@ -28,12 +28,16 @@ Sink = tuple[str, int, int]
 # -- SQL -------------------------------------------------------------------------
 
 _HOLE = "\x00"
-# A string that opens with a statement's verb: a file without one sends no SQL text.
+# A string that opens with a statement's verb: a file without one sends no SQL
+# text. The words alone are looked for first, which most files end at.
+_SQL_WORDS = ("select", "insert", "update", "delete", "merge", "replace into", "exec", "call ")
 _SQL_TEXT = re.compile(
     r"""["']\s*\(?\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE|REPLACE\s+INTO|WITH|EXEC"""
-    r"""|CALL)\w*\s""",
+    r"""(?:UTE)?|CALL)\s""",
     re.I,
 )
+# That string put together: added to, or holding an interpolation or format slot.
+_BUILT_TEXT = re.compile(r"""["'][^"]*(?:"{1,3}\s*\+|[{%])""")
 _STATEMENT = re.compile(
     r"\s*\(?\s*(?:SELECT\b.*\bFROM|INSERT\s+INTO|UPDATE\b.*\bSET|DELETE\s+FROM|MERGE\s+INTO"
     r"|REPLACE\s+INTO|WITH\b.*\bSELECT|EXEC(?:UTE)?\s|CALL\s)",
@@ -404,10 +408,21 @@ def sink_spec(file_path: str) -> SinkSpec | None:
     return SINK_SPECS.get(PurePosixPath(file_path.replace("\\", "/")).suffix.lower())
 
 
+def _builds_sql(source: str) -> bool:
+    """Whether *source* may put SQL text together, read without parsing it."""
+    lowered = source.lower()
+    if not any(word in lowered for word in _SQL_WORDS):
+        return False
+    grows = "+=" in source
+    return any(
+        grows or _BUILT_TEXT.match(source, text.start()) for text in _SQL_TEXT.finditer(source)
+    )
+
+
 def find_sinks(spec: SinkSpec, source: str) -> list[Sink]:
     """The risky calls in *source*, by line. Empty when it does not parse."""
-    rules = _CALL_RULES if spec.prefilter.search(source) else ()
-    if _SQL_TEXT.search(source):
+    rules = _CALL_RULES if any(word in source for word in spec.prefilter) else ()
+    if _builds_sql(source):
         rules = (_sql_sinks, *rules)
     if not rules:
         return []
