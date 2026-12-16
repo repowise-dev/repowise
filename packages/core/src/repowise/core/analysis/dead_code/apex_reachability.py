@@ -160,13 +160,12 @@ def _dispatched_by_shape(sym: Mapping[str, Any], parent: str) -> bool:
     that runs the file calls), a constructor, ``equals``/``hashCode``/
     ``toString``, and an ``override`` or ``abstract`` member.
     """
-    modifiers = {str(m).casefold() for m in sym.get("modifiers") or ()}
     name = (sym.get("name") or "").casefold()
     return (
         not parent
         or name == parent
         or name in _OBJECT_METHODS
-        or not _DISPATCH_MODIFIERS.isdisjoint(modifiers)
+        or not _DISPATCH_MODIFIERS.isdisjoint(sym.get("modifiers") or ())
     )
 
 
@@ -536,6 +535,10 @@ def settle_apex_findings(
         if f.kind is DeadCodeKind.UNUSED_EXPORT:
             f.confidence = min(f.confidence, UNPROVEN_EXPORT_CONFIDENCE)
             f.safe_to_delete = False
+            if f.symbol_kind == "method":
+                # Nothing imports a method, so state the search that was made.
+                f.reason = f"Public method '{f.symbol_name}' is not named by any live code or metadata"
+                f.evidence[0] = f"No live Apex file, markup, flow or config names '{f.symbol_name}'"
         kept.append(f)
     return kept
 

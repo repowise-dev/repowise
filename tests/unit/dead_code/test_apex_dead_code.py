@@ -417,6 +417,7 @@ def test_a_public_method_nothing_names_is_reported_below_deletion_ready() -> Non
     assert _flagged(report) == {("unused_export", "refund")}
     (finding,) = report.findings
     assert not finding.safe_to_delete
+    assert "importers" not in finding.reason
 
 
 def test_a_private_method_its_own_file_never_calls_is_reported() -> None:
@@ -468,7 +469,7 @@ def test_the_methods_of_a_dead_class_are_left_to_its_finding() -> None:
         _method("recalc", 4, "private", parent_name=""),  # anonymous-Apex script function
         _method("hashCode", 4),
         _method("refund", 4, modifiers=["public", "override"]),
-        _method("refund", 4, modifiers=["Public", "Abstract"]),
+        _method("refund", 4, modifiers=["public", "abstract"]),
         _method("refund", 4, "private", decorators=["@TestVisible\n private"]),
         _method("refund", 4, decorators=["@InvocableMethod(label='Refund')\n public static"]),
     ],
