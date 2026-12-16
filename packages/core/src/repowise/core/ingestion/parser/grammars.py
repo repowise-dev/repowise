@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
+from types import ModuleType
 
 import structlog
 from tree_sitter import Language, Node, Parser
@@ -210,14 +211,14 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
         return None
 
 
-def _refuse_download_offline(pack: object, spec: LanguageSpec) -> None:
+def _refuse_download_offline(pack: ModuleType, spec: LanguageSpec) -> None:
     """Offline, fail before the pack downloads a grammar that is not on disk yet.
 
     The fix (``grammars fetch``, then the grammar dir) is in the warning the
     failure produces, so the error itself only says why.
     """
     name = spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag
-    if is_offline() and name not in pack.downloaded_languages():  # type: ignore[attr-defined]
+    if is_offline() and name not in pack.downloaded_languages():
         require_online(f"The {spec.display_name} grammar")
 
 
