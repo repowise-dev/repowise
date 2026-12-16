@@ -20,6 +20,7 @@ import json
 import logging
 import secrets
 from collections import Counter
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,8 @@ OWNER_KEY_FILE = "events.key"
 #: fact as capped, and the rules that read it skip the pair rather than read a
 #: partial set as findings appearing. Upgrade path: a per-finding table.
 MAX_TRACKED_FINDINGS = 5000
+#: Rows fetched at a time while reading findings up to that cap.
+FINDING_CHUNK = 1000
 #: Severities a finding must reach to be tracked: the security gate's default
 #: ``--fail-on``, and the top of the health ladder.
 SECURITY_SEVERITIES = frozenset({"high", "critical"})
@@ -383,9 +386,26 @@ async def repo_facts(session: Any, repository_id: str) -> dict[str, Any]:
     }
 
 
-def _tracked(found: dict[str, list[Any]], version: int) -> dict[str, Any]:
-    if len(found) > MAX_TRACKED_FINDINGS:
-        return {"basis": "capped", "version": version}
+async def _tracked(
+    session: Any, query: Any, keyed: Callable[[Any], tuple[str, list[Any]] | None], version: int
+) -> dict[str, Any]:
+    """The findings of *query* as *keyed* maps each row (``None`` drops it).
+
+    Rows are read in chunks and the read stops after the chunk that passes
+    the cap. A ``LIMIT`` would count rows that *keyed* drops or that share a key,
+    and so could store a partial set as measured. Those rows are still read,
+    but only one chunk is held at a time.
+    """
+    found: dict[str, list[Any]] = {}
+    # Without ``yield_per`` the ORM fetches every row before the first chunk.
+    rows = await session.stream(query.execution_options(yield_per=FINDING_CHUNK))
+    try:
+        async for chunk in rows.partitions():
+            found.update(item for row in chunk if (item := keyed(row)) is not None)
+            if len(found) > MAX_TRACKED_FINDINGS:
+                return {"basis": "capped", "version": version}
+    finally:
+        await rows.close()
     return {"basis": "measured", "version": version, "findings": dict(sorted(found.items()))}
 
 
@@ -405,29 +425,23 @@ async def _security_facts(session: Any, repository_id: str) -> dict[str, Any]:
     from repowise.core.analysis.security.patterns import SECURITY_SCANNER_VERSION
     from repowise.core.persistence.models import SecurityFinding
 
-    rows = await session.execute(
-        select(
-            SecurityFinding.file_path,
-            SecurityFinding.kind,
-            SecurityFinding.severity,
-            SecurityFinding.snippet,
-            SecurityFinding.line_number,
-        ).where(
-            SecurityFinding.repository_id == repository_id,
-            func.coalesce(SecurityFinding.commit_sha, "") == "",
-            SecurityFinding.severity.in_(sorted(SECURITY_SEVERITIES)),
-        )
+    query = select(
+        SecurityFinding.file_path,
+        SecurityFinding.kind,
+        SecurityFinding.severity,
+        SecurityFinding.snippet,
+        SecurityFinding.line_number,
+    ).where(
+        SecurityFinding.repository_id == repository_id,
+        func.coalesce(SecurityFinding.commit_sha, "") == "",
+        SecurityFinding.severity.in_(sorted(SECURITY_SEVERITIES)),
     )
-    found = {
-        fingerprint_of(r.file_path, r.kind, r.snippet or ""): [
-            r.kind,
-            r.severity,
-            r.file_path,
-            r.line_number,
-        ]
-        for r in rows
-    }
-    return _tracked(found, SECURITY_SCANNER_VERSION)
+
+    def keyed(r: Any) -> tuple[str, list[Any]]:
+        key = fingerprint_of(r.file_path, r.kind, r.snippet or "")
+        return key, [r.kind, r.severity, r.file_path, r.line_number]
+
+    return await _tracked(session, query, keyed, SECURITY_SCANNER_VERSION)
 
 
 async def _health_facts(session: Any, repository_id: str) -> dict[str, Any]:
@@ -440,35 +454,39 @@ async def _health_facts(session: Any, repository_id: str) -> dict[str, Any]:
     generated and vendored code.
     """
     from repowise.core.analysis.health.finding_identity import FINDING_ID_VERSION
-    from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.code_origin import origins_of
-    from repowise.core.persistence.models import HealthFinding, HealthSnapshot
+    from repowise.core.persistence.models import HealthFileMetric, HealthFinding, HealthSnapshot
 
-    rows = (
-        await session.execute(
-            select(
-                HealthFinding.public_id,
-                HealthFinding.file_path,
-                HealthFinding.biomarker_type,
-                HealthFinding.severity,
-                HealthFinding.function_name,
-            ).where(
-                HealthFinding.repository_id == repository_id,
-                HealthFinding.status == "open",
-                HealthFinding.public_id.is_not(None),
-                HealthFinding.queue_eligible.is_(True),
-                HealthFinding.severity.in_(sorted(HEALTH_SEVERITIES)),
-            )
+    query = (
+        select(
+            HealthFinding.public_id,
+            HealthFinding.file_path,
+            HealthFinding.biomarker_type,
+            HealthFinding.severity,
+            HealthFinding.function_name,
+            HealthFileMetric.code_origin,
         )
-    ).all()
-    paths = sorted({r.file_path for r in rows})
-    origins = origins_of(paths, await stored_origins(session, repository_id, paths))
-    found = {
-        r.public_id: [r.biomarker_type, r.severity, r.file_path, r.function_name]
-        for r in rows
-        if origins[r.file_path] == "production"
-    }
-    facts = _tracked(found, FINDING_ID_VERSION)
+        .outerjoin(
+            HealthFileMetric,
+            (HealthFileMetric.repository_id == HealthFinding.repository_id)
+            & (HealthFileMetric.file_path == HealthFinding.file_path),
+        )
+        .where(
+            HealthFinding.repository_id == repository_id,
+            HealthFinding.status == "open",
+            HealthFinding.public_id.is_not(None),
+            HealthFinding.queue_eligible.is_(True),
+            HealthFinding.severity.in_(sorted(HEALTH_SEVERITIES)),
+        )
+    )
+
+    def keyed(r: Any) -> tuple[str, list[Any]] | None:
+        path = r.file_path
+        if origins_of([path], {path: r.code_origin})[path] != "production":
+            return None
+        return r.public_id, [r.biomarker_type, r.severity, path, r.function_name]
+
+    facts = await _tracked(session, query, keyed, FINDING_ID_VERSION)
     facts["snapshot_id"] = await session.scalar(
         select(HealthSnapshot.id)
         .where(HealthSnapshot.repository_id == repository_id)

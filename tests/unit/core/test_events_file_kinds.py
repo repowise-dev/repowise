@@ -269,6 +269,93 @@ async def test_file_level_kinds_reach_the_jsonl_sink_once(repo_db, monkeypatch):
     )
 
 
+async def _facts_and_rows_read(factory, repo_id, fact, monkeypatch):
+    """*fact* of the repository row, and how many rows its findings read
+    fetched from the database cursor, in chunks of two."""
+    from sqlalchemy.dialects.sqlite.aiosqlite import AsyncAdapt_aiosqlite_ss_cursor as Cursor
+
+    from repowise.core.persistence.database import get_session
+
+    fetched = []
+
+    def _counted(fetch):
+        def _fetch(*args, **kwargs):
+            rows = fetch(*args, **kwargs)
+            fetched.append(len(rows))
+            return rows
+
+        return _fetch
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshot_mod, "FINDING_CHUNK", 2)
+        for name in ("fetchmany", "fetchall"):
+            patch.setattr(Cursor, name, _counted(getattr(Cursor, name)))
+        async with get_session(factory) as session:
+            facts = await getattr(snapshot_mod, fact)(session, repo_id)
+    return facts, sum(fetched)
+
+
+@pytest.mark.asyncio
+async def test_the_security_read_stops_past_the_cap_and_repeats_do_not_fill_it(
+    repo_db, monkeypatch
+):
+    monkeypatch.setattr(snapshot_mod, "MAX_TRACKED_FINDINGS", 3)
+    factory, repo_id, _root = repo_db
+    # Five identical lines of one file are one finding, so with two more the
+    # seven rows are exactly the cap.
+    repeats = [_security(repo_id, "a.py", "eval_call", "high", n, "eval(x)") for n in range(1, 6)]
+    others = [_security(repo_id, p, "eval_call", "high", 1, "eval(x)") for p in ("b.py", "c.py")]
+    await _seed(factory, [*repeats, *others])
+    facts, _ = await _facts_and_rows_read(factory, repo_id, "_security_facts", monkeypatch)
+    assert facts["basis"] == "measured"
+    assert {f[2] for f in facts["findings"].values()} == {"a.py", "b.py", "c.py"}
+
+    await _seed(factory, [_security(repo_id, "d.py", "eval_call", "high", 1, "eval(x)")])
+    facts, _ = await _facts_and_rows_read(factory, repo_id, "_security_facts", monkeypatch)
+    assert facts["basis"] == "capped" and "findings" not in facts
+
+    await _seed(
+        factory,
+        [_security(repo_id, f"z{n}.py", "eval_call", "high", 1, "eval(x)") for n in range(20)],
+    )
+    facts, read = await _facts_and_rows_read(factory, repo_id, "_security_facts", monkeypatch)
+    assert facts["basis"] == "capped" and 4 <= read <= 10  # of 28
+
+
+@pytest.mark.asyncio
+async def test_the_health_read_stops_past_the_cap_and_filtered_rows_do_not_fill_it(
+    repo_db, monkeypatch
+):
+    monkeypatch.setattr(snapshot_mod, "MAX_TRACKED_FINDINGS", 3)
+    factory, repo_id, _root = repo_db
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/a.py", "production"),
+            _health_file(repo_id, "app/gen.py", "generated"),
+            *[_health_finding(repo_id, f"hf_gen{n}", "app/gen.py", "high") for n in range(5)],
+            # No stored origin: the path decides.
+            _health_finding(repo_id, "hf_unscored_test", "tests/test_b.py", "high"),
+            _health_finding(repo_id, "hf_unscored", "app/b.py", "high"),
+            _health_finding(repo_id, "hf_1", "app/a.py", "high"),
+            _health_finding(repo_id, "hf_2", "app/a.py", "critical"),
+        ],
+    )
+    facts, _ = await _facts_and_rows_read(factory, repo_id, "_health_facts", monkeypatch)
+    assert facts["basis"] == "measured"
+    assert set(facts["findings"]) == {"hf_unscored", "hf_1", "hf_2"}
+
+    await _seed(factory, [_health_finding(repo_id, "hf_3", "app/a.py", "high")])
+    facts, _ = await _facts_and_rows_read(factory, repo_id, "_health_facts", monkeypatch)
+    assert facts["basis"] == "capped" and "findings" not in facts
+
+    await _seed(
+        factory, [_health_finding(repo_id, f"hf_z{n}", "app/a.py", "high") for n in range(20)]
+    )
+    facts, read = await _facts_and_rows_read(factory, repo_id, "_health_facts", monkeypatch)
+    assert facts["basis"] == "capped" and 4 <= read <= 12  # of 30
+
+
 @pytest.mark.asyncio
 async def test_a_kind_switched_off_stores_nothing(repo_db, monkeypatch):
     factory, repo_id, root = repo_db
