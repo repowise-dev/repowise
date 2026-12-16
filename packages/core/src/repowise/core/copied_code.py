@@ -1,0 +1,328 @@
+"""What a checkout says about code copied into it from another project.
+
+Evidence for the vendored rule in :mod:`repowise.core.code_origin`, which is the
+only caller: ask that module where a file comes from, never this one.
+
+A copy kept in a first-party tree still names its source: in the copyright
+notice at its top, in the license text it carries, or in the README beside it.
+None of those means anything alone. A contributor's own notice, an employer's,
+or the one a fork inherited looks the same on its own line, so a notice is read
+against the rest of the repository: whose name the license file and the other
+files carry, and whether the repository writes license texts into its files.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import PurePosixPath
+
+__all__ = ["comment_text", "holds_copied_notice", "in_copied_package", "in_readme_copy", "squash"]
+
+# Longest first, so "/*" is stripped whole rather than as "/".
+_COMMENT_PREFIXES: tuple[str, ...] = ("<!--", "//", "/*", "--", "#", "*", ";")
+_PREAMBLE_PREFIXES = ("package ", "import ", "from ", "using ", "<?php", "@file:")
+_HEAD_BYTES = 4096
+
+
+def squash(text: str) -> str:
+    """Lowercase alphanumerics only, so ``my-lib`` and ``MyLib`` compare equal."""
+    return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def comment_text(line: str) -> str | None:
+    """The text of a comment line, None for anything else."""
+    for prefix in _COMMENT_PREFIXES:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return None
+
+
+# --------------------------------------------------------------------------
+# The notice at a file's top
+# --------------------------------------------------------------------------
+
+# The line must open with the notice: "the above copyright notice" and "THE
+# COPYRIGHT HOLDERS" are the license's own words, not a holder.
+_YEARS = r"(?:(?:\d{4}|present|now)[\s,\-\u2013]*)*"
+_COPYRIGHT_RE = re.compile(
+    r"^\W*(?:SPDX-FileCopyrightText:\s*)?(?:portions\s+)?"
+    r"(?:copyright\b(?:\s*(?:\(c\)|\u00a9|&copy;))?|\(c\)|\u00a9)[\s:,]*"
+    rf"{_YEARS}(?:by\s+)?(?P<holder>[^\W_].*)$",
+    re.IGNORECASE,
+)
+# Where the holder's name ends.
+_HOLDER_END_RE = re.compile(
+    r"\s*(?:[<(,;|]|https?:|\.(?:\s|$)|\s-\s|\ball rights\b|\b(?:and|&)\s+(?:other|individual|its)\b"
+    r"|\band/or\b|\band contributors\b|\binc\b|\bllc\b|\bltd\b|\bcorp\b)",
+    re.IGNORECASE,
+)
+_NOT_HOLDERS = frozenset({"", "notice", "holder", "holders", "owner", "owners", "and", "in"})
+# A holder that names a project rather than a person or a company. "The original
+# author or authors" names nobody, and a bare foundation is as often the
+# company's own former name.
+_PROJECT_HOLDER_RE = re.compile(
+    r"(?!.*\boriginal authors?\b)\w[\w.\- ]*\s(?:project|authors|software foundation)$",
+    re.IGNORECASE,
+)
+# License texts meant to travel with the code they cover. A GPL or Apache notice
+# only points at the license, so any file of the repository may carry one.
+_LICENSE_TEXTS = (
+    ("mit", "permission is hereby granted, free of charge"),
+    ("bsd", "redistribution and use in source and binary forms"),
+    ("isc", "permission to use, copy, modify"),
+    ("zlib", "this software is provided 'as-is'"),
+)
+
+
+@dataclass(frozen=True)
+class _Notice:
+    holders: frozenset[str]
+    project_holders: frozenset[str]
+    license_text: str | None
+
+
+_NO_NOTICE = _Notice(frozenset(), frozenset(), None)
+
+
+def _leading_comments(head: str) -> Iterator[str]:
+    """The comment lines above a file's first line of code."""
+    in_block = False
+    for raw in head.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        text = line if in_block else comment_text(line)
+        if text is None:
+            if not line.startswith(_PREAMBLE_PREFIXES):
+                return
+            continue
+        yield text
+        in_block = (in_block or line.startswith("/*")) and "*/" not in line
+
+
+@lru_cache(maxsize=256)
+def _notice(head: str) -> _Notice:
+    if "opyright" not in head and "OPYRIGHT" not in head and "(c)" not in head.lower():
+        return _NO_NOTICE
+    lines = list(_leading_comments(head))
+    names = set()
+    for line in lines:
+        match = _COPYRIGHT_RE.match(line)
+        if match:
+            names.add(_HOLDER_END_RE.split(match.group("holder"), maxsplit=1)[0].strip(" .*/"))
+    words = " ".join(" ".join(line.strip("* ") for line in lines).lower().split())
+    return _Notice(
+        frozenset(key for n in names if (key := squash(n)) not in _NOT_HOLDERS),
+        frozenset(squash(n) for n in names if _PROJECT_HOLDER_RE.match(n)),
+        next((name for name, phrase in _LICENSE_TEXTS if phrase in words), None),
+    )
+
+
+# --------------------------------------------------------------------------
+# Whose repository it is
+# --------------------------------------------------------------------------
+
+# Enough files to see every holder that owns a share of the repository, spread
+# evenly over it, without reading a large tree twice.
+_SURVEY_FILES = 4000
+# A holder on more than this share of the files is one of the repository's own:
+# a fork keeps its upstream's notices, a company's first-party code carries the
+# company's.
+_OWN_SHARE = 0.05
+# Folders a repository keeps libraries in. ``lib`` is as often its own code, so
+# the library's folder below the shelf has to carry someone else's notices, and
+# in a repository that keeps most of its code on a shelf the name says nothing.
+_SHELVES = frozenset(
+    {"lib", "libs", "library", "libraries", "external", "externals", "extern", "contrib", "ext"}
+)
+_SHELVED_SHARE = 0.5
+# A holder on more than this share of the files off the shelves writes here too.
+_OFF_SHELF_SHARE = 0.01
+# A license text on more than this share is the repository's own habit, and a
+# contributor's file there carries the contributor's name under it.
+_TEXT_SHARE = 0.01
+_LICENSE_NAMES = ("license", "licence", "copying", "copyright", "unlicense", "authors")
+
+
+@dataclass(frozen=True)
+class _Survey:
+    own: frozenset[str]
+    own_off_shelf: frozenset[str]
+    has_shelves: bool
+    license_texts: frozenset[str]
+    license_files: str
+
+    def owns(self, holder: str, *, off_shelf: bool = False) -> bool:
+        own = self.own_off_shelf if off_shelf else self.own
+        return holder in own or holder in self.license_files
+
+
+def _read_head(path: str) -> str:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+# Ceiling: memoised per root for the process, like the docs-site check, so a
+# long-running process keeps its first answer until it restarts.
+@lru_cache(maxsize=64)
+def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
+    from .fs_walk import INDEX_BLOCKED_DIRS, walk_repo
+
+    files = sorted(
+        os.path.join(folder, name)
+        for folder, _subdirs, names in walk_repo(root, prune_dirs=INDEX_BLOCKED_DIRS)
+        for name in names
+        if name.lower().endswith(suffixes)
+    )
+    sample = files[:: len(files) // _SURVEY_FILES + 1]
+    holders: Counter[str] = Counter()
+    off_shelf: Counter[str] = Counter()
+    off_shelf_files = 0
+    texts: Counter[str] = Counter()
+    for path in sample:
+        notice = _notice(_read_head(path))
+        holders.update(notice.holders)
+        if _shelf_index(os.path.relpath(path, root).replace(os.sep, "/").split("/")[:-1]) is None:
+            off_shelf_files += 1
+            off_shelf.update(notice.holders)
+        if notice.license_text:
+            texts[notice.license_text] += 1
+    return _Survey(
+        frozenset(h for h, n in holders.items() if n > len(sample) * _OWN_SHARE),
+        frozenset(h for h, n in off_shelf.items() if n > off_shelf_files * _OFF_SHELF_SHARE),
+        off_shelf_files > len(sample) * _SHELVED_SHARE,
+        frozenset(t for t, n in texts.items() if n > len(sample) * _TEXT_SHARE),
+        _license_files(root),
+    )
+
+
+def _shelf_index(folders: list[str]) -> int | None:
+    return next((i for i, name in enumerate(folders) if name.lower() in _SHELVES), None)
+
+
+def _license_files(root: str) -> str:
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return ""
+    return squash(
+        " ".join(
+            _read_head(os.path.join(root, n))
+            for n in sorted(names)
+            if n.lower().startswith(_LICENSE_NAMES)
+        )
+    )
+
+
+def _foreign(
+    notice: _Notice, survey: _Survey, project: str, *, off_shelf: bool = False
+) -> bool:
+    """Whether the notice names holders and none of them is the repository's."""
+    return bool(notice.holders) and not any(
+        survey.owns(h, off_shelf=off_shelf) or (project and project in h) for h in notice.holders
+    )
+
+
+def holds_copied_notice(head: str, root: str, project: str | None, suffixes: tuple[str, ...]) -> bool:
+    """Whether the notice at the file's top names another project.
+
+    Either its holder is a project that is not this one ("The Android Open
+    Source Project" on a class copied into an app), or it carries a whole
+    license text under someone else's name in a repository that does not write
+    that text into its own files.
+    """
+    notice = _notice(head)
+    if not notice.project_holders and not notice.license_text:
+        return False
+    survey = _survey(root, suffixes)
+    if not _foreign(notice, survey, squash(project or os.path.basename(root))):
+        return False
+    return bool(notice.project_holders) or notice.license_text not in survey.license_texts
+
+
+# --------------------------------------------------------------------------
+# A library's folder on a shelf
+# --------------------------------------------------------------------------
+
+_PACKAGE_FILES = 200
+
+
+def in_copied_package(
+    normalized: str, root: str, project: str | None, suffixes: tuple[str, ...]
+) -> bool:
+    """Whether a folder between a library shelf and the file is a copied library."""
+    parts = normalized.split("/")[:-1]
+    shelf = _shelf_index(parts)
+    if shelf is None:
+        return False
+    name = squash(project or os.path.basename(root))
+    return any(
+        _is_copied_package(os.path.join(root, *parts[: i + 1]), root, name, suffixes)
+        for i in range(shelf + 1, len(parts))
+    )
+
+
+@lru_cache(maxsize=4096)
+def _is_copied_package(folder: str, root: str, project: str, suffixes: tuple[str, ...]) -> bool:
+    """Whether most files in *folder* carry a notice, and none is the repository's."""
+    from .fs_walk import walk_repo
+
+    files = [
+        os.path.join(here, name)
+        for here, _subdirs, names in walk_repo(folder)
+        for name in names
+        if name.lower().endswith(suffixes)
+    ][:_PACKAGE_FILES]
+    notices = [n for n in map(_notice, map(_read_head, files)) if n.holders]
+    if len(notices) * 2 < len(files) or not notices:
+        return False
+    survey = _survey(root, suffixes)
+    return survey.has_shelves and all(
+        _foreign(n, survey, project, off_shelf=True) for n in notices
+    )
+
+
+# --------------------------------------------------------------------------
+# A README that says the folder is a copy
+# --------------------------------------------------------------------------
+
+_README_RE = re.compile(r"^readme(?:\.(?:md|markdown|adoc|rst|txt))?$", re.IGNORECASE)
+_README_LINES = 15
+# The sentence has to be about the folder: it opens with "This is", "This
+# source was", "These files are", or with the verb itself.
+_COPY_SENTENCE_RE = re.compile(
+    r"^\W*(?:(?:this|these|the)\s+(?:[\w`'.\-]+\s+){0,4}?(?:is|are|was|were|has been|have been)\s+"
+    r"(?:[\w`'\-]+\s+){0,3}?)?"
+    r"(?:(?:copy|copies|fork|vendored (?:copy|version|fork))\s+of\b"
+    r"|(?:forked|copied|vendored|taken|imported)\s+(?:\w+\s+)?from\b)",
+    re.IGNORECASE,
+)
+
+
+def in_readme_copy(normalized: str, root: str) -> bool:
+    """Whether a README above the file, below the root, says its folder is a copy."""
+    parts = PurePosixPath(normalized).parts[:-1]
+    return any(
+        _readme_says_copy(os.path.join(root, *parts[: i + 1])) for i in range(len(parts))
+    )
+
+
+@lru_cache(maxsize=16384)
+def _readme_says_copy(folder: str) -> bool:
+    try:
+        names = [n for n in os.listdir(folder) if _README_RE.match(n)]
+    except OSError:
+        return False
+    for name in names:
+        lines = [x for x in _read_head(os.path.join(folder, name)).splitlines() if x.strip()]
+        if any(_COPY_SENTENCE_RE.match(line) for line in lines[:_README_LINES]):
+            return True
+    return False

@@ -158,6 +158,19 @@ _NEXT_APP_ROUTE_STEMS: frozenset[str] = frozenset(
 )  # fmt: skip
 _PAGE_EXTS: frozenset[str] = frozenset({".vue", ".svelte", ".astro", ".md", ".mdx"})
 
+# A JVM build module of shared test helpers (``orders-test-utilities/src/main/java``):
+# its main source set is what other modules' tests compile against. Only with the
+# JVM source-set shape: npm packages of the same name are published entry points.
+_JVM_SUPPORT_MODULE_WORDS: frozenset[str] = frozenset(
+    {"utilities", "utils", "util", "support", "fixtures", "helpers", "harness"}
+)
+
+# CumulusCI keeps a project's Robot Framework suites in ``robot/<project>/tests/``
+# and the Python keywords and page objects they load in
+# ``robot/<project>/resources/``.
+_ROBOT_DIR = "robot"
+_ROBOT_RESOURCES_DIR = "resources"
+
 # The separators a directory segment splits into words on.
 _SEGMENT_WORD_SEPARATORS = re.compile(r"[-_.]+")
 
@@ -720,6 +733,9 @@ def _classify_with_context(
     ):
         return "support"
 
+    if not named_test and _is_suite_helper(segments, filename):
+        return "support"
+
     # ``.github/`` holds CI workflows, actions, issue templates and agent
     # instructions, so no directory there makes a test tree, however it is named
     # (``skills/unit-tests/SKILL.md``). Only a test-shaped source file counts:
@@ -751,6 +767,24 @@ def _classify_with_context(
     if not named_test and _is_support_in_test_tree(segments, filename):
         return "support"
     return "test"
+
+
+def _is_suite_helper(segments: list[str], filename: str) -> bool:
+    """A shared test-helper module's source, or a Robot Framework suite's Python."""
+    if (
+        segments[:1] == [_ROBOT_DIR]
+        and segments[2:3] == [_ROBOT_RESOURCES_DIR]
+        and filename.lower().endswith(".py")
+    ):
+        return True
+    return any(
+        segments[i + 1] == "src"
+        and segments[i + 3] in _JVM_SOURCE_ROOTS
+        and len(words := _words(seg)) > 2
+        and words[-2] == "test"
+        and words[-1] in _JVM_SUPPORT_MODULE_WORDS
+        for i, seg in enumerate(segments[:-3])
+    )
 
 
 def _is_support_in_test_tree(segments: list[str], filename: str) -> bool:
