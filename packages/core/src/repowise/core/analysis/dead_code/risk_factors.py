@@ -149,6 +149,8 @@ _DIRECTORY_RISK_TOKENS: dict[str, str] = {
     "static": "asset",
     "www": "asset",
     "wwwroot": "asset",
+    "_static": "asset",
+    "staticresources": "asset",
 }
 
 # A script the browser runs as written, so a page or server can load it by URL.

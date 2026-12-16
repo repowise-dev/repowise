@@ -82,6 +82,7 @@ from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (
     IDENTIFIER_RE,
+    JS_IDENTIFIER_RE,
     clamp_named_types,
     clamp_path_mentions,
     clamp_unverified_absence,
@@ -410,9 +411,8 @@ class DeadCodeAnalyzer:
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
-        findings = clamp_template_scripts(
-            findings, [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
-        )
+        templates = [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
+        findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
         # name, which that search would read as a use elsewhere.
         findings = settle_platform_declarations(findings, self._source_map)
@@ -576,6 +576,9 @@ class DeadCodeAnalyzer:
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
             file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
+            if reason == TEMPLATE_REASON:
+                # A script's name may hold ``$``, which the plain shape splits.
+                file_tokens |= {m.decode("ascii") for m in JS_IDENTIFIER_RE.findall(blob)}
             tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
             self._unindexed_specifiers.update(
                 _module_key(m.group(1).decode("utf-8", "ignore"))
@@ -637,6 +640,10 @@ class DeadCodeAnalyzer:
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
             if not name or name not in tokens:
                 continue
+            if finding.kind is DeadCodeKind.UNUSED_EXPORT:
+                # The reason is what every surface shows, and "no importers" is
+                # the inference this file takes away.
+                finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
             finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
             finding.safe_to_delete = False
             finding.evidence.append(
