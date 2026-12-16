@@ -118,9 +118,7 @@ def test_a_post_commit_that_cannot_be_decoded_is_reported_not_raised(repo: Path)
     post_commit = _hook(repo, "post-commit")
     post_commit.parent.mkdir(parents=True, exist_ok=True)
     post_commit.write_bytes(b"\xff\xfe#!/bin/sh\nexit 0\n")
-    assert (
-        hooks.install(repo) == "not installed: the existing post-commit hook could not be read"
-    )
+    assert hooks.install(repo) == "not installed: the existing post-commit hook could not be read"
     assert post_commit.read_bytes() == b"\xff\xfe#!/bin/sh\nexit 0\n"
 
 
