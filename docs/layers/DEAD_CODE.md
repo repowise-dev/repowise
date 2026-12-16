@@ -112,8 +112,8 @@ export with strong evidence".
 - **Confidence** below `0.7`.
 - **Runtime-load path:** config, environment, bootstrap, database, script,
   served-asset or Salesforce Aura bundle paths. Served assets are files under
-  `public/`, `static/`, `_static/`, `www/`, `wwwroot/` or `staticresources/`,
-  and `.js` and `.mjs` files under `src/main/resources/` or `src/main/webapp/`.
+  `public/`, `static/`, `_static/`, `www/`, `wwwroot/`, `WebContent/` or
+  `staticresources/`, and `.js` and `.mjs` files under `src/main/resources/` or `src/main/webapp/`.
 - **Loaded by a template:** a server template names the export, or the file is
   a browser script in or below a folder that holds a template, as in a theme.
   A page can load such a script by URL. A browser script is a `.js` or `.mjs`

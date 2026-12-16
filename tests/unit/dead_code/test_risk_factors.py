@@ -47,6 +47,7 @@ from tests.unit.dead_code._helpers import _build_graph, _old_date
         ("static/legacy.js", {"asset"}),
         ("src/Web/wwwroot/js/cart.js", {"asset"}),
         ("docs/_static/cart.mjs", {"asset"}),
+        ("shop/WebContent/js/cart.mjs", {"asset"}),
         ("main/staticresources/checkout/cart.js", {"asset"}),
         # Copied as they are into a jar or war, then loaded by name.
         ("ui/src/main/resources/theme/login/js/auth.js", {"asset"}),

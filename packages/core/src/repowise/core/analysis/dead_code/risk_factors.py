@@ -149,6 +149,7 @@ _DIRECTORY_RISK_TOKENS: dict[str, str] = {
     "static": "asset",
     "www": "asset",
     "wwwroot": "asset",
+    "webcontent": "asset",
     "_static": "asset",
     "staticresources": "asset",
 }

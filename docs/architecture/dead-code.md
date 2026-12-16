@@ -94,7 +94,7 @@ Filename split on `. _ -`; directory segments matched whole.
 | `bootstrap` | `bootstrap`, `startup`, `entrypoint` | `bootstrap` |
 | `database` | `database`, `db`, `schema`, `seed`, `seeds`, `migration`, `migrations`, `datastore`, `sqlite` | `database`, `db`, `migrations` |
 | `script` | none | `scripts`, `bin`, `tasks` |
-| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `_static`, `www`, `wwwroot`, `staticresources` |
+| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `_static`, `www`, `wwwroot`, `webcontent`, `staticresources` |
 
 A `.js` or `.mjs` file under `src/main/resources/` or `src/main/webapp/` (or a
 Kotlin Multiplatform `src/<target>Main/resources/`) is an `asset` too: the
