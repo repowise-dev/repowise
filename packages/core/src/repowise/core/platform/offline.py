@@ -5,8 +5,9 @@ the hosted platform, the web UI download, runtime grammar downloads, the
 feedback relay) asks :func:`is_offline` or calls :func:`require_online`.
 :func:`apply_offline_env` tells the libraries that fetch on their own (the
 HuggingFace hub under fastembed, litellm's model price map, Next.js telemetry)
-to stay local too. Model providers the user configures are their own endpoints
-and are not blocked here.
+to stay local too. Endpoints the user configures (model and embedding
+providers, evidence sources, git remotes) and commands run to fetch something
+(``grammars fetch``, ``login``, plugin installs) are not blocked here.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ OFFLINE_ENV = "REPOWISE_OFFLINE"
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
-#: What each library reads to skip its own network calls. Applied with
-#: ``setdefault`` so a value the user set wins.
+#: What each library reads to skip its own network calls. Offline they are
+#: forced, so a value left over in the environment cannot reopen a download.
 _LIBRARY_OFFLINE_ENV = {
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
@@ -50,5 +51,4 @@ def apply_offline_env() -> None:
     read these once, at import time.
     """
     if is_offline():
-        for name, value in _LIBRARY_OFFLINE_ENV.items():
-            os.environ.setdefault(name, value)
+        os.environ.update(_LIBRARY_OFFLINE_ENV)

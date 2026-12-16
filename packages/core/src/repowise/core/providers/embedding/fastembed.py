@@ -20,6 +20,8 @@ from typing import Any
 # and a base install never needs fastembed.
 import fastembed
 
+from repowise.core.platform.offline import require_online
+
 _DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 # Widths of the fastembed models worth naming; any other model is asked once.
 _DIMS = {
@@ -144,6 +146,10 @@ class FastEmbedEmbedder:
             return model(local_files_only=True)
         except Exception:
             pass  # not cached yet
+        require_online(
+            f"The {self._model_name} embedding model",
+            f"Copy {cache_dir} from a connected machine that ran 'repowise reindex --embedder fastembed'.",
+        )
         if _download_once(self._model_name, cache_dir):
             return model(local_files_only=True)
         return model()

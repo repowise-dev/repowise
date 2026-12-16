@@ -1560,9 +1560,10 @@ any truthy value turns it off (cross-tool convention).
 `REPOWISE_OFFLINE` covers every connection repowise opens on its own behalf.
 A grammar that is not staged, or a web UI that is not cached, fails at once
 with the fix instead of downloading. The libraries under it (fastembed's
-HuggingFace hub, litellm's price map, Next.js) are told to stay local, and a
-value you set for their variables wins. Calls to a model or embedding provider
-you configure still go to that provider. `DO_NOT_TRACK` also turns off the PyPI
+HuggingFace hub, litellm's price map, Next.js) are told to stay local. What
+you point repowise at still connects: model and embedding providers, evidence
+sources, the git remote of a checkout the server manages, and commands run to
+fetch something (`grammars fetch`, `login`, plugin installs). `DO_NOT_TRACK` also turns off the PyPI
 release check and the `init` probe of signed-in agent CLIs.
 `REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
 check, so upgrade notices still show with telemetry off.
