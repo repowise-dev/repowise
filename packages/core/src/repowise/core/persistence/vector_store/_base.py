@@ -132,16 +132,28 @@ def consume_truncated_embed_count() -> int:
         return count
 
 
-def cap_embed_text(page_id: str, text: str) -> str:
+def cap_embed_text(page_id: str, text: str, embedder: object = None) -> str:
     """Return text bounded for one embedding input and report any loss.
 
     Both batch and single-item writers use this helper. Previously only the
     batch path applied the cap, so a page could succeed during generation but
     fail during ``doctor --repair`` or reindex's per-item isolation depending
     solely on which writer happened to touch it.
+
+    *embedder*, when the caller has it, decides whether the loss is worth
+    reporting: a keyless run's hash vectors carry no meaning, so a page cut
+    before a :class:`KeylessEmbedder` lost nothing anyone can search for, and
+    the closing summary would ask the user to look into a non-problem
+    (issue #7438). ``None`` fails open and reports, so raw callers without an
+    embedder in hand keep today's behaviour.
     """
     if len(text) <= EMBED_TEXT_MAX_CHARS:
         return text
+    if embedder is not None:
+        from repowise.core.providers.embedding.base import is_semantic_embedder
+
+        if not is_semantic_embedder(embedder):
+            return text[:EMBED_TEXT_MAX_CHARS]
     global _truncated_embed_count
     with _truncation_lock:
         _truncated_embed_count += 1
@@ -255,6 +267,7 @@ def _vocabulary(page_metadata: Mapping[str, object] | str | None) -> str:
 
 def iter_embed_chunks(
     items: list[tuple[str, str, dict]],
+    embedder: object = None,
 ) -> Iterator[tuple[list[tuple[str, str, dict]], list[str]]]:
     """Yield ``(chunk, capped_texts)`` slices sized for one embedder request.
 
@@ -273,7 +286,7 @@ def iter_embed_chunks(
     """
     for start in range(0, len(items), EMBED_BATCH_MAX_ITEMS):
         chunk = items[start : start + EMBED_BATCH_MAX_ITEMS]
-        yield chunk, [cap_embed_text(page_id, text) for page_id, text, _ in chunk]
+        yield chunk, [cap_embed_text(page_id, text, embedder) for page_id, text, _ in chunk]
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

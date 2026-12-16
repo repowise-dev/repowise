@@ -26,7 +26,7 @@ class InMemoryVectorStore(VectorStore):
         self._store: dict[str, tuple[list[float], dict]] = {}
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
+        vectors = await self._embedder.embed([cap_embed_text(page_id, text, self._embedder)])
         self._store[page_id] = (vectors[0], dict(metadata))
 
     async def embed_batch(self, items: list[tuple[str, str, dict]]) -> None:
@@ -35,7 +35,7 @@ class InMemoryVectorStore(VectorStore):
         # real embedder with real request limits.
         if not items:
             return
-        for chunk, texts in iter_embed_chunks(items):
+        for chunk, texts in iter_embed_chunks(items, self._embedder):
             vectors = await self._embedder.embed(texts)
             for (page_id, _text, metadata), vector in zip(chunk, vectors, strict=True):
                 self._store[page_id] = (vector, dict(metadata))

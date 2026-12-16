@@ -18,6 +18,26 @@ from repowise.core.persistence.vector_store import (
     reset_truncated_embed_count,
 )
 
+#: ``mock`` resolves to :class:`KeylessEmbedder`, whose truncation tally is now
+#: suppressed (issue #7438), so a test that wants the warning has to run a
+#: semantic embedder. The CLI's ``--embedder`` choices are fixed, so the test
+#: swaps the constructed embedder instead of the name.
+
+
+def _use_semantic_test_embedder(monkeypatch) -> None:
+    """Make a ``--embedder mock`` init embed with the semantic MockEmbedder."""
+    from repowise.cli.commands.init_cmd import generation
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    real_build_embedder = generation.build_embedder
+
+    def _build_embedder(name, repo_path=None, **kwargs):
+        if name == "mock":
+            return MockEmbedder()
+        return real_build_embedder(name, repo_path, **kwargs)
+
+    monkeypatch.setattr(generation, "build_embedder", _build_embedder)
+
 
 def test_truncated_embed_warning_formats_singular_and_plural() -> None:
     assert truncated_embed_warning(0) is None
@@ -52,6 +72,7 @@ def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
 ) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
     monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    _use_semantic_test_embedder(monkeypatch)
     _git_commit_big_repo(tmp_path)
 
     core_logger = logging.getLogger("repowise.core")
@@ -85,11 +106,10 @@ def test_init_emits_one_summary_warning_and_no_raw_log_without_verbose(
     assert "Run with -v to list" in normalized_stderr
 
 
-def test_init_verbose_surfaces_per_page_truncation_log(
-    tmp_path: Path, monkeypatch, caplog
-) -> None:
+def test_init_verbose_surfaces_per_page_truncation_log(tmp_path: Path, monkeypatch, caplog) -> None:
     monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
     monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    _use_semantic_test_embedder(monkeypatch)
     _git_commit_big_repo(tmp_path)
 
     core_logger = logging.getLogger("repowise.core")
@@ -120,14 +140,48 @@ def test_init_verbose_surfaces_per_page_truncation_log(
     assert any("embed_text_truncated" in r.getMessage() for r in caplog.records)
 
 
-def test_update_emits_summary_warning_for_truncated_pages(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_init_keyless_run_does_not_warn_about_truncation(tmp_path: Path, monkeypatch) -> None:
+    """A keyless run embeds nothing semantic, so a cut page is a non-problem (#7438)."""
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    monkeypatch.setenv("REPOWISE_NO_UPDATE_CHECK", "1")
+    _git_commit_big_repo(tmp_path)
+
+    core_logger = logging.getLogger("repowise.core")
+    prev_level = core_logger.level
+    try:
+        result = CliRunner(mix_stderr=False).invoke(
+            cli,
+            [
+                "init",
+                str(tmp_path),
+                "--no-workspace",
+                "--no-prose",
+                "--embedder",
+                "mock",
+                "-y",
+                "--no-editor-setup",
+                "--no-hook",
+                "--no-distill-hook",
+            ],
+        )
+    finally:
+        core_logger.setLevel(prev_level)
+        reset_truncated_embed_count()
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    normalized_stderr = " ".join(result.stderr.split())
+    assert "longer than the 16,000-character embedding input" not in normalized_stderr
+    assert "Run with -v to list" not in normalized_stderr
+
+
+def test_update_emits_summary_warning_for_truncated_pages(tmp_path: Path, monkeypatch) -> None:
     warnings_seen: list[str] = []
     monkeypatch.setattr("repowise.cli._helpers.console.warn", warnings_seen.append)
     monkeypatch.setattr(update_command_mod, "_prepare_repo", lambda _p: None)
     monkeypatch.setattr(update_command_mod, "refuse_user_config_root", lambda _p: None)
-    monkeypatch.setattr("repowise.cli.commands.sources_cmd.sync_after_update", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "repowise.cli.commands.sources_cmd.sync_after_update", lambda *_a, **_k: None
+    )
     monkeypatch.setattr(update_command_mod, "_sync_workspace_entry", lambda *_a, **_k: None)
 
     def _fake_update(_opts, _run):
