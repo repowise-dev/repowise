@@ -20,7 +20,6 @@ import httpx
 
 from .rest import ForgeApi, ForgeApiError
 
-API_VERSION = "5.0"
 #: Azure refuses an edit of another account's comment. The status it uses is
 #: not documented, so 400 counts too. Ceiling: a 400 for another reason would
 #: post a second thread, and the comment's size (a capped list of findings)
@@ -87,7 +86,8 @@ def threads_path(project: str, repository: str, pull_request: int) -> str:
     )
 
 
-_VERSION = {"api-version": API_VERSION}
+#: The oldest REST version Azure DevOps Server 2019 serves, which Services serves too.
+_VERSION = {"api-version": "5.0"}
 
 
 def summary_comments(
