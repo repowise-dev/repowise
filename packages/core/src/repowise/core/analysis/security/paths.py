@@ -71,6 +71,16 @@ _KEY_FILE_SUFFIXES = (".key", ".key.pem", "-key.pem", "_key.pem")
 _DEMO_KEY_FILE_NAME = re.compile(r"(?:test|example|sample|dummy|fake|mock)(?:[-_.]|\d)")
 
 
+# The same in code: ``TEST_FAKE_RSA_KEY = "-----BEGIN...``. ``test`` alone may name
+# a staging key.
+_DEMO_KEY_NAME = re.compile(r"(?i)(?<![a-z])(?:fake|dummy|mock|example|sample)(?![a-z])")
+
+
+def _is_demo_key_line(line: str) -> bool:
+    """Whether the line a PEM key opens on names it a demo one."""
+    return _DEMO_KEY_NAME.search(line.partition("-----BEGIN")[0]) is not None
+
+
 def _is_named_demo_key_file(name: str) -> bool:
     return name.endswith(_KEY_FILE_SUFFIXES) and bool(_DEMO_KEY_FILE_NAME.match(name))
 

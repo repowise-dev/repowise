@@ -18,18 +18,21 @@ _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
 # Letters and the marks that join the words of a name.
 _JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/][A-Za-z]+)*")
+# The same with a short number, so less sure (``pm-27086-reset``, ``hash_b64``).
+_JOINED_WORDS = re.compile(r"[A-Za-z]+(?:[-_.:+/](?:[A-Za-z]+\d{0,2}|\d{1,5}))*")
 _WORD_MAX = 20  # a longer run of letters is as random as any key
 
 # ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``,
-# and the prefix ``report-file-``.
+# and the prefix ``report-file-``. Six consonants in a row are a key's letters.
 _JOINED_LOWER_WORDS = re.compile(
+    r"(?!.*[b-df-hj-np-tv-xz]{6})"
     rf"[._-]?[a-z]{{1,{_WORD_MAX}}}"
     rf"(?:[+/][a-z]{{1,{_WORD_MAX}}}|(?:[-_.:][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}}|[-_.:/])?)"
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
-# ``[link removed]``, ``[GTM_ID]``: what stands where a value was or will be.
-_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?:[ _][A-Za-z]+)*\]")
+# ``[link removed]``, ``(removed)``, ``[GTM_ID]``: what stands where a value was or will be.
+_BRACKETED_TEXT = re.compile(r"[\[(][A-Za-z]+(?:[ _][A-Za-z]+)*[\])]")
 # A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``), a
 # translation lookup (``$t('accessKey')``) or a CSS variable (``var(--accent,
 # #61a8ff)``), read when the page is drawn.
@@ -51,10 +54,17 @@ _CODE_AFTER_STRING = re.compile(r"\s*\+\s.*")
 _QUERY_PARAMETER = re.compile(r"[?&][A-Za-z_]+=")
 # A leading ``--`` is a CSS custom property or a CLI flag.
 _FLAG = re.compile(r"--.*")
-_NAME_SHAPES = (_MARKUP_EXPRESSION, _CODE_AFTER_STRING, _QUERY_PARAMETER, _FLAG)
+# A shell command whose output is the value, even when its quotes cut it short.
+_COMMAND_OUTPUT = re.compile(r"\$\(.*")
+# The characters a generator draws from (``ABCDEFGHJK...abcdefghijk...23456789``).
+_ALPHABET = re.compile(r"(?=.*ABCDEFG)(?=.*abcdefg).{30,}")
+_NAME_SHAPES = (
+    _MARKUP_EXPRESSION, _CODE_AFTER_STRING, _COMMAND_OUTPUT, _QUERY_PARAMETER, _FLAG,
+    _BRACKETED_TEXT, _ALPHABET,
+)  # fmt: skip
 _PASSWORD_NAME_SHAPES = (*_NAME_SHAPES, _PASSWORD_SETTING_PATH)
 _SECRET_NAME_SHAPES = (
-    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
+    *_NAME_SHAPES, _JOINED_LOWER_WORDS, _AFFIX, _MEMBER_EXPRESSION,
 )  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
@@ -91,7 +101,7 @@ def _is_wordy(run: str) -> bool:
     ``oauth2`` and ``v1`` do, ``7f3a`` does not.
     """
     if run.isdigit():
-        return len(run) <= 8
+        return len(run) <= 6
     run = re.sub(r"\d{1,2}\Z", "", run)
     words = words_of(run)
     return run.isalpha() and (
@@ -218,12 +228,13 @@ def _may_name_something(kind: str, value: str, name: str) -> bool:
     words, name_words = words_of(value), words_of(name)
     if kind != "hardcoded_password" and _reads_as_one_word(value):
         return True
-    if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value) or not _is_all_wordy(value):
+    if len(words) < 2 or not _JOINED_WORDS.fullmatch(value) or not _is_all_wordy(value):
         return False
     if not _ROLE_WORDS.isdisjoint(name_words):
         return True
     if kind == "hardcoded_password":
-        return len(name_words) > 1 and _repeats(words, name_words)
+        # ``password_hash_b64`` goes on past the keyword too.
+        return "password" in words[:-1] or (len(name_words) > 1 and _repeats(words, name_words))
     return not _CREDENTIAL_WORDS.isdisjoint(words)
 
 

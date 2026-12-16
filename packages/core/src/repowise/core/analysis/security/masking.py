@@ -24,7 +24,8 @@ _RUST_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-
 _NESTED_COMMENT_SUFFIXES = (".kt", ".kts", ".scala", ".sc", ".swift", ".rs", ".dart")
 _RAW_BACKTICK_SUFFIXES = (".go",)
 _MARKUP_SUFFIXES = (".xml", ".html", ".htm", ".cshtml", ".razor", ".vue", ".svelte", ".xaml", ".axaml")
-_MARKUP_COMMENT = re.compile(r"<!--.*?-->", re.S)
+# Not a marker quoted in the script of a page (``const open = "<!--"``).
+_MARKUP_COMMENT = re.compile(r"""(?<!["'`])<!--.*?-->(?!["'`])""", re.S)
 
 
 def mask_dialect(file_path: str) -> dict[str, bool]:
