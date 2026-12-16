@@ -83,11 +83,12 @@ instead.
    export REPOWISE_OFFLINE=1
    ```
 
-3. The COBOL, Apex, Perl and Tcl grammars, and the SOQL and SOSL grammars
-   Apex reads string-literal queries with, download on first use. Run
-   `repowise grammars fetch grammars/` on a connected machine, copy
-   `grammars/` across and set `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor`
-   reports each grammar the repo needs and whether it is cached.
+3. The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come in the
+   `repowise-grammars` wheel, so step 1 brings them on Linux (glibc), macOS
+   15 or newer and Windows. On another platform, run `repowise grammars fetch
+   grammars/` on a connected machine, copy `grammars/` across and set
+   `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor` reports where each grammar
+   the repo needs loads from.
 4. Index keyless: `repowise init --yes --no-prose`.
 5. For semantic search, run `ollama pull embeddinggemma` on a connected
    machine, copy Ollama's model folder (`~/.ollama/models` for a user install,

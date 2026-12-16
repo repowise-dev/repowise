@@ -82,13 +82,15 @@ nothing names and nothing falls through into, at low confidence and never
 deletion-ready. Apex dead-code findings are review-only, since the platform
 also reaches classes by name.
 
-The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use. Apex
-reads queries passed as string literals (`Database.query`, `Search.query`) with
-the SOQL and SOSL grammars. Offline, set
-`REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
-<dir>` stages that cache on a machine with network access, and you copy `<dir>`
-to the offline machine. `repowise doctor` reports whether each grammar is
-cached.
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise, so nothing downloads at
+runtime. Apex reads queries passed as string literals (`Database.query`,
+`Search.query`) with the SOQL and SOSL grammars. Wheels cover Linux (x86_64 and
+aarch64, glibc 2.17 or newer), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform the grammars download on first use.
+To use them there offline, run `repowise grammars fetch <dir>` on a machine
+with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise doctor` reports where each grammar loads from.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL

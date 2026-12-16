@@ -52,9 +52,14 @@ dependencies = [
     "tree-sitter-scala>=0.23,<1",
     "tree-sitter-php>=0.23,<1",
     "tree-sitter-pascal>=0.11,<1",
-    # No standalone Python wheel exists for COBOL. This pack supplies the
-    # maintained ABI-14 grammar and caches it on first use.
+    # No standalone Python wheel exists for COBOL, Apex, Tcl, SOQL or SOSL.
+    # This pack loads them, from repowise-grammars when it is installed and
+    # otherwise from a download on first use.
     "tree-sitter-language-pack>=1.14,<2",
+    # Those grammars prebuilt, so nothing downloads at runtime. Only where a
+    # platform wheel is published; a glibc or macOS too old for it gets the
+    # sdist, which holds no libraries and leaves the download in place.
+    "repowise-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64'))",
     "tree-sitter-luau>=1.2,<2",
     "tree-sitter-bash>=0.23,<1",
     "tree-sitter-gdscript>=6.1,<7",
@@ -209,7 +214,12 @@ members = [
     "packages/core",
     "packages/cli",
     "packages/server",
+    "packages/grammars",
 ]
+
+[tool.uv.sources]
+# Built from source here, with no libraries: tests exercise the download path.
+repowise-grammars = { workspace = true }
 
 [dependency-groups]
 dev = [
