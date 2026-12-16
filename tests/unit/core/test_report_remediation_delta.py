@@ -45,6 +45,10 @@ def _analysed(_repo: str, _path: str) -> str:
     return "analysed"
 
 
+def _changed(_repo: str, _path: str) -> bool:
+    return True
+
+
 def _states(delta: dict) -> dict[str, str]:
     return {row["id"]: row["state"] for row in delta["units"]}
 
@@ -76,7 +80,9 @@ def test_every_state_with_its_evidence() -> None:
         "src/loans/schedule.py": "analysed",
         "src/loans/rates.py": "parse_error",
     }
-    delta = compute_delta(baseline, current, file_state=lambda _r, p: files[p])
+    delta = compute_delta(
+        baseline, current, file_state=lambda _r, p: files[p], file_changed=_changed
+    )
     rows = {row["id"]: row for row in delta["units"]}
 
     assert _states(delta) == {
@@ -123,7 +129,7 @@ def test_stamp_mismatch_lists_units_but_counts_no_progress() -> None:
     current = _drop(_doc(), SECRET, ALLOCATE)
     current["generator"]["stamp"] = "h9.p9.g9.c9.s9"
     files = {"src/payments/config.py": "missing", "src/loans/schedule.py": "analysed"}
-    delta = compute_delta(_doc(), current, file_state=lambda _r, p: files[p])
+    delta = compute_delta(_doc(), current, file_state=lambda _r, p: files[p], file_changed=_changed)
     assert delta["comparable"] is False and "stamp" in delta["comparable_reason"]
     assert _states(delta)[SECRET] == "unknown" and _states(delta)[ALLOCATE] == "unknown"
     assert delta["counts"]["resolved_verified"] == delta["counts"]["resolved_removed"] == 0
@@ -134,7 +140,7 @@ def test_lost_input_makes_its_layer_not_assessed() -> None:
     baseline, current = _doc(), _drop(_doc(), CHAR_TESTS, ALLOCATE)
     baseline["repos"][0]["inputs"] = {"coverage": True}
     current["repos"][0]["inputs"] = {"coverage": False}
-    delta = compute_delta(baseline, current, file_state=_analysed)
+    delta = compute_delta(baseline, current, file_state=_analysed, file_changed=_changed)
     assert _states(delta)[CHAR_TESTS] == "not_assessed"
     assert _states(delta)[ALLOCATE] == "resolved_verified"  # health needs no coverage input
     assert delta["inputs"]["lost"] == {"lending": ["coverage"]}
@@ -186,7 +192,7 @@ def test_ambiguous_successor_does_not_relocate() -> None:
     current = _drop(_doc(), ALLOCATE)
     for n, path in enumerate(("src/loans/a.py", "src/loans/b.py")):
         current["units"].append(_moved_unit(base, ALLOCATE, f"ru_cccccccccc0{n}", path, "allocate"))
-    delta = compute_delta(base, current, file_state=_analysed)
+    delta = compute_delta(base, current, file_state=_analysed, file_changed=_changed)
     assert delta["relocated"] == {}
     assert _states(delta)[ALLOCATE] == "resolved_verified"
     assert len(delta["new_units"]) == 2
@@ -199,7 +205,7 @@ def test_earned_points_and_hours_come_from_the_baseline_estimate() -> None:
     current = _drop(_doc(), ALLOCATE)
     # The re-run estimates differently: the burn-down still reads the baseline.
     _unit(current, LATE_FEE)["effort"] = {"hours": [99.0, 99.0, 99.0], "breakdown": {}}
-    delta = compute_delta(base, current, file_state=_analysed)
+    delta = compute_delta(base, current, file_state=_analysed, file_changed=_changed)
     row = next(p for p in delta["packages"] if p["id"] == "wp-lending-loans-complexity")
     assert (row["units_resolved"], row["units_total"]) == (1, 2)
     assert (row["size_points_resolved"], row["size_points_total"]) == (3, 4)  # L=3 of L+S
@@ -254,6 +260,7 @@ def test_kpis_compare_only_repos_in_both_runs() -> None:
         "before": 7.2,
         "after": 7.6,
         "better": "higher",
+        "comparable": True,
     }
     assert kpis[("lending", "live_secrets")]["after"] == 0
     assert kpis[("lending", "dead_lines_high_tier")]["before"] == 26
@@ -279,7 +286,8 @@ async def test_index_readers_answer_from_graph_nodes_and_payoffs(tmp_path: Path)
 
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
-    (root / "src" / "excluded.py").write_text("x = 1\n", encoding="utf-8")
+    for name in ("excluded.py", "ok.py", "bad.py"):
+        (root / "src" / name).write_text("x = 1\n", encoding="utf-8")
     engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
     await init_db(engine)
     factory = create_session_factory(engine)
@@ -292,6 +300,8 @@ async def test_index_readers_answer_from_graph_nodes_and_payoffs(tmp_path: Path)
                     repository_id=repo.id, node_id="src/bad.py", node_type="file", has_error=True
                 ),
                 GraphNode(repository_id=repo.id, node_id="src/ok.py::f", node_type="function"),
+                # A stale node for a file deleted since: the deletion wins.
+                GraphNode(repository_id=repo.id, node_id="src/stale.py", node_type="file"),
             ]
         )
         plan = RefactoringSuggestion(
@@ -323,7 +333,165 @@ async def test_index_readers_answer_from_graph_nodes_and_payoffs(tmp_path: Path)
     assert state("app", "src/bad.py") == "parse_error"
     assert state("app", "src/excluded.py") == "not_indexed"
     assert state("app", "src/gone.py") == "missing"
+    assert state("app", "src/stale.py") == "missing"
     assert state("other", "src/ok.py") == "not_indexed"
     assert payoff("app", plan_id) == {"outcome": "superseded", "new_symbol": "src/ok.py::g"}
     assert payoff("app", "nope") is None
     await engine.dispose()
+
+
+def test_a_finding_gone_from_an_unchanged_file_is_not_progress() -> None:
+    current = _drop(_doc(), ALLOCATE)
+    unchanged = compute_delta(_doc(), current, file_state=_analysed, file_changed=lambda *_: False)
+    row = next(r for r in unchanged["units"] if r["id"] == ALLOCATE)
+    assert row["state"] == "unknown" and "unchanged" in row["evidence"][0]
+    cannot_tell = compute_delta(_doc(), current, file_state=_analysed)
+    assert _states(cannot_tell)[ALLOCATE] == "unknown"
+
+
+def test_a_measure_counts_only_for_what_the_unit_is_about() -> None:
+    current = _drop(_doc(), ALLOCATE)
+    peer = _moved_unit(_doc(), CHAR_TESTS, "ru_000000000002", "src/loans/schedule.py", "allocate")
+    peer["facts"]["coverage"] = {"pct": 80.0, "basis": "measured"}
+    current["units"].append(peer)
+    # Better coverage on allocate does not show its complexity was reduced.
+    delta = compute_delta(_doc(), current, file_state=_analysed)
+    assert _states(delta)[ALLOCATE] == "unknown"
+
+
+def test_a_mark_in_the_baseline_stays_withdrawn_when_the_unit_is_gone() -> None:
+    base = _doc()
+    _unit(base, OLD_RATE).update(status="ack", status_reason="kept for the plugin API")
+    delta = compute_delta(base, _drop(_doc(), OLD_RATE), file_state=_analysed)
+    row = next(r for r in delta["units"] if r["id"] == OLD_RATE)
+    assert row["state"] == "withdrawn" and row["reason"] == "kept for the plugin API"
+
+
+def test_an_out_of_scope_unit_claims_no_successor() -> None:
+    base, current = _doc(), _drop(_doc(), CHAR_TESTS)
+    base["repos"][0]["inputs"] = {"coverage": True}
+    moved = _moved_unit(base, CHAR_TESTS, "ru_eeeeeeeeeeee", "src/loans/alloc.py", "allocate")
+    current["units"].append(moved)
+    delta = compute_delta(base, current, file_state=_analysed)
+    assert _states(delta)[CHAR_TESTS] == "not_assessed"
+    assert delta["relocated"] == {} and delta["new_units"] == ["ru_eeeeeeeeeeee"]
+
+
+def test_a_package_with_an_unsized_unit_reports_no_hours() -> None:
+    base = _doc()
+    _unit(base, ALLOCATE)["effort"] = {"hours": [10.0, 15.0, 22.5], "breakdown": {}}
+    delta = compute_delta(base, _doc(), file_state=_analysed)
+    row = next(p for p in delta["packages"] if p["id"] == "wp-lending-loans-complexity")
+    assert row["hours_total"] is None and row["hours_resolved"] is None
+
+
+def test_changed_since_baseline_reads_git(tmp_path: Path) -> None:
+    import subprocess
+
+    from repowise.core.report.remediation.delta import changed_since_baseline
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("b = 1\n", encoding="utf-8")
+    git("add", "a.py", "b.py")
+    git("commit", "-q", "-m", "one")
+    first = git("rev-parse", "HEAD")
+    (tmp_path / "a.py").write_text("a = 2\n", encoding="utf-8")
+    git("commit", "-q", "-am", "two")
+
+    ctx = SimpleNamespace(repo_root=tmp_path, head_commit=git("rev-parse", "HEAD"))
+    base = {"repos": [{"alias": "app", "head_commit": first}]}
+    changed = changed_since_baseline({"app": ctx}, base)
+    assert changed("app", "a.py") is True and changed("app", "b.py") is False
+    lost = changed_since_baseline(
+        {"app": ctx}, {"repos": [{"alias": "app", "head_commit": "f" * 40}]}
+    )
+    assert lost("app", "a.py") is None
+
+
+def test_an_input_the_rerun_says_it_lacks_is_lost_without_a_baseline_record() -> None:
+    current = _drop(_doc(), CHAR_TESTS)
+    current["repos"][0]["inputs"] = {"coverage": False}
+    delta = compute_delta(_doc(), current, file_state=_analysed, file_changed=_changed)
+    assert _states(delta)[CHAR_TESTS] == "not_assessed"
+
+
+def test_a_same_name_unit_in_the_same_file_is_not_a_move() -> None:
+    base = _doc()
+    current = _drop(_doc(), ALLOCATE)
+    current["units"].append(
+        _moved_unit(base, ALLOCATE, "ru_ffffffffffff", "src/loans/schedule.py", "allocate")
+    )
+    delta = compute_delta(base, current, file_state=_analysed, file_changed=_changed)
+    assert delta["relocated"] == {} and delta["new_units"] == ["ru_ffffffffffff"]
+
+
+def test_a_payoff_new_symbol_pins_its_file() -> None:
+    base = _doc()
+    current = _drop(_doc(), LATE_FEE)
+    for uid, path in (("ru_111111111111", "src/loans/fees.py"), ("ru_222222222222", "src/x.py")):
+        current["units"].append(_moved_unit(base, LATE_FEE, uid, path, "compute_late_fee"))
+
+    def payoff(_repo: str, _plan: str):
+        return {"outcome": "target_changed", "new_symbol": "src/loans/fees.py::compute_late_fee"}
+
+    delta = compute_delta(base, current, file_state=_analysed, payoff=payoff)
+    assert delta["relocated"] == {LATE_FEE: "ru_111111111111"}
+
+
+def test_a_mark_on_the_moved_unit_withdraws_the_baseline_unit() -> None:
+    base = _doc()
+    current = _drop(_doc(), ALLOCATE)
+    moved = _moved_unit(base, ALLOCATE, "ru_aaaaaaaaaaaa", "src/loans/allocation.py", "allocate")
+    moved.update(status="false_positive", status_reason="generated code")
+    current["units"].append(moved)
+    row = compute_delta(base, current, file_state=_analysed)["units"][1]
+    assert row == {
+        "id": ALLOCATE,
+        "state": "withdrawn",
+        "reason": "generated code",
+        "evidence": ["marked false_positive"],
+        "relocated_to": "ru_aaaaaaaaaaaa",
+    }
+
+
+def test_frozen_unit_lists_carry_over_from_a_rerun_baseline() -> None:
+    base = _doc()
+    run2 = _drop(_doc(), OLD_RATE)
+    run2["packages"], _ = freeze_packages(base, run2["units"])
+    run3_units = _drop(_doc(), OLD_RATE)["units"]
+    kept, _ = freeze_packages(run2, run3_units)
+    dead = next(p for p in kept if p["id"] == "wp-lending-loans-dead-code")
+    assert dead["baseline_units"] == [OLD_RATE] and dead["units"] == []
+
+
+def test_malformed_estimates_and_locations_do_not_crash() -> None:
+    base = _doc()
+    _unit(base, ALLOCATE)["effort"] = {"hours": [1.0, None, 3.0], "breakdown": {}}
+    _unit(base, LATE_FEE)["effort"] = {"hours": [1.0, 2.0], "breakdown": {}}
+    _unit(base, SECRET)["locations"] = [None]
+    delta = compute_delta(base, _drop(_doc(), SECRET, ALLOCATE), file_state=_analysed)
+    row = next(p for p in delta["packages"] if p["id"] == "wp-lending-loans-complexity")
+    assert row["hours_total"] is None
+    assert _states(delta)[SECRET] == "unknown"
+
+
+def test_dead_lines_kpi_is_not_comparable_when_its_units_were_not_assessed() -> None:
+    current = _drop(_doc(), OLD_RATE)
+    files = {"src/loans/rates.py": "parse_error"}
+    delta = compute_delta(_doc(), current, file_state=lambda _r, p: files.get(p, "analysed"))
+    dead = next(
+        k for k in delta["kpis"] if k["kpi"] == "dead_lines_high_tier" and k["repo"] == "lending"
+    )
+    assert (dead["before"], dead["after"], dead["comparable"]) == (26, 0, False)
+    health = next(k for k in delta["kpis"] if k["kpi"] == "health_avg" and k["repo"] == "lending")
+    assert health["comparable"] is True

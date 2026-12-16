@@ -19,16 +19,19 @@ Three checks come before any unit counts as progress:
   in both runs, and the block names the repos left out.
 - **A fresh look.** A resolved claim needs the unit's file analysed again in
   the re-run, asked of *file_state*. A file the re-run could not parse or did
-  not index leaves the unit ``unknown``.
+  not index leaves the unit ``unknown``. A finding that is simply gone also
+  needs its file changed since the baseline commit (*file_changed*), or the
+  detector moved rather than the code.
 
 Relocation: a unit that disappears while a unit of the same kind on the same
 symbol name appears elsewhere (a Split File moved it), or whose plan payoff
 names its new target, maps to that unit and stays ``open``. It is neither
 resolved nor new.
 
-Packages are frozen at the baseline by :func:`freeze_packages`. The index
-reads that feed *file_state* and *payoff* are :func:`index_file_states` and
-:func:`index_plan_payoffs`. The core function stays pure.
+Packages are frozen at the baseline by :func:`freeze_packages`. The reads
+that feed *file_state*, *payoff* and *file_changed* are :func:`index_file_states`,
+:func:`index_plan_payoffs` and :func:`changed_since_baseline`. The core
+function stays pure.
 """
 
 from __future__ import annotations
@@ -46,6 +49,8 @@ FileState = Literal["analysed", "missing", "parse_error", "not_indexed"]
 FileStateFn = Callable[[str, str], FileState]
 #: ``(repo alias, plan id) -> {"outcome": ..., "new_symbol": ...}`` or ``None``.
 PayoffFn = Callable[[str, str], Mapping[str, Any] | None]
+#: ``(repo alias, path) -> bool``: changed since the baseline, ``None`` when unknown.
+FileChangedFn = Callable[[str, str], bool | None]
 
 #: The input each layer needs, by its key in a document's ``repos[].inputs``.
 #: A unit of the layer is ``not_assessed`` when the baseline had the input and
@@ -108,7 +113,7 @@ def _inputs(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _location(unit: Mapping[str, Any]) -> Mapping[str, Any]:
     locations = unit.get("locations") or ()
-    return locations[0] if locations else {}
+    return (locations[0] if locations else None) or {}
 
 
 def _symbol_name(symbol: str | None) -> str | None:
@@ -146,10 +151,26 @@ def _payoff_of(unit: Mapping[str, Any], payoff: PayoffFn | None) -> Mapping[str,
     return payoff(unit["repo"], plan["plan_id"])
 
 
+_ByName = Mapping[tuple[str, str, str], list[tuple[str, str]]]
+
+
 def _successor(
-    unit: Mapping[str, Any], by_name: Mapping[tuple[str, str, str], list[str]], name: str | None
+    unit: Mapping[str, Any],
+    by_name: _ByName,
+    name: str | None,
+    *,
+    path: str | None = None,
+    other_than: str | None = None,
 ) -> str | None:
-    hits = by_name.get((unit["repo"], unit["kind"], name or ""), [])
+    """The one new unit of *unit*'s repo and kind on *name*, or ``None``.
+
+    *path* pins the file, *other_than* excludes one.
+    """
+    hits = [
+        uid
+        for uid, where in by_name.get((unit["repo"], unit["kind"], name or ""), [])
+        if (path is None or where == path) and where != other_than
+    ]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -162,11 +183,12 @@ def relocations(
     """``old unit id -> new unit id`` for units that moved rather than closed.
 
     A baseline unit gone from the re-run maps to the one new unit of the same
-    repo and kind on the same symbol name (a Split File moved the symbol). A
-    plan whose payoff is ``superseded`` or ``target_changed`` maps to the new
-    unit on its payoff's ``new_symbol`` when it names one. An ambiguous match
-    (two candidates) maps nothing. A plan payoff ``applied`` is a fix, so it
-    never relocates.
+    repo and kind on the same symbol name in another file (a Split File moved
+    the symbol). A plan whose payoff is ``superseded`` or ``target_changed``
+    maps to the new unit on the payoff's ``new_symbol`` (that file and name),
+    or, with no new symbol, to the same name in any file, its own included.
+    An ambiguous match (two candidates) maps nothing. A plan payoff
+    ``applied`` is a fix, so it never relocates.
     """
     current = list(current_units)
     baseline = list(baseline_units)
@@ -185,28 +207,31 @@ def relocations(
     return out
 
 
-def _new_by_name(fresh: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str, str], list[str]]:
-    """New units by ``(repo, kind, symbol name)``."""
-    by_name: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+def _new_by_name(
+    fresh: Iterable[Mapping[str, Any]],
+) -> dict[tuple[str, str, str], list[tuple[str, str]]]:
+    """New units' ``(id, path)`` by ``(repo, kind, symbol name)``."""
+    by_name: dict[tuple[str, str, str], list[tuple[str, str]]] = defaultdict(list)
     for unit in fresh:
-        name = _symbol_name(_location(unit).get("symbol"))
+        loc = _location(unit)
+        name = _symbol_name(loc.get("symbol"))
         if name:
-            by_name[(unit["repo"], unit["kind"], name)].append(unit["id"])
+            by_name[(unit["repo"], unit["kind"], name)].append((unit["id"], loc.get("path") or ""))
     return by_name
 
 
-def _relocated_to(
-    unit: Mapping[str, Any],
-    by_name: Mapping[tuple[str, str, str], list[str]],
-    got: Mapping[str, Any],
-) -> str | None:
-    if got.get("outcome") == "applied":
-        return None
-    if got.get("outcome") in _RELOCATING_PAYOFFS and got.get("new_symbol"):
-        new_id = _successor(unit, by_name, _symbol_name(got["new_symbol"]))
-        if new_id:
-            return new_id
-    return _successor(unit, by_name, _symbol_name(_location(unit).get("symbol")))
+def _relocated_to(unit: Mapping[str, Any], by_name: _ByName, got: Mapping[str, Any]) -> str | None:
+    loc = _location(unit)
+    name = _symbol_name(loc.get("symbol"))
+    if got.get("outcome") not in _RELOCATING_PAYOFFS:
+        if got.get("outcome") == "applied":
+            return None
+        return _successor(unit, by_name, name, other_than=loc.get("path") or "")
+    target = got.get("new_symbol")
+    if not target:
+        return _successor(unit, by_name, name)
+    path = target.split("::", 1)[0] if "::" in target else None
+    return _successor(unit, by_name, _symbol_name(target), path=path)
 
 
 # ---------------------------------------------------------------------------
@@ -214,11 +239,14 @@ def _relocated_to(
 # ---------------------------------------------------------------------------
 
 
-def _moved(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
-    """CCN down or measured coverage up, between two units' facts."""
-    was_ccn, now_ccn = before.get("ccn"), after.get("ccn")
-    if isinstance(was_ccn, int) and isinstance(now_ccn, int) and now_ccn < was_ccn:
-        return f"CCN {was_ccn} -> {now_ccn}"
+def _ccn_down(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
+    was, now = before.get("ccn"), after.get("ccn")
+    if isinstance(was, int) and isinstance(now, int) and now < was:
+        return f"CCN {was} -> {now}"
+    return None
+
+
+def _coverage_up(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
     was = (before.get("coverage") or {}).get("pct")
     now = (after.get("coverage") or {}).get("pct")
     if was is not None and now is not None and now > was:
@@ -227,9 +255,14 @@ def _moved(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
 
 
 def _facts_moved(unit: Mapping[str, Any], peers: list[Mapping[str, Any]]) -> str | None:
-    """Evidence that a current unit on the same target measures it better."""
+    """Evidence that a current unit on the same target measures it better.
+
+    The measure has to be the one the unit is about: coverage for a test
+    unit, CCN for the rest. Better coverage says nothing about complexity.
+    """
+    moved = _coverage_up if unit.get("theme") == "tests" else _ccn_down
     before = unit.get("facts") or {}
-    return next((m for p in peers if (m := _moved(before, p.get("facts") or {}))), None)
+    return next((m for p in peers if (m := moved(before, p.get("facts") or {}))), None)
 
 
 class _Judge:
@@ -241,17 +274,17 @@ class _Judge:
         current: Mapping[str, Any],
         file_state: FileStateFn,
         payoff: PayoffFn | None,
-        relocated: Mapping[str, str],
+        file_changed: FileChangedFn | None,
     ) -> None:
         self.current_units = {u["id"]: u for u in current.get("units") or ()}
         self.file_state = file_state
         self.payoff = payoff
-        self.relocated = relocated
+        self.file_changed = file_changed
+        self.relocated: Mapping[str, str] = {}
         self.repos = set(_aliases(current))
         before_inputs, after_inputs = _inputs(baseline), _inputs(current)
         self.lost_inputs = {
-            repo: {k for k, v in had.items() if v and not after_inputs.get(repo, {}).get(k)}
-            for repo, had in before_inputs.items()
+            repo: _lost(had, after_inputs.get(repo, {})) for repo, had in before_inputs.items()
         }
         self.sellable_changed = _sellable_version(baseline) != _sellable_version(current)
         self.by_target: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
@@ -263,6 +296,9 @@ class _Judge:
     def state(self, unit: Mapping[str, Any]) -> dict[str, Any]:
         row = self._scope(unit) or self._present(unit) or self._gone(unit)
         return {"id": unit["id"], **row}
+
+    def in_scope(self, unit: Mapping[str, Any]) -> bool:
+        return self._scope(unit) is None
 
     def _scope(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
         if unit["repo"] not in self.repos:
@@ -276,21 +312,22 @@ class _Judge:
         return None
 
     def _present(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
-        now = self.current_units.get(unit["id"])
-        mark = (now or unit).get("status")
+        """Withdrawn by a mark, or open where it is or where it moved to."""
+        new_id = self.relocated.get(unit["id"])
+        now = self.current_units.get(new_id or unit["id"])
+        seen = now or unit
+        mark = seen.get("status")
         if mark in _WITHDRAWN:
-            reason = (now or unit).get("status_reason") or mark
-            return {"state": "withdrawn", "reason": reason, "evidence": [f"marked {mark}"]}
-        if now is not None:
-            return {"state": "open", "evidence": ["still detected"]}
-        if unit["id"] in self.relocated:
-            new_id = self.relocated[unit["id"]]
-            return {
-                "state": "open",
-                "relocated_to": new_id,
-                "evidence": [f"moved: detected again as {new_id}"],
-            }
-        return None
+            reason = seen.get("status_reason") or mark
+            row = {"state": "withdrawn", "reason": reason, "evidence": [f"marked {mark}"]}
+        elif now is None:
+            return None
+        else:
+            moved = f"moved: detected again as {new_id}" if new_id else "still detected"
+            row = {"state": "open", "evidence": [moved]}
+        if new_id:
+            row["relocated_to"] = new_id
+        return row
 
     def _gone(self, unit: Mapping[str, Any]) -> dict[str, Any]:
         if self.sellable_changed:
@@ -314,13 +351,31 @@ class _Judge:
         if moved:
             return {"state": "resolved_verified", "evidence": [f"no longer detected, {moved}"]}
         if unit.get("layer") in _DETECTOR_LAYERS:
+            return self._detector(unit, loc["path"])
+        return {"state": "unknown", "evidence": ["no longer detected, with no payoff or measure"]}
+
+    def _detector(self, unit: Mapping[str, Any], path: str) -> dict[str, Any]:
+        """A finding gone counts only when its file changed since the baseline.
+
+        Gone from an unchanged file means the detector moved, not the code.
+        """
+        changed = self.file_changed(unit["repo"], path) if self.file_changed else None
+        if changed:
             return {
                 "state": "resolved_verified",
-                "evidence": [
-                    f"no longer detected in {loc['path']}, re-analysed under the same stamp"
-                ],
+                "evidence": [f"no longer detected, {path} changed since the baseline"],
             }
-        return {"state": "unknown", "evidence": ["no longer detected, with no payoff or measure"]}
+        why = "is unchanged" if changed is False else "may not have changed"
+        return {"state": "unknown", "evidence": [f"no longer detected, but {path} {why}"]}
+
+
+def _lost(before: Mapping[str, Any], after: Mapping[str, Any]) -> set[str]:
+    """Inputs the re-run lacks that the baseline had, or did not say it lacked.
+
+    A key named on either side counts: the re-run saying ``False`` loses the
+    input even when the baseline document predates the ``inputs`` record.
+    """
+    return {k for k in {*before, *after} if before.get(k) is not False and not after.get(k)}
 
 
 def _not_comparable(row: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -335,11 +390,20 @@ def _not_comparable(row: dict[str, Any], reason: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _hours(units: list[Mapping[str, Any]]) -> list[float] | None:
-    efforts = [(u.get("effort") or {}).get("hours") for u in units]
-    if not efforts or any(not h for h in efforts):
+def _unit_hours(unit: Mapping[str, Any]) -> list[float] | None:
+    """A unit's ``[lo, point, hi]`` hours, ``None`` when it has no well-formed estimate."""
+    hours = (unit.get("effort") or {}).get("hours")
+    if not isinstance(hours, list) or len(hours) != 3:
         return None
-    return [round(sum(h[i] for h in efforts), 2) for i in range(3)]
+    return hours if all(isinstance(h, int | float) for h in hours) else None
+
+
+def _hours(units: list[Mapping[str, Any]]) -> list[float] | None:
+    """Summed hours, ``None`` unless every unit has an estimate (a partial sum misleads)."""
+    efforts = [_unit_hours(u) for u in units]
+    if not efforts or any(h is None for h in efforts):
+        return None
+    return [round(sum(h[i] for h in efforts if h), 2) for i in range(3)]
 
 
 def _package_rows(baseline: Mapping[str, Any], states: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -388,8 +452,14 @@ def _dead_lines(document: Mapping[str, Any], repo: str) -> int:
 
 
 def _kpis(
-    baseline: Mapping[str, Any], current: Mapping[str, Any], repos: list[str]
+    baseline: Mapping[str, Any],
+    current: Mapping[str, Any],
+    repos: list[str],
+    *,
+    comparable: bool,
+    states: Mapping[str, str],
 ) -> list[dict[str, Any]]:
+    """Before and after per repo. ``comparable`` is false across analyzer stamps."""
     before = {r.get("repo"): r for r in baseline.get("portfolio") or ()}
     after = {r.get("repo"): r for r in current.get("portfolio") or ()}
     rows = []
@@ -398,19 +468,41 @@ def _kpis(
             was = read(before.get(repo) or {})
             now = read(after.get(repo) or {})
             if was is not None or now is not None:
-                rows.append(
-                    {"repo": repo, "kpi": name, "before": was, "after": now, "better": better}
-                )
-        rows.append(
-            {
-                "repo": repo,
-                "kpi": "dead_lines_high_tier",
-                "before": _dead_lines(baseline, repo),
-                "after": _dead_lines(current, repo),
-                "better": "lower",
-            }
-        )
+                rows.append(_kpi(repo, name, was, now, better, comparable))
+        rows.append(_dead_kpi(baseline, current, repo, comparable, states))
     return rows
+
+
+def _kpi(repo: str, name: str, was: Any, now: Any, better: str, comparable: bool) -> dict:
+    return {
+        "repo": repo,
+        "kpi": name,
+        "before": was,
+        "after": now,
+        "better": better,
+        "comparable": comparable,
+    }
+
+
+def _dead_kpi(
+    baseline: Mapping[str, Any],
+    current: Mapping[str, Any],
+    repo: str,
+    comparable: bool,
+    states: Mapping[str, str],
+) -> dict:
+    """Sold dead-code units are high tier only, so their lines are the high-tier lines.
+
+    A baseline dead-code unit the re-run could not assess makes the drop
+    unproven, so the row is not comparable.
+    """
+    unassessed = any(
+        states.get(u["id"]) in ("unknown", "not_assessed")
+        for u in baseline.get("units") or ()
+        if u["repo"] == repo and u.get("theme") == "dead-code"
+    )
+    was, now = _dead_lines(baseline, repo), _dead_lines(current, repo)
+    return _kpi(repo, "dead_lines_high_tier", was, now, "lower", comparable and not unassessed)
 
 
 # ---------------------------------------------------------------------------
@@ -424,18 +516,24 @@ def compute_delta(
     *,
     file_state: FileStateFn,
     payoff: PayoffFn | None = None,
+    file_changed: FileChangedFn | None = None,
 ) -> dict[str, Any]:
     """The re-run document's ``delta`` block against *baseline*.
 
     *file_state* answers for the re-run whether a file was analysed, is gone,
     failed to parse or is not indexed. *payoff* gives a plan's stored payoff
-    by plan id, when the index has one.
+    by plan id, when the index has one. *file_changed* says whether a file
+    changed since the baseline. Without it a finding that is simply gone
+    stays ``unknown``.
     """
     comparable, why = stamps_comparable(baseline, current)
     current_units = current.get("units") or []
     baseline_units = baseline.get("units") or []
-    moved = relocations(baseline_units, current_units, payoff=payoff)
-    judge = _Judge(baseline, current, file_state, payoff, moved)
+    judge = _Judge(baseline, current, file_state, payoff, file_changed)
+    # A unit out of scope is not_assessed, so it never claims a successor.
+    in_scope = [u for u in baseline_units if judge.in_scope(u)]
+    moved = relocations(in_scope, current_units, payoff=payoff)
+    judge.relocated = moved
     rows = [judge.state(u) for u in baseline_units]
     if not comparable:
         rows = [_not_comparable(r, why or "") for r in rows]
@@ -470,7 +568,7 @@ def compute_delta(
         "new_units": new_units,
         "relocated": moved,
         "packages": _package_rows(baseline, states),
-        "kpis": _kpis(baseline, current, repos["compared"]),
+        "kpis": _kpis(baseline, current, repos["compared"], comparable=comparable, states=states),
     }
 
 
@@ -501,7 +599,8 @@ def freeze_packages(
     """Baseline packages kept over the re-run's units, and the units left over.
 
     Every baseline package keeps its id, and its frozen unit list in
-    ``baseline_units``. Its ``units`` are the re-run units it already held
+    ``baseline_units`` (carried over from a baseline that was itself a
+    re-run). Its ``units`` are the re-run units it already held
     (a relocated unit stays in its old package under its new id), so grouping
     thresholds never move a baseline unit. The units left over are new: the
     caller groups them into new packages with ``package_id(..., rerun=k)``,
@@ -514,9 +613,9 @@ def freeze_packages(
     kept: list[dict[str, Any]] = []
     held: set[str] = set()
     for pkg in baseline.get("packages") or ():
-        frozen = list(pkg.get("units") or ())
-        now = [moved.get(i, i) for i in frozen]
-        now = [i for i in now if i in present]
+        frozen = list(pkg.get("baseline_units") or pkg.get("units") or ())
+        known = dict.fromkeys([*(pkg.get("units") or ()), *frozen])
+        now = [i for i in dict.fromkeys(moved.get(i, i) for i in known) if i in present]
         held.update(now)
         kept.append({**copy.deepcopy(dict(pkg)), "units": now, "baseline_units": frozen})
     return kept, [u for u in current if u["id"] not in held]
@@ -530,17 +629,22 @@ def freeze_packages(
 async def index_file_states(contexts: Mapping[str, Any]) -> FileStateFn:
     """*file_state* over the re-run's index, one :class:`ReportContext` per repo alias.
 
-    A file with a graph node was analysed, or failed to parse when the node
-    has a parse error. A file with no node is ``missing`` when it is gone from
-    the working tree, else ``not_indexed`` (excluded, or a language the index
-    does not parse). A repo with no context is ``not_indexed``.
+    A file gone from the working tree that git does not track either is
+    ``missing``, whatever node a stale index still holds (a sparse checkout
+    leaves tracked files off disk, and they are not deleted). Otherwise a
+    file with a graph node was analysed, or failed to parse when the node has
+    a parse error, and a file with none is ``not_indexed`` (excluded, or a
+    language the index does not parse). A repo with no context is
+    ``not_indexed``.
     """
     from sqlalchemy import select
 
+    from repowise.core.git_refs import tracked_paths
     from repowise.core.persistence.models import GraphNode
 
     nodes: dict[str, dict[str, bool]] = {}
     roots: dict[str, Path] = {}
+    tracked: dict[str, frozenset[str]] = {}
     for alias, ctx in contexts.items():
         result = await ctx.session.execute(
             select(GraphNode.node_id, GraphNode.has_error).where(
@@ -549,13 +653,16 @@ async def index_file_states(contexts: Mapping[str, Any]) -> FileStateFn:
         )
         nodes[alias] = {path: bool(error) for path, error in result.all()}
         roots[alias] = Path(ctx.repo_root)
+        tracked[alias] = tracked_paths(str(ctx.repo_root))
 
     def file_state(repo: str, path: str) -> FileState:
         if repo not in nodes:
             return "not_indexed"
+        if not (roots[repo] / path).exists() and path not in tracked[repo]:
+            return "missing"
         if path in nodes[repo]:
             return "parse_error" if nodes[repo][path] else "analysed"
-        return "not_indexed" if (roots[repo] / path).exists() else "missing"
+        return "not_indexed"
 
     return file_state
 
@@ -586,10 +693,40 @@ async def index_plan_payoffs(contexts: Mapping[str, Any]) -> PayoffFn:
     return payoff
 
 
+def changed_since_baseline(
+    contexts: Mapping[str, Any], baseline: Mapping[str, Any]
+) -> FileChangedFn:
+    """*file_changed* from git: the paths each repo changed since the baseline's commit.
+
+    A repo whose baseline commit is unknown or not in its history (a shallow
+    clone, a rewritten branch) answers ``None`` for every path.
+    """
+    from repowise.core.git_refs import changed_files, commit_exists
+
+    heads = {
+        r.get("alias") or r.get("name"): r.get("head_commit") for r in baseline.get("repos") or ()
+    }
+    changed: dict[str, frozenset[str] | None] = {}
+    for alias, ctx in contexts.items():
+        root, base = str(ctx.repo_root), heads.get(alias)
+        if base and commit_exists(root, base):
+            changed[alias] = frozenset(changed_files(root, base, ctx.head_commit or "HEAD"))
+        else:
+            changed[alias] = None
+
+    def file_changed(repo: str, path: str) -> bool | None:
+        paths = changed.get(repo)
+        return None if paths is None else path in paths
+
+    return file_changed
+
+
 __all__ = [
     "LAYER_INPUTS",
+    "FileChangedFn",
     "FileStateFn",
     "PayoffFn",
+    "changed_since_baseline",
     "compute_delta",
     "freeze_packages",
     "index_file_states",
