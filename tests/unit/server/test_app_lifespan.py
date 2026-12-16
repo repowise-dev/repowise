@@ -209,6 +209,20 @@ async def test_single_repo_startup_publishes_state_and_resets_jobs(env, stubs, m
 
 
 @pytest.mark.asyncio
+async def test_startup_falls_back_when_pinned_embedder_lacks_credentials(env, stubs, monkeypatch, caplog):
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with patch("repowise.core.providers.embedding.get_embedder", side_effect=ValueError("API key required")):
+        with caplog.at_level(logging.WARNING):
+            async with lifespan(FastAPI()):
+                assert isinstance(stubs.build_store.call_args.args[2], KeylessEmbedder)
+    assert sum("embedder.openai_unavailable" in record.message for record in caplog.records) == 1
+    assert any("API key required" in record.message for record in caplog.records)
+
+
+@pytest.mark.asyncio
 async def test_primary_vector_store_is_cached_under_its_repo(env, stubs, monkeypatch):
     db = env / "primary.db"
     await _make_db(db, "p-id", env / "p")

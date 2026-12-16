@@ -117,7 +117,11 @@ def _build_embedder():
 
     name, _source = resolve_embedder_name(detect=False)
     if name in list_embedders() and name != DEFAULT_EMBEDDER:
-        return get_embedder(name, **embedder_kwargs(name))
+        try:
+            return get_embedder(name, **embedder_kwargs(name))
+        except ValueError as exc:
+            logger.warning("embedder.%s_unavailable: %s; using full-text search", name, exc)
+            return KeylessEmbedder()
     logger.warning(
         "embedder.mock_active: set REPOWISE_EMBEDDER=gemini, openai, openrouter, "
         "ollama, fastembed, edenai, or litellm for real RAG"
