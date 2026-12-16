@@ -385,7 +385,7 @@ def _in_support_anywhere_dir(
             original[: i + 1], filename if i == len(segments) - 1 else "", package_root
         ):
             return True
-    return False
+    return _in_jvm_support_module(segments)
 
 
 def _is_package_root(
@@ -725,9 +725,6 @@ def _classify_with_context(
     if not named_test and _in_support_anywhere_dir(
         segments, original_segments, filename, package_root
     ):
-        return "support"
-
-    if not named_test and _in_jvm_support_module(segments):
         return "support"
 
     # ``.github/`` holds CI workflows, actions, issue templates and agent

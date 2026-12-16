@@ -64,6 +64,7 @@ _HOLDER_END_RE = re.compile(
     r"|\band/or\b|\band contributors\b|\binc\b|\bllc\b|\bltd\b|\bcorp\b)",
     re.IGNORECASE,
 )
+_MENTION_RE = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
 _NOT_HOLDERS = frozenset({"", "notice", "holder", "holders", "owner", "owners", "and", "in"})
 # A holder that names a project rather than a person or a company. "The original
 # author or authors" names nobody, and a bare foundation is as often the
@@ -132,20 +133,21 @@ def _leading_comments(head: str) -> Iterator[str]:
         in_block = (in_block or line.startswith("/*")) and "*/" not in line
 
 
+def _holder_names(lines: list[str]) -> set[str]:
+    matches = filter(None, map(_COPYRIGHT_RE.match, lines))
+    return {_HOLDER_END_RE.split(m.group("holder"), maxsplit=1)[0].strip(" .*/") for m in matches}
+
+
 @lru_cache(maxsize=256)
 def _notice(head: str) -> _Notice:
-    if "opyright" not in head and "OPYRIGHT" not in head and "(c)" not in head.lower():
+    if not _MENTION_RE.search(head):
         return _NO_NOTICE
     lines = list(_leading_comments(head))
-    names = set()
-    for line in lines:
-        match = _COPYRIGHT_RE.match(line)
-        if match:
-            names.add(_HOLDER_END_RE.split(match.group("holder"), maxsplit=1)[0].strip(" .*/"))
+    names = _holder_names(lines)
     words = " ".join(" ".join(line.strip("* ") for line in lines).lower().split())
     grant = _GRANT_RE.search(words)
     return _Notice(
-        frozenset(key for n in names if (key := squash(n)) not in _NOT_HOLDERS),
+        frozenset(map(squash, names)) - _NOT_HOLDERS,
         frozenset(squash(n) for n in names if _PROJECT_HOLDER_RE.match(n)),
         next((name for name, phrase in _LICENSE_TEXTS if phrase in words), None),
         grant.group(1) if grant else None,

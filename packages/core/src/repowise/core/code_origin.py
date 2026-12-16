@@ -1703,13 +1703,16 @@ def _is_vendored(
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
         or _in_copied_folder(normalized, repo_root)
-        or bool(
-            header
-            and repo_root is not None
-            and normalized.lower().endswith(_code_suffixes())
-            and holds_copied_notice(header, os.fspath(repo_root), _code_suffixes())
-        )
+        or _has_copied_notice(normalized, header, repo_root)
     )
+
+
+def _has_copied_notice(
+    normalized: str, header: str, repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if not header or repo_root is None or not normalized.lower().endswith(_code_suffixes()):
+        return False
+    return holds_copied_notice(header, os.fspath(repo_root), _code_suffixes())
 
 
 def _in_copied_folder(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
