@@ -76,6 +76,13 @@ class Scope:
     bases: tuple[str, ...] = ()
 
 
+def _imports(usings: Usings, repo_type: RepoType) -> bool:
+    """Whether *usings* bring *repo_type* in: by its namespace, or nested in a ``using static`` type."""
+    if repo_type.owner is None:
+        return repo_type.namespace in usings.namespaces
+    return any(t.rpartition(".")[2] == repo_type.owner for t in usings.statics)
+
+
 def segments(written: str) -> list[str]:
     """``A.B`1.C`` as its names, a ``global::`` in front left out. ``X::Y`` goes
     through the alias ``X``."""
@@ -208,10 +215,7 @@ class FileScope:
         """What one declaration's usings make of the head of *parts*, and
         whether that ends the search."""
         head = parts[0]
-        owners = {t.rpartition(".")[2] for t in usings.statics}
-        if any(
-            t.owner in owners if t.owner else t.namespace in usings.namespaces for t in declared
-        ):
+        if any(_imports(usings, repo_type) for repo_type in declared):
             return None, True
         held = {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces}
         holding = [ns for ns, how in held.items() if how is not None]

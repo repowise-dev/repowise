@@ -73,9 +73,16 @@ class CSharpTypeVisibility(CSharpScopes):
         held = self._csharp_file(file_path)
         if held is None or call.is_construction or call.argument_count is None:
             return None
-        receiver = "".join((call.receiver_name or "").split())
-        if not receiver:
+        if not call.receiver_name:
             return self._csharp_static_import_call(held, call)
+        return self._csharp_receiver_call(held, "".join(call.receiver_name.split()), call)
+
+    # -- Calls and member paths --------------------------------------------
+
+    def _csharp_receiver_call(
+        self, held: _CSharpFile, receiver: str, call: CallSite
+    ) -> tuple[BoundType, str, str, ExternalRefKind] | None:
+        """``receiver.M(..)``, where *receiver* is a variable, a type or ``new X(..)``."""
         caller_id = call.caller_symbol_id or ""
         declared = self._csharp_variable_type(held, caller_id, receiver, call.line)
         if declared is None or declared == receiver:
@@ -87,8 +94,6 @@ class CSharpTypeVisibility(CSharpScopes):
         if not declared:
             return None
         return self._csharp_instance_call(held, caller_id, receiver, declared, call)
-
-    # -- Calls and member paths --------------------------------------------
 
     def _csharp_variable_type(
         self, held: _CSharpFile, caller_id: str, receiver: str, line: int
@@ -184,12 +189,11 @@ class CSharpTypeVisibility(CSharpScopes):
             return None
         name, catalog = call.target_name, type_catalog()
         bound = [held.scope.import_target(t, is_type=True) for t in statics]
-        outside = [b for b in bound if b is not None]
-        catalogued = [b for b in outside if held.scope.is_catalogued(b.fqn)]
+        catalogued = [b for b in bound if b is not None and held.scope.is_catalogued(b.fqn)]
         holding = [b for b in catalogued if catalog.has_static(b.fqn, name, call.argument_count)]
-        # A repo type among them may declare the method itself.
-        if not holding and (len(outside) == len(bound) or name not in self._global_symbols):
-            holding = [b for b in outside if b not in catalogued]
+        # A repo type among them (None) may declare the method itself.
+        if not holding and not (None in bound and name in self._global_symbols):
+            holding = [b for b in bound if b is not None and b not in catalogued]
         return (holding[0], name, name, "static_call") if len(holding) == 1 else None
 
     def _csharp_owns_method(self, held: _CSharpFile, call: CallSite) -> bool:
