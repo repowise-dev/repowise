@@ -975,6 +975,11 @@ jobs:
             exit /b %errorlevel%
           )
 
+      # The integration job proves REPOWISE_OFFLINE opens no outbound
+      # connection on Linux; this proves it on Windows.
+      - name: Zero-egress check with REPOWISE_OFFLINE
+        run: uv run pytest tests/integration/test_offline_zero_egress.py -v --tb=short
+
       - name: Assert output decodes as cp1252
         shell: cmd
         run: |

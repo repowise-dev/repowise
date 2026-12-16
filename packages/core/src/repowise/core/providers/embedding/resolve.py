@@ -10,7 +10,7 @@ flag > ``REPOWISE_EMBEDDER`` > the repo's ``embedder`` pin > detection from
 the keys present > ``~/.repowise/config.yaml``'s ``embedder`` > ``mock``.
 
 Endpoint: the repo's ``<name>: {base_url: ...}`` block (the one the LLM
-provider of the same name reads, under the same key guard) > the embedder's
+provider of the same name reads, under the same endpoint guard) > the embedder's
 ``*_BASE_URL`` variable.
 
 Credentials: process env > the repo's ``.repowise/.env`` >
@@ -36,6 +36,7 @@ from repowise.core.providers.llm.resolve import (
     check_repo_base_url,
     first_found,
     found,
+    key_origin,
     read_repo_config,
     read_repo_env,
     repo_getenv,
@@ -50,16 +51,21 @@ logger = logging.getLogger(__name__)
 EMBEDDER_KEY_ENVS: dict[str, tuple[str, ...]] = {
     name: PROVIDER_SPECS[name].api_key_envs
     for name in _BUILTIN_EMBEDDERS
-    if name in PROVIDER_SPECS and PROVIDER_SPECS[name].api_key_envs
+    # litellm's gateway key is optional; _litellm_kwargs passes it when set.
+    if name in PROVIDER_SPECS
+    and PROVIDER_SPECS[name].api_key_envs
+    and not PROVIDER_SPECS[name].keyless
 }
 
 # Detection order when nothing names an embedder, and the env var that counts
-# as evidence for each. Ollama needs no key, so an embedding model is its signal.
+# as evidence for each. Ollama and litellm need no key of ours, so an embedding
+# model is their signal.
 _DETECT_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("gemini", EMBEDDER_KEY_ENVS["gemini"]),
     ("openai", EMBEDDER_KEY_ENVS["openai"]),
     ("openrouter", EMBEDDER_KEY_ENVS["openrouter"]),
     ("ollama", ("OLLAMA_EMBEDDING_MODEL",)),
+    ("litellm", ("LITELLM_EMBEDDING_MODEL",)),
     ("edenai", EMBEDDER_KEY_ENVS["edenai"]),
 )
 
@@ -259,8 +265,9 @@ def embedding_model_for(name: str, repo_path: Path | str | None = None) -> str |
     for this embedder backend.
     """
     getenv = repo_getenv(repo_path)
-    if name == "ollama":
-        model = getenv("OLLAMA_EMBEDDING_MODEL") or getenv("REPOWISE_EMBEDDING_MODEL")
+    if name in ("ollama", "litellm"):
+        own = f"{name.upper()}_EMBEDDING_MODEL"
+        model = getenv(own) or getenv("REPOWISE_EMBEDDING_MODEL")
     else:
         model = getenv("REPOWISE_EMBEDDING_MODEL")
     if model:
@@ -340,9 +347,9 @@ def _gemini_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     return {"output_dimensionality": dims} if dims else {}
 
 
-def _openrouter_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
+def _width_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     # The model pin is read from the repo's .env, so its width must be too:
-    # a model outside OpenRouterEmbedder._DIMS is only accepted with one.
+    # a model outside the embedder's _DIMS is only accepted with one.
     lookup = repo_getenv(repo_path)
     kwargs: dict[str, Any] = {}
     dims = _positive_int("REPOWISE_EMBEDDING_DIMS", lookup)
@@ -354,11 +361,23 @@ def _openrouter_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     return kwargs
 
 
+def _litellm_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
+    kwargs = _width_kwargs(repo_path)
+    lookup = repo_getenv(repo_path)
+    api_base = lookup("LITELLM_API_BASE") or lookup("LITELLM_BASE_URL")
+    if api_base:
+        kwargs["api_base"] = api_base
+    if api_key := lookup("LITELLM_API_KEY"):
+        kwargs["api_key"] = api_key
+    return kwargs
+
+
 #: Constructor arguments only some embedders take.
 _EXTRA_KWARGS: dict[str, Callable[[Path | str | None], dict[str, Any]]] = {
     "ollama": _ollama_kwargs,
     "gemini": _gemini_kwargs,
-    "openrouter": _openrouter_kwargs,
+    "openrouter": _width_kwargs,
+    "litellm": _litellm_kwargs,
 }
 
 
@@ -378,24 +397,18 @@ def _repo_base_url(name: str, repo_path: Path | str | None) -> str | None:
 
 
 def _key_source(name: str, lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
-    """Where the key came from, in the terms :func:`check_repo_base_url` uses.
-
-    A key counts as the repo's own when it was read from this repo's
-    ``.repowise/.env``, directly or after a command loaded that file into the
-    environment, and the file is not a link to another one.
-    """
-    from repowise.core.repo_env import loaded_from_repo_dotenv
-
-    if not lookup.key:
-        return None
-    if repo_path is None:
-        return "outside the repo"
-    repo = Path(repo_path)
-    env_file = repo / ".repowise" / ".env"
-    own = (lookup.searched[-1] == str(env_file) and not env_file.is_symlink()) or any(
-        loaded_from_repo_dotenv(var, lookup.key, repo) for var in EMBEDDER_KEY_ENVS.get(name, ())
+    """Where the key came from, in the terms :func:`check_repo_base_url` uses."""
+    read_from_repo_env = (
+        bool(lookup.searched)
+        and repo_path is not None
+        and (lookup.searched[-1] == str(Path(repo_path) / ".repowise" / ".env"))
     )
-    return ".repowise/.env" if own else "outside the repo"
+    return key_origin(
+        lookup.key,
+        EMBEDDER_KEY_ENVS.get(name, ()),
+        repo_path,
+        read_from_repo_env=read_from_repo_env,
+    )
 
 
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
@@ -404,7 +417,8 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
     Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` points
-    a key from outside the repo at a host nobody confirmed on this machine.
+    the embedder at a host nobody confirmed on this machine, unless its key
+    is the repo's own.
     """
     model = embedding_model_for(name, repo_path)
     kwargs: dict[str, Any] = {"model": model} if model else {}

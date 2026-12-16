@@ -16,6 +16,7 @@ from rich.markup import escape
 
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.platform.offline import OfflineError, is_offline, require_online
 
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
@@ -243,6 +244,11 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
     try:
+        require_online(
+            "The web UI download",
+            f"Set {WEB_BUNDLE_ENV} to a local copy: the web folder 'repowise offline bundle' "
+            "writes on a connected machine.",
+        )
         with (
             open(dest, "wb") as out,
             httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
@@ -250,7 +256,7 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
             resp.raise_for_status()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
-    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+    except (OfflineError, httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
         return str(exc)
     return None
 
@@ -293,7 +299,12 @@ def _build_local_web(web_dir: Path, npm: str) -> bool:
 
     npm's own output is captured (it only matters on failure), so each step
     says what runs and how long it usually takes rather than leaving a silent wait.
+    Offline it does not run: npm install reaches the registry and the build
+    fetches web fonts.
     """
+    if is_offline():
+        console.print("[yellow]REPOWISE_OFFLINE is set, so the web UI is not rebuilt.[/yellow]")
+        return False
     start = time.monotonic()
     try:
         # Install deps if needed
