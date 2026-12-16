@@ -3,7 +3,7 @@
 # Commit this file and ci/repowise-gates.sh into your repository, then use it
 # from a pipeline that a build validation branch policy runs:
 #
-#   pool: {vmImage: ubuntu-latest}   # or a self-hosted pool with bash, git and Python 3.11+
+#   pool: {vmImage: ubuntu-latest}   # or a Linux or macOS pool with bash, git and Python 3.11+
 #   steps:
 #     - template: ci/azure/repowise.azure-pipelines.yml
 #       parameters:
@@ -25,19 +25,20 @@ parameters:
   - name: version
     type: string
     default: ""
-  - name: script
-    type: string
-    default: ci/repowise-gates.sh
 
 steps:
   - checkout: self
     fetchDepth: 0
     persistCredentials: true # the script fetches the target branch
-  - bash: python -m pip install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
+  # A virtual environment: the agent's own Python may refuse a system-wide install.
+  - bash: |
+      python3 -m venv "$AGENT_TEMPDIRECTORY/repowise-venv"
+      "$AGENT_TEMPDIRECTORY/repowise-venv/bin/pip" install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
+      echo "##vso[task.prependpath]$AGENT_TEMPDIRECTORY/repowise-venv/bin"
     displayName: Install Repowise
     env:
       REPOWISE_VERSION: ${{ parameters.version }}
-  - bash: bash "${{ parameters.script }}"
+  - bash: bash ci/repowise-gates.sh
     displayName: Repowise gates
     env:
       REPOWISE_CHECKS: ${{ parameters.checks }}

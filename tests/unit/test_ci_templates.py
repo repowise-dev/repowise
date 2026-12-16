@@ -81,6 +81,13 @@ def test_a_setup_error_alone_exits_two_and_an_unknown_gate_runs_nothing(
     (tmp_path / "log").unlink()
     code, calls = _run(tmp_path, fake_repowise, REPOWISE_CHECKS="security lint")
     assert (code, calls) == (2, [])
+    code, calls = _run(tmp_path, fake_repowise, REPOWISE_CHECKS="")
+    assert (code, calls) == (2, [])
+    # A policy file alone is enough.
+    code, calls = _run(
+        tmp_path, fake_repowise, policies="version: 1\nrules: []\n", REPOWISE_CHECKS=""
+    )
+    assert code == 0 and calls == [f"check --policies .repowise/policies.yaml --junit-file {JUNIT}"]
 
 
 def test_the_target_branch_from_each_ci_scopes_the_change(tmp_path, fake_repowise) -> None:
@@ -102,6 +109,8 @@ def test_settings_reach_the_commands(tmp_path, fake_repowise) -> None:
         REPOWISE_CHECKS="coverage doc-drift security health risk",
         REPOWISE_COVERAGE_REPORT="web/lcov.info=web artifacts/**/lcov.info",
         REPOWISE_COVERAGE_FAIL_UNDER="80",
+        REPOWISE_COVERAGE_BASE_REPORT="base/lcov.info",
+        REPOWISE_COVERAGE_MAX_DROP="0.5",
         REPOWISE_DOC_DRIFT_BASELINE=".drift.json",
         REPOWISE_SECURITY_FAIL_ON="med",
         REPOWISE_SECURITY_BASELINE=".sec.json",
@@ -111,7 +120,7 @@ def test_settings_reach_the_commands(tmp_path, fake_repowise) -> None:
     )
     assert calls[:5] == [
         "coverage check --report web/lcov.info=web --report artifacts/**/lcov.info "
-        "--fail-under 80 --format markdown",
+        "--base-report base/lcov.info --fail-under 80 --max-drop 0.5 --format markdown",
         "doc-drift --check --baseline .drift.json --format markdown",
         "security check --fail-on med --baseline .sec.json --format markdown",
         "health check --fail-on worsened --fail-at medium --format markdown",
@@ -144,10 +153,10 @@ def test_a_policy_file_adds_repowise_check_with_junit(tmp_path, fake_repowise) -
 
 def test_the_azure_template_runs_the_script_and_publishes_the_junit_file() -> None:
     doc = yaml.safe_load(AZURE.read_text(encoding="utf-8"))
-    assert {p["name"] for p in doc["parameters"]} == {"checks", "version", "script"}
+    assert {p["name"] for p in doc["parameters"]} == {"checks", "version"}
     checkout, install, gates, publish = doc["steps"]
     assert checkout["fetchDepth"] == 0
-    assert "pip install" in install["bash"] and "PIP_INDEX_URL" not in install["bash"]
+    assert 'pip" install' in install["bash"] and "PIP_INDEX_URL" not in install["bash"]
     assert gates["env"]["SYSTEM_ACCESSTOKEN"] == "$(System.AccessToken)"
     assert publish["task"] == "PublishTestResults@2"
     assert publish["inputs"]["testResultsFiles"] == JUNIT

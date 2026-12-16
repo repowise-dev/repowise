@@ -12,6 +12,7 @@
 # not evaluate (and none failed), 0 otherwise.
 #
 # Variables (all optional):
+#   REPOWISE_VERSION                 Version the templates install; empty installs the latest.
 #   REPOWISE_CHECKS                  Gates to run, separated by spaces or commas:
 #                                    coverage, doc-drift, security, health, risk.
 #                                    Default: doc-drift security.
@@ -20,6 +21,15 @@
 #   REPOWISE_COVERAGE_REPORT         Coverage reports, space separated (globs expanded by
 #                                    Repowise), each optionally path=prefix.
 #   REPOWISE_COVERAGE_FAIL_UNDER     Minimum patch coverage percent.
+#   REPOWISE_COVERAGE_MIN_COVERABLE_LINES
+#                                    Fewer changed executable lines than this never fail.
+#   REPOWISE_COVERAGE_FAIL_UNDER_RISKY
+#                                    Minimum patch coverage percent over risky files only.
+#   REPOWISE_COVERAGE_FAIL_UNDER_BRANCHES
+#                                    Minimum percent of branches taken on changed lines.
+#   REPOWISE_COVERAGE_BASE_REPORT    Coverage reports measured at the change's base, space
+#                                    separated like REPOWISE_COVERAGE_REPORT.
+#   REPOWISE_COVERAGE_MAX_DROP       Most project coverage may fall from the base, in points.
 #   REPOWISE_DOC_DRIFT_BASELINE      Committed doc-drift baseline file.
 #   REPOWISE_SECURITY_BASELINE       Committed security baseline file.
 #   REPOWISE_SECURITY_FAIL_ON        Lowest severity that fails: high (default), med, low.
@@ -37,6 +47,11 @@
 set -u
 
 names=$(tr -s ', \t\r\n' ' ' <<<"${REPOWISE_CHECKS-doc-drift security}")
+policies=${REPOWISE_POLICIES:-.repowise/policies.yaml}
+if [[ -z "${names// /}" && ! -f "$policies" ]]; then
+  echo "No check selected and no $policies; set REPOWISE_CHECKS to coverage, doc-drift, security, health or risk." >&2
+  exit 2
+fi
 for name in $names; do
   case "$name" in
     coverage | doc-drift | security | health | risk) ;;
@@ -53,7 +68,8 @@ if [[ -n "$target" ]]; then
   if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
     git fetch --quiet --no-tags --unshallow origin || true
   fi
-  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target" || true
+  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target" ||
+    echo "Could not fetch origin/$target; a gate that needs it exits 2." >&2
   base=("origin/$target...HEAD")
 fi
 
@@ -85,8 +101,13 @@ for name in $names; do
       args=(coverage check ${base[@]+"${base[@]}"})
       set -f # Repowise expands the report globs itself
       for report in ${REPOWISE_COVERAGE_REPORT:-}; do args+=(--report "$report"); done
+      for report in ${REPOWISE_COVERAGE_BASE_REPORT:-}; do args+=(--base-report "$report"); done
       set +f
       [[ -n "${REPOWISE_COVERAGE_FAIL_UNDER:-}" ]] && args+=(--fail-under "$REPOWISE_COVERAGE_FAIL_UNDER")
+      [[ -n "${REPOWISE_COVERAGE_MIN_COVERABLE_LINES:-}" ]] && args+=(--min-coverable-lines "$REPOWISE_COVERAGE_MIN_COVERABLE_LINES")
+      [[ -n "${REPOWISE_COVERAGE_FAIL_UNDER_RISKY:-}" ]] && args+=(--fail-under-risky "$REPOWISE_COVERAGE_FAIL_UNDER_RISKY")
+      [[ -n "${REPOWISE_COVERAGE_FAIL_UNDER_BRANCHES:-}" ]] && args+=(--fail-under-branches "$REPOWISE_COVERAGE_FAIL_UNDER_BRANCHES")
+      [[ -n "${REPOWISE_COVERAGE_MAX_DROP:-}" ]] && args+=(--max-drop "$REPOWISE_COVERAGE_MAX_DROP")
       run coverage "${args[@]}" ;;
     doc-drift)
       args=(doc-drift --check)
@@ -106,7 +127,6 @@ for name in $names; do
   esac
 done
 
-policies=${REPOWISE_POLICIES:-.repowise/policies.yaml}
 if [[ -f "$policies" ]]; then
   echo "=== repowise check"
   mkdir -p test-results

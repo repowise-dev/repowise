@@ -235,16 +235,15 @@ steps:
       checks: doc-drift security health
 ```
 
-- **Settings.** `REPOWISE_CHECKS` picks the gates (default `doc-drift
-  security`). Gate settings are the `REPOWISE_*` variables listed at the top
+- **Settings.** The `checks` parameter on Azure, and `REPOWISE_CHECKS`
+  elsewhere, picks the gates (default `doc-drift security`). Gate settings are the `REPOWISE_*` variables listed at the top
   of the script, named as in the GitLab template, set as pipeline or
   repository variables.
 - **Test tab.** With a `.repowise/policies.yaml`, the script also runs
   `repowise check` and writes JUnit XML to `test-results/repowise-check.xml`,
   so each policy rule shows as a test. Start from the
   [policy pack](#a-starter-quality-gate-policy).
-- **Agents** need bash, git and Python 3.11 or newer. Windows agents use Git
-  Bash.
+- **Agents** need bash, git and Python 3.11 or newer on Linux or macOS.
 
 ### Azure DevOps
 
