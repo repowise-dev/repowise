@@ -142,6 +142,25 @@ function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
 
+## References into packages
+
+References from repo code into packages and the standard library are kept in
+the `external_call_sites` table, beside the graph, so no graph node, edge or
+metric depends on them. Each row has a file, line, enclosing symbol, the package
+it reaches, and a `kind`.
+
+| Language | Recorded | Bound by |
+|----------|----------|----------|
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
+| JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+
+Java rows carry the fully qualified type (`java.lang.Thread`,
+`javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
+`<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
+package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
+node. Kotlin files are not read for these references.
+
 ## Beyond code files
 
 ### SQL / dbt

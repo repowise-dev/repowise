@@ -1,0 +1,230 @@
+"""Java references to non-repo types, kept beside the graph with fully qualified names."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.models import FileInfo, TypeMention
+from repowise.core.ingestion.parser import parse_file
+
+_CONTROLLER = "src/main/java/com/acme/web/UserController.java"
+
+# A Spring Boot 2 controller: javax imports, a wildcard, a Spring superclass,
+# java.lang used without an import, a static import, a repo-local Runtime.
+_FILES = {
+    _CONTROLLER: """package com.acme.web;
+
+import javax.servlet.http.HttpServletRequest;
+import javax.persistence.EntityManager;
+import javax.persistence.*;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;
+import java.util.List;
+import static org.junit.Assert.assertEquals;
+import com.acme.util.Helper;
+
+@RestController
+public class UserController extends WebSecurityConfigurerAdapter {
+    private EntityManager em;
+    private Thread worker;
+
+    @GetMapping("/users")
+    public List<String> users(HttpServletRequest request) {
+        Thread thread = new Thread(() -> {});
+        thread.stop();
+        worker.interrupt();
+        Query q = em.createQuery("x");
+        System.exit(1);
+        assertEquals(1, 2);
+        Helper.help();
+        Runtime r = Runtime.getRuntime();
+        java.util.Objects.requireNonNull(request);
+        return null;
+    }
+}
+""",
+    "src/main/java/com/acme/util/Helper.java": """package com.acme.util;
+
+public class Helper {
+    public static void help() {}
+}
+""",
+    "src/main/java/com/acme/web/Runtime.java": """package com.acme.web;
+
+public class Runtime {
+    public static Runtime getRuntime() { return null; }
+}
+""",
+}
+
+
+def _build(tmp_path: Path, files: dict[str, str]) -> GraphBuilder:
+    builder = GraphBuilder(repo_path=tmp_path)
+    for rel, src in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(src.encode("utf-8"))
+        info = FileInfo(
+            path=rel,
+            abs_path=str(path),
+            language="java",
+            size_bytes=path.stat().st_size,
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        builder.add_file(parse_file(info, src.encode("utf-8")))
+    builder.build()
+    return builder
+
+
+def _rows(builder: GraphBuilder, path: str) -> set[tuple]:
+    return {
+        (s.line, s.kind, s.module, s.symbol_path, s.binding)
+        for s in (builder.external_call_sites or {}).get(path, ())
+    }
+
+
+def test_a_spring_controller_records_every_reference_by_fqn(tmp_path: Path) -> None:
+    rows = _rows(_build(tmp_path, _FILES), _CONTROLLER)
+    expected = {
+        (3, "import", "javax.servlet.http.HttpServletRequest", "", "explicit"),
+        (5, "import", "javax.persistence", "", "wildcard"),
+        (10, "import", "org.junit.Assert", "assertEquals", "explicit"),
+        (13, "annotation", "org.springframework.web.bind.annotation.RestController", "", "explicit"),
+        (
+            14,
+            "extends",
+            "org.springframework.security.config.annotation.web.configuration."
+            "WebSecurityConfigurerAdapter",
+            "",
+            "explicit",
+        ),
+        (15, "type", "javax.persistence.EntityManager", "", "explicit"),
+        (16, "type", "java.lang.Thread", "", "implicit"),
+        (19, "type", "javax.servlet.http.HttpServletRequest", "", "explicit"),
+        (20, "new", "java.lang.Thread", "<init>", "implicit"),
+        (21, "call", "java.lang.Thread", "stop", "implicit"),
+        (22, "call", "java.lang.Thread", "interrupt", "implicit"),
+        (23, "type", "javax.persistence.Query", "", "wildcard"),
+        (23, "call", "javax.persistence.EntityManager", "createQuery", "explicit"),
+        (24, "static_call", "java.lang.System", "exit", "implicit"),
+        (25, "static_call", "org.junit.Assert", "assertEquals", "explicit"),
+        (28, "static_call", "java.util.Objects", "requireNonNull", "qualified"),
+    }
+    assert expected <= rows
+    # The repo's own types are never recorded: not Helper, not the Runtime of
+    # the same package that shadows java.lang.Runtime.
+    assert not {r for r in rows if "Runtime" in r[2] or "Helper" in r[2] or "acme" in r[2]}
+
+
+def test_rows_carry_the_import_node_and_caller(tmp_path: Path) -> None:
+    builder = _build(tmp_path, _FILES)
+    sites = {(s.line, s.kind): s for s in builder.external_call_sites[_CONTROLLER]}
+    assert sites[(6, "import")].external_node == (
+        "external:org.springframework.web.bind.annotation.RestController"
+    )
+    assert sites[(6, "import")].caller_symbol_id == f"{_CONTROLLER}::__module__"
+    # A JDK type has no graph node to name.
+    assert sites[(16, "type")].external_node == ""
+    assert sites[(21, "call")].caller_symbol_id == f"{_CONTROLLER}::UserController::users"
+    assert sites[(21, "call")].local_name == "thread"
+    assert sites[(24, "static_call")].package == "java.lang"
+
+
+def test_jdk_imports_make_no_graph_node(tmp_path: Path) -> None:
+    graph = _build(tmp_path, _FILES).graph()
+    external = {n for n in graph.nodes if n.startswith("external:")}
+    assert not {n for n in external if n.startswith(("external:java.", "external:javax."))}
+    assert "external:org.springframework.web.bind.annotation.RestController" in external
+
+
+def test_wildcards_bind_only_when_one_can_supply_the_name(tmp_path: Path) -> None:
+    src = """package p;
+
+import java.util.*;
+import java.io.*;
+import org.lib.*;
+
+class A<T> {
+    Widget w;
+    T item;
+    void f() {
+        CONFIG.load();
+        item.run();
+    }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    # Three on-demand imports could each hold Widget, and T is a type parameter.
+    assert {r for r in rows if r[1] != "import"} == set()
+
+
+def test_one_wildcard_binds_but_never_an_all_capitals_receiver(tmp_path: Path) -> None:
+    src = """package p;
+
+import org.lib.*;
+
+class A<T> {
+    Widget w;
+    T item;
+    void f() {
+        CONFIG.load();
+        Widget.make();
+        item.run();
+    }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    assert (6, "type", "org.lib.Widget", "", "wildcard") in rows
+    assert (10, "static_call", "org.lib.Widget", "make", "wildcard") in rows
+    # A constant, and the type parameter T, are never the wildcard's types.
+    assert not {r for r in rows if "CONFIG" in r[2] or r[2].endswith(".T")}
+
+
+def test_a_repo_member_type_shadows_an_import(tmp_path: Path) -> None:
+    src = """package p;
+
+import org.lib.Entry;
+
+class A {
+    static class Entry {}
+    Entry e;
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    assert {r[1] for r in rows} == {"import"}
+
+
+def test_parser_records_import_lines_and_mentions() -> None:
+    src = b"""import java.util.List;
+@Deprecated
+class A extends B implements C {
+    Object o = (Thread) x;
+    void f() throws java.io.IOException { new Foo<Bar>(); }
+}
+"""
+    info = FileInfo(
+        path="A.java", abs_path="A.java", language="java", size_bytes=len(src), git_hash="",
+        last_modified=datetime.now(), is_test=False, is_config=False, is_api_contract=False,
+        is_entry_point=False,
+    )  # fmt: skip
+    parsed = parse_file(info, src)
+    assert [(i.module_path, i.line) for i in parsed.imports] == [("java.util.List", 1)]
+    mentions = set(parsed.type_mentions)
+    assert {
+        TypeMention("Deprecated", 2, "annotation"),
+        TypeMention("B", 3, "extends"),
+        TypeMention("C", 3, "extends"),
+        TypeMention("Object", 4, "type"),
+        TypeMention("Thread", 4, "type"),
+        TypeMention("java.io.IOException", 5, "type"),
+        TypeMention("Foo", 5, "new"),
+        TypeMention("Bar", 5, "type"),
+    } <= mentions

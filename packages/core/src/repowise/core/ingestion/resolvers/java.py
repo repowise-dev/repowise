@@ -13,14 +13,20 @@ Handles:
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..external_calls import BoundType
+from ..models import Import
 from .jvm_gradle import resolve_via_jvm_gradle_index
-from .jvm_workspace import classify_jvm_import, get_or_build_jvm_index
+from .jvm_workspace import JAVA_LANG_IMPLICIT_TYPES, classify_jvm_import, get_or_build_jvm_index
 
 if TYPE_CHECKING:
     from .context import ResolverContext
+
+_STATIC_IMPORT = re.compile(r"\s*import\s+static\b")
 
 
 def resolve_java_import(
@@ -119,3 +125,101 @@ def resolve_java_import_all(
 
     # External
     return (ctx.add_external_node(module_path),)
+
+
+# ---------------------------------------------------------------------------
+# External type names (``external_call_sites``)
+# ---------------------------------------------------------------------------
+
+
+def java_package_of(fqn: str) -> str:
+    """The package of a dotted Java name: its leading lower-case segments
+    (``java.util`` of ``java.util.Map.Entry``). Ceiling: a package segment
+    written with a capital is read as a type."""
+    parts = fqn.split(".")
+    package = []
+    for part in parts:
+        if not part[:1].islower():
+            break
+        package.append(part)
+    return ".".join(package)
+
+
+def _outside_repo(imp: Import) -> str | None:
+    """The ``external:`` node an import of no repo file made, ``""`` for a JDK
+    import (no node), None for an import of repo files."""
+    resolved = imp.resolved_file
+    if resolved and resolved.startswith("external:"):
+        return resolved
+    if resolved is None and classify_jvm_import(imp.module_path) == "stdlib":
+        return ""
+    return None
+
+
+@dataclass(frozen=True)
+class JavaImports:
+    """What a Java file's imports of non-repo code bind, by the name the file writes."""
+
+    #: Single-type imports: simple name to the type.
+    types: dict[str, BoundType]
+    #: Single static imports: member name to ``(declaring type, member)``.
+    members: dict[str, tuple[BoundType, str]]
+    #: On-demand imports of a package, each as a :class:`BoundType` of the package.
+    wildcards: tuple[BoundType, ...]
+    #: One row per import statement: ``(line, local name, target, member)``.
+    rows: tuple[tuple[int, str, BoundType, str], ...]
+
+
+def java_imports(imports: list[Import]) -> JavaImports:
+    """The non-repo imports of a Java file, read off its parsed statements."""
+    types: dict[str, BoundType] = {}
+    members: dict[str, tuple[BoundType, str]] = {}
+    wildcards: list[BoundType] = []
+    rows: list[tuple[int, str, BoundType, str]] = []
+    for imp in imports:
+        node = _outside_repo(imp)
+        if node is None or imp.line is None:
+            continue
+        static = _STATIC_IMPORT.match(imp.raw_statement) is not None
+        path, _, last = imp.module_path.rpartition(".")
+        if last == "*":
+            target = BoundType(path, java_package_of(path), "wildcard", node)
+            rows.append((imp.line, "*", target, ""))
+            if not static:
+                wildcards.append(target)
+        elif static:
+            target = BoundType(path, java_package_of(path), "explicit", node)
+            rows.append((imp.line, last, target, last))
+            members[last] = (target, last)
+        else:
+            target = BoundType(imp.module_path, java_package_of(imp.module_path), "explicit", node)
+            rows.append((imp.line, last, target, ""))
+            types[last] = target
+    return JavaImports(types, members, tuple(wildcards), tuple(rows))
+
+
+def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
+    """The non-repo type a Java file means by *written*, or None.
+
+    Bound, in Java's order, through a single-type import, ``java.lang``, or the
+    one on-demand import of a non-repo package (two leave it ambiguous). A name
+    written in full (``javax.persistence.Query``) is its own name. The caller
+    has already ruled out a repo type of the name in scope, which wins over
+    all of these. ``Map.Entry`` binds ``Map`` and keeps the rest.
+    """
+    head, _, rest = written.partition(".")
+    tail = f".{rest}" if rest else ""
+    if head[:1].islower():
+        package = java_package_of(written)
+        if not package or package == written:
+            return None
+        return BoundType(written, package, "qualified", "")
+    found = imports.types.get(head)
+    if found is not None:
+        return found._replace(fqn=found.fqn + tail)
+    if head in JAVA_LANG_IMPLICIT_TYPES:
+        return BoundType(f"java.lang.{written}", "java.lang", "implicit", "")
+    if len(imports.wildcards) == 1:
+        package = imports.wildcards[0]
+        return BoundType(f"{package.fqn}.{written}", package.fqn, "wildcard", package.external_node)
+    return None

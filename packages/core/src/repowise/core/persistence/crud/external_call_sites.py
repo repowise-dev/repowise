@@ -1,4 +1,4 @@
-"""CRUD for calls into packages (``external_call_sites``).
+"""CRUD for references into packages (``external_call_sites``).
 
 Written from a graph build (:func:`replace_external_call_sites`), stamped with
 :data:`~repowise.core.ingestion.external_calls.EXTERNAL_CALL_SITES_VERSION`, and
@@ -31,7 +31,7 @@ async def replace_external_call_sites(
     live_paths: Collection[str],
     complete: bool = True,
 ) -> int:
-    """Store one graph build's package calls and stamp the current version.
+    """Store one graph build's package references and stamp the current version.
 
     *scope* None (a full build): every row is replaced. Otherwise only the files
     in *scope* (the ones the build re-resolved) are replaced, and rows of files
@@ -117,12 +117,15 @@ async def list_external_call_sites(
     packages: Collection[tuple[str, str]] | None = None,
     external_nodes: Collection[str] | None = None,
     caller_symbol_ids: Collection[str] | None = None,
+    kinds: Collection[str] | None = None,
 ) -> list[ExternalCallSite]:
-    """The repository's stored package calls, in file and line order.
+    """The repository's stored package references, in file and line order.
 
     Each filter, when given, keeps only rows matching one of its values:
-    *packages* as ``(ecosystem, package)`` pairs. Each is one ``IN`` list, so a
-    caller holding thousands of values reads unfiltered and narrows in Python.
+    *packages* as ``(ecosystem, package)`` pairs, *kinds* as
+    ``ExternalRefKind`` values (``CALL_KINDS`` for the calls alone). Each is one
+    ``IN`` list, so a caller holding thousands of values reads unfiltered and
+    narrows in Python.
     """
     stmt = select(ExternalCallSiteRow).where(ExternalCallSiteRow.repository_id == repository_id)
     if file_paths is not None:
@@ -135,6 +138,8 @@ async def list_external_call_sites(
         stmt = stmt.where(ExternalCallSiteRow.external_node.in_(list(external_nodes)))
     if caller_symbol_ids is not None:
         stmt = stmt.where(ExternalCallSiteRow.caller_symbol_id.in_(list(caller_symbol_ids)))
+    if kinds is not None:
+        stmt = stmt.where(ExternalCallSiteRow.kind.in_(sorted(kinds)))
     stmt = stmt.order_by(
         ExternalCallSiteRow.file_path,
         ExternalCallSiteRow.line,

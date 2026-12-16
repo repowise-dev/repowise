@@ -248,3 +248,23 @@
 ; ``Optional<UserPreferences>`` field would only register ``Optional``
 ; (a builtin) and never the user type ``UserPreferences``.
 (type_arguments (_) @param.type)
+
+; ---------------------------------------------------------------------------
+; Type mentions — the type positions the ``@param.type`` captures above leave
+; out. Read with them, unfiltered, by the Java extractor in
+; lang_helpers/type_heads.py into ``ParsedFile.type_mentions``; no edge comes
+; from these. ``@type.param`` names a type parameter, which shadows a type of
+; the same name.
+; ---------------------------------------------------------------------------
+(marker_annotation name: (_) @type.mention)
+(annotation name: (_) @type.mention)
+(extends_interfaces (type_list (_) @type.mention))
+(throws (_) @type.mention)
+(catch_type (_) @type.mention)
+(cast_expression type: (_) @type.mention)
+(instanceof_expression right: (_) @type.mention)
+(class_literal (_) @type.mention)
+(array_creation_expression type: (_) @type.mention)
+(spread_parameter (_) @type.mention)
+(type_bound (_) @type.mention)
+(type_parameter (type_identifier) @type.param)

@@ -578,12 +578,15 @@ def files_calling_roots(
     the binding's local name, so an import no call spells is passed over. The
     bindings' ``external:`` sources come from the saved resolutions.
     """
+    from repowise.core.ingestion.call_external import TYPE_BINDERS
     from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
 
     found: set[str] = set()
     for path, parsed in parsed_files.items():
-        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
-        if ecosystem is None or path in skip or not parsed.calls:
+        language = parsed.file_info.language
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(language)
+        # A type-bound language never reads repo top-level names (``TYPE_BINDERS``).
+        if ecosystem is None or language in TYPE_BINDERS or path in skip or not parsed.calls:
             continue
         if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
             found.add(path)

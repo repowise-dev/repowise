@@ -802,6 +802,11 @@ class ResolveMixin:
             if progress:
                 progress.on_item_done("graph.calls")
 
+        # Imports and type names into packages, where a language binds them (Java).
+        for path, _parsed in self._scoped_items(scope):
+            refs = resolver.external_refs_of_file(path)
+            if refs:
+                external_sites[path] = refs + external_sites.get(path, [])
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:

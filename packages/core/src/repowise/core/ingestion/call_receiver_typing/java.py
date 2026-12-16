@@ -5,7 +5,9 @@ from __future__ import annotations
 import posixpath
 import re
 
+from ..external_calls import BoundType
 from ..models import CallSite, Symbol
+from ..resolvers.java import JavaImports, bind_java_type_name, java_imports
 from ..return_types import declared_return_type
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
 from ..type_names import bare_type_name, strip_type_arguments, type_qualifier
@@ -384,3 +386,57 @@ class JavaTypeVisibility:
             return symbol.signature or ""
         start, end = self._spans_for(file_path).get(symbol.id, (1, 0))
         return "\n".join(self._text_of(file_path).splitlines()[start - 1 : end]).partition("{")[0]
+
+    # -- Types outside the repository (``external_call_sites``) -------------
+
+    def _java_imports_of(self, file_path: str) -> JavaImports:
+        """The file's imports of non-repo code, read once per file in turn."""
+        held = getattr(self, "_java_imports_held", None)
+        if held is None or held[0] != file_path:
+            parsed = self._parsed_files.get(file_path)
+            held = (file_path, java_imports(parsed.imports if parsed else []))
+            self._java_imports_held = held
+        return held[1]
+
+    def _java_external_type(self, file_path: str, scope_id: str, written: str) -> BoundType | None:
+        """The non-repo type *written* names in *scope_id*, or None.
+
+        A repo type of the name in scope wins: a member type (declared or
+        inherited), a type of the file, its package or a repo import, and a
+        repo type a wildcard import may bring in. So does a type parameter.
+        """
+        found = bind_java_type_name(written, self._java_imports_of(file_path))
+        if found is None:
+            return None
+        if found.binding == "qualified":
+            index = self._get_jvm_index()
+            in_repo = index is not None and (
+                index.files_for_fqn(written) or index.files_for_member_fqn(written)
+            )
+            return None if in_repo else found
+        head = written.partition(".")[0]
+        if scope_id in self._symbols_by_id:
+            if head in self._java_type_parameters(file_path, scope_id):
+                return None
+            if self._java_class_named(file_path, scope_id, head) is not None:
+                return None
+        if found.binding != "explicit" and self._repo_type_visible(file_path, head):
+            return None
+        return found
+
+    def _repo_type_visible(self, file_path: str, name: str) -> bool:
+        """Whether a repo top-level type *name* is visible in *file_path* without
+        a single-type import: its own, its package's, or a wildcard import's."""
+        return any(
+            self._visible_java_type(file_path, name, path)
+            for path, identity, _ in self._declared_types_named(name)
+            if identity[0] == make_symbol_id(path, name)
+        )
+
+    def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
+        """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""
+        return self._java_imports_of(file_path).members.get(name)
+
+    def _java_import_rows(self, file_path: str) -> tuple[tuple[int, str, BoundType, str], ...]:
+        """One ``(line, local name, target, member)`` per import of non-repo code."""
+        return self._java_imports_of(file_path).rows
