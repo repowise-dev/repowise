@@ -106,8 +106,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
         entry = _entry(case, classname, suite_file)
         if by_binary:
             entry.pop("classname", None)
-        entry["first_in_class"] = classname not in seen_classes
-        seen_classes.add(classname)
+        ran = entry["outcome"] != "skipped"
+        entry["first_in_class"] = ran and classname not in seen_classes
+        if ran:
+            seen_classes.add(classname)
         tests.append(entry)
     return {
         "format": EVIDENCE_FORMAT,
