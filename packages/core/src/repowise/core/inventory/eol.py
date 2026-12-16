@@ -133,17 +133,13 @@ def _cycle_of(rows: tuple[EolCycle, ...], version: str) -> EolCycle | None:
     parts = release_parts(version)
     if not parts:
         return None
-    best: EolCycle | None = None
-    for row in rows:
-        cycle = release_parts(row.cycle) or ()
-        padded = parts + (0,) * (len(cycle) - len(parts))
-        if (
-            cycle
-            and padded[: len(cycle)] == cycle
-            and (best is None or len(cycle) > len(release_parts(best.cycle) or ()))
-        ):
-            best = row
-    return best
+    found = [
+        (len(cycle), row)
+        for row in rows
+        if (cycle := release_parts(row.cycle) or ())
+        and (parts + (0,) * len(cycle))[: len(cycle)] == cycle
+    ]
+    return max(found, key=lambda f: f[0])[1] if found else None
 
 
 def _lower_bounds(spec: str) -> list[list[str]] | None:
@@ -190,11 +186,11 @@ def lookup(product: str, declared: str | None) -> EolMatch | None:
     order = {row.cycle: i for i, row in enumerate(rows)}
     lowest: list[EolCycle] = []
     for lows in bounds:
-        found = [_cycle_of(rows, _normalise(product, v)) for v in lows]
-        if any(f is None for f in found):
+        found = [c for v in lows if (c := _cycle_of(rows, _normalise(product, v))) is not None]
+        if len(found) < len(lows):
             return None
         # Within one alternative every constraint holds: the highest start binds.
-        lowest.append(max(found, key=lambda c: order[c.cycle]))  # type: ignore[union-attr]
+        lowest.append(max(found, key=lambda c: order[c.cycle]))
     return EolMatch(declared, min(lowest, key=lambda c: order[c.cycle]), True)
 
 
