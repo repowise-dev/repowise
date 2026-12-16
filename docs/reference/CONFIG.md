@@ -1339,6 +1339,12 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- The `openai`, `ollama` and `edenai` embedders read the same
+  `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
+  of the provider's `*_BASE_URL` variable. The same key guard applies, so a
+  non-local URL there gets a key from outside `.repowise/.env` only after you
+  confirm it. An `openai.base_url` set for a chat-only local server therefore
+  moves the `openai` embedder there too. Pick another embedder in that case.
 
 ### Embeddings from your cloud (Bedrock, Azure, Vertex)
 
@@ -1405,7 +1411,7 @@ A repository's `.repowise/.env` never sets proxy, certificate or process
 variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
 `NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
-`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`CLAUDE_CONFIG_DIR`, `REPOWISE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
 `NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable, so a cloned
 repository cannot route your keys through its own proxy. Set them in your
 shell. When the file names one, repowise prints a line naming it, ignores it
@@ -1501,7 +1507,7 @@ and carries on.
 | `REPOWISE_GIT_INDEX_TIMEOUT_S` | `120` | > 0 | Seconds one file's git history lookup may take. |
 | `REPOWISE_GIT_SCOPE` | `module` |  | Set to repo to index the whole repository's history when indexing one module. |
 | `REPOWISE_GIT_WINDOW_ANCHOR` | unset |  | Set to now to measure git windows (recent churn, prior defects, blame age) from today instead of from the indexed commit's date. |
-| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of pre-downloaded language grammars, for offline machines. |
+| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines. |
 | `REPOWISE_WORKTREE_FALLBACK` | on | on unless `0`, `false`, `no`, `off` | Let a git worktree read its main checkout's index; 0 turns it off. |
 | `REPOWISE_INDEX_INFORMATION_FLOOR` | `0` | >= 0 | Least characters of real prose a wiki page needs to be found by semantic search. Shorter pages stay readable, just not in that search. 0 is off. |
 <!-- END GENERATED settings:env-indexing -->
@@ -1556,6 +1562,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_PORT` | `7337` | 1-65535 | Port for the API server. |
 | `REPOWISE_API_URL` | `http://localhost:7337` |  | Where the web UI finds the API. repowise serve sets it. |
 | `REPOWISE_NO_OPEN` | off | `1`, `on`, `true`, `yes` | Do not open a browser when repowise serve starts. |
+| `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. |
 | `REPOWISE_DB_URL` | unset |  | Database to use instead of the repo's SQLite file, for example Postgres. |
 | `REPOWISE_DATABASE_URL` | unset |  | Older name for REPOWISE_DB_URL, read when that is unset. |
 | `REPOWISE_POSTGRES_KEEPALIVE` | off | `1`, `on`, `true`, `yes` | Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters. |
@@ -1627,10 +1634,13 @@ setup runs as usual.
 | Variable | Default | What it does |
 |----------|---------|--------------|
 | `REPOWISE_GITLAB_TOKEN` | unset | GitLab access token (api scope) that posts the CI summary as a merge-request note. |
+| `REPOWISE_AZURE_TOKEN` | unset | Azure DevOps personal access token (Code, read and write) that posts the CI summary as a pull-request thread. Unset, the pipeline's System.AccessToken is used. |
 <!-- END GENERATED settings:env-health -->
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
+`REPOWISE_AZURE_TOKEN` is read by `repowise ci-summary --azure-thread`; set it
+as a secret pipeline variable ([CI.md](../start/CI.md#azure-devops)).
 
 ### Issue links
 

@@ -5,7 +5,7 @@ Look up any `repowise` command, its flags, defaults and exit codes here. For a g
 Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `bot`, `changes`, `check`, `ci-summary`, `components`,
 `config`, `context`, `corrections`, `costs`, `coverage`, `dead-code`, `decision`, `delete`, `distill`, `doc-drift`,
 `doctor`, `events`, `evidence`, `expand`, `export`, `generate`, `generate-claude-md`, `grammars`, `health`, `hook`, `hosted`,
-`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
+`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `offline`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
 `reindex`, `report`, `restyle`, `risk`,
 `saved`, `savings`, `search`, `security`, `serve`, `status`, `suspects`, `symbol`, `telemetry`, `uninstall`, `update`,
 `watch`, `whats-new`, `whoami`, `why`, `wiki-styles`, `workspace`. `repowise --version` prints the version.
@@ -51,7 +51,7 @@ Grouped by task. `PATH` and flags are in each command's section.
   set-default`](#repowise-workspace-set-default-alias), [`workspace diagnostics`](#repowise-workspace-diagnostics),
   [`workspace check`](#repowise-workspace-check), [`workspace metrics`](#repowise-workspace-metrics-path), [`workspace
   impacted-tests`](#repowise-workspace-impacted-tests-repopath)
-- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`whats-new`](#repowise-whats-new),
+- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`offline bundle`](#repowise-offline-bundle-dir), [`whats-new`](#repowise-whats-new),
   [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config`](#repowise-config), [`config hints`](#repowise-config-hints-onoff),
   [`login`](#repowise-login), [`logout`](#repowise-logout), [`whoami`](#repowise-whoami),
   [`hosted`](#repowise-hosted), [`bot`](#repowise-bot),
@@ -340,7 +340,8 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
 (`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh download of `repowise-web.tar.gz` from the matching GitHub release.
+a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+it, or its URL on an internal mirror). Unset, it is the matching GitHub release.
 
 ---
 
@@ -1518,11 +1519,14 @@ verdict (`pass`, `warn` or `fail`).
 
 ```bash
 repowise ci-summary DIR --gate NAME=EXIT_CODE... [--comment-file FILE] [--previous FILE] [--comment-key KEY]
+                      [--gitlab-note] [--azure-thread]
 ```
 
 - Each gate run with `--format github` or `--format markdown` while `REPOWISE_GATE_SUMMARY_DIR` names `DIR` leaves its result there. Each `--gate NAME=EXIT_CODE` reconciles one with its exit code. A gate that left nothing reads as could not evaluate.
 - `--comment-file` writes a pull-request comment that lists each gate's findings. `--previous` (the comment it replaces) adds how many were resolved since. `--comment-key` keeps one comment per working directory.
 - `--gitlab-note` posts that comment as one merge-request note, edited in place by later pipelines. It needs `REPOWISE_GITLAB_TOKEN`, `CI_API_V4_URL`, `CI_PROJECT_ID` and `CI_MERGE_REQUEST_IID`, and outside a merge request pipeline it posts nothing and says so on stderr.
+- `--azure-thread` posts that comment as one Azure Repos pull-request thread, edited in place by later runs. It needs `REPOWISE_AZURE_TOKEN` or `SYSTEM_ACCESSTOKEN`, and reads the pull request from `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_ID` and `SYSTEM_PULLREQUEST_PULLREQUESTID`. Outside an Azure Repos pull-request build it posts nothing and says so on stderr.
+- Posting never changes the exit code or the printed verdict. A refused token or an unreachable host is reported on stderr.
 
 ---
 
@@ -2198,11 +2202,25 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex) into `DIR`, printing each with its cache
+Download the grammars that otherwise download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL) into `DIR`, printing each with its cache
 state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
 
 ```bash
 repowise grammars fetch ./grammars
+```
+
+### `repowise offline bundle DIR`
+
+Stage everything an air-gapped machine needs into `DIR`: the grammars that download on first use, the fastembed
+model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
+its version in `web/VERSION`).
+`--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
+`PIP_INDEX_URL` (run it with the target's Python version, since pip reads dependency markers for its own). It
+writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
+any part fails.
+
+```bash
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`
