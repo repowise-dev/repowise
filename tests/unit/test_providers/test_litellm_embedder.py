@@ -54,7 +54,10 @@ class _Calls:
         if isinstance(outcome, BaseException):
             raise outcome
         width = outcome or 1024
-        data = [{"index": i, "embedding": [1.0] * width} for i in range(len(kwargs["input"]))]
+        data = [
+            {"index": i, "embedding": [float(i)] + [1.0] * (width - 1)}
+            for i in range(len(kwargs["input"]))
+        ]
         return SimpleNamespace(data=list(reversed(data)))
 
 
@@ -113,9 +116,19 @@ def test_embed_sends_the_model_and_returns_unit_vectors_in_input_order(calls):
     sent = calls.kwargs[0]
     assert sent["model"] == "bedrock/amazon.titan-embed-text-v2:0"
     assert sent["input"] == ["a", "b"]
-    assert "dimensions" not in sent and "api_key" not in sent and "api_base" not in sent
-    assert len(vectors) == 2
+    assert sent["max_retries"] == 0  # the retries are ours, not the SDK's
+    assert not {"dimensions", "api_key", "api_base", "input_type"} & set(sent)
+    # The fake returns rows in reverse with the first component marking the
+    # input index, so order is only right if the rows are sorted by index.
+    assert [v[0] > 0 for v in vectors] == [False, True]
     assert all(math.isclose(sum(x * x for x in v), 1.0) for v in vectors)
+
+
+def test_cohere_gets_the_input_type_for_each_side(calls):
+    embedder = LiteLLMEmbedder(model="bedrock/cohere.embed-english-v3")
+    asyncio.run(embedder.embed(["a"]))
+    asyncio.run(embedder.embed(["a"], kind="query"))
+    assert [c["input_type"] for c in calls.kwargs] == ["search_document", "search_query"]
 
 
 def test_dims_setting_is_requested_and_declared_dims_is_not(calls, monkeypatch):
@@ -138,15 +151,22 @@ def test_a_width_mismatch_names_the_setting(calls):
         asyncio.run(embedder.embed(["a"]))
 
 
-def test_gateway_key_goes_only_with_the_gateway_url(calls, monkeypatch):
+def test_gateway_url_and_key_go_only_to_a_gateway_model(calls, monkeypatch):
+    monkeypatch.setenv("LITELLM_API_BASE", "https://llm-gateway.internal")
     monkeypatch.setenv("LITELLM_API_KEY", "sk-gateway")
     asyncio.run(LiteLLMEmbedder(model="bedrock/cohere.embed-english-v3").embed(["a"]))
-    assert "api_key" not in calls.kwargs[-1]
+    assert not {"api_key", "api_base"} & set(calls.kwargs[-1])
 
-    monkeypatch.setenv("LITELLM_API_BASE", "https://llm-gateway.internal")
-    asyncio.run(LiteLLMEmbedder(model="bedrock/cohere.embed-english-v3").embed(["a"]))
+    gateway = LiteLLMEmbedder(model="litellm_proxy/embeddings", declared_dimensions=1024)
+    asyncio.run(gateway.embed(["a"]))
     assert calls.kwargs[-1]["api_base"] == "https://llm-gateway.internal"
     assert calls.kwargs[-1]["api_key"] == "sk-gateway"
+    assert "max_retries" not in calls.kwargs[-1]
+
+
+def test_a_gateway_model_needs_the_gateway_url():
+    with pytest.raises(ValueError, match="LITELLM_API_BASE"):
+        LiteLLMEmbedder(model="litellm_proxy/embeddings", declared_dimensions=1024)
 
 
 def test_litellm_mock_response_runs_through_the_real_call():
@@ -171,6 +191,15 @@ def test_a_document_batch_retries_a_rate_limit(calls):
     embedder = LiteLLMEmbedder(model="bedrock/amazon.titan-embed-text-v2:0")
     assert len(asyncio.run(embedder.embed(["a"]))) == 1
     assert len(calls.kwargs) == 2
+
+
+def test_a_gateway_batch_is_left_to_the_sdk_retries(calls, monkeypatch):
+    monkeypatch.setenv("LITELLM_API_BASE", "https://llm-gateway.internal")
+    calls.outcomes = [_ApiError(429)]
+    gateway = LiteLLMEmbedder(model="litellm_proxy/embeddings", declared_dimensions=1024)
+    with pytest.raises(_ApiError):
+        asyncio.run(gateway.embed(["a"]))
+    assert len(calls.kwargs) == 1
 
 
 def test_a_query_and_a_bad_request_are_not_retried(calls):

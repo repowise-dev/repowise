@@ -7,16 +7,18 @@ account, through LiteLLM's ``<provider>/<model>`` strings:
     bedrock/cohere.embed-english-v3
     azure/<deployment>
     vertex_ai/text-embedding-004
+    litellm_proxy/<alias>          (a self-hosted LiteLLM gateway)
 
 Credentials are LiteLLM's own environment variables (``AWS_ACCESS_KEY_ID``,
 ``AWS_SECRET_ACCESS_KEY``, ``AWS_REGION_NAME``; ``AZURE_API_KEY``,
 ``AZURE_API_BASE``, ``AZURE_API_VERSION``; ``VERTEXAI_PROJECT``,
-``VERTEXAI_LOCATION``; and so on). ``LITELLM_API_BASE`` (or
-``LITELLM_BASE_URL``) and ``LITELLM_API_KEY`` point it at a self-hosted
-LiteLLM gateway, as for the ``litellm`` LLM provider.
+``VERTEXAI_LOCATION``; and so on). A ``litellm_proxy/`` model goes to
+``LITELLM_API_BASE`` (or ``LITELLM_BASE_URL``) with ``LITELLM_API_KEY``, the
+same variables the ``litellm`` LLM provider reads. No other route gets them,
+so a gateway key never reaches a cloud API as that cloud's credential.
 
 Installation:
-    pip install "repowise[litellm]"
+    pip install "repowise[litellm]"   # Bedrock also needs: pip install boto3
 
 Dimensions:
     A model in ``_DIMS`` needs no setting. For any other model, such as an
@@ -59,6 +61,9 @@ _TRANSIENT_STATUS = frozenset({408, 409, 429})
 #: search rather than wait out a backoff (see ``client_for_kind``).
 _DOCUMENT_ATTEMPTS = 3
 
+#: The route that sends a call to a LiteLLM gateway rather than to a cloud.
+_GATEWAY_PREFIX = "litellm_proxy/"
+
 
 def _import_litellm() -> Any:
     """Import litellm with its bundled cost map, so the import makes no network call."""
@@ -72,7 +77,8 @@ def _import_litellm() -> Any:
 def _is_transient(exc: BaseException) -> bool:
     status = getattr(exc, "status_code", None)
     if not isinstance(status, int):
-        # No status: a dropped connection or a client-side timeout.
+        # No status: a dropped connection or a client-side timeout. Matched by
+        # name so this check needs no litellm import of its own.
         return type(exc).__name__ in {"APIConnectionError", "Timeout"}
     return status in _TRANSIENT_STATUS or status >= 500
 
@@ -83,10 +89,11 @@ class LiteLLMEmbedder:
     Args:
         model: LiteLLM model string, e.g. ``bedrock/amazon.titan-embed-text-v2:0``.
             Required: there is no sensible default across clouds.
-        api_key: The gateway's key, sent only with ``api_base``. Falls back to
-            LITELLM_API_KEY. Cloud credentials come from LiteLLM's own env vars.
-        api_base: Gateway or endpoint URL. Falls back to LITELLM_API_BASE,
-            then LITELLM_BASE_URL.
+        api_key: The gateway's key, sent only for a ``litellm_proxy/`` model.
+            Falls back to LITELLM_API_KEY. Cloud credentials come from
+            LiteLLM's own env vars.
+        api_base: The gateway's URL, used only for a ``litellm_proxy/`` model.
+            Falls back to LITELLM_API_BASE, then LITELLM_BASE_URL.
         base_url: Alias for ``api_base``.
         dimensions: Output width, also sent as ``dimensions``. Falls back to
             REPOWISE_EMBEDDING_DIMS.
@@ -137,6 +144,10 @@ class LiteLLMEmbedder:
             or os.environ.get("LITELLM_BASE_URL")
             or None
         )
+        if model.startswith(_GATEWAY_PREFIX) and not self._api_base:
+            raise ValueError(
+                f"{model!r} is a LiteLLM gateway route: set LITELLM_API_BASE to the gateway's URL."
+            )
         self._timeout = resolve_embedding_timeout(
             timeout, self._DEFAULT_TIMEOUT, provider_env="LITELLM_EMBEDDING_TIMEOUT"
         )
@@ -197,14 +208,25 @@ class LiteLLMEmbedder:
         }
         if self._request_dimensions is not None:
             call_kwargs["dimensions"] = self._request_dimensions
-        # The key belongs to the gateway at api_base. Sent without one, LiteLLM
-        # would hand it to the cloud in place of that cloud's own credentials.
-        if self._api_base:
-            call_kwargs["api_base"] = self._api_base
-            if self._api_key:
-                call_kwargs["api_key"] = self._api_key
-        attempts = 1 if kind == "query" else _DOCUMENT_ATTEMPTS
+        if "cohere" in self._model.lower():
+            # Cohere v3 embeds a query and a document differently.
+            call_kwargs["input_type"] = "search_query" if kind == "query" else "search_document"
+        call_kwargs.update(self._route_kwargs())
+        gateway = self._model.startswith(_GATEWAY_PREFIX)
+        # Ceiling: on the gateway route LiteLLM reads max_retries=0 as unset and
+        # the OpenAI SDK retries twice, queries included, so no retries of ours
+        # are stacked on top. Owning that route's client is the upgrade path.
+        attempts = 1 if kind == "query" or gateway else _DOCUMENT_ATTEMPTS
         return await asyncio.to_thread(self._embed_sync, call_kwargs, attempts)
+
+    def _route_kwargs(self) -> dict[str, Any]:
+        """The gateway's URL and key for a gateway model, else SDK retries off."""
+        if not self._model.startswith(_GATEWAY_PREFIX):
+            return {"max_retries": 0}
+        kwargs: dict[str, Any] = {"api_base": self._api_base}
+        if self._api_key:
+            kwargs["api_key"] = self._api_key
+        return kwargs
 
     def _embed_sync(self, call_kwargs: dict[str, Any], attempts: int) -> list[list[float]]:
         from tenacity import (
@@ -237,7 +259,9 @@ class LiteLLMEmbedder:
             actual = min(widths - {self._dimensions})
             raise ValueError(
                 f"LiteLLMEmbedder declared {self._dimensions}-dimensional vectors but "
-                f"{self._model!r} returned {actual}. Set REPOWISE_EMBEDDING_DIMS={actual}."
+                f"{self._model!r} returned {actual}. Set REPOWISE_EMBEDDING_DIMS={actual}, "
+                f"or REPOWISE_EMBEDDING_DECLARED_DIMS={actual} for a model that rejects "
+                "a 'dimensions' parameter."
             )
         return [_l2_normalize(v) for v in vectors]
 

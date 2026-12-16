@@ -1343,11 +1343,13 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 ### Embeddings from your cloud (Bedrock, Azure, Vertex)
 
 The `litellm` embedder sends embedding calls to your own cloud account
-through the `repowise[litellm]` extra. `LITELLM_EMBEDDING_MODEL` names the
+through the `repowise[litellm]` extra. Bedrock also needs `pip install boto3`. `LITELLM_EMBEDDING_MODEL` names the
 model in LiteLLM's `<provider>/<model>` form and selects the embedder.
 Credentials are LiteLLM's standard variables. Titan, Cohere v3, OpenAI
 `text-embedding-*` and Vertex `text-embedding-00x` models have a known width.
-For any other model or deployment name, set `REPOWISE_EMBEDDING_DIMS`.
+For any other model or deployment name, set `REPOWISE_EMBEDDING_DIMS`, or
+`REPOWISE_EMBEDDING_DECLARED_DIMS` for a model that rejects a `dimensions`
+parameter, such as `text-embedding-ada-002`.
 
 ```bash
 # AWS Bedrock
@@ -1358,14 +1360,20 @@ repowise reindex --embedder litellm
 # Azure OpenAI
 export AZURE_API_KEY="..." AZURE_API_BASE="https://<resource>.openai.azure.com" AZURE_API_VERSION="2024-10-21"
 export LITELLM_EMBEDDING_MODEL="azure/<deployment>"
-export REPOWISE_EMBEDDING_DIMS=1536   # the deployment's model width
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1536   # the deployment's model width
+repowise reindex --embedder litellm
+
+# A self-hosted LiteLLM gateway
+export LITELLM_API_BASE="https://llm-gateway.internal" LITELLM_API_KEY="..."
+export LITELLM_EMBEDDING_MODEL="litellm_proxy/<model alias>"
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1024
 repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. For a self-hosted LiteLLM gateway, set
-`LITELLM_API_BASE` and its `LITELLM_API_KEY`. The key goes only to that
-gateway, never to a cloud API.
+`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
+Cohere models get `search_query` or `search_document` as their input type.
 
 ### Gemini Embedding 2
 
