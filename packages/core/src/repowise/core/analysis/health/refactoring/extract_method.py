@@ -748,6 +748,8 @@ def _render_fields(
         "return_text": texts.returns if texts else None,
     }
     notes = [*(texts.notes if texts else ()), *_undeclared_outputs_note(analysis, extraction)]
+    if texts is None and extraction.needs_async:
+        notes.append(render.async_note(language, returns_value=bool(returns)))
     if notes:
         rendered["notes"] = notes
     span = {"start": extraction.start_line, "end": extraction.end_line}

@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 from .annotations import RiskKind
 from .batches import stage_batches
-from .render import NAME_PLACEHOLDER, TYPE_PLACEHOLDER
+from .render import ASYNC_NOTE_LEAD, NAME_PLACEHOLDER, TYPE_PLACEHOLDER, async_note
 
 RecipeAction = Literal[
     "extract",
@@ -249,8 +249,10 @@ def _extract_notes(
     plan: Mapping[str, Any], symbol: Mapping[str, Any], is_async: bool
 ) -> list[str]:
     notes = _strs(symbol.get("notes"))
-    if is_async and not symbol.get("signature_text"):
-        notes.append("The lines await, so declare the helper async and await its call.")
+    # A row stored before the planner wrote its own async note gets the generic one.
+    said = any(n.startswith(ASYNC_NOTE_LEAD) for n in notes)
+    if is_async and not symbol.get("signature_text") and not said:
+        notes.append(async_note(None, returns_value=False))
     if symbol.get("kind") == "method" and not symbol.get("signature_text"):
         notes.append(
             "The lines use their object, so make the helper a method of the same object."

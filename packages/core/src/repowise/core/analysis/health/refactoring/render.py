@@ -517,6 +517,20 @@ def list_plan(plan: dict) -> dict:
     return out
 
 
+#: How every async note for a helper with no header starts (``async_note``).
+ASYNC_NOTE_LEAD = "The lines await"
+
+
+def async_note(language: str | None, *, returns_value: bool) -> str:
+    """What an awaiting span's helper is declared as, said in words where no
+    header is rendered. C# names the awaitable return type, which the
+    ``async`` modifier alone does not give."""
+    if language in ("csharp", "razor"):
+        task = "`async Task<T>`, T the type it returns" if returns_value else "`async Task`"
+        return f"{ASYNC_NOTE_LEAD}, so declare the helper {task}, and await its call."
+    return f"{ASYNC_NOTE_LEAD}, so declare the helper async and await its call."
+
+
 def brief(name: str | None, params: list[str], returns: list[str], *, is_async: bool) -> str:
     """The helper in one language-neutral phrase for a step sentence:
     ``async _load(path) -> config, awaited at the call site``. A long
@@ -528,6 +542,7 @@ def brief(name: str | None, params: list[str], returns: list[str], *, is_async: 
 
 
 __all__ = [
+    "ASYNC_NOTE_LEAD",
     "NAME_PLACEHOLDER",
     "PARAM_MODES",
     "TYPE_PLACEHOLDER",
@@ -536,6 +551,7 @@ __all__ = [
     "ParamMode",
     "Rendered",
     "Slot",
+    "async_note",
     "brief",
     "context_name",
     "list_plan",

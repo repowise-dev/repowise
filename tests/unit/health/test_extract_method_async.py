@@ -337,3 +337,96 @@ def test_an_awaiting_span_with_no_async_host_is_a_judgment_call():
         base,  # stored before the field existed
     ):
         assert classify_step(_step(plan)).classification == "mechanical"
+
+
+_CSHARP = """
+public class C {
+    public async Task<int> Load(S session, List<R> rows, int limit)
+    {
+        var total = 0;
+        foreach (var r in rows)
+        {
+            if (r.Kind == 1)
+            {
+                total += await session.CountAsync(r).ConfigureAwait(false);
+            }
+            else
+            {
+                total -= 1;
+            }
+        }
+        var seen = 0;
+        foreach (var r in rows)
+        {
+            if (r.Size > limit)
+            {
+                seen += 1;
+            }
+            else
+            {
+                seen -= 1;
+            }
+        }
+        return total + seen;
+    }
+}
+"""
+_CS_AWAIT = "total += await session.CountAsync(r).ConfigureAwait(false);"
+
+
+def test_csharp_await_marks_only_the_awaiting_span():
+    flags = _flags("csharp", "cs", _CSHARP)
+    assert _spans_within(flags, 5, 16) == {True}
+    assert _spans_within(flags, 17, 28) == {False}
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "await foreach (var x in session.StreamAsync(r)) { total += x; }",
+        "await using var tx = session.Begin(r);\n                total += 1;",
+    ],
+)
+def test_csharp_await_foreach_and_await_using_need_async(replacement: str):
+    flags = _flags("csharp", "cs", _CSHARP.replace(_CS_AWAIT, replacement))
+    assert True in _spans_within(flags, 5, 17)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "total += 1;\n                Func<Task> later = async () => await session.FlushAsync();",
+        "total += 1;\n                Func<Task> later = async delegate { await session.FlushAsync(); };",
+        "total += 1;\n                async Task Later() { await session.FlushAsync(); }",
+    ],
+)
+def test_csharp_await_inside_a_lambda_delegate_or_local_function_does_not_count(
+    replacement: str,
+):
+    flags = _flags("csharp", "cs", _CSHARP.replace(_CS_AWAIT, replacement))
+    assert True not in set(flags.values())
+
+
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        ("class C { async Task F() { await G(); } }", True),
+        ("class C { async ValueTask<int> F() { return await G(); } }", True),
+        ("class C { Task F() { return G(); } }", False),
+    ],
+)
+def test_csharp_host_is_async_reads_the_modifier(src: str, expected: bool):
+    fn = _functions("csharp", "cs", src)[0]
+    assert host_is_async(fn.fn_node, get_language_map("csharp"), "csharp") is expected
+
+
+def test_csharp_awaiting_plan_names_the_task_return_type():
+    plans = [p for p in _plans("csharp", "cs", _CSHARP) if p.plan.get("needs_async")]
+    assert plans, "the awaiting half should be offered"
+    plan = plans[0].plan
+    assert plan["async_host"] is True
+    assert plan["new_symbol"]["async"] is True
+    notes = plan["new_symbol"].get("notes") or []
+    expected = "`async Task<T>`" if plan["returns"] else "`async Task`"
+    assert any(expected in n and "await its call" in n for n in notes)
+    assert "async_helper_unexpressible" not in classify_step(plans[0]).reasons
