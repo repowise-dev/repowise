@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -9,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("litellm")
+# Not importorskip: that imports litellm here, which downloads its price map.
+if importlib.util.find_spec("litellm") is None:
+    pytest.skip("needs the litellm extra", allow_module_level=True)
 
 from repowise.core.providers._litellm import gateway_url
 from repowise.core.providers.embedding.litellm import LiteLLMEmbedder
@@ -83,43 +86,57 @@ def test_a_config_yaml_url_never_reaches_the_embedder_unchecked(tmp_path):
 # -- import ----------------------------------------------------------------
 
 # A fresh interpreter: litellm fetches its price map once, when first imported.
-_IMPORT_UNDER_GUARD = """
+# Runs each named caller's own first use of litellm, in order.
+_FIRST_USE_UNDER_GUARD = """
 import socket, sys
 attempts = []
 def refuse(host, *args, **kwargs):
     attempts.append(host)
     raise socket.gaierror(f"blocked: {host}")
 socket.getaddrinfo = refuse
-from repowise.core.providers._litellm import import_litellm
-import_litellm(bundled_price_map=sys.argv[1] == "embedder")
+from repowise.core.providers.embedding.litellm import LiteLLMEmbedder
+from repowise.core.providers.llm.litellm import LiteLLMProvider
+def embedder():
+    call = {"model": "azure/x", "input": ["a"], "mock_response": [0.5] * 8}
+    LiteLLMEmbedder(model="azure/x", declared_dimensions=8)._embed_sync(call, attempts=1)
+def provider():
+    LiteLLMProvider(model="groq/x").supported_reasoning_modes()
+for name in sys.argv[1:]:
+    assert name != sys.argv[1] or "litellm" not in sys.modules
+    {"embedder": embedder, "provider": provider}[name]()
+assert "litellm" in sys.modules
 print("lookups:", len(attempts))
 """
 
+_DROPPED = {"REPOWISE_OFFLINE", "LITELLM_LOCAL_MODEL_COST_MAP", "LITELLM_MODEL_COST_MAP_URL"}
 
-def _lookups_on_import(caller: str, **env: str) -> int:
-    dropped = {"REPOWISE_OFFLINE", "LITELLM_LOCAL_MODEL_COST_MAP"}
+
+def _lookups(*callers: str, **env: str) -> int:
     base = {
-        k: v for k, v in os.environ.items() if k not in dropped and not k.lower().endswith("_proxy")
+        k: v
+        for k, v in os.environ.items()
+        if k not in _DROPPED and not k.lower().endswith("_proxy")
     }
     done = subprocess.run(
-        [sys.executable, "-c", _IMPORT_UNDER_GUARD, caller],
+        [sys.executable, "-c", _FIRST_USE_UNDER_GUARD, *callers],
         env={**base, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), **env},
         capture_output=True,
         text=True,
-        check=True,
     )
+    assert done.returncode == 0, done.stderr
     return int(done.stdout.rsplit("lookups:", 1)[1])
 
 
 @pytest.mark.parametrize("caller", ["provider", "embedder"])
-def test_offline_import_makes_no_price_map_request(caller):
+def test_offline_first_use_makes_no_price_map_request(caller):
     # A leftover "False" must not reopen the download.
     env = {"REPOWISE_OFFLINE": "1", "LITELLM_LOCAL_MODEL_COST_MAP": "False"}
-    assert _lookups_on_import(caller, **env) == 0
+    assert _lookups(caller, **env) == 0
 
 
 def test_online_only_the_embedder_defaults_to_the_bundled_map():
-    assert _lookups_on_import("embedder") == 0
-    assert _lookups_on_import("provider") > 0
+    assert _lookups("provider") > 0
+    # The setting is process-wide, so an embedder that runs first decides for both.
+    assert _lookups("embedder", "provider") == 0
     # Set by the user, it decides for the embedder too.
-    assert _lookups_on_import("embedder", LITELLM_LOCAL_MODEL_COST_MAP="False") > 0
+    assert _lookups("embedder", LITELLM_LOCAL_MODEL_COST_MAP="False") > 0
