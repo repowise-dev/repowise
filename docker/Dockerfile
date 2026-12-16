@@ -68,13 +68,12 @@ RUN pip install --no-cache-dir ".[litellm]"
 ARG OFFLINE=0
 
 # Grammars the language pack would otherwise download on first use, staged at
-# build time so a running container never fetches one. A failed fetch fails an
-# OFFLINE=1 build; the default build carries on and the container downloads
-# what is missing on first use. (The image installs no local-embed extra, so
-# there is no embedding model to stage.) This runs before REPOWISE_OFFLINE is
-# set, since that flag blocks the download.
+# build time so a running container never fetches one. A failed fetch fails
+# any build but OFFLINE=0. The default build carries on and the container
+# downloads what is missing on first use. (The image installs no local-embed extra, so
+# there is no embedding model to stage.)
 ENV REPOWISE_GRAMMAR_DIR=/app/grammars
-RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR" || [ "$OFFLINE" != "1" ]
+RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR" || [ "$OFFLINE" = "0" ]
 
 ENV REPOWISE_OFFLINE=${OFFLINE}
 

@@ -34,12 +34,16 @@ Open http://localhost:3000 for the Web UI, http://localhost:7337 for the API.
 The image carries the web UI and the grammars that would otherwise download on
 first use (`REPOWISE_GRAMMAR_DIR=/app/grammars`), so a running container fetches
 none of them. Build with `--build-arg OFFLINE=1` to also set `REPOWISE_OFFLINE=1`,
-which turns off telemetry, update checks and every other network call repowise
-makes on its own. That build fails if a grammar cannot be staged:
+which blocks telemetry, update checks, plan status, agent sign-in checks and
+decision sync. That build fails if a grammar cannot be staged:
 
 ```bash
 docker build --build-arg OFFLINE=1 -t repowise-offline -f docker/Dockerfile .
 ```
+
+On the default image, `docker run -e REPOWISE_OFFLINE=1` sets the same switch.
+LLM and embedding calls go to the provider you configure, so point them at one
+inside your network.
 
 ## Docker Compose
 
@@ -63,7 +67,7 @@ docker compose up
 | `PORT_BACKEND` | `7337` | API server port |
 | `PORT_FRONTEND` | `3000` | Web UI port |
 | `REPOWISE_GRAMMAR_DIR` | `/app/grammars` | Grammars staged at build time |
-| `REPOWISE_OFFLINE` | `0` (`1` with `--build-arg OFFLINE=1`) | Turn off repowise's own network calls |
+| `REPOWISE_OFFLINE` | `0` (`1` with `--build-arg OFFLINE=1`) | Block telemetry, update checks and other calls repowise makes on its own |
 
 ## MCP server image
 
