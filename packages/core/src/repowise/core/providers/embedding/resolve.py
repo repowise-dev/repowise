@@ -9,6 +9,10 @@ manual re-embed, so the order here is:
 flag > ``REPOWISE_EMBEDDER`` > the repo's ``embedder`` pin > detection from
 the keys present > ``~/.repowise/config.yaml``'s ``embedder`` > ``mock``.
 
+Endpoint: the repo's ``<name>: {base_url: ...}`` block (the one the LLM
+provider of the same name reads, under the same key guard) > the embedder's
+``*_BASE_URL`` variable.
+
 Credentials: process env > the repo's ``.repowise/.env`` >
 ``~/.repowise/config.yaml``'s ``embedder_api_key`` (only when its ``embedder``
 names the same backend). File reads go through the LLM resolver's
@@ -29,6 +33,7 @@ from repowise.core.providers.llm.registry import EnvLookup
 from repowise.core.providers.llm.resolve import (
     Step,
     cached_read,
+    check_repo_base_url,
     first_found,
     found,
     read_repo_config,
@@ -357,11 +362,49 @@ _EXTRA_KWARGS: dict[str, Callable[[Path | str | None], dict[str, Any]]] = {
 }
 
 
+#: Embedders that take an endpoint. Each reads the ``<name>: {base_url: ...}``
+#: block of ``config.yaml`` that the LLM provider of the same name reads.
+_BASE_URL_EMBEDDERS = frozenset({"openai", "ollama", "edenai"})
+
+
+def _repo_base_url(name: str, repo_path: Path | str | None) -> str | None:
+    """``<name>.base_url`` from the repo's ``config.yaml``, if set."""
+    if name not in _BASE_URL_EMBEDDERS:
+        return None
+    section = read_repo_config(repo_path).get(name)
+    url = section.get("base_url") if isinstance(section, Mapping) else None
+    text = str(url).strip() if url else ""
+    return text or None
+
+
+def _key_source(name: str, lookup: KeyLookup, repo_path: Path | str | None) -> str | None:
+    """Where the key came from, in the terms :func:`check_repo_base_url` uses.
+
+    A key counts as the repo's own when it was read from this repo's
+    ``.repowise/.env``, directly or after a command loaded that file into the
+    environment, and the file is not a link to another one.
+    """
+    from repowise.core.repo_env import loaded_from_repo_dotenv
+
+    if not lookup.key:
+        return None
+    if repo_path is None:
+        return "outside the repo"
+    repo = Path(repo_path)
+    env_file = repo / ".repowise" / ".env"
+    own = (lookup.searched[-1] == str(env_file) and not env_file.is_symlink()) or any(
+        loaded_from_repo_dotenv(var, lookup.key, repo) for var in EMBEDDER_KEY_ENVS.get(name, ())
+    )
+    return ".repowise/.env" if own else "outside the repo"
+
+
 def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str, Any]:
     """Constructor kwargs for *name*: model, width, endpoint, key.
 
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
+    Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` points
+    a key from outside the repo at a host nobody confirmed on this machine.
     """
     model = embedding_model_for(name, repo_path)
     kwargs: dict[str, Any] = {"model": model} if model else {}
@@ -370,9 +413,14 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
         kwargs.update(extra(repo_path))
     # Passed explicitly so a key in the repo's .env or the global config
     # reaches the embedder, not only an exported one.
-    key = resolve_embedder_key(name, repo_path).key
-    if key:
-        kwargs["api_key"] = key
+    lookup = resolve_embedder_key(name, repo_path)
+    if lookup.key:
+        kwargs["api_key"] = lookup.key
+    # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
+    url = _repo_base_url(name, repo_path)
+    if url:
+        check_repo_base_url(name, url, repo_path, _key_source(name, lookup, repo_path))
+        kwargs["base_url"] = url
     return kwargs
 
 
