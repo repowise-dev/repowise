@@ -179,22 +179,19 @@ class CSharpTypeVisibility(CSharpScopes):
     def _csharp_static_import_call(
         self, held: _CSharpFile, call: CallSite
     ) -> tuple[BoundType, str, str, ExternalRefKind] | None:
-        """A bare ``M(..)`` that only a ``using static`` of a non-repo type can supply.
-
-        A type the catalog does not know answers only as the one ``using
-        static`` left to.
-        """
+        """A bare ``M(..)`` that only a ``using static`` of a non-repo type can supply."""
         statics = held.scope.statics_at(call.line)
         if not statics or self._csharp_owns_method(held, call):
             return None
-        name, catalog = call.target_name, type_catalog()
-        bound = [held.scope.import_target(t, is_type=True) for t in statics]
-        catalogued = [b for b in bound if b is not None and held.scope.is_catalogued(b.fqn)]
-        holding = [b for b in catalogued if catalog.has_static(b.fqn, name, call.argument_count)]
+        name = call.target_name
+        bound = [held.scope.import_target(target, is_type=True) for target in statics]
+        outside = {b.fqn: b for b in bound if b is not None}
+        holding = [t for t in outside if type_catalog().has_static(t, name, call.argument_count)]
         # A repo type among them (None) may declare the method itself.
         if not holding and not (None in bound and name in self._global_symbols):
-            holding = [b for b in bound if b is not None and b not in catalogued]
-        return (holding[0], name, name, "static_call") if len(holding) == 1 else None
+            # The catalog cannot say what an unknown type holds: it answers as the one left.
+            holding = [t for t in outside if not held.scope.is_catalogued(t)]
+        return (outside[holding[0]], name, name, "static_call") if len(holding) == 1 else None
 
     def _csharp_owns_method(self, held: _CSharpFile, call: CallSite) -> bool:
         """Whether a bare call's name may be a local's, the file's, or a method of
