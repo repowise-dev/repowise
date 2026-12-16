@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from tenacity import RetryError, retry
 
+from repowise.core.platform.offline import apply_offline_env
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
     BaseProvider,
@@ -76,6 +77,9 @@ def _import_litellm() -> Any:
     litellm ships as the ``repowise[litellm]`` extra, not in the default
     install, and is imported only at call time because it is large.
     """
+    # Before the import: litellm fetches its model price map at import time
+    # unless LITELLM_LOCAL_MODEL_COST_MAP is set, which offline mode sets.
+    apply_offline_env()
     try:
         import litellm  # type: ignore[import-untyped]
     except ImportError:
@@ -215,8 +219,7 @@ def _litellm_supported_reasoning_modes_from_sources(
 
 def _litellm_supported_reasoning_modes(model: str) -> tuple[ReasoningMode, ...]:
     try:
-        import litellm  # type: ignore[import-untyped]
-
+        litellm = _import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}
@@ -239,8 +242,7 @@ def _litellm_reasoning_kwargs(reasoning: ReasoningMode) -> dict[str, object]:
 
 def _litellm_model_options(fallback_model: str) -> tuple[ProviderModelOption, ...]:
     try:
-        import litellm  # type: ignore[import-untyped]
-
+        litellm = _import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}

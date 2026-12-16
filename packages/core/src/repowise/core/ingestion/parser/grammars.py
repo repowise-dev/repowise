@@ -11,8 +11,11 @@ from pathlib import Path
 import structlog
 from tree_sitter import Language, Node, Parser
 
+from repowise.core.platform.offline import is_offline, require_online
+
 from ..language_configs import LANGUAGE_CONFIGS
 from ..languages.registry import REGISTRY as _LANG_REGISTRY
+from ..languages.spec import LanguageSpec
 from ..parser_helpers import _collect_error_nodes
 
 # One logger for the whole package, under the package's public name.
@@ -183,6 +186,7 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
         mod = __import__(spec.grammar_package)
         if runtime:
             _configure_grammar_dir(mod)
+            _refuse_download_offline(mod, spec)
             loaded = _download_with_retry(
                 mod, spec.grammar_loader, *spec.grammar_loader_args, attempts=attempts
             )
@@ -204,6 +208,17 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
         else:
             log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
         return None
+
+
+def _refuse_download_offline(pack: object, spec: LanguageSpec) -> None:
+    """Offline, fail before the pack downloads a grammar that is not on disk yet.
+
+    The fix (``grammars fetch``, then the grammar dir) is in the warning the
+    failure produces, so the error itself only says why.
+    """
+    name = spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag
+    if is_offline() and name not in pack.downloaded_languages():  # type: ignore[attr-defined]
+        require_online(f"The {spec.display_name} grammar")
 
 
 def _configure_grammar_dir(pack: object) -> None:

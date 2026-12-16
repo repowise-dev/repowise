@@ -147,6 +147,7 @@ def _start_frontend(
         "REPOWISE_API_URL": f"http://localhost:{backend_port}",
         "HOSTNAME": host,
         "PORT": str(frontend_port),
+        "NEXT_TELEMETRY_DISABLED": "1",
     }
 
     # Option 1: Local repo build (preferred — uses latest source)

@@ -76,8 +76,11 @@ instead.
 1. Install from wheels. On a connected machine with the same OS and Python,
    `python -m pip download repowise -d wheels/`; copy `wheels/` across and
    run `python -m pip install --no-index --find-links wheels/ repowise`.
-2. Turn off every network path repowise owns (telemetry, update and release
-   checks, plan status, agent sign-in checks, decision sync):
+2. Turn off every network path repowise owns: telemetry, update and release
+   checks, plan status, agent sign-in checks, decision sync, repowise.dev
+   account calls, dashboard feedback, the web UI download and runtime grammar
+   downloads. It also keeps fastembed, litellm and Next.js from fetching
+   anything:
 
    ```bash
    export REPOWISE_OFFLINE=1
@@ -88,15 +91,36 @@ instead.
    machine, copy Ollama's model folder (`~/.ollama/models` for a user install,
    or the path in `OLLAMA_MODELS`) to the offline machine, then run
    `repowise reindex --embedder ollama`. With the `local-embed` extra
-   instead, include it in the wheel download (`repowise[local-embed]`), copy
-   `~/.repowise/models` from a machine that ran `reindex --embedder
-   fastembed`, and set `HF_HUB_OFFLINE=1`.
+   instead, include it in the wheel download (`repowise[local-embed]`) and
+   copy `~/.repowise/models` from a machine that ran `reindex --embedder
+   fastembed`.
 5. For the dashboard, run `repowise serve` once on a connected machine. It
    downloads the UI to `~/.repowise/web/`; copy that folder to the same path
    on the offline machine. `repowise serve` then runs from the cached copy
-   (it needs Node 20 or newer).
+   (it needs Node 20 or newer). Without that folder, `repowise serve` starts
+   the API only and says why.
+6. For COBOL, Apex and the other grammars that download on first use, run
+   `repowise grammars fetch <dir>` on a connected machine, copy `<dir>` across
+   and set `REPOWISE_GRAMMAR_DIR` to it. Offline, a grammar that is not staged
+   is reported with that fix and its files are indexed without symbols.
 
 Every variable: [Config](../reference/CONFIG.md).
+
+### Verify zero egress
+
+Run repowise in a Linux network namespace that has only loopback, so any
+outbound call fails loudly:
+
+```bash
+export REPOWISE_OFFLINE=1
+unshare -rn sh -c 'ip link set lo up
+  repowise init --yes --no-prose && repowise update && repowise serve --no-open'
+```
+
+Every step completes, and `serve` starts on the cached UI (or the API alone). The test suite runs `init`, `update`, a `serve` startup and an
+MCP tool call under a socket guard that fails on any non-loopback connect or
+DNS lookup (`tests/integration/test_offline_zero_egress.py`), on Linux and
+Windows in CI.
 
 ## CI
 

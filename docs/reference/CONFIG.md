@@ -1549,7 +1549,7 @@ any truthy value turns it off (cross-tool convention).
 <!-- BEGIN GENERATED settings:env-account (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
-| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
+| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block every network call repowise makes on its own: telemetry, update checks, plan status, agent sign-in checks, decision sync, repowise.dev account calls, web feedback, the web UI download and runtime grammar downloads. Also sets HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE, LITELLM_LOCAL_MODEL_COST_MAP and NEXT_TELEMETRY_DISABLED. |
 | `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
@@ -1557,8 +1557,13 @@ any truthy value turns it off (cross-tool convention).
 | `REPOWISE_CHANGELOG` | unset |  | A changelog file for the what's-new check to read instead of the bundled one. |
 <!-- END GENERATED settings:env-account -->
 
-`REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_OFFLINE` covers every connection repowise opens on its own behalf.
+A grammar that is not staged, or a web UI that is not cached, fails at once
+with the fix instead of downloading. The libraries under it (fastembed's
+HuggingFace hub, litellm's price map, Next.js) are told to stay local, and a
+value you set for their variables wins. Calls to a model or embedding provider
+you configure still go to that provider. `DO_NOT_TRACK` also turns off the PyPI
+release check and the `init` probe of signed-in agent CLIs.
 `REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
 check, so upgrade notices still show with telemetry off.
 

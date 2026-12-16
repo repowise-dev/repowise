@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.platform.offline import is_offline
 
 _GITHUB_REPO = "repowise-dev/repowise"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
@@ -183,6 +184,13 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
 
 def _download_web(version: str) -> bool:
     """Download pre-built web frontend from GitHub releases."""
+    if is_offline():
+        console.print(
+            "[yellow]REPOWISE_OFFLINE is set, so the web UI is not downloaded.[/yellow]\n"
+            f"[dim]Copy {_WEB_CACHE_DIR} from a connected machine that ran repowise serve "
+            "on the same version.[/dim]"
+        )
+        return False
     import httpx
 
     tag = f"v{version}"

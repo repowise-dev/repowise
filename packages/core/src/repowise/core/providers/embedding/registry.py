@@ -26,6 +26,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.platform.offline import apply_offline_env
 from repowise.core.providers.embedding.base import Embedder
 
 _BUILTIN_EMBEDDERS: dict[str, tuple[str, str]] = {
@@ -122,6 +123,8 @@ def import_builtin_embedder(name: str) -> Any:
     Shared by :func:`get_embedder` and ``repowise doctor``, so both print the
     same install line.
     """
+    # Before the import: fastembed's HuggingFace hub reads HF_HUB_OFFLINE once, at import.
+    apply_offline_env()
     try:
         return importlib.import_module(_BUILTIN_EMBEDDERS[name][0])
     except ImportError as exc:
