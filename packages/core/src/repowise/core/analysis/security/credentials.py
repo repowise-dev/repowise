@@ -245,7 +245,6 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     )
     if _is_key_name_value(kind, value) or own_name:
         return False
-    # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (
         _TEMPLATE_VALUE.search(value)
         or _SCHEME_TEMPLATE_VALUE.search(value)
@@ -256,7 +255,6 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _is_variable_reference(value)
         or bool(_PROVIDER_PREFIX.match(value) and _is_placeholder_key(value))
         or _is_sentence(value)
-        or value.startswith("--")
         or names_something(kind, value, name)
     )
 

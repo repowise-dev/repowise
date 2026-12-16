@@ -54,7 +54,7 @@ from .refinements import (
     _weak_hash_is_an_id,
 )
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
-from .value_names import may_name_something
+from .value_names import secret_severity
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -215,8 +215,7 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
-                    if kind in _KEYWORD_KINDS and may_name_something(kind, value, name):
-                        severity = "low"
+                    severity = secret_severity(kind, value, name, severity)
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:

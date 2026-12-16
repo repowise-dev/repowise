@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from .patterns import _KEYWORD_KINDS
+
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
 # Letters and the marks that join the words of a name.
@@ -40,6 +42,12 @@ _PASSWORD_SETTING_PATH = re.compile(
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
+# A leading ``--`` is a CSS custom property or a CLI flag.
+_FLAG = re.compile(r"--.*")
+_PASSWORD_NAME_SHAPES = (_MARKUP_EXPRESSION, _FLAG, _PASSWORD_SETTING_PATH)
+_SECRET_NAME_SHAPES = (
+    _MARKUP_EXPRESSION, _FLAG, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
+)  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
 _PUBLIC_CLIENT_KEY = re.compile(r"phc_\w{30,}|pk_(?:live|test)_\w+|pk\.eyJ[\w.-]+")
@@ -79,6 +87,10 @@ def _is_wordy(run: str) -> bool:
     )
 
 
+def _is_all_wordy(value: str) -> bool:
+    return all(map(_is_wordy, _RUN.findall(value)))
+
+
 def _repeats(words: list[str], name_words: list[str]) -> bool:
     """Whether *words* hold every one of *name_words* in order.
 
@@ -106,7 +118,12 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
     ``ResetPassword = "Acme.Users.ResetPassword"``
     """
     *path, last = value.split(".")
-    return bool(path) and all(part.isalpha() for part in path) and words_of(last) == name_words
+    return (
+        len(name_words) > 1
+        and bool(path)
+        and all(part.isalpha() for part in path)
+        and words_of(last) == name_words
+    )
 
 
 def _is_message(value: str) -> bool:
@@ -117,57 +134,66 @@ def _is_message(value: str) -> bool:
     )
 
 
-def names_something(kind: str, value: str, name: str) -> bool:
-    """Whether *value*, assigned to *name*, is an identifier or a message."""
-    if _is_message(value) or _MARKUP_EXPRESSION.fullmatch(value):
-        return True
-    if _URI.match(value):
-        return all(map(_is_wordy, _RUN.findall(value)))
-    is_password = kind == "hardcoded_password"
-    if (_PASSWORD_SETTING_PATH if is_password else _JOINED_LOWER_WORDS).fullmatch(value):
-        return True
-    if not is_password and any(
-        shape.fullmatch(value) for shape in (_AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION)
-    ):
-        return True
+def _is_word_uri(value: str) -> bool:
+    return _URI.match(value) is not None and _is_all_wordy(value)
+
+
+def _is_named_after(is_password: bool, value: str, name: str) -> bool:
+    """Whether *value* is an identifier by the words of the *name* it is assigned to."""
     words, name_words = words_of(value), words_of(name)
-    if len(name_words) > 1 and _is_path_to(value, name_words):
-        return True
-    if len(words) < 2 or not name_words or not _JOINED_LETTERS.fullmatch(value):
+    if not name_words or not _JOINED_LETTERS.fullmatch(value):
         return False
     # A variable (``newPassword = "newPasswordString"``) may hold the value itself.
     is_constant = name == name.upper()
+    repeats = len(words) > 1 and _repeats(words, name_words)
     if is_password:
         # ``adminPasswordMessage`` goes on past the keyword; ``myAdminPassword``
-        # may be the password (:func:`may_name_something`).
-        return (
-            is_constant
-            and len(name_words) > 1
-            and words[-1] not in _CREDENTIAL_WORDS
-            and _repeats(words, name_words)
-        )
-    if _repeats(words, name_words):
+        # may be the password (:func:`_may_name_something`).
+        goes_on = len(name_words) > 1 and words[-1] not in _CREDENTIAL_WORDS
+        return is_constant and goes_on and repeats
+    if repeats:
         return is_constant or not value.isalpha()
-    return not _ROLE_WORDS.isdisjoint(name_words) and all(map(_is_wordy, _RUN.findall(value)))
+    return len(words) > 1 and not _ROLE_WORDS.isdisjoint(name_words) and _is_all_wordy(value)
 
 
-def may_name_something(kind: str, value: str, name: str) -> bool:
+def names_something(kind: str, value: str, name: str) -> bool:
+    """Whether *value*, assigned to *name*, is an identifier or a message."""
+    is_password = kind == "hardcoded_password"
+    shapes = _PASSWORD_NAME_SHAPES if is_password else _SECRET_NAME_SHAPES
+    return (
+        any(shape.fullmatch(value) for shape in shapes)
+        or _is_message(value)
+        or _is_word_uri(value)
+        or _is_path_to(value, words_of(name))
+        or _is_named_after(is_password, value, name)
+    )
+
+
+def _may_name_something(kind: str, value: str, name: str) -> bool:
     """Whether *value* reads as an identifier but could be a weak credential.
 
-    Listed, and never raised as a leak: a password that repeats its own name
-    (``DB_ADMIN_PASSWORD = "myDbAdminPassword"``), or a key made of words that
-    names a credential (``API_TOKEN = "productionAccessKey"``). A vendor's
-    public client key is listed the same way, as a Google one is.
+    A password that repeats its own name (``DB_ADMIN_PASSWORD =
+    "myDbAdminPassword"``), or a key made of words that names a credential
+    (``API_TOKEN = "productionAccessKey"``).
     """
-    if _PUBLIC_CLIENT_KEY.fullmatch(value):
-        return True
     words, name_words = words_of(value), words_of(name)
-    if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value):
+    if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value) or not _is_all_wordy(value):
         return False
-    if not all(map(_is_wordy, _RUN.findall(value))):
-        return False
-    if kind == "hardcoded_password":
-        return (len(name_words) > 1 and _repeats(words, name_words)) or (
-            not _ROLE_WORDS.isdisjoint(name_words)
-        )
-    return not _CREDENTIAL_WORDS.isdisjoint(words)
+    if kind != "hardcoded_password":
+        return not _CREDENTIAL_WORDS.isdisjoint(words)
+    return not _ROLE_WORDS.isdisjoint(name_words) or (
+        len(name_words) > 1 and _repeats(words, name_words)
+    )
+
+
+def secret_severity(kind: str, value: str, name: str, severity: str) -> str:
+    """*severity*, or ``low`` for a keyword secret that is listed but no leak to rotate.
+
+    Its value may be a name, or is a key a vendor issues for client code, listed
+    the way a public Google key is.
+    """
+    if kind in _KEYWORD_KINDS and (
+        _PUBLIC_CLIENT_KEY.fullmatch(value) or _may_name_something(kind, value, name)
+    ):
+        return "low"
+    return severity
