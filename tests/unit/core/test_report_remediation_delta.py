@@ -537,3 +537,27 @@ def test_dead_lines_kpi_is_not_comparable_when_its_units_were_not_assessed() -> 
     assert (dead["before"], dead["after"], dead["comparable"]) == (26, 0, False)
     health = next(k for k in delta["kpis"] if k["kpi"] == "health_avg" and k["repo"] == "lending")
     assert health["comparable"] is True
+
+
+def test_a_unit_has_one_owner_and_returns_to_the_package_it_moved_in() -> None:
+    from repowise.core.report.remediation.delta import freeze_packages
+
+    def unit(uid: str) -> dict:
+        return {"id": uid, "size": {"bucket": "S"}, "effort": None}
+
+    base = {
+        "units": [unit("a"), unit("c")],
+        "packages": [{"id": "A", "units": ["a"]}, {"id": "C", "units": ["c"]}],
+    }
+    # "a" closes, comes back, and "c" is read as having moved onto it: A keeps it.
+    first, _ = freeze_packages(base, [unit("c")])
+    second, fresh = freeze_packages(
+        {"units": [unit("c")], "packages": first}, [unit("a")], relocated={"c": "a"}
+    )
+    assert [p["units"] for p in second] == [["a"], []] and fresh == []
+
+    # "c" moves to "d", "d" goes away, then "d" returns to the same package.
+    moved, _ = freeze_packages(base, [unit("d")], relocated={"c": "d"})
+    gone, _ = freeze_packages({"units": [unit("d")], "packages": moved}, [])
+    back, fresh = freeze_packages({"units": [], "packages": gone}, [unit("d")])
+    assert [p["units"] for p in back] == [[], ["d"]] and fresh == []

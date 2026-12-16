@@ -145,6 +145,13 @@ class _Doc:
     def phase(self, phase: int) -> list[Mapping[str, Any]]:
         return [p for p in self.packages if p["phase"] == phase]
 
+    def unsized(self, packages: list[Mapping[str, Any]]) -> int:
+        """Units of *packages* with no hours, when the document's units carry hours at all."""
+        if not self.in_hours:
+            return 0
+        held = [self.units.get(u) or {} for p in packages for u in p.get("units") or ()]
+        return sum(not _unit_hours(u) for u in held)
+
     def effort(self, packages: list[Mapping[str, Any]]) -> str:
         """The hours of *packages*, and how many of their units have none, else size points."""
         if not any(p.get("units") for p in packages):
@@ -152,10 +159,8 @@ class _Doc:
         hours = _hours(_sum_hours(packages))
         if hours is None:
             return _points(sum((p.get("effort") or {}).get("size_points") or 0 for p in packages))
-        unsized = sum(
-            not _unit_hours(self.units.get(u) or {}) for p in packages for u in p["units"]
-        )
-        if self.in_hours and unsized:
+        unsized = self.unsized(packages)
+        if unsized:
             hours += f", partial: {_plural(unsized, 'unit')} with no estimate"
         return hours
 
@@ -247,7 +252,7 @@ def _kpis(doc: _Doc) -> list[str]:
 def _size_note(doc: _Doc) -> list[str]:
     """What a size point is, when the document counts in them."""
     weights = ((doc.d.get("sizing") or {}).get("values") or {}).get("bucket_weights")
-    if doc.in_hours or not weights:
+    if _sum_hours(doc.open) or not isinstance(weights, Mapping):
         return []
     scale = ", ".join(f"{bucket} {n}" for bucket, n in weights.items())
     return [
@@ -274,16 +279,18 @@ def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
 def _finding(doc: _Doc) -> str:
     what, shares = _shares(doc)
     total = sum(shares.values())
-    if not total:
+    if not doc.open:
         return "No open unit of work: nothing in scope cleared the finding precision table."
-    top = max(shares, key=lambda r: shares[r])
     many = {"repository": "repositories"}.get(what)
     units = sum(len(p["units"]) for p in doc.open)
     lines = [
         f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')} "
-        f"across {_plural(len(shares), what, many)}, and "
-        f"{shares[top] / total * 100:.0f}% of the effort sits in {top}."
+        f"across {_plural(len(shares), what, many)}"
     ]
+    top = max(shares, key=lambda r: shares[r])
+    lines[0] += (
+        f", and {shares[top] / total * 100:.0f}% of the effort sits in {top}." if total else "."
+    )
     lead = next((p for p in doc.phase(2) if p.get("risk_if_not_done")), None)
     if lead:
         lines.append(
@@ -474,10 +481,10 @@ def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
     )
 
 
-def _heat_map(document: Mapping[str, Any]) -> list[str]:
+def _heat_map(doc: _Doc) -> list[str]:
     from repowise.core.report.remediation.portfolio import heat_map
 
-    heat = heat_map(document)
+    heat = heat_map(doc.d)
     if not heat["rows"]:
         return ["No work package to place."]
     hours = heat["measure"] == "hours"
@@ -496,7 +503,12 @@ def _heat_map(document: Mapping[str, Any]) -> list[str]:
         ]
         for row in heat["rows"]
     ]
-    return _table([heat["by"].capitalize(), *heat["columns"]], rows)
+    unsized = doc.unsized(doc.open) if hours else 0
+    note = f"Hours are partial: {_plural(unsized, 'unit')} with no estimate."
+    return [
+        *_table([heat["by"].capitalize(), *heat["columns"]], rows),
+        *(["", note] if unsized else []),
+    ]
 
 
 def _portfolio(doc: _Doc) -> list[str]:
@@ -530,7 +542,7 @@ def _portfolio(doc: _Doc) -> list[str]:
         "",
         "**Theme heat map** (effort and the worst risk level in each cell)",
         "",
-        *_heat_map(doc.d),
+        *_heat_map(doc),
     ]
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -167,7 +168,7 @@ def _relink(packages: list[Package], units: list[Unit], new: set[str], ctx: Back
     """
     pkg_of = {u: p["id"] for p in packages for u in p["units"]}
     sold = [u for u in units if u["id"] in pkg_of and is_open(u)]
-    edges = dependency_edges(sold, pkg_of, ctx.cycle_files)
+    edges = dependency_edges(sold, pkg_of, ctx.cycle_files, sources=new)
     for pkg in packages:
         if pkg["id"] in new:
             pkg["depends_on"] = edges.get(pkg["id"], [])
@@ -212,9 +213,17 @@ def _plan_against_baseline(
     from repowise.core.report.remediation.delta import run_number
 
     frozen, fresh = _freeze(baseline, units, payoff, weight)
-    planned = plan_backlog(fresh, context=context, grouping=grouping, weight=weight, linked=True)
-    run = run_number(baseline) + 1
-    new: list[Package] = [{**p, "id": f"{p['id']}-r{run}"} for p in planned.packages]
+    suffix = f"-r{run_number(baseline) + 1}"
+    # A profile names a new package by the id the report printed, suffix included.
+    asked = {pid.removesuffix(suffix): phase for pid, phase in context.phase_overrides.items()}
+    planned = plan_backlog(
+        fresh,
+        context=replace(context, phase_overrides=asked),
+        grouping=grouping,
+        weight=weight,
+        linked=True,
+    )
+    new: list[Package] = [{**p, "id": p["id"] + suffix} for p in planned.packages]
     packages = [*frozen, *new]
     _relink(packages, units, {p["id"] for p in new}, context)
     wins = quick_wins([u for u in units if is_open(u)])
@@ -345,7 +354,9 @@ def _plan(
     context = _context(read, units, profile)
     grouping, weight = _grouping(units, profile), _weigher(units)
     if baseline is None:
-        backlog = plan_backlog(units, context=context, grouping=grouping, weight=weight)
+        backlog = plan_backlog(
+            units, context=context, grouping=grouping, weight=weight, linked=True
+        )
     else:
         payoff = _per_repo(read, "payoff", None)
         backlog = _plan_against_baseline(
