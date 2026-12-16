@@ -116,6 +116,7 @@ async def test_a_configured_database_names_the_served_row_by_its_path(
     factory, session, repo_id, tmp_path, monkeypatch
 ) -> None:
     from repowise.server.auth import Principal
+    from repowise.server.mcp_server._helpers import _get_repo
     from repowise.server.mcp_server._http_auth import call_denial
 
     monkeypatch.setenv("REPOWISE_DB_URL", "sqlite+aiosqlite:///shared.db")
@@ -132,6 +133,11 @@ async def test_a_configured_database_names_the_served_row_by_its_path(
     other = Principal("u", "sso", repo_scope=frozenset({repo_id}))
     assert call_denial(mine, "get_context", {}) is None
     assert call_denial(other, "get_context", {}) is not None
+    # Deleted while the server runs: no other repository answers in its place.
+    await session.delete(await session.get(Repository, "second"))
+    await session.commit()
+    with pytest.raises(LookupError):
+        await _get_repo(session)
 
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "not-indexed"))
     await _state.publish_served_repo_id(factory)
