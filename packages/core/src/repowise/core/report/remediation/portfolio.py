@@ -470,10 +470,11 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     "measure", "rows", "columns", "cells"}``; ``cells[row][theme]`` is
     ``{"value", "level", "packages"}`` plus ``range`` with hours.
     """
-    packages = document.get("packages") or []
+    # A baseline package with no open unit left holds no work to place.
+    packages = [p for p in document.get("packages") or [] if p.get("units")]
     units = {u["id"]: u for u in document.get("units") or []}
     by = "component" if len({p["repo"] for p in packages}) == 1 else "repo"
-    sized = [(p.get("effort") or {}).get("hours") for p in packages if p.get("units")]
+    sized = [(p.get("effort") or {}).get("hours") for p in packages]
     hours = bool(sized) and all(sized)
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:

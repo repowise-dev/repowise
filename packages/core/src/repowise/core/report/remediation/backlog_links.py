@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 from typing import Any
 
 from repowise.core.report.remediation.model import DEPENDENCY_RULES, Dependency, Unit, unit_id
@@ -252,14 +252,20 @@ def _reaches(edges: Mapping[str, Mapping[str, str]], start: str, goal: str) -> b
 
 
 def dependency_edges(
-    units: list[Unit], pkg: Mapping[str, str], cycle_files: Mapping[str, frozenset[str]]
+    units: list[Unit],
+    pkg: Mapping[str, str],
+    cycle_files: Mapping[str, frozenset[str]],
+    *,
+    sources: Container[str] | None = None,
 ) -> dict[str, list[Dependency]]:
     """``package id -> depends_on`` over the packaged *units* (``pkg``: unit id to package id).
 
     One edge per target package, with the first rule in :data:`DEPENDENCY_RULES`
     order that put it there. Self edges are dropped, and so is an edge that
     would close a loop (two packages each holding the other's prerequisite):
-    the earlier rule, then the earlier package id, wins.
+    the earlier rule, then the earlier package id, wins. *sources* limits the
+    packages that get edges (a re-run's new ones: a frozen package keeps its own,
+    so an edge it will not get must not close a loop).
     """
     sold = [u for u in units if u["id"] in pkg]
     # Sorted inside each rule: the loop guard keeps the first edge it sees.
@@ -271,6 +277,8 @@ def dependency_edges(
     ]
     chosen: dict[str, dict[str, Any]] = defaultdict(dict)
     for frm, to, rule in edges:
+        if sources is not None and frm not in sources:
+            continue
         if frm != to and to not in chosen[frm] and not _reaches(chosen, to, frm):
             chosen[frm][to] = rule
     rank = {rule: i for i, rule in enumerate(DEPENDENCY_RULES)}

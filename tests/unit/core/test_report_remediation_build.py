@@ -570,3 +570,66 @@ def test_a_shared_database_is_named_when_the_repo_has_no_index(tmp_path: Path, m
     result = CliRunner().invoke(remediation_command, [str(tmp_path), "--no-workspace"])
     assert result.exit_code == 1
     assert "not the database REPOWISE_DB_URL names" in " ".join(result.output.split())
+
+
+def test_a_phase_override_names_a_new_package_by_its_printed_id() -> None:
+    from repowise.core.report.remediation.backlog import BacklogContext, unit_weight
+    from repowise.core.report.remediation.build import _plan_against_baseline
+
+    doc = _fixture()
+    baseline = {**doc, "units": [], "packages": [], "quick_wins": []}
+    wanted = "wp-lending-loans-complexity-r2"
+    backlog = _plan_against_baseline(
+        doc["units"],
+        baseline,
+        context=BacklogContext(phase_overrides={wanted: 3}),
+        grouping={},
+        weight=unit_weight,
+        payoff=None,
+    )
+    pkg = next(p for p in backlog.packages if p["id"] == wanted)
+    assert pkg["phase"] == 3 and pkg["phase_override"]["requested"] == 3
+
+
+def test_an_edge_a_frozen_package_will_not_get_never_blocks_a_new_one() -> None:
+    from repowise.core.report.remediation.backlog_links import dependency_edges
+
+    def unit(uid: str, kind: str, path: str) -> dict[str, Any]:
+        return {
+            "id": uid,
+            "repo": "r",
+            "theme": "structure",
+            "kind": kind,
+            "locations": [{"path": path}],
+            "facts": {},
+            "size": {},
+        }
+
+    units = [
+        unit("1", "split_file", "a/x.py"),
+        unit("2", "break_cycle", "z/y.py"),
+        unit("3", "split_file", "z/y.py"),
+        unit("4", "break_cycle", "a/x.py"),
+    ]
+    held = {"1": "A", "2": "A", "3": "Z", "4": "Z"}
+    cycles = {"r": frozenset({"a/x.py", "z/y.py"})}
+    edges = dependency_edges(units, held, cycles, sources={"Z"})
+    assert edges == {"Z": [{"package": "A", "rule": "dep.cycle_before_split"}]}
+
+
+def test_markdown_survives_zero_hours_and_a_plugin_weight_list() -> None:
+    doc = _fixture()
+    doc["sizing"]["values"] = {"bucket_weights": [1, 2, 3, 5]}
+    for pkg in doc["packages"]:
+        pkg["effort"]["hours"] = [0, 0, 0]
+    text = render_markdown(doc)
+    assert "**What we found.** 6 units of work in 5 work packages across 2 repositories." in text
+
+
+def test_a_closed_package_takes_no_heat_map_row() -> None:
+    from repowise.core.report.remediation.portfolio import heat_map
+
+    doc = _fixture()
+    next(p for p in doc["packages"] if p["repo"] == "portal")["units"] = []
+    heat = heat_map(doc)
+    assert heat["by"] == "component" and "(root)" not in heat["rows"]

@@ -660,16 +660,18 @@ def freeze_packages(
     current = list(units)
     present = {u["id"] for u in current}
     before = {u["id"]: u for u in baseline.get("units") or ()}
+    packages = list(baseline.get("packages") or ())
+    sizes_of = {p["id"]: _frozen_sizes(p, before) for p in packages}
+    owner = _owners(packages, sizes_of, moved, present)
     kept: list[dict[str, Any]] = []
-    held: set[str] = set()
-    for pkg in baseline.get("packages") or ():
+    for pkg in packages:
         frozen = list(pkg.get("baseline_units") or pkg.get("units") or ())
-        known = dict.fromkeys([*(pkg.get("units") or ()), *frozen])
-        now = [i for i in dict.fromkeys(moved.get(i, i) for i in known) if i in present]
-        held.update(now)
-        sizes = _frozen_sizes(pkg, before)
+        sizes = sizes_of[pkg["id"]]
+        known = [*(pkg.get("units") or ()), *frozen, *(rec["now"] for rec in sizes.values())]
+        now = [i for i in dict.fromkeys(moved.get(i, i) for i in known) if owner.get(i) == pkg["id"]]
         for rec in sizes.values():
-            rec["now"] = moved.get(rec["now"], rec["now"])
+            if owner.get(moved.get(rec["now"], "")) == pkg["id"]:
+                rec["now"] = moved[rec["now"]]
         kept.append(
             {
                 **copy.deepcopy(dict(pkg)),
@@ -678,7 +680,33 @@ def freeze_packages(
                 "baseline_sizes": sizes,
             }
         )
-    return kept, [u for u in current if u["id"] not in held]
+    return kept, [u for u in current if u["id"] not in owner]
+
+
+def _owners(
+    packages: list[Mapping[str, Any]],
+    sizes_of: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    moved: Mapping[str, str],
+    present: set[str],
+) -> dict[str, str]:
+    """``unit id -> package id`` for the re-run's units a baseline package holds.
+
+    One package per unit. The package that first held it wins, then the one that
+    held it last or under an id it moved to earlier, then the one it moved from now.
+    """
+    first = {p["id"]: list(p.get("baseline_units") or p.get("units") or ()) for p in packages}
+    last = {
+        p["id"]: [*(p.get("units") or ()), *(r["now"] for r in sizes_of[p["id"]].values())]
+        for p in packages
+    }
+    now = {pid: [moved[i] for i in (*first[pid], *last[pid]) if i in moved] for pid in first}
+    owner: dict[str, str] = {}
+    for claims in (first, last, now):
+        for pid, ids in claims.items():
+            for i in ids:
+                if i in present:
+                    owner.setdefault(i, pid)
+    return owner
 
 
 # ---------------------------------------------------------------------------
