@@ -8,18 +8,24 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, insert
+from sqlalchemy.exc import IntegrityError
 
 import repowise.server.deps as deps
-from repowise.core.persistence.models import Repository
+from repowise.core.persistence.models import Base, Repository
+from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
+from repowise.core.providers.embedding.base import KeylessEmbedder
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.server import auth
 from repowise.server.app import create_app
@@ -46,7 +52,6 @@ _CHECKED_IN_HANDLER = {
     "get_page_versions_by_query",
     "update_page_notes",
     "set_active",
-    "add_provider_key",
 }
 
 
@@ -64,6 +69,7 @@ _NAMES_NO_REPO = {
     "POST /api/feedback",
     "POST /api/telemetry/view",
     "POST /api/telemetry/upgrade-notice",
+    "POST /api/providers/{provider_id}/key",
     "GET /api/platform/identity",
     "POST /api/platform/publish",
     "GET /api/setup/onboarding",
@@ -101,12 +107,16 @@ def _client(app) -> AsyncClient:
 # ---------------------------------------------------------------------------
 
 
-def _api_routes(routes) -> Iterator[APIRoute]:
+def _all_routes(routes) -> Iterator[object]:
     for route in routes:
-        if isinstance(route, APIRoute):
+        if hasattr(route, "original_router"):
+            yield from _all_routes(route.original_router.routes)
+        else:
             yield route
-        elif hasattr(route, "original_router"):
-            yield from _api_routes(route.original_router.routes)
+
+
+def _api_routes(routes) -> Iterator[APIRoute]:
+    return (r for r in _all_routes(routes) if isinstance(r, APIRoute))
 
 
 def _calls(dependant: Dependant) -> Iterator[object]:
@@ -157,6 +167,16 @@ def test_every_route_names_the_repository_it_reads() -> None:
     routes = list(_api_routes(create_app().routes))
     assert len(routes) > 200
     assert {_label(r): why for r in routes if (why := _undeclared(r))} == {}
+
+
+def test_no_route_escapes_the_walk() -> None:
+    """A mounted app or a WebSocket has no ``verify_api_key`` for the walk to read."""
+    others = {
+        getattr(r, "path", repr(r))
+        for r in _all_routes(create_app().routes)
+        if not isinstance(r, APIRoute)
+    }
+    assert others == {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
 def test_a_route_that_names_no_repository_is_reported() -> None:
@@ -268,6 +288,155 @@ async def test_search_never_answers_from_another_repos_store(
 
 
 # ---------------------------------------------------------------------------
+# Every read, with two repositories behind it
+# ---------------------------------------------------------------------------
+
+#: In every text column of beta's rows; alpha's never hold it.
+CANARY = "quokka"
+
+
+def _value(table, column, repo_id: str) -> object:
+    """A plausible value for *column*, or None to leave it to its default."""
+    word = CANARY if repo_id == BETA else "alpha"
+    if column.name == "repository_id":
+        return repo_id
+    if column.foreign_keys:
+        target = next(iter(column.foreign_keys)).column.table.name
+        return None if isinstance(column.type, Integer) else f"{repo_id}-{target}"
+    if isinstance(column.type, (Boolean, Integer, Float)):
+        alone = column.primary_key and len(table.primary_key) == 1
+        return None if alone else 1
+    if isinstance(column.type, DateTime):
+        return datetime.now(UTC)
+    if column.primary_key:
+        return f"{repo_id}-{table.name}"
+    if not isinstance(column.type, String) or column.default is not None:
+        return None
+    if "json" in column.name:
+        return None if column.nullable else "[]"
+    return f"src/{word}.py" if column.name.endswith("path") else f"{word} {column.name}"
+
+
+async def _seed_both(engine, root: Path) -> set[str]:
+    """A row of each repository in every table that takes one; the tables filled."""
+    filled = set()
+    for repo_id, name in ((ALPHA, "alpha"), (BETA, CANARY)):
+        (root / name / ".repowise").mkdir(parents=True)
+        async with engine.begin() as conn:
+            await conn.execute(
+                insert(Repository.__table__).values(
+                    id=repo_id, name=name, local_path=str(root / name), url="", settings_json="{}"
+                )
+            )
+    for table in Base.metadata.sorted_tables:
+        if "repository_id" not in table.c:
+            continue
+        for repo_id in (ALPHA, BETA):
+            row = {c.name: _value(table, c, repo_id) for c in table.columns}
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(
+                        insert(table).values({k: v for k, v in row.items() if v is not None})
+                    )
+                filled.add(table.name)
+            except IntegrityError:
+                pass  # a column this generic row cannot fill
+    return filled
+
+
+def _object_ids(param: str, tables: set[str]) -> list[str]:
+    """Beta's rows that *param* could name: ``finding_id`` tries every ``*finding*`` table."""
+    stem = param.removesuffix("_id").removesuffix("_db").split("_")[-1]
+    return [f"{BETA}-{t}" for t in sorted(tables) if stem in t] or ["x"]
+
+
+async def test_no_read_of_one_repository_shows_the_other(
+    test_engine, session_factory, as_scoped, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    tables = await _seed_both(test_engine, tmp_path)
+    assert {"wiki_pages", "wiki_symbols", "generation_jobs", "dead_code_findings"} <= tables
+    fts = FullTextSearch(test_engine)
+    await fts.ensure_index()
+    for repo_id, word in ((ALPHA, "alpha"), (BETA, CANARY)):
+        await fts.index(f"{repo_id}-wiki_pages", f"{word} needle", f"{word} needle")
+    app = create_app()
+    app.state.session_factory, app.state.engine = session_factory, test_engine
+    app.state.fts = fts
+    app.state.vector_store = InMemoryVectorStore(embedder=KeylessEmbedder())
+
+    shown, answered = [], 0
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for route in _api_routes(app.routes):
+            if "GET" not in route.methods or route.path in _OWN_AUTH:
+                continue
+            extra = [p.name for p in route.dependant.path_params if p.name != "repo_id"]
+            params = {
+                p.alias: "needle"
+                for p in route.dependant.query_params
+                if p.field_info.is_required()
+            }
+            params["repo_id"] = ALPHA
+            for object_id in _object_ids(extra[-1], tables) if extra else ["x"]:
+                url = route.path.replace("{repo_id}", ALPHA)
+                for name in extra:
+                    url = url.replace(f"{{{name}:path}}", object_id).replace(
+                        f"{{{name}}}", object_id
+                    )
+                response = await client.get(url, params=params)
+                answered += response.status_code < 300
+                if response.status_code < 300 and CANARY in response.text:
+                    shown.append(f"{_label(route)} with {object_id}")
+    assert shown == []
+    assert answered > 80, "too few routes answered for this to mean anything"
+
+
+async def test_a_scoped_credential_changes_no_server_wide_setting(
+    workspace_app, as_scoped, monkeypatch
+) -> None:
+    from repowise.server.routers import providers
+
+    written = []
+    monkeypatch.setattr(providers, "set_api_key", lambda *a, **k: written.append(a))
+    async with _client(workspace_app) as client:
+        added = await client.post(
+            "/api/providers/openai/key",
+            params={"repo_id": ALPHA},
+            json={"repo_id": ALPHA, "api_key": "k"},
+        )
+        removed = await client.delete("/api/providers/openai/key", params={"repo_id": ALPHA})
+    assert (added.status_code, removed.status_code, written) == (403, 403, [])
+
+
+async def test_a_repository_named_like_another_ones_id_is_not_that_one(
+    client, session_factory, as_scoped
+) -> None:
+    from repowise.core.persistence import crud
+
+    async with session_factory() as session:
+        session.add(Repository(id=ALPHA, name="alpha", local_path="/a"))
+        session.add(Repository(id=BETA, name=ALPHA, local_path="/b"))
+        await session.flush()
+        await crud.upsert_page(
+            session,
+            page_id="file_page:b.py",
+            repository_id=BETA,
+            page_type="file_page",
+            title="b",
+            content="b",
+            target_path="b.py",
+            source_hash="h",
+            model_name="m",
+            provider_name="p",
+        )
+        await session.commit()
+    params = {"page_id": "file_page:b.py", "repo_id": ALPHA}
+    assert (await client.get("/api/pages/lookup", params=params)).status_code == 404
+    assert (await client.get(f"/api/repos/{BETA}")).status_code == 403
+
+
+# ---------------------------------------------------------------------------
 # MCP over HTTP
 # ---------------------------------------------------------------------------
 
@@ -295,6 +464,7 @@ def workspace_registry(tmp_path, monkeypatch) -> None:
             get_default_alias=lambda: "alpha",
             resolve_repo_param=resolve,
             repo_id=ids.get,
+            ensure_repo_ids=AsyncMock(),
         ),
     )
 
@@ -307,11 +477,16 @@ def test_a_tool_is_checked_against_every_repo_it_reads(workspace_registry) -> No
     for entry in mcp_tool_registry.entries():
         if entry.name == "list_repos":  # filters its own rows
             continue
-        takes_repo = "repo" in inspect.signature(entry.fn).parameters
+        # get_conformance filters rows that join repos, so it reads the workspace.
+        takes_repo = (
+            "repo" in inspect.signature(entry.fn).parameters and entry.name != "get_conformance"
+        )
         denied = call_denial(SCOPED, entry.name, {"repo": "alpha"})
         assert (denied is None) is takes_repo, entry.name
         assert call_denial(SCOPED, entry.name, {"repo": "beta"}), entry.name
-    assert call_denial(SCOPED, "get_conformance", {})
+    everywhere = Principal("token:all", "token", repo_scope=frozenset({ALPHA, BETA}))
+    assert call_denial(everywhere, "search_codebase", {"repo": "all"}) is None
+    assert call_denial(everywhere, "get_architecture", {}) is None
     assert call_denial(SCOPED, "get_context", {}) is None
     assert call_denial(auth.SHARED_KEY_PRINCIPAL, "get_architecture", {}) is None
 
@@ -360,6 +535,94 @@ async def test_a_named_repo_is_the_one_a_single_repo_server_reads(
         assert ctx.path == tmp_path / ("alpha" if expected == ALPHA else "beta")
         async with get_session(ctx.session_factory) as session:
             assert (await _get_repo(session)).id == expected
+
+
+@pytest.fixture
+async def shared_store(session_factory, test_engine, tmp_path, monkeypatch):
+    """One configured database with alpha and beta, served from beta's checkout."""
+    async with session_factory() as session:
+        for repo_id, name in ((BETA, "beta"), (ALPHA, "alpha")):
+            session.add(Repository(id=repo_id, name=name, local_path=str(tmp_path / name)))
+        await session.commit()
+    fts = FullTextSearch(test_engine)
+    await fts.ensure_index()
+    monkeypatch.setenv("REPOWISE_DB_URL", "sqlite+aiosqlite:///shared.db")
+    monkeypatch.setattr(_state, "_registry", None)
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "beta"))
+    monkeypatch.setattr(_state, "_session_factory", session_factory)
+    monkeypatch.setattr(_state, "_fts", fts)
+    return fts
+
+
+async def test_full_text_search_keeps_to_the_served_repository(
+    shared_store, session_factory
+) -> None:
+    from repowise.core.persistence import crud
+    from repowise.server.mcp_server._helpers import _resolve_repo_context
+
+    async with session_factory() as session:
+        for repo_id, name in ((BETA, "beta"), (ALPHA, "alpha")):
+            await crud.upsert_page(
+                session,
+                page_id=f"file_page:{name}.py",
+                repository_id=repo_id,
+                page_type="file_page",
+                title=f"{name} needle",
+                content="needle",
+                target_path=f"{name}.py",
+                source_hash="h",
+                model_name="m",
+                provider_name="p",
+            )
+            await session.flush()
+        await session.commit()
+    for name in ("alpha", "beta"):
+        await shared_store.index(f"file_page:{name}.py", f"{name} needle", "needle")
+    ctx = await _resolve_repo_context(None)
+    assert [r.page_id for r in await ctx.fts.search("needle")] == ["file_page:beta.py"]
+
+
+async def test_the_repository_a_tool_opens_is_the_one_authorized(shared_store) -> None:
+    """Whatever led to it: no argument, a name, or another checkout's own index."""
+    from repowise.server.mcp_server._helpers import _resolve_repo_context, authorize_context
+
+    with auth.acting_as(SCOPED):
+        assert (await _resolve_repo_context(ALPHA)) is not None
+        for repo in (None, "beta", BETA):
+            with pytest.raises(LookupError, match="scope"):
+                await _resolve_repo_context(repo)
+    beta = await _resolve_repo_context(BETA)
+    with auth.acting_as(SCOPED), pytest.raises(LookupError, match="scope"):
+        await authorize_context(beta)
+
+
+async def test_chat_never_falls_to_the_servers_default(shared_store) -> None:
+    from repowise.server.chat_datasets import dataset_names, load_rows
+    from repowise.server.chat_tools import LocalToolBackend
+
+    tools = LocalToolBackend(None, repo_alias=None, repo_id=ALPHA, principal=SCOPED)
+    assert tools.pinned_repo == ALPHA
+    assert LocalToolBackend(None, repo_alias=None, repo_id=ALPHA).pinned_repo is None
+    with auth.acting_as(SCOPED), pytest.raises(LookupError, match="scope"):
+        await load_rows(dataset_names()[0], None)
+
+
+def test_cross_repo_rows_and_kept_answers_follow_what_a_caller_may_read(
+    workspace_registry, monkeypatch
+) -> None:
+    from repowise.server.mcp_server.tool_answer.synthesis import _hash_answer_identity
+
+    links = object()
+    monkeypatch.setattr(_state, "_cross_repo_enricher", links)
+    everywhere = Principal("token:all", "token", repo_scope=frozenset({ALPHA, BETA}))
+    unscoped = _hash_answer_identity("q", None)
+    assert _state.visible_enricher() is links
+    with auth.acting_as(everywhere):
+        assert _state.visible_enricher() is links
+        assert _hash_answer_identity("q", None) == unscoped
+    with auth.acting_as(SCOPED):
+        assert _state.visible_enricher() is None
+        assert _hash_answer_identity("q", None) != unscoped
 
 
 def test_workspace_wide_reads_keep_to_the_callers_repos(workspace_registry, tmp_path) -> None:

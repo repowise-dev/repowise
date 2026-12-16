@@ -115,7 +115,7 @@ def _cross_repo_topology(repos_info: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _enricher_with_data() -> Any | None:
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     return enricher if enricher is not None and enricher.has_data else None
 
 

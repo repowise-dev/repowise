@@ -14,7 +14,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Query, Request, Security
@@ -292,17 +292,27 @@ RoutingRepoId = Annotated[
 ]
 
 
+async def repo_identifiers(session: AsyncSession, repo: Any) -> tuple[str, ...]:
+    """The forms a scope may list *repo* by: its id, and its stored name unless
+    that is the id of another repository (names are free text)."""
+    from repowise.core.persistence import crud
+
+    if repo.name == repo.id or await crud.get_repository(session, repo.name) is not None:
+        return (repo.id,)
+    return (repo.id, repo.name)
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
-    """The id plus the stored name, so a scope may list either."""
+    """:func:`repo_identifiers` of the repo stored as *repo_id*, or the id alone."""
     from repowise.core.persistence import crud
 
     try:
         factory = resolve_session_factory(request.app.state, repo_id)
         async with get_session(factory) as session:
             repo = await crud.get_repository(session, repo_id)
+            return await repo_identifiers(session, repo) if repo is not None else (repo_id,)
     except Exception:
-        repo = None
-    return (repo_id, repo.name) if repo is not None else (repo_id,)
+        return (repo_id,)
 
 
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:

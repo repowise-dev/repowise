@@ -28,7 +28,9 @@ from repowise.server.auth import (
     PER_CALL_TOOL_SCOPE,
     Action,
     Principal,
+    acting_as,
     authorize_repo,
+    checks_repo_access,
     read_route,
 )
 from repowise.server.chat_artifacts import find_artifact, set_artifact_pinned
@@ -307,7 +309,11 @@ async def chat_suggestions(
 
     alias = _workspace_alias(request, repo_path, repo_name)
     if not context.target:
-        return {"suggestions": await _collection_suggestions(kind, alias)}
+        principal = request_principal(request)
+        restricted = principal is not None and checks_repo_access(principal)
+        with acting_as(principal):
+            repo = alias or (repo_id if restricted else None)
+            return {"suggestions": await _collection_suggestions(kind, repo)}
 
     principal = request_principal(request)
     scope = SessionScope(
@@ -413,6 +419,13 @@ def _session_response(
     )
 
 
+async def _reads_workspace(principal: Principal) -> bool:
+    # Here, not at the top: it loads the MCP SDK, which the web app starts without.
+    from repowise.server.mcp_server._http_auth import may_read_workspace
+
+    return principal.repo_scope is None or await may_read_workspace(principal)
+
+
 async def _session_scope(
     request: Request, repo_id: str, kind: str, alias: str | None = None
 ) -> SessionScope:
@@ -422,7 +435,7 @@ async def _session_scope(
     if kind == "workspace" and getattr(request.app.state, "workspace_config", None) is None:
         raise HTTPException(422, "A workspace session needs a server started on a workspace")
     principal = request_principal(request)
-    if kind == "workspace" and principal is not None and principal.repo_scope is not None:
+    if kind == "workspace" and principal is not None and not await _reads_workspace(principal):
         raise HTTPException(403, "A workspace session reads every repository")
     if kind == "repo" and alias is None:
         alias = _workspace_alias(request, repo_path, repo_name)

@@ -47,9 +47,8 @@ from repowise.server.auth import (
 
 #: Lists repos rather than reading one; it filters its own output to the scope.
 _SELF_SCOPED_TOOLS = frozenset({"list_repos"})
-#: Takes ``repo`` as a filter over the whole workspace, so without one it
-#: answers about every repo rather than the default one.
-_WORKSPACE_WIDE_WITHOUT_REPO = frozenset({"get_conformance"})
+#: Takes ``repo`` as a filter over workspace data whose rows name other repos.
+_WORKSPACE_WIDE_TOOLS = frozenset({"get_conformance"})
 
 WELL_KNOWN = "/.well-known/oauth-protected-resource"
 #: Externally visible base URL (``https://host[/prefix]``) for the metadata and
@@ -319,10 +318,19 @@ def _scope_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """
     from repowise.server.mcp_server import _state
 
-    defaults_to_one = tool not in _WORKSPACE_WIDE_WITHOUT_REPO
-    if _takes_repo(tool) and (defaults_to_one or arguments.get("repo")):
+    if _takes_repo(tool) and tool not in _WORKSPACE_WIDE_TOOLS:
         return arguments
     return {} if _state._registry is None else {"repo": "all"}
+
+
+async def may_read_workspace(principal: Principal) -> bool:
+    """Whether *principal* may read every repo of the served workspace."""
+    from repowise.server.mcp_server import _state
+
+    if _state._registry is None:
+        return not checks_repo_access(principal)
+    await _state._registry.ensure_repo_ids()
+    return all(authorize_repo(principal, ids) for ids in _call_targets({"repo": "all"}))
 
 
 def reads_every_repo(tool: str, arguments: dict[str, Any]) -> bool:
@@ -345,9 +353,9 @@ def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> s
     """Why ``principal`` may not make this call, or None when it may.
 
     The repo checked is the one the tool will read (:func:`_scope_arguments`).
-    ``repo="all"`` is refused for a repository-scoped principal; for any other
-    principal an action-aware authorizer must allow every repo it
-    expands to.
+    ``repo="all"`` needs every repo it expands to. The context the tool then
+    opens is checked again where it is resolved (``_helpers._resolve_repo_context``),
+    since only there is the repository known for certain.
     """
     authorizer = get_authorizer()
     action = _call_action(tool, authorizer)
@@ -357,15 +365,13 @@ def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> s
         return None
     arguments = _scope_arguments(tool, arguments)
     if arguments.get("repo") == "all":
-        if principal.repo_scope is not None:
-            return (
-                "This call reads every repository (repo='all'), which is not "
-                "available to a repository-scoped credential."
-            )
         if not all(
             authorize_repo(principal, ids, action, authorizer) for ids in _call_targets(arguments)
         ):
-            return "repo='all' reaches repositories outside this credential's scope."
+            return (
+                "This call reads every repository (repo='all'), and some are outside "
+                "this credential's scope."
+            )
         return None
     for identifiers in _call_targets(arguments):
         if not authorize_repo(principal, identifiers, action, authorizer):

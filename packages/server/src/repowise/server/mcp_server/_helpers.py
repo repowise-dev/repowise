@@ -251,8 +251,35 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     (:func:`_state.serving`); it is returned as is.
 
     Raises ``ValueError`` for ``repo="all"`` — callers must handle that
-    case explicitly before calling this helper.
+    case explicitly before calling this helper. Raises ``LookupError`` when the
+    repository the context serves is outside the caller's scope: every tool
+    opens its repository here, so this is where the scope is settled, whatever
+    name, path or default led to it.
     """
+    ctx = await _open_repo_context(repo)
+    await authorize_context(ctx)
+    return ctx
+
+
+async def authorize_context(ctx: Any) -> None:
+    """Refuse *ctx* unless the caller may read the repository its store serves."""
+    from repowise.core.persistence.database import get_session as _get_session
+    from repowise.server.auth import authorize_repo, checks_repo_access, current_principal
+
+    principal = current_principal.get()
+    if principal is None or not checks_repo_access(principal):
+        return
+    from repowise.server.deps import repo_identifiers
+
+    async with _get_session(ctx.session_factory) as session:
+        identifiers = await repo_identifiers(session, await _get_repo(session))
+    alias = ctx.alias if _state._registry is not None else None
+    if not authorize_repo(principal, (*identifiers, alias)):
+        raise LookupError("Repository is outside this credential's scope.")
+
+
+async def _open_repo_context(repo: str | None) -> Any:
+    """:func:`_resolve_repo_context` before the scope check."""
     from repowise.core.workspace.registry import RepoContext
 
     request = _state.request_context()
@@ -266,7 +293,7 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
             if own is not None:
                 return own
 
-        return RepoContext(
+        ctx = RepoContext(
             alias="default",
             path=Path(_state._repo_path) if _state._repo_path else Path.cwd(),
             session_factory=_state._session_factory,
@@ -276,6 +303,7 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
             vector_store_ready=_state._vector_store_ready,
             _engine=None,
         )
+        return await _keep_to_served_repo(ctx)
 
     # Workspace mode — resolve via registry
     resolved = registry.resolve_repo_param(repo)
@@ -297,6 +325,28 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     return await registry.get(resolved)
 
 
+async def _keep_to_served_repo(ctx: Any) -> Any:
+    """*ctx* held to its own repository when the configured database can hold others."""
+    from dataclasses import replace
+
+    from repowise.core.persistence.database import get_configured_db_url
+    from repowise.core.persistence.database import get_session as _get_session
+    from repowise.core.workspace.registry import repository_sessions
+
+    if get_configured_db_url() is None or ctx.session_factory is None or ctx.fts is None:
+        return ctx
+    async with _get_session(ctx.session_factory) as session:
+        try:
+            row = await _get_repo(session)
+        except LookupError:
+            return ctx  # nothing indexed yet; the tool says so
+        return replace(
+            ctx,
+            session_factory=repository_sessions(session.bind, row.id),
+            fts=ctx.fts.for_repository(row.id),
+        )
+
+
 async def _is_served_row(session: AsyncSession, row: Repository) -> bool:
     """Whether *row* is what this server serves: the row at its path, or the only one."""
     served = _state.served_path()
@@ -313,7 +363,6 @@ def _stored_repo_context(row: Repository, engine: Any) -> Any:
 
     Ceiling: full-text search only, unless the loaded vectors are this repo's.
     """
-    from repowise.core.persistence.search import FullTextSearch
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
     from repowise.core.workspace.registry import RepoContext, repository_sessions
 
@@ -324,7 +373,7 @@ def _stored_repo_context(row: Repository, engine: Any) -> Any:
         alias="default",
         path=path,
         session_factory=repository_sessions(engine, row.id),
-        fts=FullTextSearch(engine, repository_id=row.id),
+        fts=_state._fts.for_repository(row.id),
         vector_store=store,
         decision_store=store,
         vector_store_ready=None,

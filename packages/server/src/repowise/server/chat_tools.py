@@ -137,7 +137,7 @@ async def execute_entry(
     principal is pinned to ``repo`` (or ``repo_id`` outside a workspace).
     """
     # Here, not at the top: it loads the MCP SDK, which the web app starts without.
-    from repowise.server.mcp_server._http_auth import reads_every_repo
+    from repowise.server.mcp_server._http_auth import may_read_workspace, reads_every_repo
 
     if principal is not None and not authorize_tool(
         principal, entry.name, action_for_safety(entry.safety)
@@ -164,6 +164,7 @@ async def execute_entry(
             principal is not None
             and principal.repo_scope is not None
             and reads_every_repo(entry.name, scoped_arguments)
+            and not await may_read_workspace(principal)
         ):
             return {
                 "error": f"{entry.name} reads every repository in the workspace",
@@ -233,6 +234,14 @@ class LocalToolBackend:
         self.repo_alias = repo_alias
         self.repo_id = repo_id
         self.principal = principal
+
+    @property
+    def pinned_repo(self) -> str | None:
+        """The repository every call is held to. A repo-restricted principal is
+        never left to the server's default, which can be another repository."""
+        if self.repo_alias or self.principal is None or not checks_repo_access(self.principal):
+            return self.repo_alias
+        return self.repo_id
 
     def catalog_for(self, policy: Any, principal: Principal | None) -> list[ChatToolContract]:
         """The repository's surface within *principal*'s tool scope. The session
