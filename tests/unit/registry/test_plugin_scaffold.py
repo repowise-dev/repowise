@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import importlib.metadata
 import json
 import re
 import sys
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ from click.testing import CliRunner
 
 from repowise.cli.commands.plugins_cmd import plugins_command
 from repowise.cli.plugin_scaffold import SEAMS, render_module, tool_name
+from repowise.core.events import EngineEvent
 from repowise.core.plugin_testing import check_plugin
 from repowise.core.registry import mcp_tool_registry, plugins
 from repowise.core.registry.plugins import PLUGIN_API_VERSION, seams
@@ -170,6 +174,38 @@ def test_a_seam_that_does_not_fetch_says_how_to_turn_it_on_and_check_it(seam, us
     assert agents.split("## Done when", 1)[1].count("\n- ") == 3
     assert "sources sync" not in agents + readme
     assert "$" + "{" not in agents + readme
+
+
+def test_the_event_sink_takes_a_repository_wide_event_and_says_component_can_be_none(
+    tmp_path, monkeypatch, isolated
+):
+    dest = tmp_path / "pkg"
+    _new("event-sink", "--dir", str(dest))
+    agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`e.component` is `None` for an event about the whole repository" in " ".join(
+        agents.split()
+    )
+    for file in _FILES:
+        assert "component events" not in (dest / file.format(pkg="alerts")).read_text("utf-8")
+
+    monkeypatch.syspath_prepend(str(dest / "src"))
+    monkeypatch.setenv("REPOWISE_PLUGIN_ALERTS_URL", "https://example.com")
+    sink = importlib.import_module("repowise_alerts").PostSink()
+    posted = []
+    monkeypatch.setattr(sink, "_post", lambda url, body: posted.extend(json.loads(body)))
+    event = EngineEvent(
+        id="e1",
+        kind="decision_stale",
+        repo_id="r1",
+        component=None,
+        severity="high",
+        occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+        evidence={},
+        stamp="s",
+    )
+    asyncio.run(sink.deliver([event], repo_root=tmp_path))
+    assert [e["id"] for e in posted] == ["e1"]
+    assert "subject" not in posted[0] and "repowise.component" not in posted[0]["data"]
 
 
 def test_agents_md_carries_the_installed_contract_and_links_the_installed_version(tmp_path):

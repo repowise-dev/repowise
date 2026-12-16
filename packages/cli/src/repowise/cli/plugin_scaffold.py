@@ -301,7 +301,7 @@ events:
   sinks: [jsonl, "${plugin}"]
 ```
 
-`repowise update` then delivers each run's component events to it.
+`repowise update` then delivers each run's events to it.
 """
 
 _TOOL_USE = """\
@@ -471,12 +471,13 @@ Start `repowise serve` or the MCP server with
     ),
     "event-sink": SeamTemplate(
         default_name="alerts",
-        summary="Posts the component events of each index run to an HTTP endpoint",
+        summary="Posts repowise events to an HTTP endpoint",
         module=_EVENT_SINK,
         finish="""\
 1. Change `_post` to send what your receiver expects, such as a chat message
-   or a log record. `to_cloudevent(e)` is the event as CloudEvents JSON, and
-   `e.kind`, `e.component` and `e.severity` are on each event.
+   or a log record. `to_cloudevent(e)` is the event as CloudEvents JSON.
+   `e.kind` and `e.severity` are always set. `e.component` is `None` for an
+   event about the whole repository, so check it before you format it.
 2. Raise when delivery fails. repowise logs the failure and keeps the events
    in its store, where `repowise events` reads them back. Event ids are
    stable, so a receiver drops a repeat by `id`.
@@ -491,8 +492,8 @@ Start `repowise serve` or the MCP server with
         use=_SINK_USE,
         verify=_SINK_USE
         + """
-A run that changes no component produces no events. Compare what the receiver
-got with what the store holds:
+A run that finds nothing to report produces no events. Compare what the
+receiver got with what the store holds:
 
 ```bash
 repowise events --since 1d --format json
