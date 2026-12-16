@@ -381,7 +381,7 @@ class Document(TypedDict):
 
 _DOC_KEYS = tuple(Document.__annotations__)
 _UNIT_KEYS = tuple(Unit.__annotations__)
-_PACKAGE_KEYS = tuple(Package.__required_keys__)
+_PACKAGE_KEYS = tuple(sorted(Package.__required_keys__))
 
 
 def _vocab(errors: list[str], where: str, value: Any, allowed: tuple[Any, ...]) -> None:

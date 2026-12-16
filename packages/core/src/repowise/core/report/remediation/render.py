@@ -767,7 +767,7 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
         text = f"at least {_plural(count, 'test file')} reach these units"
     elif "measured" in bases:
         text = "measured by the coverage report, which names no test file"
-    elif "graph" in bases:
+    elif bases & {"graph", "none"}:  # looked up, and nothing found
         text = "0 test files reach these units"
     else:
         text = "not looked up"
