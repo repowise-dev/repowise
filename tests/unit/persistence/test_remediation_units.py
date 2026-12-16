@@ -1,0 +1,691 @@
+"""Remediation units over a real (in-memory) store: each source, the origin
+filter, the selling gate and its precision bar, stable ids, marks and a
+document that validates.
+
+The Fix-first queue and the advisory tiers are stubbed at their readers (both
+build from many tables this test does not need); every other source reads
+seeded rows.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from repowise.core.persistence.models import (
+    DeadCodeFinding,
+    GitMetadata,
+    HealthFileMetric,
+    HealthFinding,
+    PerformanceOpportunity,
+    RefactoringOpportunity,
+    RefactoringSuggestion,
+    SecurityFinding,
+)
+from repowise.core.report.model import ReportContext
+from repowise.core.report.remediation.model import unit_id, validate
+from repowise.core.report.remediation.sellable import family_of, load_sellable
+from repowise.core.report.remediation.units import collect_units, semver_distance, size
+from tests.unit.persistence.helpers import insert_repo
+
+FIXTURE = Path(__file__).parents[2] / "fixtures" / "remediation" / "document_v1.json"
+
+_ORIGINS = {
+    "src/core.py": "production",
+    "src/settings.py": "production",
+    "src/dead.py": "production",
+    "src/legacy/Old.java": "production",
+    "src/pay_a.py": "production",
+    "src/pay_b.py": "production",
+    "src/pay_c.py": "production",
+    "scripts/tool.py": "tooling",
+    "tests/test_x.py": "test",
+}
+
+_PAYMENTS = ("src/core.py", "src/settings.py", "src/pay_a.py", "src/pay_b.py", "src/pay_c.py")
+
+
+def _perf_row(rid: str, oid: str, path: str, *, measured: bool) -> PerformanceOpportunity:
+    return PerformanceOpportunity(
+        repository_id=rid,
+        opportunity_id=oid,
+        status="open",
+        execution_context="production",
+        biomarker_type="io_in_loop",
+        file_path=path,
+        affected_call_sites_total=3,
+        details_json=json.dumps({"facets": {"measured": measured}}),
+    )
+
+
+async def _seed(session) -> str:
+    repo = await insert_repo(session, name="shop")
+    rid = repo.id
+    session.add_all(
+        HealthFileMetric(
+            repository_id=rid,
+            file_path=p,
+            code_origin=o,
+            score=3.0,
+            nloc=120,
+            max_ccn=30,
+            is_test=o == "test",
+        )
+        for p, o in _ORIGINS.items()
+    )
+    # One person holds every production file of the critical component; the
+    # test file's other owner must not lift its bus factor.
+    session.add_all(
+        GitMetadata(
+            repository_id=rid,
+            file_path=p,
+            primary_owner_name=o,
+            primary_owner_email=f"{o}@example.com",
+        )
+        for p, o in [*((p, "alice") for p in _PAYMENTS), ("tests/test_x.py", "bob")]
+    )
+    key = 'KEY = "AKIA1234ABCD5678EFGH"'
+    session.add_all(
+        [
+            # A provider key sells in any origin; history marks it.
+            SecurityFinding(
+                repository_id=rid,
+                file_path="scripts/tool.py",
+                kind="aws_access_key",
+                severity="high",
+                snippet=key,
+                line_number=3,
+                commit_sha="",
+            ),
+            SecurityFinding(
+                repository_id=rid,
+                file_path="scripts/tool.py",
+                kind="aws_access_key",
+                severity="high",
+                snippet=key,
+                line_number=3,
+                commit_sha="a" * 40,
+            ),
+            # A provider key in a README comment is still a live credential.
+            SecurityFinding(
+                repository_id=rid,
+                file_path="README.md",
+                kind="github_token",
+                severity="high",
+                snippet="# ghp_****",
+                line_number=2,
+                commit_sha="",
+            ),
+            SecurityFinding(
+                repository_id=rid,
+                file_path="src/settings.py",
+                kind="hardcoded_password",
+                severity="high",
+                snippet='PASSWORD = "Sup3rS3cret99"',
+                line_number=4,
+                commit_sha="",
+            ),
+            SecurityFinding(
+                repository_id=rid,
+                file_path="src/core.py",
+                kind="eval_call",
+                severity="high",
+                snippet="eval(x)",
+                line_number=7,
+                commit_sha="",
+            ),
+            SecurityFinding(
+                repository_id=rid,
+                file_path="tests/test_x.py",
+                kind="eval_call",
+                severity="high",
+                snippet="eval(y)",
+                line_number=2,
+                commit_sha="",
+            ),
+            DeadCodeFinding(
+                repository_id=rid,
+                kind="unused_export",
+                file_path="src/dead.py",
+                symbol_name="old",
+                lines=12,
+                confidence=0.9,
+                safe_to_delete=True,
+            ),
+            DeadCodeFinding(
+                repository_id=rid,
+                kind="unused_export",
+                file_path="src/dead.py",
+                symbol_name="maybe",
+                lines=5,
+                confidence=0.5,
+            ),
+            DeadCodeFinding(
+                repository_id=rid,
+                kind="unreachable_file",
+                file_path="src/legacy/Old.java",
+                lines=80,
+                confidence=0.9,
+            ),
+            DeadCodeFinding(
+                repository_id=rid,
+                kind="unused_export",
+                file_path="scripts/tool.py",
+                symbol_name="helper",
+                lines=5,
+                confidence=0.9,
+                safe_to_delete=True,
+            ),
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/core.py",
+                biomarker_type="complex_method",
+                severity="high",
+                function_name="run",
+                public_id="hf_run",
+            ),
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/core.py",
+                biomarker_type="god_class",
+                severity="high",
+                function_name=None,
+                public_id="hf_god",
+            ),
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/core.py",
+                biomarker_type="untested_complexity",
+                severity="high",
+                function_name="run",
+                public_id="hf_crap",
+                line_start=10,
+                line_end=60,
+                details_json=json.dumps({"ccn": 25, "crap": 120, "coverage_basis": "measured"}),
+            ),
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/settings.py",
+                biomarker_type="untested_complexity",
+                severity="medium",
+                function_name="load",
+                public_id="hf_none",
+                details_json=json.dumps(
+                    {"ccn": 8, "coverage_basis": "tier", "coverage_tier": "none"}
+                ),
+            ),
+            # CCN alone keeps CRAP over the bar: the finding asks for a refactor.
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/pay_a.py",
+                biomarker_type="untested_complexity",
+                severity="high",
+                function_name="route",
+                public_id="hf_refactor",
+                details_json=json.dumps(
+                    {"ccn": 35, "coverage_basis": "measured", "action": "refactor"}
+                ),
+            ),
+            HealthFinding(
+                repository_id=rid,
+                file_path="tests/test_x.py",
+                biomarker_type="untested_complexity",
+                severity="high",
+                function_name="t",
+                public_id="hf_test",
+                details_json=json.dumps({"ccn": 25, "coverage_basis": "measured"}),
+            ),
+            RefactoringOpportunity(
+                repository_id=rid,
+                opportunity_id="refop_java",
+                file_path="src/legacy/Old.java",
+                lead_biomarker="complex_method",
+                lead_refactoring_type="extract_method",
+                confidence="high",
+                step_count=3,
+                judgment_steps=0,
+            ),
+            RefactoringSuggestion(
+                repository_id=rid,
+                refactoring_type="split_file",
+                file_path="src/core.py",
+                target_symbol="",
+                confidence="high",
+                public_id="refac_split",
+                line_start=1,
+                line_end=400,
+                plan_json=json.dumps({"steps": [{}, {}]}),
+            ),
+            _perf_row(rid, "perf_measured", "src/core.py", measured=True),
+            HealthFinding(
+                repository_id=rid,
+                file_path="src/core.py",
+                biomarker_type="io_in_loop",
+                severity="medium",
+                dimension="performance",
+                opportunity_id="perf_measured",
+            ),
+            _perf_row(rid, "perf_static", "src/settings.py", measured=False),
+        ]
+    )
+    await session.commit()
+    return rid
+
+
+def _fix(
+    fid: str,
+    kind: str,
+    path: str,
+    *,
+    tier: str = "now",
+    findings=(),
+    opp=None,
+    plans=(),
+    steps=("Extract the loop body",),
+    level: str = "high",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=fid,
+        kind=kind,
+        tier=tier,
+        title=f"Work on {path}",
+        target=SimpleNamespace(file_path=path, symbol="run", line_start=10, line_end=69),
+        source=SimpleNamespace(
+            opportunity_id=opp, plan_ids=tuple(plans), finding_ids=tuple(findings)
+        ),
+        action=SimpleNamespace(
+            steps=tuple(SimpleNamespace(text=s) for s in steps), summary="Do it"
+        ),
+        confidence=SimpleNamespace(level=level),
+    )
+
+
+_QUEUE = SimpleNamespace(
+    items=(
+        _fix("fix1_run", "finding", "src/core.py", findings=("hf_run",)),
+        _fix("fix1_god", "finding", "src/core.py", findings=("hf_god",)),
+        _fix("fix1_tool", "finding", "scripts/tool.py", findings=("hf_run",)),
+        _fix("fix1_later", "finding", "src/core.py", tier="later", findings=("hf_run",)),
+        _fix("fix1_java", "refactor", "src/legacy/Old.java", opp="refop_java"),
+        _fix("fix1_perf", "perf_fix", "src/core.py", opp="perf_measured"),
+        _fix("fix1_static", "perf_fix", "src/settings.py", opp="perf_static"),
+        _fix(
+            "fix1_inv", "perf_fix", "src/core.py", tier="investigate", opp="perf_measured", steps=()
+        ),
+    )
+)
+
+
+def _advisory(package: str, aid: str, tier: str, fix: str | None, sites=()) -> SimpleNamespace:
+    return SimpleNamespace(
+        ecosystem="pypi",
+        package=package,
+        advisory=SimpleNamespace(id=aid, affects=lambda _eco, _version: None),
+        shown_tier=tier,
+        fix=fix,
+        version="1.2.0",
+        called=tier == "package_called",
+        sites=lambda: list(sites),
+    )
+
+
+_ADVISORIES = [
+    _advisory("requests", "GHSA-1", "package_called", "2.32.0", ("src/core.py:5",)),
+    _advisory("requests", "GHSA-2", "imported", "2.31.0"),
+    _advisory("pyyaml", "GHSA-3", "unknown", "6.0"),
+]
+
+
+@pytest.fixture
+async def ctx(async_session, tmp_path, monkeypatch):
+    from repowise.core.components.catalog import Component
+    from repowise.core.inventory import advisory_tiers
+    from repowise.core.persistence.crud.analysis import fix_first
+
+    async def queue(*_a, **_k):
+        return _QUEUE
+
+    async def tiers(*_a, **_k):
+        return list(_ADVISORIES)
+
+    monkeypatch.setattr(fix_first, "load_fix_first", queue)
+    monkeypatch.setattr(advisory_tiers, "tier_advisories", tiers)
+    rid = await _seed(async_session)
+    report = ReportContext(async_session, rid, tmp_path)
+    files = {"payments": [*_PAYMENTS, "tests/test_x.py"]}
+    report._cache["components"] = SimpleNamespace(
+        resolved=SimpleNamespace(
+            components=[Component(name="payments", criticality="high", paths=("src/**",))],
+            files=files,
+            unassigned=[],
+        )
+    )
+    return report
+
+
+def _custom(tmp_path: Path, rows: str) -> object:
+    base = load_sellable().rows
+    path = tmp_path / "sellable.yaml"
+    path.write_text(
+        "version: 1\nbar: {precision: 0.95, n: 50}\nrows:\n"
+        + rows
+        + "".join(f"  - {json.dumps({k: str(v) for k, v in r.items()})}\n" for r in base),
+        encoding="utf-8",
+    )
+    return load_sellable(path)
+
+
+def _by(units: list[dict]) -> dict[tuple[str, str], dict]:
+    return {(u["theme"], u["kind"]): u for u in units}
+
+
+async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
+    units, obs = await collect_units(ctx, load_sellable())
+    by = _by(units)
+    counts = obs["counts"]
+
+    secret = by[("security", "aws_access_key")]
+    assert secret["locations"][0]["path"] == "scripts/tool.py"  # tooling, still sold
+    assert secret["facts"]["extra"]["secrets"] == 1
+    assert secret["facts"]["extra"]["in_history"] is True
+    assert counts["security:hardcoded_password:unaudited"] == 1
+    assert counts["security:eval_call:unaudited"] == 1  # the test file's is out of scope
+
+    upgrade = by[("dependencies", "upgrade")]
+    assert upgrade["facts"]["extra"]["target"] == "2.32.0"
+    assert upgrade["facts"]["extra"]["advisories"] == ["GHSA-1", "GHSA-2"]
+    assert upgrade["facts"]["extra"]["semver_distance"] == "major"
+    assert upgrade["component"] == "payments"
+    assert counts["dependencies:unknown:unaudited"] == 1
+
+    complexity = [u for u in units if u["theme"] == "complexity"]
+    assert {(u["kind"], u["locations"][0]["path"]) for u in complexity} == {
+        ("complex_method", "src/core.py"),
+        ("complex_method", "src/legacy/Old.java"),
+    }
+    java = next(u for u in complexity if u["locations"][0]["path"].endswith(".java"))
+    assert java["plan"] is None  # Java plans stay observations (D4)
+    assert counts["complexity:plan:extract_method:preview"] == 1
+    assert counts["complexity:god_class:unaudited"] == 1
+
+    perf = by[("performance", "io_in_loop")]
+    assert perf["basis"] == "measured" and perf["facts"]["extra"]["call_sites"] == 3
+    assert counts["performance:io_in_loop:unaudited"] == 1  # the static cause
+    assert counts["performance:io_in_loop:no_next_step"] == 1  # investigate
+
+    assert counts["structure:split_file:unaudited"] == 1
+    assert counts["dead-code:unused_export:unaudited"] == 1
+    assert counts["dead-code:unreachable_file:preview"] == 1
+
+    crap = by[("tests", "untested_complexity")]
+    assert crap["layer"] == "coverage" and crap["size"] == size("basis_paths", 20)
+    assert counts["tests:untested_complexity:unaudited"] == 1
+
+    assert {u["kind"] for u in units if u["theme"] == "knowledge"} == {
+        "bus_factor_1",
+        "no_active_owner",
+    }
+    assert obs["items"] == []
+    assert all(u["status"] == "open" for u in units)
+
+
+async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
+    # An exact kind outranks the Java preview row, which names only a family.
+    sellable = _custom(
+        ctx.repo_root,
+        "".join(
+            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sell, source: measured}}\n"
+            for k in ("unused_export", "unreachable_file")
+        ),
+    )
+    units, _ = await collect_units(ctx, sellable)
+    paths = {loc["path"] for u in units if u["theme"] != "security" for loc in u["locations"]}
+    assert not paths & {"scripts/tool.py", "tests/test_x.py"}
+    dead = {u["locations"][0]["path"]: u for u in units if u["theme"] == "dead-code"}
+    # High tier only: ``maybe`` (0.5) is out; Java still sells here because this table says so.
+    assert set(dead) == {"src/dead.py", "src/legacy/Old.java"}
+    assert dead["src/dead.py"]["safe_to_delete"] is True
+    assert dead["src/dead.py"]["title"].startswith("Delete ")
+    assert dead["src/legacy/Old.java"]["title"].startswith("Verify, then delete")
+
+
+async def test_a_cleared_plan_type_attaches_its_plan(ctx) -> None:
+    sellable = _custom(
+        ctx.repo_root,
+        "  - {layer: refactoring, kind: split_file, family: python, verdict: sell, "
+        "precision: 0.97, n: 80, source: audit 2026-12, date: 2026-12-20}\n",
+    )
+    units, _ = await collect_units(ctx, sellable)
+    split = _by(units)[("structure", "split_file")]
+    assert split["plan"]["plan_id"] == "refac_split"
+    assert split["plan"]["command"] == "repowise health --plan refac_split"
+    assert split["size"]["driver"] == "lines_touched" and split["size"]["value"] == 400
+    used = sellable.summary()["rows_used"]
+    assert any(r["kind"] == "split_file" and r["applied"] == "sell" for r in used)
+
+
+@pytest.mark.parametrize(
+    ("precision", "n", "verdict", "reason"),
+    [
+        (0.97, 80, "sell", "audited"),
+        (0.97, 40, "observe", "below_bar"),
+        (0.94, 500, "observe", "below_bar"),
+        (0.95, 50, "sell", "audited"),
+    ],
+)
+def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, verdict, reason):
+    sellable = _custom(
+        tmp_path,
+        f"  - {{layer: dead_code, kind: unused_export, family: python, "
+        f"verdict: sell, precision: {precision}, n: {n}, source: audit}}\n",
+    )
+    assert sellable.verdict("dead_code", "unused_export", "python") == (verdict, reason)
+    assert sellable.verdict("dead_code", "unused_export", "java") == ("observe", "preview")
+
+
+def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
+    sellable = _custom(
+        tmp_path,
+        "  - {layer: security, kind: eval_call, family: '*', verdict: sell, source: benchmark}\n",
+    )
+    assert sellable.verdict("security", "eval_call", "python") == ("observe", "no_audit_numbers")
+    assert load_sellable().verdict("nothing", "x", None) == ("observe", "no_row")
+
+
+def test_families_and_sizes() -> None:
+    assert [
+        family_of(x) for x in ("kotlin", "csharp", "typescript", "cobol", "cpp", "rust", None)
+    ] == ["jvm", "dotnet", "js_ts", "cobol", "c_cpp", "other", "other"]
+    assert semver_distance("1.2.0", "1.2.5") == "patch"
+    assert semver_distance("1.2.0", "1.4") == "minor"
+    assert semver_distance("v1.2", "2.0.0") == "major"
+    assert semver_distance(None, "2.0") == "unknown"
+    assert size("lines_touched", 41)["bucket"] == "M"
+    assert size("secrets", 4)["bucket"] == "L"
+
+
+async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
+    first, _ = await collect_units(ctx, load_sellable())
+    second, obs = await collect_units(ctx, load_sellable(), include_observations=True)
+    assert [u["id"] for u in first] == [u["id"] for u in second]
+    assert len({u["id"] for u in first}) == len(first)
+    assert unit_id("shop", "security", "aws_access_key", "scripts/tool.py:aws_access_key") in {
+        u["id"] for u in first
+    }
+    assert sum(obs["counts"].values()) == len(obs["items"])
+    assert {"theme", "kind", "reason"} <= set(obs["items"][0])
+
+
+async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
+    from repowise.core.report.first_look.marks import MarkError, mark_item
+
+    units, _ = await collect_units(ctx, load_sellable())
+    by = _by(units)
+    secret = by[("security", "aws_access_key")]
+    finding = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+
+    await mark_item(
+        ctx.session,
+        ctx.repository_id,
+        secret["id"],
+        "ack",
+        reason="rotated by the platform team",
+        repo_root=ctx.repo_root,
+    )
+    out = await mark_item(
+        ctx.session,
+        ctx.repository_id,
+        finding["id"],
+        "false-positive",
+        reason="generated dispatch table",
+        repo_root=ctx.repo_root,
+    )
+    assert out["store"] == "health_finding"
+    with pytest.raises(MarkError):
+        await mark_item(
+            ctx.session,
+            ctx.repository_id,
+            secret["id"],
+            "false-positive",
+            reason="no",
+            repo_root=ctx.repo_root,
+        )
+
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_sellable()))[0]}
+    assert again[secret["id"]] == "ack"
+    assert again[finding["id"]] == "false_positive"
+
+
+async def test_a_document_built_from_the_units_validates(ctx) -> None:
+    units, obs = await collect_units(ctx, load_sellable())
+    doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    doc = copy.deepcopy(doc)
+    doc.update(
+        units=units,
+        observations=obs,
+        packages=[],
+        quick_wins=[],
+        roadmap=[],
+        sellable=load_sellable().summary(),
+    )
+    assert validate(json.loads(json.dumps(doc))) == []
+
+
+async def test_a_provider_key_dismissal_matches_by_its_matched_line(ctx) -> None:
+    from datetime import date
+
+    from repowise.core.analysis.security.dismissals import (
+        Dismissal,
+        dismissals_path,
+        render_dismissals,
+    )
+    from repowise.core.analysis.security.fingerprint import row_fingerprint
+
+    lines = ["import os", "", 'KEY = "AKIA1234ABCD5678EFGH"']
+    (ctx.repo_root / "scripts").mkdir(parents=True)
+    (ctx.repo_root / "scripts" / "tool.py").write_text("\n".join(lines), encoding="utf-8")
+    finding = {"kind": "aws_access_key", "snippet": 'KEY = "AKIA1234ABCD5678EFGH"', "line": 3}
+    entry = Dismissal(
+        reason="false_positive",
+        kind="aws_access_key",
+        path="scripts/tool.py",
+        fingerprint=row_fingerprint("scripts/tool.py", finding, lines),
+        note="a documented test key",
+        dismissed_by="a@example.com",
+        dismissed_at=date.today(),
+    )
+    dismissals_path(ctx.repo_root).parent.mkdir(parents=True, exist_ok=True)
+    dismissals_path(ctx.repo_root).write_text(render_dismissals([entry]), encoding="utf-8")
+    units, _ = await collect_units(ctx, load_sellable())
+    assert ("security", "aws_access_key") not in _by(units)
+
+
+async def test_a_performance_unit_marks_its_cause_and_unfixed_advisories_stay_out(ctx) -> None:
+    from repowise.core.report.first_look.marks import mark_item
+
+    _ADVISORIES.append(_advisory("requests", "GHSA-9", "imported", None))
+    try:
+        units, obs = await collect_units(ctx, load_sellable())
+    finally:
+        _ADVISORIES.pop()
+    upgrade = _by(units)[("dependencies", "upgrade")]
+    assert upgrade["facts"]["extra"]["advisories"] == ["GHSA-1", "GHSA-2"]
+    assert obs["counts"]["dependencies:upgrade:no_fixed_version"] == 1
+
+    perf = _by(units)[("performance", "io_in_loop")]
+    out = await mark_item(
+        ctx.session,
+        ctx.repository_id,
+        perf["id"],
+        "ack",
+        reason="batched upstream",
+        repo_root=ctx.repo_root,
+    )
+    assert out["store"] == "performance"
+
+
+def test_the_upgrade_target_clears_every_advisory_it_folds() -> None:
+    from repowise.core.report.remediation.units import _target
+
+    def affects(ranges):
+        def check(_eco, version):
+            return any(lo <= tuple(map(int, version.split("."))) < hi for lo, hi in ranges)
+
+        return check
+
+    # A is fixed on two branches (1.2 and 2.2) and B first at 2.1: 2.1 still has A.
+    a = SimpleNamespace(
+        fix="1.2", advisory=SimpleNamespace(affects=affects([((1, 0), (1, 2)), ((2, 0), (2, 2))]))
+    )
+    b = SimpleNamespace(fix="2.1", advisory=SimpleNamespace(affects=affects([((1, 0), (2, 1))])))
+    assert _target("pypi", [a, b]) is None
+    a2 = SimpleNamespace(fix="2.2", advisory=a.advisory)
+    assert _target("pypi", [a2, b]) == "2.2"
+
+
+async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) -> None:
+    from repowise.core.report.first_look.marks import mark_item
+
+    units, obs = await collect_units(ctx, load_sellable())
+    assert _by(units)[("security", "github_token")]["locations"][0]["path"] == "README.md"
+    assert obs["counts"]["tests:untested_complexity:calls_for_refactor"] == 1
+    crap = _by(units)[("tests", "untested_complexity")]
+    await mark_item(
+        ctx.session,
+        ctx.repository_id,
+        crap["id"],
+        "ack",
+        reason="covered by e2e",
+        repo_root=ctx.repo_root,
+    )
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_sellable()))[0]}
+    assert again[crap["id"]] == "ack"
+    await mark_item(ctx.session, ctx.repository_id, crap["id"], "done", repo_root=ctx.repo_root)
+
+    # A unit only a custom table sells is still markable, and the mark lands
+    # in the dead-code store the repo report reads.
+    sellable = _custom(
+        ctx.repo_root,
+        "  - {layer: dead_code, kind: unused_export, family: python, "
+        "verdict: sell, source: measured}\n",
+    )
+    dead = _by((await collect_units(ctx, sellable))[0])[("dead-code", "unused_export")]
+    out = await mark_item(
+        ctx.session,
+        ctx.repository_id,
+        dead["id"],
+        "false-positive",
+        reason="loaded by entry point",
+        repo_root=None,
+    )
+    assert out["store"] == "dead_code"
+    listed = _by((await collect_units(ctx, sellable))[0])[("dead-code", "unused_export")]
+    assert listed["status"] == "false_positive"

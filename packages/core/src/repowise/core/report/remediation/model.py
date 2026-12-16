@@ -208,9 +208,9 @@ class Unit(TypedDict):
     kind: str
     #: The source layer's rule or detector name.
     rule: str
-    #: The source layer the unit came from (``health``, ``fix_first``,
-    #: ``refactoring``, ``dead_code``, ``security``, ``advisories``,
-    #: ``coverage``, ``ownership``). Read by ``sellable.yaml``.
+    #: The source layer the unit came from (``security``, ``advisories``,
+    #: ``health``, ``performance``, ``refactoring``, ``dead_code``,
+    #: ``coverage``, ``test_reach``, ``ownership``). Read by ``sellable.yaml``.
     layer: str
     #: The source identity :func:`unit_id` hashed; kept for the delta and for marks.
     identity: str
