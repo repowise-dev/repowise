@@ -504,6 +504,8 @@ class FileTraverser:
         # rule is matched against the child name alone, so without this the
         # untracked files beside a tracked `.gitkeep` would slip in.
         self._ignored_tracked_dirs: set[str] = set()
+        # Per path component, so a deep tree judges each directory once.
+        self._gitignore_level_cache: dict[tuple[str, bool], str | None] = {}
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
         submodules = _parse_gitmodules(self.repo_root)
@@ -729,7 +731,7 @@ class FileTraverser:
 
         The directory's nested ``.gitignore`` and ``.repowiseIgnore``. The
         ``.gitignore`` applies to every path below the directory, as in git
-        (see :meth:`_nested_gitignored`); ``.repowiseIgnore`` patterns are
+        (see :meth:`_gitignore_excluded_by`); ``.repowiseIgnore`` patterns are
         matched against the immediate child name.
 
         Read outside the lock and written under it, like
@@ -795,31 +797,48 @@ class FileTraverser:
             return True
         if dir_ignore is not None and dir_ignore.extra.match_file(dir_slash):
             return True
-        nested = (
-            dir_ignore is not None and self._nested_gitignored(Path(rel_str), is_dir=True) is True
-        )
-        return self._dir_gitignored(rel_str, nested)
+        # A root rule that names the directory prunes it even if a nested ``!``
+        # re-includes it, as before: git would list the files, the index keeps
+        # them out (pinned by TestTrackedFilesNeverGitignored).
+        by_level = self._gitignore_excluded_by(Path(rel_str), is_dir=True)
+        excluded = by_level is not None or self._gitignore.match_file(rel_str + "/")
+        return self._dir_gitignored(rel_str, excluded)
 
-    def _nested_gitignored(self, rel_path: Path, *, is_dir: bool = False) -> bool | None:
-        """Whether a nested ``.gitignore`` in a directory above *rel_path* ignores it.
+    def _gitignore_excluded_by(self, rel_path: Path, *, is_dir: bool = False) -> str | None:
+        """Which ``.gitignore`` level excludes *rel_path*, as git decides it.
 
-        Git applies a directory's ``.gitignore`` to everything below it, each
-        pattern matched relative to that directory, so ``pkg/.gitignore``
-        holding ``gen/`` or ``src/local.py`` reaches ``pkg/src/gen`` and
-        ``pkg/src/local.py``, not only ``pkg``'s own children. As in git, the
-        deepest file with a matching rule decides, so a ``!`` rule nearer the
-        path overrides one further up. ``None`` when no nested file has a
-        matching rule, so a file's root :attr:`_gitignore` match yields to a
-        nested ``!`` rule (see :meth:`_root_gitignored`).
+        ``"nested"`` or ``"root"`` for the level whose rule excluded the path
+        or the first of its ancestor directories that is excluded; ``None``
+        when git would not ignore it. Git applies a directory's ``.gitignore``
+        to everything below it, each pattern relative to that directory, and
+        the deepest file with a matching rule decides, so ``pkg/.gitignore``
+        holding ``gen/`` reaches ``pkg/src/gen`` and a ``!`` rule nearer the
+        path overrides one further up. Each path component is judged on its
+        own, from the top: git never descends into an excluded directory, so
+        a ``!`` rule that matches only a file cannot re-include it, and a
+        ``!src/`` rule matches the directory, not the files below it.
         """
         parts = rel_path.parts
-        suffix = "/" if is_dir else ""
-        for depth in range(len(parts) - 1, 0, -1):
-            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts[:depth])).gitignore
-            include = spec.check_file("/".join(parts[depth:]) + suffix).include
-            if include is not None:
-                return include
+        for end in range(1, len(parts) + 1):
+            as_dir = is_dir or end < len(parts)
+            prefix = "/".join(parts[:end])
+            key = (prefix, as_dir)
+            if key not in self._gitignore_level_cache:
+                self._gitignore_level_cache[key] = self._gitignore_level(parts, end, as_dir)
+            if (level := self._gitignore_level_cache[key]) is not None:
+                return level
         return None
+
+    def _gitignore_level(self, parts: tuple[str, ...], end: int, as_dir: bool) -> str | None:
+        """The level that excludes ``parts[:end]`` itself, deepest file first."""
+        suffix = "/" if as_dir else ""
+        for depth in range(end - 1, 0, -1):
+            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts[:depth])).gitignore
+            include = _own_gitignore_verdict(spec, "/".join(parts[depth:end]) + suffix)
+            if include is not None:
+                return "nested" if include else None
+        include = _own_gitignore_verdict(self._gitignore, "/".join(parts[:end]) + suffix)
+        return "root" if include else None
 
     def _should_skip_dir(
         self,
@@ -839,13 +858,9 @@ class FileTraverser:
             return self._in_blocked_dir(rel_str, dir_ignore)
         return False
 
-    def _dir_gitignored(self, rel_str: str, nested_match: bool) -> bool:
+    def _dir_gitignored(self, rel_str: str, excluded: bool) -> bool:
         """Whether ``.gitignore`` prunes the directory, which it may not if git tracks a file in it."""
-        if not (
-            nested_match
-            or self._gitignore.match_file(rel_str + "/")
-            or self._in_ignored_tracked_dir(rel_str)
-        ):
+        if not (excluded or self._in_ignored_tracked_dir(rel_str)):
             return False
         if not self._is_tracked(rel_str, is_dir=True):
             return True
@@ -954,10 +969,8 @@ class FileTraverser:
 
     def _root_gitignored(self, rel_str: str) -> bool:
         """Whether the root ``.gitignore`` (or a kept ignored dir) drops an untracked file."""
-        root_match = self._gitignore.match_file(rel_str) and (
-            self._nested_gitignored(Path(rel_str)) is not False
-        )
-        ignored = root_match or self._in_ignored_tracked_dir(rel_str)
+        by_level = self._gitignore_excluded_by(Path(rel_str))
+        ignored = by_level == "root" or self._in_ignored_tracked_dir(rel_str)
         return ignored and not self._is_tracked(rel_str)
 
     def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
@@ -966,7 +979,8 @@ class FileTraverser:
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        return self._nested_gitignored(Path(rel_str)) is True and not self._is_tracked(rel_str)
+        nested = self._gitignore_excluded_by(Path(rel_str)) == "nested"
+        return nested and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
@@ -2378,6 +2392,27 @@ def is_candidate_source_path(
     from .document_extractors import document_extractor_claims
 
     return suffix in document_extractor_claims()
+
+
+def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:
+    """The last rule matching *path* itself: True ignore, False ``!``, None no rule.
+
+    pathspec lets every rule match what lies below the path it names, so
+    ``!src/`` also matches ``src/a.py``. Git matches a rule against a path and
+    reaches the files below only by excluding their directory, so a ``!`` for
+    a directory never re-includes the files in it. A match that runs past the
+    path (``ps_d``, the group pathspec puts on that tail) is not the path's own.
+    """
+    for pattern in reversed(spec.patterns):
+        if pattern.include is None or pattern.regex is None:
+            continue
+        match = pattern.regex.match(path)
+        if match is None:
+            continue
+        tail = match.groupdict().get("ps_d")
+        if tail is None or match.end("ps_d") == len(path):
+            return pattern.include
+    return None
 
 
 def _compile_gitignore(lines: Iterable[str]) -> pathspec.PathSpec:
