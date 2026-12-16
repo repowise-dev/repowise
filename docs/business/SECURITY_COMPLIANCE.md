@@ -74,7 +74,10 @@ than by us.
 
 **Per-repository provider choice.** The provider is configured per repo, so a
 sensitive repository can run fully offline while a lower-sensitivity tooling
-repo uses a hosted model.
+repo uses a hosted model. An endpoint named in a repository's committed
+`.repowise/config.yaml` is used only once someone confirms it on that machine,
+unless it is a loopback address, so a cloned repository's configuration cannot
+choose where your keys or code go.
 
 **Fully offline.** Ollama plus a local embedding model means **zero external API
 calls**: no LLM provider, no embedding provider, nothing outbound from the
