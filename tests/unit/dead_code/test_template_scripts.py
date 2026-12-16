@@ -83,6 +83,16 @@ def test_bundled_script_beside_the_bundlers_page_template_stays_deletion_ready(
     assert _lonely(tmp_path, "src/cart.js", templates, specifier="./cart").safe_to_delete
 
 
+def test_cache_busted_import_still_names_the_file_to_a_browser(tmp_path: Path) -> None:
+    templates = {"theme/page.ftl": "<p/>"}
+    finding = _lonely(tmp_path, "theme/js/cart.js", templates, specifier="./cart.js?v=3")
+    assert not finding.safe_to_delete
+
+
+def test_theme_that_is_its_own_repository_keeps_pages_at_the_root(tmp_path: Path) -> None:
+    assert not _lonely(tmp_path, "assets/js/cart.js", {"default.hbs": "<p/>"}).safe_to_delete
+
+
 def test_export_name_with_a_dollar_is_found_in_a_template(tmp_path: Path) -> None:
     templates = {"views/pay.jsp": "import { pay$now } from '/client/cart.mjs'"}
     assert not _lonely(tmp_path, "client/cart.mjs", templates, name="pay$now").safe_to_delete

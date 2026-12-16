@@ -13,6 +13,9 @@ in, so a script counts only when it runs in a browser as written: it is not
 TypeScript or JSX, and a module importing it spells the file out
 (``"./auth.js"``). A browser needs the full name, while ``"./auth"`` is
 resolved by a build, which then owns every use of the script.
+
+A template at the repository root counts for the whole tree: a theme published
+as its own repository keeps its pages there and its scripts in ``assets/js/``.
 """
 
 from __future__ import annotations
@@ -72,7 +75,8 @@ def _is_bundled(path: str, graph: Any, source_map: Mapping[str, bytes]) -> bool:
         pred for pred, _, data in graph.in_edges(path, data=True) if data.get("edge_type") == "imports"
     ]
     name = PurePosixPath(path).name.encode()
-    spelled = tuple(b"/" + name + quote for quote in (b'"', b"'", b"`"))
+    # ``?v=3`` and ``#x`` still name the file to a browser.
+    spelled = tuple(b"/" + name + end for end in (b'"', b"'", b"`", b"?", b"#"))
     return bool(importers) and all(
         (source := source_map.get(importer)) is not None and not any(s in source for s in spelled)
         for importer in importers
