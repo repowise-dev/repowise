@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import BinaryIO
 
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
@@ -19,6 +20,8 @@ from repowise.core.procutils import try_lock_file, unlock_file
 _GITHUB_REPO = "repowise-dev/repowise"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
 _MARKER_FILE = _WEB_CACHE_DIR / ".version"
+_CACHE_LOCK_TIMEOUT = 2.0
+_CACHE_LOCK_POLL = 0.05
 
 
 _NODE_MIN_MAJOR = 20  # Next.js 15 (see packages/web/package.json engines.node)
@@ -183,13 +186,31 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
             tar.extractall(root, members=members)
 
 
+def _wait_for_cache_lock(lock: BinaryIO) -> None:
+    deadline = time.monotonic() + _CACHE_LOCK_TIMEOUT
+    while not try_lock_file(lock):
+        if time.monotonic() >= deadline:
+            raise OSError("another process is replacing the web UI cache")
+        time.sleep(_CACHE_LOCK_POLL)
+
+
+def _restore_web_cache(backup: Path, cache: Path) -> None:
+    if not backup.exists():
+        return
+    try:
+        replace_with_retry(backup, cache)
+    except OSError as exc:
+        console.print(
+            f"[yellow]Could not restore the previous web UI from {backup}: {exc}[/yellow]"
+        )
+
+
 def _publish_web_cache(staged: Path) -> None:
     """Move a prepared bundle into place, restoring the previous one on failure."""
     cache = _WEB_CACHE_DIR
     backup = cache.with_name(f".{cache.name}.previous")
     with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
-        if not try_lock_file(lock):
-            raise OSError("another process is replacing the web UI cache")
+        _wait_for_cache_lock(lock)
         try:
             if backup.exists():
                 if cache.exists():
@@ -201,8 +222,7 @@ def _publish_web_cache(staged: Path) -> None:
             try:
                 replace_with_retry(staged, cache)
             except OSError:
-                if backup.exists():
-                    replace_with_retry(backup, cache)
+                _restore_web_cache(backup, cache)
                 raise
             if backup.exists():
                 shutil.rmtree(backup, ignore_errors=True)
