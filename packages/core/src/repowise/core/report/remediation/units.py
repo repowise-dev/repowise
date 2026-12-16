@@ -70,7 +70,7 @@ _LADDERS: dict[str, tuple[int, int, int]] = {
     "secrets": (1, 3, 10),
     "sites": (1, 3, 10),
     "semver_distance": (1, 2, 3),
-    "basis_paths": (5, 10, 15),
+    "basis_paths": (5, 20, 40),
     "component_nloc": (5_000, 20_000, 50_000),
 }
 #: Person-triaged rows stay units, so their mark reads back as the unit's status.
@@ -983,9 +983,11 @@ async def _knowledge(c: _Collector) -> None:
         c.report.session, c.report.repository_id, c.report.repo_root, chosen, bus
     )
     for comp, files in chosen:
-        for kind in _knowledge_kinds(rollups.get(comp.name) or {}, owners.get(comp.name) or {}):
+        kinds = _knowledge_kinds(rollups.get(comp.name) or {}, owners.get(comp.name) or {})
+        for kind in kinds:
             if c.sells("knowledge", "ownership", kind, None, component=comp.name):
-                _knowledge_unit(c, comp, files, kind, bus.get(comp.name) or {})
+                active = "no_active_owner" not in kinds
+                _knowledge_unit(c, comp, files, kind, bus.get(comp.name) or {}, active)
 
 
 def _knowledge_components(c: _Collector, found: Any) -> list[tuple[Any, list[str]]]:
@@ -1003,7 +1005,9 @@ def _knowledge_components(c: _Collector, found: Any) -> list[tuple[Any, list[str
     return chosen
 
 
-def _knowledge_unit(c: _Collector, comp: Any, files: list[str], kind: str, bus: dict) -> None:
+def _knowledge_unit(
+    c: _Collector, comp: Any, files: list[str], kind: str, bus: dict, owner_active: bool
+) -> None:
     nloc = sum(int(getattr(c.files.metric(p), "nloc", 0) or 0) for p in files)
     c.add(
         theme="knowledge",
@@ -1018,7 +1022,7 @@ def _knowledge_unit(c: _Collector, comp: Any, files: list[str], kind: str, bus: 
             "origin": "production",
             "nloc": nloc,
             "bus_factor": bus.get("value"),
-            "owner_active": kind != "no_active_owner",
+            "owner_active": owner_active,
             "extra": {"files": len(files), "criticality": comp.criticality},
         },
         basis="inferred",

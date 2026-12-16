@@ -429,6 +429,8 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
         "bus_factor_1",
         "no_active_owner",
     }
+    # Both kinds hold for the component, so neither unit claims an active owner.
+    assert all(u["facts"]["owner_active"] is False for u in units if u["theme"] == "knowledge")
     assert obs["items"] == []
     assert all(u["status"] == "open" for u in units)
 
@@ -506,6 +508,8 @@ def test_families_and_sizes() -> None:
     assert semver_distance(None, "2.0") == "unknown"
     assert size("lines_touched", 41)["bucket"] == "M"
     assert size("secrets", 4)["bucket"] == "L"
+    # One function's capped basis paths read as M, as the fixture document has them.
+    assert size("basis_paths", 20)["bucket"] == "M"
 
 
 async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
