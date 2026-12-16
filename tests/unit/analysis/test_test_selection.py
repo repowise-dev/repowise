@@ -565,6 +565,12 @@ def test_a_nested_data_manifest_stays_build_config(path) -> None:
     assert full_run_reason(path, project_dirs=_PROJECT) is not None
 
 
+@pytest.mark.parametrize("path", ["pytest.toml", ".pytest.toml", "libs/new/pytest.toml"])
+def test_a_pytest_toml_config_is_build_config(path) -> None:
+    # pytest 9 reads its test roots from these, as from pytest.ini.
+    assert full_run_reason(path, project_dirs=_PROJECT) == BUILD_CONFIG_REASON
+
+
 def test_a_setup_module_is_selected_by_the_tests_reaching_it() -> None:
     path = "src/pkg/core/evidence/setup.py"
     tiers = _tiers(inferred=[_inferred(path, "tests/test_setup.py", "import-graph")])
