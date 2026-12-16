@@ -424,7 +424,7 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert counts["performance:io_in_loop:no_next_step"] == 1  # investigate
 
     assert counts["structure:split_file:unaudited"] == 1
-    assert counts["dead-code:unused_export:below_bar"] == 1
+    assert counts["dead-code:unused_export:unaudited"] == 1
     assert counts["dead-code:unreachable_file:below_bar"] == 1
 
     crap = by[("tests", "untested_complexity")]

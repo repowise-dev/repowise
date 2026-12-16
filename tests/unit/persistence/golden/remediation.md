@@ -355,7 +355,7 @@ Counted, not sized: the kind is below the precision bar on this stack, the langu
 | Theme | Kind | Reason | Count |
 |---|---|---|---|
 | complexity | god_class | unaudited | 1 |
-| dead-code | unused_export | below bar | 1 |
+| dead-code | unused_export | unaudited | 1 |
 | dependencies | unknown | unaudited | 1 |
 | performance | io_in_loop | no next step | 1 |
 | performance | io_in_loop | unaudited | 1 |
@@ -395,24 +395,24 @@ A unit is one piece of work read from stored findings: production code only (by 
 
 ### Finding precision table in force
 
-Version 2 (bundled). An inferred kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Measured facts are sized wherever they are computed. Everything else is an observation.
+Version 2 (bundled). An inferred kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Measured facts are sized wherever they are computed, unless a row holds a language family back. Everything else is an observation.
 
-| layer | kind | family | verdict | source | date | applied | precision | n |
-|---|---|---|---|---|---|---|---|---|
-| security | aws_access_key | * | sized | policy | 2026-12-16 | sized | n/a | n/a |
-| security | github_token | * | sized | policy | 2026-12-16 | sized | n/a | n/a |
-| security | * | * | observation | unaudited | n/a | observation | n/a | n/a |
-| advisories | package_called | * | sized | policy | 2026-12-16 | sized | n/a | n/a |
-| advisories | imported | * | sized | policy | 2026-12-16 | sized | n/a | n/a |
-| advisories | unknown | * | observation | unaudited | n/a | observation | n/a | n/a |
-| health | * | * | observation | unaudited | n/a | observation | n/a | n/a |
-| refactoring | * | * | observation | unaudited | n/a | observation | n/a | n/a |
-| performance | measured_hotspot | * | sized | measured | 2026-12-16 | sized | n/a | n/a |
-| performance | * | * | observation | unaudited | n/a | observation | n/a | n/a |
-| dead_code | * | python | observation | audit 2026-12 | 2026-12-16 | observation | 0.0 | 11 |
-| coverage | * | * | sized | measured | 2026-12-16 | sized | n/a | n/a |
-| test_reach | * | * | observation | unaudited | n/a | observation | n/a | n/a |
-| ownership | * | * | sized | measured | 2026-12-16 | sized | n/a | n/a |
+| layer | kind | family | verdict | source | date | applied |
+|---|---|---|---|---|---|---|
+| security | aws_access_key | * | sized | policy | 2026-12-16 | sized |
+| security | github_token | * | sized | policy | 2026-12-16 | sized |
+| security | * | * | observation | unaudited | n/a | observation |
+| advisories | package_called | * | sized | policy | 2026-12-16 | sized |
+| advisories | imported | * | sized | policy | 2026-12-16 | sized |
+| advisories | unknown | * | observation | unaudited | n/a | observation |
+| health | * | * | observation | unaudited | n/a | observation |
+| refactoring | * | * | observation | unaudited | n/a | observation |
+| performance | measured_hotspot | * | sized | measured | 2026-12-16 | sized |
+| performance | * | * | observation | unaudited | n/a | observation |
+| dead_code | * | * | observation | unaudited | n/a | observation |
+| coverage | * | * | sized | measured | 2026-12-16 | sized |
+| test_reach | * | * | observation | unaudited | n/a | observation |
+| ownership | * | * | sized | measured | 2026-12-16 | sized |
 
 ### Effort model
 

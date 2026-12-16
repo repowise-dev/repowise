@@ -65,6 +65,7 @@ rows:
   - {layer: health, kind: repeated_nesting, family: "*", verdict: sized, source: measured, date: 2026-12-16}
   # JavaScript and TypeScript: the one audited item was a vendored library that
   # read as production code, so a measurement there waits for a larger sample.
+  # The audit graded these markers as one kind, so each row carries that same item.
   - {layer: health, kind: complex_method, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
   - {layer: health, kind: nested_complexity, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
   - {layer: health, kind: brain_method, family: js_ts, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
@@ -93,13 +94,13 @@ rows:
   # high tier only. Not given a row: Apex (unused_export 7 of 7, unreachable_file
   # 1 of 2, no family of its own) and JavaScript (nopCommerce unreachable_file 0
   # of 1; Salesforce static resources unreachable_file 6 of 6, unused_export 2 of
-  # 3), since one number over either mix would hide its bad cell.
+  # 3), since one number over either mix would hide its bad cell. The only Python
+  # sample (0 of 11, both kinds) is one repository's Robot Framework page objects,
+  # so Python stays unaudited.
   - {layer: dead_code, kind: unused_export, family: jvm, verdict: observation, precision: 0.655, n: 29, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: unreachable_file, family: jvm, verdict: observation, precision: 1.0, n: 3, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: unused_export, family: dotnet, verdict: observation, precision: 0.063, n: 16, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: unreachable_file, family: dotnet, verdict: observation, precision: 0.125, n: 8, source: audit 2026-12, date: 2026-12-16}
-  # Robot Framework page objects read as production code.
-  - {layer: dead_code, kind: "*", family: python, verdict: observation, precision: 0.0, n: 11, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: "*", family: jvm, verdict: observation, source: preview}
   - {layer: dead_code, kind: "*", family: dotnet, verdict: observation, source: preview}
   - {layer: dead_code, kind: "*", family: c_cpp, verdict: observation, source: preview}
