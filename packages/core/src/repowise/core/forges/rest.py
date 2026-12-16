@@ -1,6 +1,6 @@
 """One JSON request against a code host's REST API, retried the way a CI poster needs.
 
-The GitLab and Azure DevOps posters behind ``repowise ci-summary``
+The GitLab, Azure DevOps and Bitbucket posters behind ``repowise ci-summary``
 share this. A busy or briefly failing host (429, a 5xx, a dropped connection)
 is retried with backoff; see :meth:`ForgeApi._send`. Redirects are never
 followed, so the token goes only to the API root the caller named. Errors raise
@@ -202,10 +202,24 @@ def _reason(response: httpx.Response) -> str:
     except ValueError:
         return response.text[:200] or response.reason_phrase
     if isinstance(doc, dict):
-        reason = doc.get("message") or doc.get("error_description") or doc.get("error")
+        reason = (
+            doc.get("message")
+            or doc.get("error_description")
+            or doc.get("error")
+            or _first_error(doc.get("errors"))
+        )
+        if isinstance(reason, dict):  # Bitbucket Cloud: {"error": {"message": ...}}
+            reason = reason.get("message") or reason
         if reason:
             return str(reason)
     return str(doc)[:200]
+
+
+def _first_error(errors: Any) -> Any:
+    """Bitbucket Data Center's ``{"errors": [{"message": ...}]}``."""
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        return errors[0].get("message")
+    return None
 
 
 #: Answers to an edit that mean "not this comment": another account wrote it
