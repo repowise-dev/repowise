@@ -299,8 +299,10 @@ def test_set_warns_when_git_bash_rewrote_the_path(repo, tmp_path, monkeypatch):
     assert "MSYS_NO_PATHCONV=1" in out
     assert "looks like Git Bash" in out
     assert _config(repo)["exclude_patterns"] == [rewritten]
-    parsed = _json(repo, "set", "commit_limit", "600")
-    assert parsed["_exit"] == 0  # the warning goes to stderr; stdout stays pure JSON
+    parsed = _json(repo, "set", "exclude_patterns", rewritten)
+    assert parsed["_exit"] == 0  # the warning rides in the JSON payload; stdout stays pure JSON
+    assert "MSYS_NO_PATHCONV=1" in parsed["warning"]
+    assert parsed["after"]["value"] == [rewritten]
 
 
 def test_set_does_not_warn_for_a_value_outside_the_git_install(repo, tmp_path, monkeypatch):

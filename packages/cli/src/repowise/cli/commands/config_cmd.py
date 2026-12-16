@@ -340,7 +340,9 @@ def config_explain(key: str, path: str | None, fmt: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write(action: str, key: str, value: str | None, path: str | None, fmt: str) -> None:
+def _write(
+    action: str, key: str, value: str | None, path: str | None, fmt: str, warning: str | None = None
+) -> None:
     from repowise.core.repo_config import RepoConfigError
     from repowise.core.settings.writers import EnvOnlyError, parse_text, reset_value, set_value
 
@@ -366,7 +368,7 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
         from repowise.cli.platform.telemetry import record_provider_configured
 
         record_provider_configured(str(change.after.value), "config")
-    _report(action, change, root, path, fmt)
+    _report(action, change, root, path, fmt, warning)
 
 
 def _missing_provider_extra(change: Any) -> str | None:
@@ -378,7 +380,9 @@ def _missing_provider_extra(change: Any) -> str | None:
     return provider_missing_extra(change.after.value)
 
 
-def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) -> None:
+def _report(
+    action: str, change: Any, root: Path, path: str | None, fmt: str, warning: str | None = None
+) -> None:
     report = change_report(action, change, path)
     extra = _missing_provider_extra(change) if action == "set" else None
     if fmt == "json":
@@ -386,10 +390,15 @@ def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) ->
             from repowise.core.extras import plan_install
 
             report["install_command"] = plan_install(extra).command
+        if warning:
+            report["warning"] = warning
         emit_json({"repo": str(root), **report})
         return
     moved = [m for m in (change.main, *change.also) if m.moved]
     _print_report(change, moved, report["effect"], report["env_override"], report["undo"])
+    if warning:
+        # stderr via the shared helper, so --format json stdout stays pure JSON.
+        warn(escape(warning))
     if extra:
         import contextlib
 
@@ -474,10 +483,7 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
     number, a,b or [a, b] for a list (use [a, b] when an item holds a comma).
     """
     warning = _msys_rewrite_warning(value)
-    if warning:
-        # stderr via the shared helper, so --format json stdout stays pure JSON.
-        warn(escape(warning))
-    _write("set", key, value, path, fmt)
+    _write("set", key, value, path, fmt, warning)
 
 
 @config_group.command(name="reset")
