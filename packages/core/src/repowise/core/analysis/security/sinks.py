@@ -50,7 +50,7 @@ _QUOTED = re.compile(r"(?:[=<>(,|+]|\b(?:LIKE|ILIKE|BETWEEN|AND|SELECT))\s*N?'%*
 _SAFE_CALL = re.compile(
     r"(?i)escape|quote|sanit|encode|hash|\A(?:size|length|count|ordinal|name|hashcode|nameof"
     r"|parse(?:int|long)|(?:get|next|to)?(?:int|long|u?int\d*|double|decimal|boolean|date\w*|time\w*)"
-    r"(?:value|exact)?|currenttimemillis|getid|nanotime|randomuuid|newguid|getclass|format)\Z"
+    r"(?:value|exact)?|currenttimemillis|getid|join|nanotime|randomuuid|newguid|getclass|format)\Z"
 )
 _SAFE_MEMBER = re.compile(r"(?i)\A(?:count|length|now|utcnow|today|id|ticks|year|month|day|value)\Z")
 # A name that says the text is a piece of SQL, which has no bound form.
@@ -110,6 +110,8 @@ def _may_hold_text(tree: SourceTree, node: Node) -> bool:
         return receiver is not None and not _SAFE_CALL.search(name)
     if node.type in tree.spec.members:
         owner = children(node)[0]
+        while owner.type in tree.spec.members:  # ``Constants.Aliases.Label``
+            owner = children(owner)[0]
         name = tree.text(node.child_by_field_name("name") or node.child_by_field_name("field"))
         is_static = owner.type == "identifier" and tree.text(owner)[:1].isupper()
         return not is_static and not _SAFE_MEMBER.search(name)

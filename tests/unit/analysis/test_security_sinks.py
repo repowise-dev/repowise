@@ -122,6 +122,8 @@ class TestCSharpSql:
             # EF Core turns an interpolated string here into parameters.
             'ctx.Users.FromSqlInterpolated($"SELECT * FROM users WHERE id = \'{id}\'");',
             'db.Query($"SELECT * FROM t WHERE a = {(int)id}");',
+            'db.Query($"SELECT * FROM t WHERE a = \'{Constants.Aliases.Label}\'");',
+            'db.Query($"SELECT * FROM t WHERE a IN (\'{string.Join("\',\'", ids)}\')");',
             'ids.ForEach(id => db.Execute($"DELETE FROM t WHERE a = \'{id}\'"));',
             'ctx.Database.ExecuteSql($"DELETE FROM users WHERE id = \'{id}\'");',
         ],
