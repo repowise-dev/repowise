@@ -1196,11 +1196,39 @@ async def _churn(ctx: ReportContext) -> tuple[set[str], dict[str, int]]:
     return hotspots, {path: int(n) for path, n in fixes}
 
 
-async def _collect(ctx: ReportContext, finding_precision: FindingPrecision, include: bool) -> _Collector:
+async def _collector(
+    ctx: ReportContext, finding_precision: FindingPrecision, include: bool
+) -> _Collector:
+    """An empty collector; the file facts it reads are loaded once per context."""
     from repowise.core.report.first_look.context import load_context
 
-    files = await load_context(ctx.session, ctx.repository_id, ctx.repo_root)
-    c = _Collector(ctx, finding_precision, await _repo_alias(ctx), files, include)
+    if "remediation_files" not in ctx._cache:
+        ctx._cache["remediation_files"] = await load_context(
+            ctx.session, ctx.repository_id, ctx.repo_root
+        )
+    files = ctx._cache["remediation_files"]
+    return _Collector(ctx, finding_precision, await _repo_alias(ctx), files, include)
+
+
+async def open_secrets(ctx: ReportContext) -> dict[tuple[str, str], int]:
+    """Distinct credentials per ``(path, kind)``, without one dismissed or answered.
+
+    Whatever the precision table sizes: the portfolio counts these as risks.
+    """
+    c = await _collector(ctx, _SizeAll.make(), False)
+    await _security(c)
+    await _statuses(c)
+    return {
+        (u["locations"][0]["path"], u["kind"]): int(u["facts"]["extra"]["secrets"])
+        for u, _ in c.units
+        if u["status"] == "open" and "secrets" in u["facts"]["extra"]
+    }
+
+
+async def _collect(
+    ctx: ReportContext, finding_precision: FindingPrecision, include: bool
+) -> _Collector:
+    c = await _collector(ctx, finding_precision, include)
     c.paths = await _component_paths(ctx)
     c.hotspots, c.fixes = await _churn(ctx)
     for themes, source in SOURCES:

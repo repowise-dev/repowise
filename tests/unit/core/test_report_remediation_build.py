@@ -732,8 +732,13 @@ def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
     doc = _fixture()
     doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
     doc["packages"][0]["component"] = None
+    ids = doc["packages"][0]["units"]
+    other = next(p for p in doc["packages"][1:] if p["units"])
+    ids.append(other["units"].pop())
+    for n, uid in enumerate(ids):
+        next(u for u in doc["units"] if u["id"] == uid)["component"] = f"c{n}"
     text = render_markdown(doc)
-    assert "| small fixes in several components |" in text
+    assert "| small fixes across components |" in text
     assert "outside any component" not in text and "(root)" not in text
 
 
@@ -760,3 +765,31 @@ def test_csv_marks_a_closed_package_and_a_partial_estimate() -> None:
     packages = [r for r in rows if r["record"] == "package"]
     assert [r["status"] for r in packages[:3]] == ["open", "closed", "open"]
     assert packages[2]["units_without_hours"] == str(len(doc["packages"][2]["units"]))
+
+
+def test_a_repository_that_was_not_read_leaves_the_risks_not_fully_checked() -> None:
+    doc = _fixture()
+    for row in doc["portfolio"]:
+        row["critical_risks"] = dict.fromkeys(row["critical_risks"], 0)
+    assert "not fully checked" not in render_markdown(doc)
+    doc["repos"].append({"alias": "legacy", "name": "legacy", "indexed": False})
+    text = render_markdown(doc)
+    assert "not fully checked" in text and "not checked in 1 of 3 repositories" in text
+
+
+def test_the_reason_there_is_no_open_work() -> None:
+    doc = _fixture()
+    doc.update(packages=[], quick_wins=[], roadmap=[])
+    for unit in doc["units"]:
+        unit["status"] = "ack"
+    assert "every unit was answered or closed" in render_markdown(doc)
+    doc["units"] = []
+    assert "nothing in scope cleared the finding precision table" in render_markdown(doc)
+
+
+def test_a_closed_dependency_says_so() -> None:
+    doc = _fixture()
+    pkg = next(p for p in doc["packages"] if p["depends_on"])
+    first = pkg["depends_on"][0]["package"]
+    next(p for p in doc["packages"] if p["id"] == first)["units"] = []
+    assert ", closed)" in render_markdown(doc)

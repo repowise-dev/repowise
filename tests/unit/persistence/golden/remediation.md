@@ -42,7 +42,7 @@ A size point is a relative size, not hours. Each unit counts by its size: S 1, M
 
 ## Estate portfolio
 
-| Repository | NLOC | Health (avg / hotspots / worst) | At risk | Critical risks | At-risk hotspots | Test reach | Bus factor 1 critical | 90-day commits / authors | Backlog | Disposition |
+| Repository | NLOC | Health (avg / hotspots / worst) | At risk | Critical risks | At-risk hotspots | Test reach | Bus factor 1 critical | Commits / authors, last 90 indexed days | Backlog | Disposition |
 |---|---|---|---|---|---|---|---|---|---|---|
 | shop | 720 | 3.33 / n/a / 3 | 100% | 3 | 0 | 0% inferred | 1 | 3 / 1 | 4 units, 4 packages, 8 size points | contain |
 
@@ -115,7 +115,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Tests that protect it**: not looked up.
 
-**Agent-executable plans**: 0 of 1 units (0% of the effort).
+**Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
 **Done when** (checked by the next run):
 - the unit resolved
@@ -142,7 +142,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Tests that protect it**: not looked up.
 
-**Agent-executable plans**: 0 of 1 units (0% of the effort).
+**Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
 **Done when** (checked by the next run):
 - the unit resolved
@@ -174,7 +174,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Tests that protect it**: not looked up.
 
-**Agent-executable plans**: 0 of 1 units (0% of the effort).
+**Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
 **Done when** (checked by the next run):
 - the unit resolved
@@ -201,7 +201,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Tests that protect it**: not looked up.
 
-**Agent-executable plans**: 0 of 1 units (0% of the effort).
+**Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
 **Done when** (checked by the next run):
 - the unit resolved

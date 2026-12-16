@@ -96,7 +96,8 @@ def _characterization_unit(source: Unit) -> Unit:
     paths = _basis_paths(facts)
     coverage = facts.get("coverage") or {"pct": None, "basis": "none"}
     risk, step = _test_notes(source, name)
-    kept = {k: facts[k] for k in ("ccn", "language", "origin") if k in facts}
+    same = ("ccn", "language", "origin", "hotspot", "fix_count_6m")
+    kept = {k: facts[k] for k in same if k in facts}
     return {
         "id": unit_id(source["repo"], "tests", "characterization", identity),
         "repo": source["repo"],
