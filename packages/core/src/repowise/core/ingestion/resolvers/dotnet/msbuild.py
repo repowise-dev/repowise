@@ -342,6 +342,28 @@ def _nearest_above(start: Path, repo_root: Path, name: str) -> Path | None:
     return None
 
 
+# Parsed ``Directory.Build.props`` by path, None when unreadable; one per index run.
+SharedProps = dict[Path, "MSBuildProject | None"]
+
+
+def _shared_props(project: MSBuildProject, repo_root: Path, cache: SharedProps) -> MSBuildProject | None:
+    """The nearest ``Directory.Build.props`` above *project*, parsed once per *cache*."""
+    path = _nearest_above(project.project_dir, repo_root, _SHARED_BUILD_FILES[0])
+    if path is None:
+        return None
+    if path not in cache:
+        cache[path] = parse_csproj(path)
+    return cache[path]
+
+
+def effective_properties(
+    project: MSBuildProject, repo_root: Path, cache: SharedProps
+) -> dict[str, str]:
+    """*project*'s literal properties over those of the nearest ``Directory.Build.props``."""
+    shared = _shared_props(project, repo_root, cache)
+    return {**(shared.properties if shared else {}), **project.properties}
+
+
 def _find_project_files(
     repo_path: Path,
     pattern: str,

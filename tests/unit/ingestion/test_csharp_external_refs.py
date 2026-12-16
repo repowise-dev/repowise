@@ -385,6 +385,26 @@ def test_a_name_some_frameworks_lack_needs_the_target_framework(tmp_path: Path) 
     assert _refs(builder, "New/C.cs") == {uri, (3, "type", "System.Index", "")}
 
 
+def test_directory_build_props_sets_the_framework_and_implicit_usings(tmp_path: Path) -> None:
+    builder = _build(
+        tmp_path,
+        {
+            "Directory.Build.props": _csproj(
+                props="<TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>"
+            ),
+            "A/A.csproj": _csproj(items='<Using Remove="System.Net.Http" />'),
+            "A/C.cs": "using Vendor.Search;\nclass C { Index i; Task t; HttpClient h; }\n",
+            "B/B.csproj": _csproj(props="<ImplicitUsings>disable</ImplicitUsings>"),
+            "B/C.cs": "class C { Task t; }\n",
+        },
+    )
+    assert _refs(builder, "A/C.cs") == {
+        (2, "type", "System.Index", ""),
+        (2, "type", "System.Threading.Tasks.Task", ""),
+    }
+    assert _refs(builder, "B/C.cs") == set()
+
+
 def test_a_variable_of_a_qualified_or_unread_type_makes_no_call(tmp_path: Path) -> None:
     builder = _build(
         tmp_path,

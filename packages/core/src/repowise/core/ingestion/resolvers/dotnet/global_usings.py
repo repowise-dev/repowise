@@ -51,11 +51,14 @@ _WORKER_IMPLICIT_USINGS = frozenset(
 
 def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
     """The namespaces ``ImplicitUsings`` adds to a project of *sdk*, as the SDK
-    itself picks them, given the project's literal *properties* (lower-cased names).
+    itself picks them, given the project's literal *properties* (lower-cased
+    names); none unless those enable it.
 
     :func:`collect_project_global_usings` reads the Web set off a package
     reference instead, and the graph's edges rest on that answer.
     """
+    if properties.get("implicitusings", "").lower() not in ("enable", "true"):
+        return frozenset()
     name = sdk.partition("/")[0].strip().lower()
     usings = set(_DEFAULT_IMPLICIT_USINGS)
     if name.endswith((".web", ".worker")):

@@ -21,7 +21,13 @@ from ..external_calls import BoundType, ExternalRefKind
 from ..languages.receiver_types import external_type_name
 from ..models import CallSite, Import, Symbol, TypeMention
 from ..resolvers.dotnet.global_usings import sdk_implicit_usings
-from ..resolvers.dotnet.msbuild import MSBuildProject, shared_build_usings
+from ..resolvers.dotnet.msbuild import (
+    MSBuildProject,
+    SharedProps,
+    SharedUsings,
+    effective_properties,
+    shared_build_usings,
+)
 from ..resolvers.dotnet.type_catalog import type_catalog
 from ..resolvers.dotnet.type_scope import (
     Block,
@@ -185,9 +191,10 @@ class CSharpTypeVisibility:
         return declared if readable else ""
 
     def _csharp_is_variable(self, held: _CSharpFile, caller_id: str, name: str) -> bool:
-        """Whether *name* is a local, a parameter, or a field or property of a
-        type around the caller or of its repo ancestors, not named as its type."""
-        if self._body_binds(held.path, caller_id, "csharp", name):  # type: ignore[attr-defined]
+        """Whether *name* is a local, a parameter, a type parameter, or a field
+        or property of a type around the caller or of its repo ancestors, not
+        named as its type."""
+        if name in held.parameters or self._body_binds(held.path, caller_id, "csharp", name):  # type: ignore[attr-defined]
             return True
         for class_id in self._csharp_classes(held, caller_id).ids:
             member = self._symbols_by_id.get(make_symbol_id(class_id, name))
@@ -455,37 +462,40 @@ class CSharpTypeVisibility:
             if csproj is not None:
                 found = (_read_using(i) for i in shared)
                 written.setdefault(csproj, []).extend(u for u in found if u is not None)
-        catalog, cache = type_catalog(), {}
-        return {
-            csproj: ProjectScope(
-                _usings_of(written.get(csproj, ())).merged(
-                    _msbuild_usings(project, shared_build_usings(project, index.repo_path, cache))
-                ),
-                {u.target: u.node for u in written.get(csproj, ()) if u.node},
+        props: SharedProps = {}
+        shared_usings: SharedUsings = {}
+        scopes: dict[Path | None, ProjectScope] = {}
+        for csproj, project in index.projects.items():
+            own = written.get(csproj, ())
+            properties = effective_properties(project, index.repo_path, props)
+            items = shared_build_usings(project, index.repo_path, shared_usings)
+            scopes[csproj] = ProjectScope(
+                _usings_of(own).merged(_msbuild_usings(project, properties, items)),
+                {u.target: u.node for u in own if u.node},
                 frozenset(project.package_references),
-                catalog.frames_of(_target_frameworks(project)),
+                type_catalog().frames_of(_target_frameworks(properties)),
             )
-            for csproj, project in index.projects.items()
-        }
+        return scopes
 
 
 _NO_PROJECT = ProjectScope()
 
 
-def _target_frameworks(project: MSBuildProject) -> list[str]:
-    """The project's own literal target frameworks."""
+def _target_frameworks(properties: dict[str, str]) -> list[str]:
+    """The literal target frameworks *properties* set."""
     for name in _TARGET_FRAMEWORKS:
-        if value := project.properties.get(name):
+        if value := properties.get(name):
             return [tfm for tfm in value.split(";") if tfm]
     return []
 
 
-def _msbuild_usings(project: MSBuildProject, shared: Iterable[str]) -> Usings:
+def _msbuild_usings(
+    project: MSBuildProject, properties: dict[str, str], shared: Iterable[str]
+) -> Usings:
     """The usings of the project's SDK, its ``<Using>`` items and those of *shared* build files."""
     special = project.static_usings | set(project.using_aliases.values())
     namespaces = set(shared) | (project.project_usings - special)
-    if project.implicit_usings:
-        namespaces |= sdk_implicit_usings(project.sdk, project.properties)
+    namespaces |= sdk_implicit_usings(project.sdk, properties)
     return Usings(
         tuple(sorted(namespaces - project.removed_usings)),
         dict(project.using_aliases),
