@@ -43,6 +43,33 @@ from tests.unit.core.inventory_fixture import REPO, session  # noqa: F401  (fixt
         ("go", "v0.0.0-20230101000000-abcdef123456", "v0.0.1", -1),
         ("go", "v2.0.0+incompatible", "v2.0.0", 0),
         ("cargo", "0.10.0", "0.9.0", 1),
+        ("maven", "2.0.0.M1", "2.0.0.RC1", -1),
+        ("maven", "2.0.0.RC1", "2.0.0.RELEASE", -1),
+        ("maven", "5.3.20.RELEASE", "5.3.20", 0),
+        ("maven", "5.6.15.Final", "5.6.15", 0),
+        ("maven", "1.0.GA", "1", 0),
+        ("maven", "1.0-SNAPSHOT", "1.0", -1),
+        ("maven", "1.0-rc1", "1.0-SNAPSHOT", -1),
+        ("maven", "1.0-cr1", "1.0-rc1", 0),
+        ("maven", "1.0-a1", "1.0-alpha-1", 0),
+        ("maven", "1.0-alpha-1", "1.0-beta-1", -1),
+        ("maven", "1.0", "1.0-sp", -1),
+        ("maven", "1.0-sp", "1.0-whatever", -1),  # unknown qualifiers sort last
+        ("maven", "Hoxton.RELEASE", "Hoxton.SR1", -1),
+        ("maven", "Hoxton.SR9", "Hoxton.SR10", -1),
+        ("maven", "2.9.10.8", "2.10.0", -1),
+        ("maven", "1-foo", "1-1", -1),  # .qualifier = -qualifier < -number < .number
+        ("maven", "1-1", "1.1", -1),
+        ("maven", "1.foo", "1-foo", 0),
+        ("maven", "1.0.0-foo.0.0", "1-foo", 0),
+        ("nuget", "1.0", "1.0.0.0", 0),
+        ("nuget", "01.02.03", "1.2.3", 0),
+        ("nuget", "1.0.0.1", "1.0.0", 1),
+        ("nuget", "1.0.0-Beta", "1.0.0-beta", 0),
+        ("nuget", "1.0.0-beta.2", "1.0.0-beta.10", -1),
+        ("nuget", "1.0.0-beta", "1.0.0", -1),
+        ("nuget", "1.0.0+sha.abc", "1.0.0", 0),
+        ("nuget", "13.0.1", "9.0.1", 1),
     ],
 )
 def test_versions_order_per_ecosystem(eco, a, b, want):
@@ -50,7 +77,10 @@ def test_versions_order_per_ecosystem(eco, a, b, want):
 
 
 def test_unknown_orders_give_none():
-    assert compare_versions("maven", "1.0", "2.0") is None
+    assert compare_versions("composer", "1.0", "2.0") is None
+    assert compare_versions("maven", "LATEST", "1.0") is None  # a meta-version names no version
+    assert compare_versions("maven", "${spring.version}", "1.0") is None
+    assert compare_versions("nuget", "1.*", "1.0") is None  # a floating version is a range
     assert compare_versions("npm", "1.0", "1.0.0") is None  # not SemVer
     assert compare_versions("pypi", "not a version", "1.0") is None
 
@@ -71,12 +101,27 @@ def test_unknown_orders_give_none():
         ("cargo", "=1.2.3", "1.2.3"),
         ("cargo", "1.2.3", None),  # a bare cargo version is a caret range
         ("go", "v1.2.3", None),  # a go.mod require is a minimum
-        ("maven", "1.2.3", None),
+        ("maven", "1.2.3", None),  # the declaring file decides: see below
+        ("maven", "[1.2.3]", "1.2.3"),
+        ("maven", "[1.0,2.0)", None),
+        ("nuget", "13.0.1", "13.0.1"),
+        ("nuget", "[13.0.1]", "13.0.1"),
+        ("nuget", "[1.0,2.0)", None),
+        ("nuget", "1.*", None),
         ("pypi", None, None),
     ],
 )
 def test_exact_version(eco, spec, want):
     assert exact_version(eco, spec) == want
+
+
+def test_a_bare_maven_version_pins_only_in_a_pom():
+    # Maven uses the nearest declaration; Gradle (recorded as maven) takes the
+    # highest version any path asks for, so its bare version is a minimum.
+    assert exact_version("maven", "2.14.1", "services/api/pom.xml") == "2.14.1"
+    assert exact_version("maven", "2.14.1", "build.gradle.kts") is None
+    assert exact_version("maven", "2.14.1", "gradle/libs.versions.toml") is None
+    assert exact_version("maven", "RELEASE", "pom.xml") is None
 
 
 def test_affected_ranges_follow_the_osv_evaluation():
@@ -92,12 +137,18 @@ def test_affected_ranges_follow_the_osv_evaluation():
     assert affected_by("npm", "3.0.0", since_zero) is True
     assert affected_by("npm", "3.0.1", since_zero) is False
     assert affected_by("go", "v1.4.0", [[("introduced", "0"), ("fixed", "v1.5.0")]]) is True
+    log4shell = [[("introduced", "2.0-beta9"), ("fixed", "2.15.0")]]
+    assert affected_by("maven", "2.14.1", log4shell) is True
+    assert affected_by("maven", "2.0-alpha1", log4shell) is False
+    assert affected_by("maven", "2.15.0", log4shell) is False
+    assert affected_by("nuget", "12.0.3", [[("introduced", "0"), ("fixed", "13.0.1")]]) is True
+    assert affected_by("nuget", "13.0.1", [[("introduced", "0"), ("fixed", "13.0.1")]]) is False
 
 
 def test_undecidable_stays_none():
     rng = [[("introduced", "0"), ("fixed", "2.32.0")]]
     assert affected_by("pypi", None, rng) is None
-    assert affected_by("maven", "1.0", rng) is None
+    assert affected_by("composer", "1.0", rng) is None
     assert affected_by("pypi", "2.0", [[("introduced", "0"), ("fixed", "garbage!")]]) is None
     assert affected_by("pypi", "2.0") is None  # neither ranges nor versions
     # The schema requires introduced: a range without one claims nothing.
@@ -345,6 +396,39 @@ async def test_raw_records_are_evaluated_against_exact_pins(session, tmp_path): 
     assert yaml["not_affected"] == [{"id": "YAML-OLD", "version": "6.0"}]
 
 
+async def test_maven_and_nuget_pins_are_evaluated(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    log4j, gson = "org.apache.logging.log4j:log4j-core", "com.google.code.gson:gson"
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name=log4j, ecosystem="maven",
+                       version="2.14.1", declared_in="api/pom.xml"),
+        # Gradle may raise a bare version, so it stays undecided.
+        ExternalSystem(id=11, repository_id=REPO, name=gson, ecosystem="maven",
+                       version="2.8.5", declared_in="worker/build.gradle"),
+        ExternalSystem(id=12, repository_id=REPO, name="Newtonsoft.Json", ecosystem="nuget",
+                       version="13.0.1", declared_in="src/Api/Api.csproj"),
+    ])  # fmt: skip
+    await session.commit()
+
+    def record(rid, eco, name, introduced, fixed):
+        return {"id": rid, "affected": [{"package": {"ecosystem": eco, "name": name},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": introduced}, {"fixed": fixed}]}]}]}  # fmt: skip
+
+    result = await join_usage(session, REPO, tmp_path, _write(tmp_path, [
+        record("LOG4SHELL", "Maven", log4j, "2.0-beta9", "2.15.0"),
+        record("GSON-OLD", "Maven", gson, "0", "2.8.9"),
+        record("NJ-OLD", "NuGet", "Newtonsoft.Json", "0", "13.0.1"),
+    ]))  # fmt: skip
+    rows = {r["name"]: r for r in result["matched"]}
+    (hit,) = rows[log4j]["advisories"]
+    assert hit["affected"] is True and hit["basis"] == "declared_pin"
+    assert hit["version"] == "2.14.1" and hit["fix"] == "2.15.0"
+    (open_,) = rows[gson]["advisories"]
+    assert open_["affected"] is None and open_["basis"] == "declared_range"
+    assert rows["Newtonsoft.Json"]["not_affected"] == [{"id": "NJ-OLD", "version": "13.0.1"}]
+
+
 async def test_scanner_matches_stand_and_carry_the_fix(session, tmp_path):  # noqa: F811
     scanner = {"results": [{"packages": [{
         "package": {"name": "requests", "version": "2.31.0", "ecosystem": "PyPI"},
@@ -406,5 +490,11 @@ def test_records_for_one_cve_collapse_and_keep_every_range():
 
 
 def test_unknown_order_gives_a_fix_only_when_there_is_one():
-    assert pick_fixed("maven", ["1.9.1", "2.0.5"], "2.1.0") is None
-    assert pick_fixed("maven", ["2.0"], "1.5") == "2.0"
+    assert pick_fixed("composer", ["1.9.1", "2.0.5"], "2.1.0") is None
+    assert pick_fixed("composer", ["2.0"], "1.5") == "2.0"
+
+
+def test_maven_and_nuget_fixes_pick_the_smallest_above():
+    assert pick_fixed("maven", ["2.12.2", "2.3.1", "2.15.0"], "2.14.1") == "2.15.0"
+    assert pick_fixed("maven", ["2.17.1"], "2.17.1") is None
+    assert pick_fixed("nuget", ["13.0.1", "12.0.4"], "12.0.3") == "12.0.4"
