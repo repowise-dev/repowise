@@ -171,8 +171,10 @@ class ExternalCallsMixin:
                 return None
             kind = "call"
         else:
+            if not _type_path(receiver):
+                return None  # ``System.out``, ``Foo.CONSTANT``: a field, typed by nothing here
             written = receiver
-            if self._raw_source(file_path)[call.start_byte : call.start_byte + 1] in (b"n", b"("):  # type: ignore[attr-defined]
+            if _receiver_is_value(self._raw_source(file_path), call.start_byte):  # type: ignore[attr-defined]
                 kind = "call"  # ``new X().m()``, ``((X) x).m()``: X's instance method
         target = binder.bind(self, file_path, caller_id, written)
         # An all-capitals name no import names is a constant far more often than a type.
@@ -493,3 +495,29 @@ def _innermost_holders(spans: dict[str, tuple[int, int]]) -> list[tuple[int, int
 def _holder_at(holders: list[tuple[int, int, str]], line: int) -> str | None:
     """The innermost symbol whose span holds *line*."""
     return next((sym for start, end, sym in holders if start <= line <= end), None)
+
+
+def _type_path(written: str) -> bool:
+    """Whether a dotted receiver can only be a type: an optional package
+    (lower-case segments), then type names alone (``Map.Entry``,
+    ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``)."""
+    parts = written.split(".")
+    while len(parts) > 1 and parts[0][:1].islower():
+        parts.pop(0)
+    head, *nested = parts
+    if not head[:1].isupper():
+        return False
+    return all(part[:1].isupper() and not part.isupper() for part in nested)
+
+
+def _receiver_is_value(data: bytes, name_start: int) -> bool:
+    """Whether the receiver before the method name at *name_start* ends in a
+    bracket (``new X().m()``, ``((X) x).m()``), so the call is on an instance."""
+    at = name_start - 1
+    for expected in b".)":
+        while at >= 0 and data[at] in b" \t\r\n":
+            at -= 1
+        if at < 0 or data[at] != expected:
+            return False
+        at -= 1
+    return True

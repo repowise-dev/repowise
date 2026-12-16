@@ -265,6 +265,8 @@
 (instanceof_expression right: (_) @type.mention)
 (class_literal (_) @type.mention)
 (array_creation_expression type: (_) @type.mention)
-(spread_parameter (_) @type.mention)
+(spread_parameter
+  [(type_identifier) (scoped_type_identifier) (generic_type) (array_type) (annotated_type)]
+  @type.mention)
 (type_bound (_) @type.mention)
 (type_parameter (type_identifier) @type.param)

@@ -228,3 +228,25 @@ class A extends B implements C {
         TypeMention("Foo", 5, "new"),
         TypeMention("Bar", 5, "type"),
     } <= mentions
+
+
+def test_a_field_path_receiver_is_not_a_type(tmp_path: Path) -> None:
+    src = """package p;
+
+import org.lib.Widget;
+import static java.util.Map.Entry;
+
+class A {
+    void f(Entry e) {
+        System.out.println(1);
+        Widget.DEFAULT.run();
+        new Widget().run();
+    }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    calls = {r for r in rows if r[1] in ("call", "static_call")}
+    # ``System.out`` and ``Widget.DEFAULT`` are fields; a fluent construction
+    # calls the instance method of the type it builds.
+    assert calls == {(10, "call", "org.lib.Widget", "run", "explicit")}
+    assert (7, "type", "java.util.Map.Entry", "", "explicit") in rows

@@ -217,6 +217,10 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
     found = imports.types.get(head)
     if found is not None:
         return found._replace(fqn=found.fqn + tail)
+    # ``import static java.util.Map.Entry`` imports the member type too.
+    member = imports.members.get(head)
+    if member is not None and head[:1].isupper():
+        return member[0]._replace(fqn=f"{member[0].fqn}.{written}")
     if head in JAVA_LANG_IMPLICIT_TYPES:
         return BoundType(f"java.lang.{written}", "java.lang", "implicit", "")
     if len(imports.wildcards) == 1:

@@ -38,6 +38,10 @@ async def replace_external_call_sites(
     outside *live_paths* (gone from the index) are dropped. *complete* False (a
     build whose check raised on some call) leaves the stamp empty, so readers
     answer "unknown" and the next update rebuilds. Returns rows written.
+
+    The key holds no ``kind``: two references by one caller on one line under
+    the same name and member (``@Foo Foo x``) keep the first written. A
+    construction differs by its ``<init>`` member, so it never collides.
     """
     if scope is None:
         await session.execute(

@@ -389,14 +389,17 @@ class JavaTypeVisibility:
 
     # -- Types outside the repository (``external_call_sites``) -------------
 
-    def _java_imports_of(self, file_path: str) -> JavaImports:
-        """The file's imports of non-repo code, read once per file in turn."""
+    def _java_file_bindings(
+        self, file_path: str
+    ) -> tuple[JavaImports, dict[tuple[str, str], BoundType | None]]:
+        """The file's imports of non-repo code and its answers so far, kept for
+        one file at a time: the graph build asks file by file."""
         held = getattr(self, "_java_imports_held", None)
         if held is None or held[0] != file_path:
             parsed = self._parsed_files.get(file_path)
-            held = (file_path, java_imports(parsed.imports if parsed else []))
+            held = (file_path, java_imports(parsed.imports if parsed else []), {})
             self._java_imports_held = held
-        return held[1]
+        return held[1], held[2]
 
     def _java_external_type(self, file_path: str, scope_id: str, written: str) -> BoundType | None:
         """The non-repo type *written* names in *scope_id*, or None.
@@ -405,7 +408,16 @@ class JavaTypeVisibility:
         inherited), a type of the file, its package or a repo import, and a
         repo type a wildcard import may bring in. So does a type parameter.
         """
-        found = bind_java_type_name(written, self._java_imports_of(file_path))
+        imports, answers = self._java_file_bindings(file_path)
+        key = (scope_id, written)
+        if key not in answers:
+            answers[key] = self._bind_java_external(file_path, scope_id, written, imports)
+        return answers[key]
+
+    def _bind_java_external(
+        self, file_path: str, scope_id: str, written: str, imports: JavaImports
+    ) -> BoundType | None:
+        found = bind_java_type_name(written, imports)
         if found is None:
             return None
         if found.binding == "qualified":
@@ -435,8 +447,8 @@ class JavaTypeVisibility:
 
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""
-        return self._java_imports_of(file_path).members.get(name)
+        return self._java_file_bindings(file_path)[0].members.get(name)
 
     def _java_import_rows(self, file_path: str) -> tuple[tuple[int, str, BoundType, str], ...]:
         """One ``(line, local name, target, member)`` per import of non-repo code."""
-        return self._java_imports_of(file_path).rows
+        return self._java_file_bindings(file_path)[0].rows

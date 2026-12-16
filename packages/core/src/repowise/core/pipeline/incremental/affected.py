@@ -585,7 +585,8 @@ def files_calling_roots(
     for path, parsed in parsed_files.items():
         language = parsed.file_info.language
         ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(language)
-        # A type-bound language never reads repo top-level names (``TYPE_BINDERS``).
+        # A language of ``TYPE_BINDERS`` binds type names, never import roots: a
+        # file spelling an added or removed type is re-resolved by its name.
         if ecosystem is None or language in TYPE_BINDERS or path in skip or not parsed.calls:
             continue
         if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
