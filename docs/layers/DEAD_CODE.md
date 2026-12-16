@@ -267,18 +267,26 @@ file names it, any case, or when markup, a flow, a custom metadata record or a
 project config does (Visualforce, Aura, LWC `@salesforce/apex` imports,
 `Type.forName` strings). Access grants and package manifests are not uses.
 
-Apex has no method reflection, so methods are judged by the same name search.
-A public method is an unused export when no live file, metadata or config
-writes its name outside its declaration, and a private method is an unused
-internal when its own file never does. A Visualforce `{!total}` counts as a
-use of `getTotal()`.
-These methods are never judged: constructors, `override` and `abstract`
-members, interface methods, `equals`, `hashCode` and `toString`, functions of
-an anonymous-Apex script, members with `@TestVisible`, and the non-private
-methods of a class with a platform ancestor, which may implement that
-contract. A name a test writes is a use, so a method only tests call is not
-reported. The methods of a class file nothing live reaches are left to the
-class's finding. No Apex finding is deletion-ready.
+Apex calls a method by its written name, so methods are judged by the same
+name search. A public method is an unused export when no live file, metadata or
+config writes its name outside its declaration and no resolved call reaches it.
+A private method is an unused internal when its own file never writes its name.
+A Visualforce `{!total}` counts as a use of `getTotal()`.
+
+These methods are never judged:
+
+- constructors, `override` and `abstract` members, interface methods, `equals`,
+  `hashCode` and `toString`
+- functions of an anonymous-Apex script, and members with `@TestVisible`
+- non-private methods of a class with a platform ancestor, which may implement
+  that contract
+- non-private methods of a Visualforce controller no markup in the repository
+  names, since its page lives elsewhere
+
+A name a test writes is a use, so a method only tests call is not reported. The
+methods of a class file nothing live reaches are left to the class's finding. A
+callback name built at run time (`continuationMethod`) is not seen. No Apex
+finding is deletion-ready.
 
 For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 

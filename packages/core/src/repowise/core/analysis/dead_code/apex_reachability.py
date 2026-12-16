@@ -170,14 +170,19 @@ def _dispatched_by_shape(sym: Mapping[str, Any], parent: str) -> bool:
 
 
 def _with_foreign_ancestor(parents: Mapping[str, set[str]], declared: set[str]) -> frozenset[str]:
-    """The types in *parents* (``type -> base types``) with a base outside
-    *declared*, directly or through a declared base."""
+    """The types in *parents* (``type -> base types``) with a platform base or
+    one outside *declared*, directly or through a declared base.
+
+    Heritage drops the qualifier, so ``System.Comparator`` counts as the
+    platform's even when some class declares a nested ``Comparator``.
+    """
+    local = declared - APEX_PLATFORM_TYPES
     contract: set[str] = set()
     changed = True
     while changed:
         changed = False
         for child, bases in parents.items():
-            if child not in contract and any(b not in declared or b in contract for b in bases):
+            if child not in contract and any(b not in local or b in contract for b in bases):
                 contract.add(child)
                 changed = True
     return frozenset(contract)
@@ -450,8 +455,9 @@ class ApexLiveness:
 
         An entry member (:func:`is_apex_entry_member`), a method its shape says
         is called by dispatch (:func:`_dispatched_by_shape`), an interface's own
-        method, and a non-private method of a type with a platform ancestor,
-        which may implement that contract (``execute`` of a ``Queueable``).
+        method, a non-private method of a type with a platform ancestor, which
+        may implement that contract (``execute`` of a ``Queueable``), and one of
+        a controller whose page is not in the repository.
         """
         if is_apex_entry_member(sym):
             return True
@@ -461,7 +467,27 @@ class ApexLiveness:
         return (
             _dispatched_by_shape(sym, parent)
             or (sym.get("file_path"), parent) in self._interfaces
-            or (sym.get("visibility") != "private" and parent in self._contract_types)
+            or (
+                sym.get("visibility") != "private"
+                and (
+                    parent in self._contract_types
+                    or sym.get("file_path") in self._unseen_page_controllers
+                )
+            )
+        )
+
+    @cached_property
+    def _unseen_page_controllers(self) -> frozenset[str]:
+        """Apex files with a Visualforce shape that nothing outside Apex names:
+        the page, and so the members it binds, sits outside the repository."""
+        facts = self.facts
+        if facts is None:
+            return self.files
+        return frozenset(
+            path
+            for path in self.files
+            if facts.external.isdisjoint(facts.declared[path])
+            and any(_is_page_bound(data) for data in _defined(self._graph, path))
         )
 
     @cached_property

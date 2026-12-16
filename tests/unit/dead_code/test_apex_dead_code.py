@@ -506,3 +506,22 @@ def test_a_public_method_of_a_platform_contract_type_is_not_reported(parent: str
         heritage[base] = [HeritageRelation(child_name="BaseJob", parent_name="Queueable",
                                            kind="implements", line=1)]
     assert _flagged(_analyze(graph, sources, heritage=heritage)) == set()
+
+
+def test_a_platform_contract_holds_beside_a_nested_type_of_the_same_name() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("compare", 4), parent="System.Comparator")
+    heritage = {_SERVICE: [HeritageRelation(child_name="OrderService", parent_name="Comparator",
+                                             kind="implements", line=1)]}
+    _file(graph, _CALLER, [_class("OrderController"), {**_class("Comparator"), "parent_name": "OrderController"}])
+    sources[_CALLER] = "public class OrderController { class Comparator {} }\n"
+    flagged = _flagged(_analyze(graph, sources, heritage=heritage))
+    assert ("unused_export", "compare") not in flagged
+
+
+def test_a_controller_is_judged_only_when_its_page_is_in_the_repository() -> None:
+    graph, sources = _methods_graph(
+        _method("ship", 2), _method("saveOrder", 4, signature="public saveOrder() -> PageReference")
+    )
+    assert _analyze(graph, sources).findings == []
+    sources["force-app/main/default/pages/Order.page"] = '<apex:page controller="OrderService"/>'
+    assert _flagged(_analyze(graph, sources)) == {("unused_export", "saveOrder")}
