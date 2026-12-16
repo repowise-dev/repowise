@@ -153,7 +153,10 @@ def _parse_max_chars(raw: str) -> int:
         return int(raw)
     if raw:
         logger.warning(
-            "%s=%r is not a positive integer; using %d", EMBED_MAX_CHARS_ENV, raw, EMBED_TEXT_MAX_CHARS
+            "%s=%r is not a positive integer; using %d",
+            EMBED_MAX_CHARS_ENV,
+            raw,
+            EMBED_TEXT_MAX_CHARS,
         )
     return EMBED_TEXT_MAX_CHARS
 

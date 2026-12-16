@@ -1011,9 +1011,7 @@ def remove_prompts(directory: Path | None = None) -> list[FileWrite]:
             # `repowise uninstall` printed "everything selected is gone" and
             # exited zero over a prompt still sitting in the user's directory.
             if existed:
-                removed.append(
-                    FileWrite(path=path, action=FileAction.FAILED, reason=str(exc))
-                )
+                removed.append(FileWrite(path=path, action=FileAction.FAILED, reason=str(exc)))
             continue
         removed.append(FileWrite(path=path, action=FileAction.REMOVED))
     return removed
