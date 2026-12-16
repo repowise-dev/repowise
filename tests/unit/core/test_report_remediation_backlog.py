@@ -515,6 +515,15 @@ def test_slug_colliding_components_get_distinct_package_ids() -> None:
     )
 
 
+def test_slug_colliding_repos_get_distinct_package_ids() -> None:
+    units = [
+        {**_unit(repo, bucket="M", path="src/a.py"), "repo": repo}
+        for repo in ("foo-bar", "foo_bar", "foo.bar")
+    ]
+    ids = [p["id"] for p in _plan(units).packages]
+    assert len(ids) == 3 and len(set(ids)) == 3
+
+
 def test_mutual_cycle_prerequisites_keep_one_direction() -> None:
     grouping = {"max_package": 40, "min_package": 1}
     units = [
