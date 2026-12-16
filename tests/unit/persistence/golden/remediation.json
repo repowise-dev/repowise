@@ -1,0 +1,1918 @@
+{
+  "first": {
+    "client": "Example client",
+    "coverage": {
+      "repos": {
+        "shop": {
+          "advisories": {
+            "imported": false,
+            "imported_at": null
+          },
+          "analyses_unavailable": [],
+          "coverage_report": {
+            "files": 0,
+            "ingested": false,
+            "ingested_at": null
+          },
+          "dead_code_preview": [
+            "java"
+          ],
+          "excluded": {
+            "by_type": {
+              "basis": "unresolved",
+              "reason": "the index does not record which file types init excluded"
+            },
+            "generated": null
+          },
+          "files": 9,
+          "languages": {
+            "java": 1,
+            "python": 8
+          },
+          "languages_without_dead_code": [],
+          "languages_without_health": [],
+          "mainframe_links": null,
+          "not_parsed": {
+            "files": 0,
+            "languages": []
+          },
+          "parse_error_files": [],
+          "parse_errors": 0,
+          "zero_symbol_files": 0,
+          "zero_symbol_sample": []
+        }
+      }
+    },
+    "delta": null,
+    "finding_precision": {
+      "bar": {
+        "n": 50,
+        "precision": 0.95
+      },
+      "rows_used": [
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "aws_access_key",
+          "layer": "security",
+          "source": "policy",
+          "verdict": "sized"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "github_token",
+          "layer": "security",
+          "source": "policy",
+          "verdict": "sized"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "*",
+          "layer": "security",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "package_called",
+          "layer": "advisories",
+          "source": "policy",
+          "verdict": "sized"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "imported",
+          "layer": "advisories",
+          "source": "policy",
+          "verdict": "sized"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "unknown",
+          "layer": "advisories",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "complex_method",
+          "layer": "health",
+          "source": "measured",
+          "verdict": "sized"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "*",
+          "layer": "health",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "observation",
+          "date": "2026-12-16",
+          "family": "jvm",
+          "kind": "extract_method",
+          "layer": "refactoring",
+          "n": 5,
+          "precision": 1.0,
+          "source": "audit 2026-12",
+          "verdict": "observation"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "*",
+          "layer": "refactoring",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "measured_hotspot",
+          "layer": "performance",
+          "source": "measured",
+          "verdict": "sized"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "*",
+          "layer": "performance",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "observation",
+          "date": "2026-12-16",
+          "family": "jvm",
+          "kind": "unreachable_file",
+          "layer": "dead_code",
+          "n": 3,
+          "precision": 1.0,
+          "source": "audit 2026-12",
+          "verdict": "observation"
+        },
+        {
+          "applied": "observation",
+          "date": "2026-12-16",
+          "family": "python",
+          "kind": "*",
+          "layer": "dead_code",
+          "n": 11,
+          "precision": 0.0,
+          "source": "audit 2026-12",
+          "verdict": "observation"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "*",
+          "layer": "coverage",
+          "source": "measured",
+          "verdict": "sized"
+        },
+        {
+          "applied": "observation",
+          "family": "*",
+          "kind": "*",
+          "layer": "test_reach",
+          "source": "unaudited",
+          "verdict": "observation"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "*",
+          "layer": "ownership",
+          "source": "measured",
+          "verdict": "sized"
+        }
+      ],
+      "sha256": "<sha256>",
+      "source": "bundled",
+      "version": 2
+    },
+    "generated_at": "2026-12-16T00:00:00+00:00",
+    "generator": {
+      "name": "repowise",
+      "stamp": "<stamp>",
+      "version": "<version>"
+    },
+    "kind": "remediation",
+    "notice": "This report is evidence about code and components, gathered from the index. It is not a score of people: owners are counted, never ranked or named.",
+    "observations": {
+      "counts": {
+        "complexity:god_class:unaudited": 1,
+        "complexity:plan:extract_method:below_bar": 1,
+        "dead-code:unreachable_file:below_bar": 1,
+        "dead-code:unused_export:below_bar": 1,
+        "dependencies:unknown:unaudited": 1,
+        "performance:io_in_loop:no_next_step": 1,
+        "performance:io_in_loop:unaudited": 1,
+        "security:eval_call:unaudited": 1,
+        "security:hardcoded_password:unaudited": 1,
+        "structure:split_file:unaudited": 1,
+        "tests:untested_complexity:calls_for_refactor": 1,
+        "tests:untested_complexity:unaudited": 1
+      },
+      "items": []
+    },
+    "packages": [
+      {
+        "acceptance": [
+          "all 2 units resolved",
+          "no new secret in these files"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": null,
+        "depends_on": [],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "S": 2
+          },
+          "hours": null,
+          "size_points": 2
+        },
+        "files": [
+          {
+            "functions": [],
+            "lines_touched": 1,
+            "path": "README.md"
+          },
+          {
+            "functions": [],
+            "lines_touched": 1,
+            "path": "scripts/tool.py"
+          }
+        ],
+        "id": "wp-shop-small-fixes-security",
+        "owner_team": null,
+        "phase": 0,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "a credential in the working tree",
+          "a credential in the working tree and in git history",
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "2 units in 2 files. Lead finding: Rotate and remove the github token in README.md. Folded from 2 components.",
+        "theme": "security",
+        "title": "Remove live secrets: small fixes (shop)",
+        "units": [
+          "ru_4c72a39a542e",
+          "ru_f6474370a5cf"
+        ]
+      },
+      {
+        "acceptance": [
+          "the unit resolved",
+          "no reached advisory on these packages"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "depends_on": [
+          {
+            "package": "wp-shop-small-fixes-security",
+            "rule": "dep.secrets_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "L": 1
+          },
+          "hours": null,
+          "size_points": 3
+        },
+        "files": [
+          {
+            "functions": [],
+            "lines_touched": 0,
+            "path": "src/core.py"
+          }
+        ],
+        "id": "wp-shop-payments-dependencies",
+        "owner_team": "payments",
+        "phase": 0,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "2 advisory(ies) on requests, tier package_called",
+          "1 call site(s) in production code"
+        ],
+        "scope": "1 unit in 1 file. Lead finding: Upgrade requests 1.2.0 to 2.32.0.",
+        "theme": "dependencies",
+        "title": "Upgrade vulnerable packages in payments (shop)",
+        "units": [
+          "ru_88abdef18e33"
+        ]
+      },
+      {
+        "acceptance": [
+          "the unit resolved",
+          "every target function reached by a test"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "depends_on": [
+          {
+            "package": "wp-shop-small-fixes-security",
+            "rule": "dep.secrets_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "M": 1
+          },
+          "hours": null,
+          "size_points": 2
+        },
+        "files": [
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 51,
+            "path": "src/core.py"
+          }
+        ],
+        "id": "wp-shop-payments-tests",
+        "owner_team": "payments",
+        "phase": 1,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "1 unit in 1 file and 1 function. Lead finding: Add tests for run in src/core.py (CCN 30).",
+        "theme": "tests",
+        "title": "Add a test safety net in payments (shop)",
+        "units": [
+          "ru_35eb5b721922"
+        ]
+      },
+      {
+        "acceptance": [
+          "all 2 units resolved",
+          "no new complexity finding in these files",
+          "health of the files at 4.0 or above"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "depends_on": [
+          {
+            "package": "wp-shop-small-fixes-security",
+            "rule": "dep.secrets_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "M": 2
+          },
+          "hours": null,
+          "size_points": 4
+        },
+        "files": [
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 60,
+            "path": "src/core.py"
+          },
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 60,
+            "path": "src/legacy/Old.java"
+          }
+        ],
+        "id": "wp-shop-payments-complexity",
+        "owner_team": "payments",
+        "phase": 3,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "2 units in 2 files and 2 functions. Lead finding: Work on src/core.py (CCN 30).",
+        "theme": "complexity",
+        "title": "Reduce complexity in payments (shop)",
+        "units": [
+          "ru_3dfd33e1b753",
+          "ru_b6ccc0845bbb"
+        ]
+      },
+      {
+        "acceptance": [
+          "the unit resolved",
+          "bus factor of the component at 2 or above"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "depends_on": [
+          {
+            "package": "wp-shop-small-fixes-security",
+            "rule": "dep.secrets_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "S": 1
+          },
+          "hours": null,
+          "size_points": 1
+        },
+        "files": [],
+        "id": "wp-shop-payments-knowledge",
+        "owner_team": "payments",
+        "phase": 3,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "one person is the primary owner of over half its files",
+          "criticality high"
+        ],
+        "scope": "1 unit in 0 files. Lead finding: Spread knowledge of payments.",
+        "theme": "knowledge",
+        "title": "Spread knowledge in payments (shop)",
+        "units": [
+          "ru_3d86f6659467"
+        ]
+      },
+      {
+        "acceptance": [
+          "the unit resolved",
+          "no new performance finding in these files"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "depends_on": [
+          {
+            "package": "wp-shop-small-fixes-security",
+            "rule": "dep.secrets_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "M": 1
+          },
+          "hours": null,
+          "size_points": 2
+        },
+        "files": [
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 60,
+            "path": "src/core.py"
+          }
+        ],
+        "id": "wp-shop-payments-performance",
+        "owner_team": "payments",
+        "phase": 3,
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "1 unit in 1 file and 1 function. Lead finding: Work on src/core.py (CCN 30).",
+        "theme": "performance",
+        "title": "Fix slow code paths in payments (shop)",
+        "units": [
+          "ru_284ca95f982e"
+        ]
+      }
+    ],
+    "portfolio": [
+      {
+        "activity_90d": {
+          "authors": 1,
+          "commits": 3
+        },
+        "at_risk_share": 1.0,
+        "backlog": {
+          "packages": 6,
+          "size_points": 14,
+          "units": 8
+        },
+        "bus_factor_1_critical": 1,
+        "coverage_caveat": "No coverage report ingested",
+        "critical_risks": {
+          "at_risk_hotspots_fixed": 0,
+          "live_secrets": 1,
+          "reached_advisories": 2
+        },
+        "criticality": null,
+        "disposition": "contain",
+        "disposition_basis": "quiet: 3 commit(s) in 90 days against the floor of 13 (one a week); average health (no scored hotspot) 3 below 7",
+        "files": 9,
+        "health": {
+          "avg": 3.0,
+          "hotspot": null,
+          "worst": 3.0
+        },
+        "languages": [
+          "python",
+          "java"
+        ],
+        "nloc": 840,
+        "repo": "shop",
+        "test_reach": {
+          "basis": "inferred",
+          "pct": null,
+          "share": 0.0
+        }
+      }
+    ],
+    "quick_wins": [],
+    "repos": [
+      {
+        "alias": "shop",
+        "head_commit": null,
+        "inputs": {
+          "advisories": false,
+          "coverage": false
+        },
+        "last_snapshot": null,
+        "name": "shop"
+      }
+    ],
+    "roadmap": [
+      {
+        "hours": null,
+        "name": "Contain",
+        "packages": [
+          "wp-shop-small-fixes-security",
+          "wp-shop-payments-dependencies"
+        ],
+        "phase": 0,
+        "size_points": 5
+      },
+      {
+        "hours": null,
+        "name": "Quick wins and safety net",
+        "packages": [
+          "wp-shop-payments-tests"
+        ],
+        "phase": 1,
+        "size_points": 2
+      },
+      {
+        "hours": null,
+        "name": "Reduce risk where change happens",
+        "packages": [],
+        "phase": 2,
+        "size_points": 0
+      },
+      {
+        "hours": null,
+        "name": "Structural and knowledge",
+        "packages": [
+          "wp-shop-payments-complexity",
+          "wp-shop-payments-knowledge",
+          "wp-shop-payments-performance"
+        ],
+        "phase": 3,
+        "size_points": 7
+      }
+    ],
+    "schema_version": 1,
+    "scope": {
+      "kind": "repo",
+      "name": "shop"
+    },
+    "sections": [
+      {
+        "checks": [
+          {
+            "basis": "declared",
+            "data": {
+              "declared": 1,
+              "derived": 2,
+              "unassigned_files": 0
+            },
+            "details": [
+              "catalog file: .repowise/components.yaml"
+            ],
+            "documentation": {
+              "short": "Each component's health, catalog facts and ownership findings.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "components declared in .repowise/components.yaml or catalog-info.yaml, else derived from workspace services, module pages or top-level directories, or the whole repo when those do not divide it",
+            "name": "component-map",
+            "reason": "3 component(s): 1 declared, 2 derived; 0 file(s) belong to none",
+            "score": null
+          },
+          {
+            "basis": "measured",
+            "data": {
+              "components": {
+                "payments": {
+                  "criticality": "high",
+                  "file_count": 7,
+                  "health": {
+                    "average": 3.0,
+                    "basis": "measured",
+                    "gated_files": 0,
+                    "method": "NLOC-weighted average of file health scores (1-10)",
+                    "scored_files": 7,
+                    "worst_path": "src/core.py",
+                    "worst_score": 3.0
+                  },
+                  "ownership": {
+                    "basis": "measured",
+                    "declared_teams": [
+                      {
+                        "activity": "unknown",
+                        "files": 7,
+                        "in_directory": false,
+                        "team": "payments"
+                      }
+                    ],
+                    "file_count": 7,
+                    "files_with_declared_owner": 7,
+                    "findings": [
+                      {
+                        "kind": "critical_bus_factor_one",
+                        "message": "Criticality high, and one person is the primary owner of over half of its owned files."
+                      }
+                    ],
+                    "method": "declared owners from the catalog spec.owner and CODEOWNERS; activity from indexed commits in the 90 days before the newest one, matched through declared team members, git emails and forge noreply logins",
+                    "recent": {
+                      "as_of": "2026-12-16",
+                      "commits": 3,
+                      "contributors": 1,
+                      "window_days": 90
+                    }
+                  },
+                  "owning_team": "payments",
+                  "source": "declared",
+                  "tags": []
+                },
+                "scripts": {
+                  "criticality": null,
+                  "file_count": 1,
+                  "health": {
+                    "average": 3.0,
+                    "basis": "measured",
+                    "gated_files": 0,
+                    "method": "NLOC-weighted average of file health scores (1-10)",
+                    "scored_files": 1,
+                    "worst_path": "scripts/tool.py",
+                    "worst_score": 3.0
+                  },
+                  "ownership": {
+                    "basis": "measured",
+                    "file_count": 1,
+                    "files_with_declared_owner": 0,
+                    "findings": [],
+                    "method": "declared owners from the catalog spec.owner and CODEOWNERS; activity from indexed commits in the 90 days before the newest one, matched through declared team members, git emails and forge noreply logins",
+                    "recent": {
+                      "as_of": "2026-12-16",
+                      "commits": 0,
+                      "contributors": 0,
+                      "window_days": 90
+                    }
+                  },
+                  "owning_team": null,
+                  "source": "directory",
+                  "tags": []
+                },
+                "tests": {
+                  "criticality": null,
+                  "file_count": 1,
+                  "health": {
+                    "average": 3.0,
+                    "basis": "measured",
+                    "gated_files": 0,
+                    "method": "NLOC-weighted average of file health scores (1-10)",
+                    "scored_files": 1,
+                    "worst_path": "tests/test_x.py",
+                    "worst_score": 3.0
+                  },
+                  "ownership": {
+                    "basis": "measured",
+                    "file_count": 1,
+                    "files_with_declared_owner": 0,
+                    "findings": [],
+                    "method": "declared owners from the catalog spec.owner and CODEOWNERS; activity from indexed commits in the 90 days before the newest one, matched through declared team members, git emails and forge noreply logins",
+                    "recent": {
+                      "as_of": "2026-12-16",
+                      "commits": 0,
+                      "contributors": 0,
+                      "window_days": 90
+                    }
+                  },
+                  "owning_team": null,
+                  "source": "directory",
+                  "tags": []
+                }
+              }
+            },
+            "details": [
+              "no declared owner: scripts, tests"
+            ],
+            "documentation": {
+              "short": "Each component's health, catalog facts and ownership findings.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "file health scores per component; ownership: declared owners (catalog spec.owner, CODEOWNERS, teams.yaml) against indexed commits in the 90 days before the newest one",
+            "name": "components",
+            "reason": "3 component(s); ownership findings: 1, no declared owner: 2",
+            "score": null
+          },
+          {
+            "basis": "measured",
+            "data": {
+              "criticality": "high",
+              "file_count": 7,
+              "health": {
+                "average": 3.0,
+                "basis": "measured",
+                "gated_files": 0,
+                "method": "NLOC-weighted average of file health scores (1-10)",
+                "scored_files": 7,
+                "worst_path": "src/core.py",
+                "worst_score": 3.0
+              },
+              "ownership": {
+                "basis": "measured",
+                "declared_teams": [
+                  {
+                    "activity": "unknown",
+                    "files": 7,
+                    "in_directory": false,
+                    "team": "payments"
+                  }
+                ],
+                "file_count": 7,
+                "files_with_declared_owner": 7,
+                "findings": [
+                  {
+                    "kind": "critical_bus_factor_one",
+                    "message": "Criticality high, and one person is the primary owner of over half of its owned files."
+                  }
+                ],
+                "method": "declared owners from the catalog spec.owner and CODEOWNERS; activity from indexed commits in the 90 days before the newest one, matched through declared team members, git emails and forge noreply logins",
+                "recent": {
+                  "as_of": "2026-12-16",
+                  "commits": 3,
+                  "contributors": 1,
+                  "window_days": 90
+                }
+              },
+              "owning_team": "payments",
+              "source": "declared",
+              "tags": []
+            },
+            "details": [
+              "declared in .repowise/components.yaml",
+              "criticality: high",
+              "owning team: payments",
+              "critical_bus_factor_one: Criticality high, and one person is the primary owner of over half of its owned files."
+            ],
+            "documentation": {
+              "short": "Each component's health, catalog facts and ownership findings.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "NLOC-weighted average of file health scores (1-10); ownership: declared owners (catalog spec.owner, CODEOWNERS, teams.yaml) against indexed commits in the 90 days before the newest one",
+            "name": "component:payments",
+            "reason": "7 file(s); health 3.0 over 7 scored file(s); 1 ownership finding(s)",
+            "score": 3.0
+          },
+          {
+            "basis": "unresolved",
+            "data": {
+              "basis": "measured",
+              "declared_teams": [
+                {
+                  "activity": "unknown",
+                  "files": 7,
+                  "in_directory": false,
+                  "team": "payments"
+                }
+              ],
+              "file_count": 7,
+              "files_with_declared_owner": 7,
+              "findings": [
+                {
+                  "kind": "critical_bus_factor_one",
+                  "message": "Criticality high, and one person is the primary owner of over half of its owned files."
+                }
+              ],
+              "method": "declared owners from the catalog spec.owner and CODEOWNERS; activity from indexed commits in the 90 days before the newest one, matched through declared team members, git emails and forge noreply logins",
+              "recent": {
+                "as_of": "2026-12-16",
+                "commits": 3,
+                "contributors": 1,
+                "window_days": 90
+              }
+            },
+            "details": [],
+            "documentation": {
+              "short": "Each component's health, catalog facts and ownership findings.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "declared owners (catalog spec.owner, CODEOWNERS, teams.yaml) against indexed commits in the 90 days before the newest one",
+            "name": "ownership:payments",
+            "reason": "activity of 1 declared owner(s) (teams: payments) is unknown: no indexed commit matches them, so whether they still change this code cannot be checked",
+            "score": -1
+          }
+        ],
+        "id": "components",
+        "repo": "shop",
+        "summary": "Each component's health, catalog facts and ownership findings.",
+        "title": "Component map and posture"
+      },
+      {
+        "checks": [
+          {
+            "basis": "measured",
+            "data": {
+              "count": 0,
+              "top": []
+            },
+            "details": [],
+            "documentation": {
+              "short": "Files with high recent churn, counted per component.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "files git history flags as hotspots (high recent churn), from the component rollups",
+            "name": "hotspots",
+            "reason": "0 hotspot file(s) across 0 component(s)",
+            "score": null
+          },
+          {
+            "basis": "measured",
+            "data": {
+              "components": {
+                "payments": {
+                  "basis": "measured",
+                  "count": 0,
+                  "method": "files git history flags as hotspots (high recent churn)",
+                  "top": []
+                },
+                "scripts": {
+                  "basis": "unavailable",
+                  "reason": "no git history indexed for this component's files"
+                },
+                "tests": {
+                  "basis": "measured",
+                  "count": 0,
+                  "method": "files git history flags as hotspots (high recent churn)",
+                  "top": []
+                }
+              }
+            },
+            "details": [
+              "nothing to note: payments, tests"
+            ],
+            "documentation": {
+              "short": "Files with high recent churn, counted per component.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "files git history flags as hotspots (high recent churn), from the component rollups",
+            "name": "hotspots:components",
+            "reason": "3 component(s); no git history: 1, no hotspots: 2",
+            "score": null
+          },
+          {
+            "basis": "unresolved",
+            "details": [],
+            "documentation": {
+              "short": "Files with high recent churn, counted per component.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "files git history flags as hotspots (high recent churn), from the component rollups",
+            "name": "hotspots:scripts",
+            "reason": "no git history indexed for this component's files",
+            "score": -1
+          }
+        ],
+        "id": "hotspots",
+        "repo": "shop",
+        "summary": "Files with high recent churn, counted per component.",
+        "title": "Hotspots"
+      },
+      {
+        "checks": [
+          {
+            "basis": "measured",
+            "data": {
+              "components": {
+                "payments": {
+                  "basis": "measured",
+                  "coverage": 0.71,
+                  "file_count": 7,
+                  "method": "fewest primary owners who together own over half the owned files",
+                  "owned_files": 5,
+                  "single_owner_files": 0,
+                  "value": 1
+                },
+                "scripts": {
+                  "basis": "unavailable",
+                  "reason": "no file in this component has a known primary owner"
+                },
+                "tests": {
+                  "basis": "inferred",
+                  "coverage": 1.0,
+                  "file_count": 1,
+                  "method": "fewest primary owners who together own over half the owned files",
+                  "note": "only 1 owned file(s); too few for a stable figure",
+                  "owned_files": 1,
+                  "single_owner_files": 0,
+                  "value": 1
+                }
+              }
+            },
+            "details": [
+              "bus factor 1: tests"
+            ],
+            "documentation": {
+              "short": "How few people hold most of each component's files; counted, never named.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "fewest primary owners who together own over half the owned files",
+            "name": "bus-factor",
+            "reason": "3 component(s); bus factor 1: 2, unresolved: 1",
+            "score": null
+          },
+          {
+            "basis": "measured",
+            "data": {
+              "basis": "measured",
+              "coverage": 0.71,
+              "file_count": 7,
+              "method": "fewest primary owners who together own over half the owned files",
+              "owned_files": 5,
+              "single_owner_files": 0,
+              "value": 1
+            },
+            "details": [
+              "5 of 7 file(s) have a known primary owner",
+              "0 file(s) have a single owner",
+              "criticality: high"
+            ],
+            "documentation": {
+              "short": "How few people hold most of each component's files; counted, never named.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "fewest primary owners who together own over half the owned files",
+            "name": "bus-factor:payments",
+            "reason": "bus factor 1",
+            "score": null
+          },
+          {
+            "basis": "unresolved",
+            "details": [],
+            "documentation": {
+              "short": "How few people hold most of each component's files; counted, never named.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "fewest primary owners who together own over half the owned files",
+            "name": "bus-factor:scripts",
+            "reason": "no file in this component has a known primary owner",
+            "score": -1
+          }
+        ],
+        "id": "bus-factor",
+        "repo": "shop",
+        "summary": "How few people hold most of each component's files; counted, never named.",
+        "title": "Bus-factor exposure"
+      },
+      {
+        "checks": [
+          {
+            "basis": "inferred",
+            "data": {
+              "by_kind": {
+                "unreachable_file": 1,
+                "unused_export": 2
+              },
+              "lines": 97
+            },
+            "details": [
+              "unreachable_file: 1",
+              "unused_export: 2"
+            ],
+            "documentation": {
+              "short": "Unreachable files and unused exports by confidence tier.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "static reachability findings, open status, tiered by confidence",
+            "name": "dead-code",
+            "reason": "3 open finding(s), 97 line(s) where counted",
+            "score": null
+          },
+          {
+            "basis": "inferred",
+            "data": {
+              "count": 2
+            },
+            "details": [
+              "High confidence (>=0.7): No references found in the codebase. Strong cleanup candidates \u2014 review (especially whole files and runtime-loaded files) before deleting."
+            ],
+            "documentation": {
+              "short": "Unreachable files and unused exports by confidence tier.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "static reachability findings, open status, tiered by confidence",
+            "name": "dead-code:high",
+            "reason": "2 finding(s) at high confidence",
+            "score": null
+          },
+          {
+            "basis": "inferred",
+            "data": {
+              "count": 1
+            },
+            "details": [
+              "Medium confidence (0.4-0.7): Likely unused but may have indirect references. Review before deleting."
+            ],
+            "documentation": {
+              "short": "Unreachable files and unused exports by confidence tier.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "static reachability findings, open status, tiered by confidence",
+            "name": "dead-code:medium",
+            "reason": "1 finding(s) at medium confidence",
+            "score": null
+          },
+          {
+            "basis": "inferred",
+            "data": {
+              "count": 0
+            },
+            "details": [
+              "Low confidence (<0.4): Potentially used via dynamic imports or reflection. Investigate first."
+            ],
+            "documentation": {
+              "short": "Unreachable files and unused exports by confidence tier.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "static reachability findings, open status, tiered by confidence",
+            "name": "dead-code:low",
+            "reason": "0 finding(s) at low confidence",
+            "score": null
+          }
+        ],
+        "id": "dead-code",
+        "repo": "shop",
+        "summary": "Unreachable files and unused exports by confidence tier.",
+        "title": "Dead code"
+      },
+      {
+        "checks": [
+          {
+            "basis": "inferred",
+            "data": {
+              "basis": "inferred",
+              "method": "a test imports the file (directly or through a re-export barrel) or is named for it, the file holds inline tests, or a test reaches it in the call graph",
+              "production_files": 8,
+              "reached_files": 0,
+              "share": 0.0
+            },
+            "details": [],
+            "documentation": {
+              "short": "Measured line coverage and inferred test reach, reported separately.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "a test imports the file (directly or through a re-export barrel) or is named for it, the file holds inline tests, or a test reaches it in the call graph",
+            "name": "test-reach",
+            "reason": "0 of 8 production file(s) reached by a test",
+            "score": 0.0
+          },
+          {
+            "basis": "unresolved",
+            "details": [],
+            "documentation": {
+              "short": "Measured line coverage and inferred test reach, reported separately.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "NLOC-weighted line coverage from ingested coverage reports",
+            "name": "line-coverage",
+            "reason": "no coverage report is ingested; `repowise coverage add` ingests one",
+            "score": -1
+          },
+          {
+            "basis": "inferred",
+            "data": {
+              "components": {
+                "payments": {
+                  "basis": "inferred",
+                  "method": "a test imports the file (directly or through a re-export barrel) or is named for it, the file holds inline tests, or a test reaches it in the call graph",
+                  "production_files": 7,
+                  "reached_files": 0,
+                  "share": 0.0
+                },
+                "scripts": {
+                  "basis": "inferred",
+                  "method": "a test imports the file (directly or through a re-export barrel) or is named for it, the file holds inline tests, or a test reaches it in the call graph",
+                  "production_files": 1,
+                  "reached_files": 0,
+                  "share": 0.0
+                },
+                "tests": {
+                  "basis": "unavailable",
+                  "reason": "health analysis has not recorded test pairing for these files"
+                }
+              }
+            },
+            "details": [
+              "nothing to note: payments, scripts"
+            ],
+            "documentation": {
+              "short": "Measured line coverage and inferred test reach, reported separately.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "per-component test reach and line coverage; figures in data",
+            "name": "test-reach:components",
+            "reason": "3 component(s); under half reached: 2, unresolved: 1",
+            "score": null
+          },
+          {
+            "basis": "unresolved",
+            "details": [],
+            "documentation": {
+              "short": "Measured line coverage and inferred test reach, reported separately.",
+              "url": "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CLI_REFERENCE.md#repowise-report-assessment-path"
+            },
+            "method": "test pairing from health analysis",
+            "name": "test-reach:tests",
+            "reason": "health analysis has not recorded test pairing for these files",
+            "score": -1
+          }
+        ],
+        "id": "test-reach",
+        "repo": "shop",
+        "summary": "Measured line coverage and inferred test reach, reported separately.",
+        "title": "Test reach"
+      }
+    ],
+    "sizing": {
+      "profile": {
+        "calibration": "none",
+        "name": "buckets",
+        "sha256": null
+      },
+      "sizer": "buckets",
+      "values": {
+        "bucket_ceilings": {
+          "basis_paths": {
+            "L": 40,
+            "M": 20,
+            "S": 5
+          },
+          "component_nloc": {
+            "L": 50000,
+            "M": 20000,
+            "S": 5000
+          },
+          "lines": {
+            "L": 400,
+            "M": 150,
+            "S": 40
+          },
+          "secrets": {
+            "L": 10,
+            "M": 3,
+            "S": 1
+          },
+          "semver_distance": {
+            "L": 3,
+            "M": 2,
+            "S": 1
+          },
+          "sites": {
+            "L": 10,
+            "M": 3,
+            "S": 1
+          }
+        },
+        "bucket_weights": {
+          "L": 3,
+          "M": 2,
+          "S": 1,
+          "XL": 5
+        },
+        "disposition_overrides": {},
+        "grouping": {
+          "max_package": 40,
+          "min_package": 2
+        },
+        "measure": "size_points",
+        "phase_overrides": {}
+      }
+    },
+    "units": [
+      {
+        "basis": "measured",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "bus_factor": 0,
+          "ccn": 30,
+          "churn_90d": 0,
+          "extra": {
+            "call_sites": 3,
+            "fix_commits_90d": 0,
+            "fix_first_id": "fix1_perf",
+            "tier": "now"
+          },
+          "language": "python",
+          "lines_touched": 60,
+          "nloc": 120,
+          "origin": "production"
+        },
+        "first_step": "Extract the loop body",
+        "id": "ru_284ca95f982e",
+        "identity": "perf_measured",
+        "kind": "io_in_loop",
+        "layer": "performance",
+        "locations": [
+          {
+            "line_end": 69,
+            "line_start": 10,
+            "path": "src/core.py",
+            "symbol": "run"
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "rule": "fix_first:perf_fix",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "M",
+          "driver": "lines_touched",
+          "value": 60
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "performance",
+        "title": "Work on src/core.py"
+      },
+      {
+        "basis": "measured",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "bus_factor": 0,
+          "ccn": 30,
+          "churn_90d": 0,
+          "extra": {
+            "basis_paths": 20,
+            "crap": 120,
+            "fix_commits_90d": 0
+          },
+          "language": "python",
+          "nloc": 120,
+          "origin": "production"
+        },
+        "first_step": null,
+        "id": "ru_35eb5b721922",
+        "identity": "hf_crap",
+        "kind": "untested_complexity",
+        "layer": "coverage",
+        "locations": [
+          {
+            "line_end": 60,
+            "line_start": 10,
+            "path": "src/core.py",
+            "symbol": "run"
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "rule": "untested_complexity",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "M",
+          "driver": "basis_paths",
+          "value": 20
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "tests",
+        "title": "Add tests for run in src/core.py"
+      },
+      {
+        "basis": "inferred",
+        "component": "payments",
+        "confidence": "medium",
+        "effort": null,
+        "facts": {
+          "bus_factor": 1,
+          "extra": {
+            "criticality": "high",
+            "files": 7
+          },
+          "language": null,
+          "nloc": 840,
+          "origin": "production",
+          "owner_active": true
+        },
+        "first_step": "Pair a second engineer on the next changes and record the design.",
+        "id": "ru_3d86f6659467",
+        "identity": "payments",
+        "kind": "bus_factor_1",
+        "layer": "ownership",
+        "locations": [],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "one person is the primary owner of over half its files",
+          "criticality high"
+        ],
+        "rule": "bus_factor_1",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "S",
+          "driver": "component_nloc",
+          "value": 840
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "knowledge",
+        "title": "Spread knowledge of payments"
+      },
+      {
+        "basis": "measured",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "bus_factor": 0,
+          "ccn": 30,
+          "churn_90d": 0,
+          "extra": {
+            "fix_commits_90d": 0,
+            "fix_first_id": "fix1_run",
+            "tier": "now"
+          },
+          "language": "python",
+          "lines_touched": 60,
+          "nloc": 120,
+          "origin": "production"
+        },
+        "first_step": "Extract the loop body",
+        "id": "ru_3dfd33e1b753",
+        "identity": "hf_run",
+        "kind": "complex_method",
+        "layer": "health",
+        "locations": [
+          {
+            "line_end": 69,
+            "line_start": 10,
+            "path": "src/core.py",
+            "symbol": "run"
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "rule": "fix_first:finding",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "M",
+          "driver": "lines_touched",
+          "value": 60
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "complexity",
+        "title": "Work on src/core.py"
+      },
+      {
+        "basis": "inferred",
+        "component": null,
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "extra": {
+            "in_history": false,
+            "secrets": 1
+          },
+          "language": "markdown",
+          "origin": "production"
+        },
+        "first_step": "Rotate the credential with its provider, then move it out of the file.",
+        "id": "ru_4c72a39a542e",
+        "identity": "README.md:github_token",
+        "kind": "github_token",
+        "layer": "security",
+        "locations": [
+          {
+            "line_end": 2,
+            "line_start": 2,
+            "path": "README.md",
+            "symbol": null
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "a credential in the working tree"
+        ],
+        "rule": "github_token",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "S",
+          "driver": "secrets",
+          "value": 1
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "security",
+        "title": "Rotate and remove the github token in README.md"
+      },
+      {
+        "basis": "measured",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "extra": {
+            "advisories": [
+              "GHSA-1",
+              "GHSA-2"
+            ],
+            "call_sites": 1,
+            "ecosystem": "pypi",
+            "package": "requests",
+            "semver_distance": "major",
+            "target": "2.32.0",
+            "tier": "package_called",
+            "version": "1.2.0"
+          },
+          "language": null,
+          "origin": "production"
+        },
+        "first_step": "Raise requests to 2.32.0 and run the tests that reach its call sites.",
+        "id": "ru_88abdef18e33",
+        "identity": "pypi:requests@2.32.0",
+        "kind": "upgrade",
+        "layer": "advisories",
+        "locations": [
+          {
+            "line_end": null,
+            "line_start": null,
+            "path": "src/core.py",
+            "symbol": null
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "2 advisory(ies) on requests, tier package_called",
+          "1 call site(s) in production code"
+        ],
+        "rule": "package_called",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "L",
+          "driver": "semver_distance",
+          "value": 3
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "dependencies",
+        "title": "Upgrade requests 1.2.0 to 2.32.0"
+      },
+      {
+        "basis": "measured",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "ccn": 30,
+          "extra": {
+            "fix_first_id": "fix1_java",
+            "tier": "now"
+          },
+          "language": "java",
+          "lines_touched": 60,
+          "nloc": 120,
+          "origin": "production"
+        },
+        "first_step": "Extract the loop body",
+        "id": "ru_b6ccc0845bbb",
+        "identity": "extract_method:src/legacy/Old.java::run",
+        "kind": "complex_method",
+        "layer": "health",
+        "locations": [
+          {
+            "line_end": 69,
+            "line_start": 10,
+            "path": "src/legacy/Old.java",
+            "symbol": "run"
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "rule": "fix_first:refactor",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "M",
+          "driver": "lines_touched",
+          "value": 60
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "complexity",
+        "title": "Work on src/legacy/Old.java"
+      },
+      {
+        "basis": "inferred",
+        "component": "scripts",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "ccn": 30,
+          "extra": {
+            "in_history": true,
+            "secrets": 1
+          },
+          "language": "python",
+          "nloc": 120,
+          "origin": "tooling"
+        },
+        "first_step": "Rotate the credential with its provider, then move it out of the file.",
+        "id": "ru_f6474370a5cf",
+        "identity": "scripts/tool.py:aws_access_key",
+        "kind": "aws_access_key",
+        "layer": "security",
+        "locations": [
+          {
+            "line_end": 3,
+            "line_start": 3,
+            "path": "scripts/tool.py",
+            "symbol": null
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "a credential in the working tree and in git history",
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "rule": "aws_access_key",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "S",
+          "driver": "secrets",
+          "value": 1
+        },
+        "status": "open",
+        "tests": {
+          "basis": "unknown",
+          "missing": false,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "security",
+        "title": "Rotate and remove the aws access key in scripts/tool.py"
+      }
+    ]
+  },
+  "rerun_delta": {
+    "baseline": {
+      "generated_at": "2026-12-16T00:00:00+00:00",
+      "generator": {
+        "name": "repowise",
+        "stamp": "<stamp>",
+        "version": "<version>"
+      },
+      "run": 1
+    },
+    "comparable": true,
+    "comparable_reason": null,
+    "counts": {
+      "new": 0,
+      "not_assessed": 0,
+      "open": 6,
+      "relocated": 0,
+      "resolved_removed": 1,
+      "resolved_verified": 1,
+      "unknown": 0,
+      "withdrawn": 0
+    },
+    "inputs": {
+      "finding_precision": {
+        "baseline": 2,
+        "current": 2
+      },
+      "lost": {}
+    },
+    "kpis": [
+      {
+        "after": 3.33,
+        "before": 3.0,
+        "better": "higher",
+        "comparable": true,
+        "kpi": "health_avg",
+        "repo": "shop"
+      },
+      {
+        "after": 1.0,
+        "before": 1.0,
+        "better": "lower",
+        "comparable": true,
+        "kpi": "at_risk_share",
+        "repo": "shop"
+      },
+      {
+        "after": 1,
+        "before": 1,
+        "better": "lower",
+        "comparable": true,
+        "kpi": "live_secrets",
+        "repo": "shop"
+      },
+      {
+        "after": 2,
+        "before": 2,
+        "better": "lower",
+        "comparable": true,
+        "kpi": "reached_advisories",
+        "repo": "shop"
+      },
+      {
+        "after": 0.0,
+        "before": 0.0,
+        "better": "higher",
+        "comparable": true,
+        "kpi": "test_reach_inferred_share",
+        "repo": "shop"
+      },
+      {
+        "after": 1,
+        "before": 1,
+        "better": "lower",
+        "comparable": true,
+        "kpi": "bus_factor_1_critical",
+        "repo": "shop"
+      },
+      {
+        "after": 0,
+        "before": 0,
+        "better": "lower",
+        "comparable": true,
+        "kpi": "dead_lines_high_tier",
+        "repo": "shop"
+      }
+    ],
+    "new_units": [],
+    "packages": [
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-small-fixes-security",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 2,
+        "units_resolved": 0,
+        "units_total": 2
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-dependencies",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 3,
+        "units_resolved": 0,
+        "units_total": 1
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-tests",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 2,
+        "units_resolved": 0,
+        "units_total": 1
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-complexity",
+        "resolved_units": [
+          "ru_3dfd33e1b753",
+          "ru_b6ccc0845bbb"
+        ],
+        "size_points_resolved": 4,
+        "size_points_total": 4,
+        "units_resolved": 2,
+        "units_total": 2
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-knowledge",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 1,
+        "units_resolved": 0,
+        "units_total": 1
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-performance",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 2,
+        "units_resolved": 0,
+        "units_total": 1
+      }
+    ],
+    "relocated": {},
+    "repos": {
+      "added": [],
+      "compared": [
+        "shop"
+      ],
+      "left_out": []
+    },
+    "run": 2,
+    "units": [
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_284ca95f982e",
+        "state": "open"
+      },
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_35eb5b721922",
+        "state": "open"
+      },
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_3d86f6659467",
+        "state": "open"
+      },
+      {
+        "evidence": [
+          "no longer detected, CCN 30 -> 12"
+        ],
+        "id": "ru_3dfd33e1b753",
+        "state": "resolved_verified"
+      },
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_4c72a39a542e",
+        "state": "open"
+      },
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_88abdef18e33",
+        "state": "open"
+      },
+      {
+        "evidence": [
+          "src/legacy/Old.java was deleted"
+        ],
+        "id": "ru_b6ccc0845bbb",
+        "state": "resolved_removed"
+      },
+      {
+        "evidence": [
+          "still detected"
+        ],
+        "id": "ru_f6474370a5cf",
+        "state": "open"
+      }
+    ]
+  }
+}
