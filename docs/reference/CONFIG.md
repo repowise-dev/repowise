@@ -1342,7 +1342,8 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same key guard applies, so a
   non-local URL there gets a key from outside `.repowise/.env` only after you
-  confirm it.
+  confirm it. An `openai.base_url` set for a chat-only local server therefore
+  moves the `openai` embedder there too. Pick another embedder in that case.
 
 ### Gemini Embedding 2
 

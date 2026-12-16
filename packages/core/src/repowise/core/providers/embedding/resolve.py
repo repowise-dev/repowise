@@ -403,7 +403,7 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     lookup = resolve_embedder_key(name, repo_path)
     if lookup.key:
         kwargs["api_key"] = lookup.key
-    # Same order as the LLM side: config.yaml ahead of the *_BASE_URL variable.
+    # As on the LLM side, the config.yaml block wins over the *_BASE_URL variable.
     url = _repo_base_url(name, repo_path)
     if url:
         check_repo_base_url(name, url, repo_path, _key_source(lookup, repo_path))

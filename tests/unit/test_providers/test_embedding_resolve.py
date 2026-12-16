@@ -353,3 +353,14 @@ def test_config_yaml_base_url_is_validated(tmp_path, _trust_store):
 def test_no_config_base_url_leaves_the_env_var_to_the_embedder(tmp_path, _trust_store):
     repo = _repo(tmp_path, "embedder: openai\n", env="OPENAI_API_KEY=sk-repo\n")
     assert "base_url" not in resolve.embedder_kwargs("openai", repo)
+
+
+def test_config_yaml_base_url_does_not_get_a_global_key(tmp_path, _trust_store):
+    repo = _repo(tmp_path, _GATEWAY)
+    home = tmp_path / "home" / ".repowise"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "embedder: openai\nembedder_api_key: sk-global\n", encoding="utf-8"
+    )
+    with pytest.raises(_trust_store.UntrustedBaseUrlError):
+        resolve.embedder_kwargs("openai", repo)
