@@ -87,7 +87,9 @@ def _may_hold_text(tree: SourceTree, node: Node) -> bool:
     """
     if node.type == "identifier":
         bound = tree.binding(node, tree.text(node))
-        return bound is not None and not (bound.type[:1].isupper() and bound.type != "Object")
+        return bound is not None and (
+            bound.type in tree.spec.text_types or not bound.type[:1].isupper()
+        )
     if node.type in tree.spec.calls:
         receiver, name = tree.callee(node)
         if name in ("toString", "ToString", "trim", "Trim", "toLowerCase", "ToLower") and receiver:
@@ -423,7 +425,9 @@ def find_sinks(spec: SinkSpec, source: str) -> list[Sink]:
     for rule in rules:
         for kind, node in rule(tree):
             # Counted in ``\n`` as git does, like every line the scan reports.
-            line = raw.count(b"\n", 0, node.start_byte) + 1
+            # A method is on its name's line, not its annotation's.
+            named = node.child_by_field_name("name") if node.type in spec.functions else None
+            line = raw.count(b"\n", 0, (named or node).start_byte) + 1
             found.setdefault(
                 (kind, line), (kind, line, raw.count(b"\n", 0, node.end_byte) + 1)
             )

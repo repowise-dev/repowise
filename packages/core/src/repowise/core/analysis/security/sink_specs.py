@@ -90,7 +90,7 @@ JAVA = SinkSpec(
         r"\b(?:getRuntime"
         r"|ProcessBuilder|ObjectInputStream|HostnameVerifier|X509\w*TrustManager|TrustStrategy"
         r"|NoopHostnameVerifier|TrustAllStrategy|InsecureTrustManagerFactory"
-        r"|ALLOW_ALL_HOSTNAME_VERIFIER|loadTrustMaterial|hostnameVerifier)\b"
+        r"|ALLOW_ALL_HOSTNAME_VERIFIER|loadTrustMaterial|hostnameVerifier|set\w*HostnameVerifier)\b"
     ),
     calls=frozenset({"method_invocation"}),
     creations=frozenset({"object_creation_expression"}),
