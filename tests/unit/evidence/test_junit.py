@@ -148,6 +148,47 @@ def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
     assert [e.get("test_file") for e in placed.entries] == [None, None, None]
 
 
+def test_combined_nextest_reports_stay_unplaced_with_same_stem_decoy() -> None:
+    first = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    second = b"""<testsuites name="nextest-run">
+      <testsuite name="cart">
+        <testsuite name="nested"><testcase name="removes" classname="cart" time="1"/></testsuite>
+      </testsuite>
+    </testsuites>"""
+
+    single_placed = place_test_entries(_doc(first), ["src/cart.rs"])
+    assert [e.get("test_file") for e in single_placed.entries] == [None]
+
+    combined = junit.combine([first, second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(combined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+    # Re-combining preserves the per-suite nextest marker.
+    recombined = junit.combine([junit.combine([first]), second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(recombined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+
+
+def test_combined_mixed_nextest_and_ordinary_junit_keeps_ordinary_placement() -> None:
+    nextest = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    ordinary = b"""<testsuites>
+      <testsuite name="pytest">
+        <testcase classname="tests.test_cart.TestCart" name="test_adds" time="0.5"/>
+      </testsuite>
+    </testsuites>"""
+
+    combined = junit.combine([nextest, ordinary])
+    placed = place_test_entries(_doc(combined), ["src/cart.rs", "tests/test_cart.py"])
+    assert [e.get("test_file") for e in placed.entries] == [None, "tests/test_cart.py"]
+
+
 def test_a_case_that_names_its_file_gets_a_path_id() -> None:
     (entry,) = _doc(PYTEST_XUNIT1).entries
 
