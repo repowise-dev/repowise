@@ -1338,6 +1338,12 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- The `openai`, `ollama` and `edenai` embedders read the same
+  `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
+  of the provider's `*_BASE_URL` variable. The same key guard applies, so a
+  non-local URL there gets a key from outside `.repowise/.env` only after you
+  confirm it. An `openai.base_url` set for a chat-only local server therefore
+  moves the `openai` embedder there too. Pick another embedder in that case.
 
 ### Gemini Embedding 2
 
@@ -1369,7 +1375,7 @@ A repository's `.repowise/.env` never sets proxy, certificate or process
 variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
 `NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
-`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`CLAUDE_CONFIG_DIR`, `REPOWISE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
 `NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable, so a cloned
 repository cannot route your keys through its own proxy. Set them in your
 shell. When the file names one, repowise prints a line naming it, ignores it

@@ -526,7 +526,7 @@ def llm_provider_kwargs(
         kwargs["api_key"] = api_key
     if selection.base_url:
         if selection.base_url_source == "config.yaml":
-            _check_repo_base_url(selection, repo_path, key_source)
+            check_repo_base_url(selection.provider, selection.base_url, repo_path, key_source)
         kwargs["base_url"] = selection.base_url
     return kwargs
 
@@ -535,30 +535,28 @@ class UntrustedBaseUrlError(ValueError):
     """A committed ``config.yaml`` points a key from elsewhere at an unconfirmed host."""
 
 
-def _check_repo_base_url(
-    selection: LLMSelection, repo_path: Path | str | None, key_source: str | None
+def check_repo_base_url(
+    provider: str, url: str, repo_path: Path | str | None, key_source: str | None
 ) -> None:
     """Refuse to send a key to a ``config.yaml`` base URL nobody here confirmed.
 
     ``config.yaml`` can be committed, so a cloned repo could otherwise redirect
     the user's exported or stored key to any host. Allowed: no key at all, a
     key from this repo's own ``.env``, a loopback host, or a URL the user set
-    through the web UI or ``repowise init`` on this machine.
+    through the web UI or ``repowise init`` on this machine. The embedder
+    resolver runs the same check on the same ``<provider>.base_url`` key.
     """
-    url = selection.base_url or ""
     try:
         validate_base_url(url)
     except ValueError as exc:
-        raise ValueError(
-            f"{selection.provider} base_url in .repowise/config.yaml: {exc}"
-        ) from None
+        raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
     if key_source is None or key_source == ".repowise/.env":
         return
     if _is_loopback(url) or base_url_trusted(repo_path, url):
         return
     raise UntrustedBaseUrlError(
-        f"This repo's .repowise/config.yaml sends {selection.provider} requests to "
-        f"{selection.display_base_url}, which has not been confirmed on this machine, so "
+        f"This repo's .repowise/config.yaml sends {provider} requests to "
+        f"{without_credentials(url)}, which has not been confirmed on this machine, so "
         "your API key was not sent there. Confirm the URL in Settings or with "
         "`repowise init`, or put the key in the repo's .repowise/.env."
     )
@@ -720,6 +718,7 @@ __all__ = [
     "apply_llm_selection",
     "base_url_trusted",
     "cached_read",
+    "check_repo_base_url",
     "clear_cache",
     "credentialed_providers",
     "first_found",
