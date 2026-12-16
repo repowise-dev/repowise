@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from repowise.core.analysis.actions.model import shared_priority
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT
-from repowise.core.report.remediation.backlog_group import Group
+from repowise.core.report.remediation.backlog_group import SMALL_FIXES, Group
 from repowise.core.report.remediation.backlog_links import (
     BREAK_CYCLE,
     extra,
@@ -251,7 +251,8 @@ def _agent_plans(units: list[Unit], weight: Callable[[Unit], float], total: floa
 
 
 def _acceptance(group: Group) -> list[str]:
-    lines = ["units resolved"]
+    n = len(group.units)
+    lines = [f"all {n} units resolved" if n > 1 else "the unit resolved"]
     if group.theme == "security":
         secrets = [is_live_secret(u) for u in group.units]
         lines += _ACCEPTANCE["security"] if not all(secrets) else []
@@ -307,3 +308,41 @@ def build_package(
         "owner_team": owner_team,
         "reassess_after": reassess_after,
     }
+
+
+def refresh_package(pkg: Package, units: list[Unit], weight: Callable[[Unit], float]) -> Package:
+    """A baseline package over *units*, the ones of it still open in this run.
+
+    Its id, title, phase, edges, owner team and baseline record stay. Scope,
+    files, effort, risks, tests, plans and acceptance follow *units*.
+    """
+    if not units:
+        return {
+            **pkg,
+            "scope": "No unit of this package is open in this run.",
+            "units": [],
+            "files": [],
+            "effort": package_effort([]),
+            "risk_if_not_done": [],
+            "protecting_tests": _protecting_tests([]),
+            "agent_plans": _agent_plans([], weight, 0.0),
+        }
+    small = pkg["component"] is None and f"-{SMALL_FIXES}-" in pkg["id"]
+    group = Group(
+        pkg["id"],
+        pkg["repo"],
+        pkg["component"],
+        pkg["theme"],
+        units,
+        sum(weight(u) for u in units),
+        small=small,
+    )
+    fresh = build_package(
+        group,
+        depends_on=pkg["depends_on"],
+        phase=pkg["phase"],
+        owner_team=pkg.get("owner_team"),
+        reassess_after=pkg.get("reassess_after"),
+        weight=weight,
+    )
+    return {**pkg, **fresh, "title": pkg["title"]}

@@ -1711,7 +1711,7 @@ executive summary, portfolio, roadmap, quick wins, work packages, per repo, obse
 see, method appendix) and caps long lists with a count of what was left out. CSV has one row per work package and one
 per unit. `--sizing` and `--brand` are read from the paths given, never from `.repowise/config.yaml`. Outside an index
 or a workspace it exits 1, an invalid `--from` or `--baseline` document exits 2, and a member with no index is listed
-as such.
+as such. It reads each repo's own `.repowise/wiki.db`, as `report estate` does, not a `REPOWISE_DB_URL` database.
 
 ---
 

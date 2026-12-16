@@ -693,3 +693,21 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
     assert out["store"] == "dead_code"
     listed = _by((await collect_units(ctx, finding_precision))[0])[("dead-code", "unused_export")]
     assert listed["status"] == "false_positive"
+
+
+async def test_a_unit_id_made_under_a_workspace_alias_can_be_marked(ctx) -> None:
+    """The report hashes a member's ids with its workspace alias, which no row stores."""
+    from repowise.core.report.first_look.marks import mark_item
+    from repowise.core.report.model import ReportContext
+
+    (ctx.repo_root / ".repowise-workspace.yaml").write_text(
+        "version: 1\nrepos:\n- path: .\n  alias: payments\n", encoding="utf-8"
+    )
+    member = ReportContext(ctx.session, ctx.repository_id, ctx.repo_root, alias="payments")
+    units, _ = await collect_units(member, load_finding_precision())
+    unit = next(u for u in units if u["status"] == "open")
+    assert unit["repo"] == "payments" != ctx.repo_root.name
+    out = await mark_item(
+        ctx.session, ctx.repository_id, unit["id"], "ack", reason="known", repo_root=ctx.repo_root
+    )
+    assert out["id"] == unit["id"]

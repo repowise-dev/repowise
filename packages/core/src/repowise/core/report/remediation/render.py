@@ -57,9 +57,8 @@ def _sum_hours(packages: Iterable[Mapping[str, Any]]) -> list[float] | None:
     )
 
 
-def _effort(packages: list[Mapping[str, Any]]) -> str:
-    points = sum((p.get("effort") or {}).get("size_points") or 0 for p in packages)
-    return _hours(_sum_hours(packages)) or _points(points)
+def _unit_hours(unit: Mapping[str, Any]) -> list[float] | None:
+    return (unit.get("effort") or {}).get("hours")
 
 
 def _pct(value: float | None) -> str:
@@ -101,6 +100,8 @@ def _value(value: Any) -> str:
         return "; ".join(f"{k.replace('_', ' ')}: {_value(v)}" for k, v in value.items()) or "none"
     if isinstance(value, list):
         return ", ".join(_value(v) for v in value) or "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
     return "n/a" if value is None else str(value)
 
 
@@ -137,9 +138,26 @@ class _Doc:
             document.get("packages") or (), key=lambda p: (p["phase"], order[p["id"]])
         )
         self.labels = {p["id"]: f"WP-{i:02d}" for i, p in enumerate(self.packages, 1)}
+        #: Packages with work left. A re-run keeps a closed baseline package, with no unit.
+        self.open = [p for p in self.packages if p.get("units")]
+        self.in_hours = any(_unit_hours(u) for u in self.units.values())
 
     def phase(self, phase: int) -> list[Mapping[str, Any]]:
         return [p for p in self.packages if p["phase"] == phase]
+
+    def effort(self, packages: list[Mapping[str, Any]]) -> str:
+        """The hours of *packages*, and how many of their units have none, else size points."""
+        if not any(p.get("units") for p in packages):
+            return "closed" if packages else "none"
+        hours = _hours(_sum_hours(packages))
+        if hours is None:
+            return _points(sum((p.get("effort") or {}).get("size_points") or 0 for p in packages))
+        unsized = sum(
+            not _unit_hours(self.units.get(u) or {}) for p in packages for u in p["units"]
+        )
+        if self.in_hours and unsized:
+            hours += f", partial: {_plural(unsized, 'unit')} with no estimate"
+        return hours
 
     def critical(self) -> dict[str, int]:
         out = {"live_secrets": 0, "reached_advisories": 0, "at_risk_hotspots_fixed": 0}
@@ -192,48 +210,79 @@ def _cover(doc: _Doc) -> list[str]:
 def _kpis(doc: _Doc) -> list[str]:
     critical = doc.critical()
     wins = doc.d.get("quick_wins") or []
-    phases = {p["phase"] for p in doc.packages}
-    head = ["Sold backlog", "Work packages", "Quick wins", "Critical risks open", "Code at risk"]
+    phases = {p["phase"] for p in doc.open}
+    work = [u for u in doc.units.values() if u.get("status", "open") == "open"]
+    head = [
+        "Backlog",
+        "Work packages",
+        "Quick wins",
+        "Critical risks open",
+        "At-risk hotspots",
+        "Code at risk",
+    ]
     return _table(
         head,
         [
             [
-                _effort(doc.packages),
-                str(len(doc.packages)),
+                doc.effort(doc.packages),
+                str(len(doc.open)),
                 str(len(wins)),
-                str(sum(critical.values())),
+                str(critical["live_secrets"] + critical["reached_advisories"]),
+                str(critical["at_risk_hotspots_fixed"]),
                 _pct(doc.at_risk_share()),
             ],
             [
-                _plural(len(doc.units), "unit") + " of work",
+                _plural(len(work), "unit") + " of work",
                 f"across {_plural(len(phases), 'phase')}",
                 "small, safe first changes",
                 f"{_plural(critical['live_secrets'], 'live secret')}, "
-                f"{_plural(critical['reached_advisories'], 'reached advisory', 'reached advisories')}, "
-                f"{_plural(critical['at_risk_hotspots_fixed'], 'at-risk hotspot')}",
+                f"{_plural(critical['reached_advisories'], 'reached advisory', 'reached advisories')}",
+                "often changed, low health, a bug fix in 6 months",
                 '"Needs work" or "At risk", production NLOC',
             ],
         ],
     )
 
 
-def _weight(pkg: Mapping[str, Any]) -> float:
-    effort = pkg.get("effort") or {}
-    return (effort.get("hours") or [0, 0, 0])[1] or effort.get("size_points") or 0
+def _size_note(doc: _Doc) -> list[str]:
+    """What a size point is, when the document counts in them."""
+    weights = ((doc.d.get("sizing") or {}).get("values") or {}).get("bucket_weights")
+    if doc.in_hours or not weights:
+        return []
+    scale = ", ".join(f"{bucket} {n}" for bucket, n in weights.items())
+    return [
+        "",
+        f"A size point is a relative size, not hours. Each unit counts by its size: {scale}.",
+    ]
+
+
+def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
+    """``(what, effort per name)``: by repository, or by component in a single one.
+
+    One measure for all: hours when every open package has them, else size points.
+    """
+    one = len({p["repo"] for p in doc.open}) == 1
+    hours = all((p.get("effort") or {}).get("hours") for p in doc.open)
+    out: dict[str, float] = {}
+    for pkg in doc.open:
+        name = (pkg.get("component") or "the repository root") if one else pkg["repo"]
+        effort = pkg.get("effort") or {}
+        out[name] = out.get(name, 0) + (effort["hours"][1] if hours else effort["size_points"])
+    return ("component" if one else "repository"), out
 
 
 def _finding(doc: _Doc) -> str:
-    by_repo: dict[str, float] = {}
-    for pkg in doc.packages:
-        by_repo[pkg["repo"]] = by_repo.get(pkg["repo"], 0) + _weight(pkg)
-    total = sum(by_repo.values())
+    what, shares = _shares(doc)
+    total = sum(shares.values())
     if not total:
-        return "No sold units: nothing in scope cleared the finding precision table."
-    top = max(by_repo, key=lambda r: by_repo[r])
+        return "No open unit of work: nothing in scope cleared the finding precision table."
+    top = max(shares, key=lambda r: shares[r])
+    many = {"repository": "repositories"}.get(what)
+    units = sum(len(p["units"]) for p in doc.open)
     lines = [
-        f"{_plural(len(doc.units), 'unit')} of work in {_plural(len(doc.packages), 'work package')} "
-        f"across {_plural(len(by_repo), 'repository', 'repositories')}, and "
-        f"{by_repo[top] / total * 100:.0f}% of the effort sits in {top}."
+        f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')} "
+        f"across {_plural(len(shares), what, many)}, and "
+        f"{shares[top] / total * 100:.0f}% of the effort sits in {top}."
     ]
     lead = next((p for p in doc.phase(2) if p.get("risk_if_not_done")), None)
     if lead:
@@ -254,20 +303,20 @@ def _roadmap_rows(doc: _Doc) -> list[list[str]]:
     rows = []
     for entry in doc.d.get("roadmap") or ():
         pkgs = doc.phase(entry["phase"])
-        effort = _hours(entry.get("hours")) or _points(entry.get("size_points", 0))
-        rows.append([f"{entry['phase']} {entry['name']}", str(len(pkgs)), effort])
+        left = sum(bool(p.get("units")) for p in pkgs)
+        rows.append([f"{entry['phase']} {entry['name']}", str(left), doc.effort(pkgs)])
     return rows
 
 
 def _first_engagement(doc: _Doc) -> list[str]:
-    first = doc.phase(0) + doc.phase(1)
+    first = [p for p in doc.open if p["phase"] in (0, 1)]
     if not first:
         return []
     return [
         "",
         f"**Proposed first engagement**: phases 0 and 1, {_plural(len(first), 'work package')}, "
-        f"{_effort(first)}. The re-run after it (`--baseline` this document) shows each of "
-        "their units closed or still open.",
+        f"{doc.effort(first)}. A re-run against this document (`--baseline`) then shows each "
+        "of their units closed or still open.",
     ]
 
 
@@ -353,6 +402,7 @@ def _executive(doc: _Doc) -> list[str]:
         "## Executive summary",
         "",
         *_kpis(doc),
+        *_size_note(doc),
         "",
         f"**What we found.** {_finding(doc)}",
         *_first_engagement(doc),
@@ -371,11 +421,14 @@ def _executive(doc: _Doc) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _backlog_text(backlog: Mapping[str, Any] | None) -> str:
-    backlog = backlog or {}
-    effort = _hours(backlog.get("hours")) or _points(backlog.get("size_points", 0))
-    units = _plural(backlog.get("units", 0), "unit")
-    return f"{units}, {_plural(backlog.get('packages', 0), 'package')}, {effort}"
+def _backlog_text(doc: _Doc, repo: str) -> str:
+    packages = [p for p in doc.open if p["repo"] == repo]
+    units = sum(len(p["units"]) for p in packages)
+    return (
+        f"{_plural(units, 'unit')}, {_plural(len(packages), 'package')}, {doc.effort(packages)}"
+        if packages
+        else "none"
+    )
 
 
 def _reach_text(reach: Mapping[str, Any] | None) -> str:
@@ -387,19 +440,21 @@ def _reach_text(reach: Mapping[str, Any] | None) -> str:
     return "n/a"
 
 
-def _portfolio_row(row: Mapping[str, Any]) -> list[str]:
+def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
     health = row.get("health") or {}
+    risks = row.get("critical_risks") or {}
     activity = row.get("activity_90d") or {}
     return [
         row["repo"],
         _num(row.get("nloc")),
         " / ".join(_num(health.get(k)) for k in ("avg", "hotspot", "worst")),
         _pct(row.get("at_risk_share")),
-        str(sum((row.get("critical_risks") or {}).values())),
+        str(int(risks.get("live_secrets") or 0) + int(risks.get("reached_advisories") or 0)),
+        _num(risks.get("at_risk_hotspots_fixed")),
         _reach_text(row.get("test_reach")),
         _num(row.get("bus_factor_1_critical")),
         f"{_num(activity.get('commits'))} / {_num(activity.get('authors'))}",
-        _backlog_text(row.get("backlog")),
+        _backlog_text(doc, row["repo"]),
         row.get("disposition") or "none",
     ]
 
@@ -454,6 +509,7 @@ def _portfolio(doc: _Doc) -> list[str]:
         "Health (avg / hotspots / worst)",
         "At risk",
         "Critical risks",
+        "At-risk hotspots",
         "Test reach",
         "Bus factor 1 critical",
         "90-day commits / authors",
@@ -464,7 +520,7 @@ def _portfolio(doc: _Doc) -> list[str]:
         "",
         "## Estate portfolio",
         "",
-        *_table(head, (_portfolio_row(r) for r in rows)),
+        *_table(head, (_portfolio_row(doc, r) for r in rows)),
         "",
         "**Disposition quadrant**",
         "",
@@ -485,22 +541,28 @@ def _portfolio(doc: _Doc) -> list[str]:
 
 def _depends(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     deps = pkg.get("depends_on") or []
-    return ", ".join(f"{doc.label(d['package'])} ({d['rule']})" for d in deps) or "none"
+    return (
+        ", ".join(
+            f"{doc.label(d['package'])} ({d['rule'].removeprefix('dep.').replace('_', ' ')})"
+            for d in deps
+        )
+        or "none"
+    )
 
 
 def _roadmap(doc: _Doc) -> list[str]:
     out = ["", "## Remediation roadmap"]
     for entry in doc.d.get("roadmap") or ():
         pkgs = doc.phase(entry["phase"])
-        effort = _hours(entry.get("hours")) or _points(entry.get("size_points", 0))
-        out += ["", f"### Phase {entry['phase']}: {entry['name']} ({effort})", ""]
+        effort = f" ({doc.effort(pkgs)})" if pkgs else ""
+        out += ["", f"### Phase {entry['phase']}: {entry['name']}{effort}", ""]
         if not pkgs:
-            out.append("No package.")
+            out.append("No work in this phase.")
             continue
         shown = pkgs[:MAX_PACKAGES]
         out += _table(
             ["Package", "Title", "Effort", "Depends on"],
-            ([doc.label(p["id"]), p["title"], _effort([p]), _depends(doc, p)] for p in shown),
+            ([doc.label(p["id"]), p["title"], doc.effort([p]), _depends(doc, p)] for p in shown),
         )
         out += _more(len(pkgs), len(shown), "package")
     return out
@@ -546,11 +608,11 @@ def _unit_rows(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     rows = []
     for u in shown:
         size = u.get("size") or {}
-        hours = _hours((u.get("effort") or {}).get("hours")) or "n/a"
         driver = f"{size.get('value')} {str(size.get('driver', '')).replace('_', ' ')}"
-        rows.append([u["id"], u["title"], _location(u), f"{size.get('bucket')} ({driver})", hours])
+        row = [u["id"], u["title"], _location(u), f"{size.get('bucket')} ({driver})"]
+        rows.append([*row, _hours(_unit_hours(u)) or "no estimate"] if doc.in_hours else row)
     return [
-        *_table(["Unit", "What", "Where", "Size", "Hours"], rows),
+        *_table(["Unit", "What", "Where", "Size", *(["Hours"] if doc.in_hours else [])], rows),
         *_more(len(ids), len(shown), "unit"),
     ]
 
@@ -593,7 +655,7 @@ def _files_line(pkg: Mapping[str, Any]) -> list[str]:
 def _effort_lines(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     breakdown = (pkg.get("effort") or {}).get("breakdown") or {}
     shown = {k: v for k, v in breakdown.items() if k != "units"}
-    lines = ["", f"**Effort**: {_effort([pkg])}"]
+    lines = ["", f"**Effort**: {doc.effort([pkg])}"]
     if shown:
         lines += ["", _line(f"Breakdown: {_value(shown)}.")]
     return [*lines, "", *_unit_rows(doc, pkg)]
@@ -628,6 +690,8 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
 
 
 def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    if not pkg.get("units"):
+        return _card_head(doc, pkg)  # closed: the scope line says so
     return [
         *_card_head(doc, pkg),
         *_files_line(pkg),
@@ -750,7 +814,7 @@ def _method(doc: _Doc) -> list[str]:
         "origin, a leaked provider key in any file), confidence high or medium, and a kind the "
         "finding precision table sizes for its language. Units group into work packages by "
         "repository, component and theme. A unit a reviewer marked false positive or "
-        "acknowledged leaves the sold scope and stays counted.",
+        "acknowledged leaves the scope and stays counted.",
         *_precision(doc),
         "",
         "### Effort model",

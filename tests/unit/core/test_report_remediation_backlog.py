@@ -452,7 +452,7 @@ def test_package_fields_from_units() -> None:
         "missing": [],
     }
     assert pkg["agent_plans"] == {"units": [small["id"]], "share": 0.25}
-    assert pkg["acceptance"][0] == "units resolved"
+    assert pkg["acceptance"][0] == "all 2 units resolved"
 
 
 def test_unit_weight_reads_hours_when_a_sizer_wrote_them() -> None:

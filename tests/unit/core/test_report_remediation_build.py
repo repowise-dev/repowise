@@ -4,6 +4,7 @@ baseline round trip."""
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import csv
 import io
@@ -324,6 +325,13 @@ def test_json_is_the_document(tmp_path: Path) -> None:
     check_document(json.loads(result.output))
 
 
+@pytest.mark.parametrize("key", ["repos", "sections", "roadmap"])
+def test_a_null_row_is_refused_before_a_renderer_reads_it(key: str) -> None:
+    doc = {**_fixture(), key: [None]}
+    with pytest.raises(RemediationError, match=f"{key}: an entry is not an object"):
+        check_document(doc)
+
+
 @pytest.mark.parametrize("text", ["null", "[1]", '{"kind": "remediation", "units": ["a"]}'])
 def test_a_malformed_document_is_a_usage_error(tmp_path: Path, text: str) -> None:
     path = tmp_path / "bad.json"
@@ -349,7 +357,7 @@ def test_from_refuses_options_that_only_apply_when_building() -> None:
 
 
 def test_new_packages_depend_on_frozen_ones_and_withdrawn_units_leave_them() -> None:
-    from repowise.core.report.remediation.backlog import BacklogContext
+    from repowise.core.report.remediation.backlog import BacklogContext, unit_weight
     from repowise.core.report.remediation.build import _plan_against_baseline
 
     doc = _fixture()
@@ -366,7 +374,12 @@ def test_new_packages_depend_on_frozen_ones_and_withdrawn_units_leave_them() -> 
         "quick_wins": [],
     }
     backlog = _plan_against_baseline(
-        units, baseline, context=BacklogContext(), grouping={}, payoff=None
+        units,
+        baseline,
+        context=BacklogContext(),
+        grouping={},
+        weight=unit_weight,
+        payoff=None,
     )
     by_id = {p["id"]: p for p in backlog.packages}
     assert by_id[tests_pkg["id"]]["units"] == []  # acknowledged: out of the sold scope
@@ -375,3 +388,185 @@ def test_new_packages_depend_on_frozen_ones_and_withdrawn_units_leave_them() -> 
     for pkg in new:
         assert {"package": secret_pkg["id"], "rule": "dep.secrets_first"} in pkg["depends_on"]
         assert pkg["phase"] >= by_id[secret_pkg["id"]]["phase"]
+
+
+async def _add_key(root: Path, path: str) -> None:
+    from repowise.core.persistence.models import SecurityFinding
+
+    async with _store(root) as session:
+        rid = await _repo_id(session)
+        session.add(
+            SecurityFinding(
+                repository_id=rid,
+                file_path=path,
+                kind="aws_access_key",
+                severity="high",
+                line_number=9,
+                commit_sha="",
+                snippet="AWS_KEY = 'AKIA1234567890ABCDEF'",
+            )
+        )
+
+
+async def _drop_key(root: Path, path: str) -> None:
+    from sqlalchemy import delete
+
+    from repowise.core.persistence.models import SecurityFinding
+
+    async with _store(root) as session:
+        await session.execute(delete(SecurityFinding).where(SecurityFinding.file_path == path))
+
+
+@contextlib.asynccontextmanager
+async def _store(root: Path):
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(root / '.repowise' / 'wiki.db').as_posix()}")
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
+async def _repo_id(session: Any) -> str:
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Repository
+
+    return (await session.execute(select(Repository.id))).scalar_one()
+
+
+async def test_two_reruns_keep_the_first_baselines_sizes_and_earlier_progress(shop: Path) -> None:
+    await _add_key(shop, "api/c.py")
+    first = await build_remediation([("shop", shop)], _scope())
+    secrets = {u["id"] for u in first["units"] if u["kind"] == "aws_access_key"}
+    pkg_id = next(p["id"] for p in first["packages"] if secrets <= set(p["units"]))
+    assert len(secrets) == 2
+
+    await _drop_key(shop, "api/c.py")  # and the file is not on disk: removed
+    second = await build_remediation(
+        [("shop", shop)], _scope(), baseline=json.loads(json.dumps(first))
+    )
+    third = await build_remediation(
+        [("shop", shop)], _scope(), baseline=json.loads(json.dumps(second))
+    )
+    for run, doc in ((2, second), (3, third)):
+        pkg = next(p for p in doc["packages"] if p["id"] == pkg_id)
+        assert set(pkg["baseline_units"]) == secrets == set(pkg["baseline_sizes"])
+        assert len(pkg["units"]) == 1 and len(pkg["files"]) == 1
+        assert pkg["scope"].startswith("1 unit in 1 file")
+        assert pkg["acceptance"][0] == "the unit resolved"
+        row = next(r for r in doc["delta"]["packages"] if r["id"] == pkg_id)
+        assert doc["delta"]["run"] == run
+        assert (row["units_resolved"], row["units_total"]) == (1, 2)
+        assert (row["size_points_resolved"], row["size_points_total"]) == (1, 2)
+        assert validate(doc) == []
+    assert [p["id"] for p in third["packages"]] == [p["id"] for p in first["packages"]]
+
+
+def _rerun(units: list[dict[str, Any]], baseline: dict[str, Any], weight: Any = None) -> Any:
+    from repowise.core.report.remediation.backlog import (
+        BacklogContext,
+        link_tests_first,
+        unit_weight,
+    )
+    from repowise.core.report.remediation.build import _plan_against_baseline
+
+    return _plan_against_baseline(
+        link_tests_first(units),
+        baseline,
+        context=BacklogContext(),
+        grouping={},
+        weight=weight or unit_weight,
+        payoff=None,
+    )
+
+
+@pytest.mark.parametrize("status", ["open", "ack"])
+def test_a_new_unit_never_duplicates_the_test_unit_a_baseline_package_holds(status: str) -> None:
+    doc = _fixture()
+    tests_pkg = next(p for p in doc["packages"] if p["theme"] == "tests")
+    held = next(u for u in doc["units"] if u["id"] in tests_pkg["units"])
+    complexity = next(
+        u for u in doc["units"] if u["theme"] == "complexity" and u["tests"]["missing"]
+    )
+    # A stored finding, not the planner's own characterization unit, so its id differs.
+    held.update(id="ru_0123456789ab", kind="untested_complexity", status=status)
+    tests_pkg.update(units=[held["id"]], depends_on=[])
+    baseline = {**doc, "units": [held], "packages": [tests_pkg], "quick_wins": []}
+
+    backlog = _rerun([held, complexity], baseline)
+
+    assert [u["id"] for u in backlog.units if u["theme"] == "tests"] == [held["id"]]
+    (new,) = [p for p in backlog.packages if p["id"].endswith("-r2")]
+    assert new["units"] == [complexity["id"]]
+    edge = {"package": tests_pkg["id"], "rule": "dep.tests_first"}
+    assert (edge in new["depends_on"]) is (status == "open")
+
+
+def test_a_baseline_package_follows_its_open_units() -> None:
+    doc = _fixture()
+    pkg = next(p for p in doc["packages"] if p["theme"] == "complexity")
+    gone, kept = pkg["units"]
+    units = [u for u in doc["units"] if u["id"] != gone]
+
+    after = next(p for p in _rerun(units, doc).packages if p["id"] == pkg["id"])
+    assert after["units"] == [kept] and after["baseline_units"] == [gone, kept]
+    assert after["files"][0]["functions"] == ["late_fee"]
+    assert after["scope"].startswith("1 unit in 1 file and 1 function.")
+    assert (after["title"], after["phase"]) == (pkg["title"], pkg["phase"])
+
+    none = [u for u in units if u["id"] != kept]
+    backlog = _rerun(none, doc)
+    closed = next(p for p in backlog.packages if p["id"] == pkg["id"])
+    assert closed["files"] == [] and closed["effort"]["size_points"] == 0
+    assert closed["scope"] == "No unit of this package is open in this run."
+    text = render_markdown(
+        {**doc, "units": backlog.units, "packages": backlog.packages, "quick_wins": []}
+    )
+    assert f"| {pkg['title']} | closed |" in text
+
+
+async def test_a_partial_estimate_groups_in_hours_and_says_it_is_partial(shop, registered) -> None:
+    class Partial(_HoursSizer):
+        def size_unit(self, unit: dict[str, Any], profile: dict[str, Any]) -> Any:
+            path = unit["locations"][0]["path"]
+            return None if path == "api/c.py" else super().size_unit(unit, profile)
+
+    registered(remediation_sizers, "partial", Partial())
+    await _add_key(shop, "api/c.py")
+    doc = await build_remediation([("shop", shop)], _scope(), sizer="partial")
+    unsized = [u for u in doc["units"] if u["effort"] is None]
+    assert len(unsized) == 1 and len(doc["units"]) == 2
+    text = render_markdown(doc)
+    assert "partial: 1 unit with no estimate" in text
+    assert "no estimate |" in text
+
+
+def test_one_measure_weighs_every_unit_of_a_run() -> None:
+    from repowise.core.report.remediation.build import _weigher
+
+    def unit(bucket: str, hours: float | None) -> dict[str, Any]:
+        effort = {"hours": [hours, hours, hours]} if hours else None
+        return {"size": {"bucket": bucket}, "effort": effort}
+
+    sized, unsized = unit("M", 20.0), unit("XL", None)
+    weigh = _weigher([sized, unsized])
+    assert weigh(sized) == 20.0 and weigh(unsized) == 50.0  # 10 h a point, 5 points
+    assert _weigher([unsized])(unsized) == 5.0  # no hours at all: size points
+
+
+def test_critical_risks_leave_hotspots_in_their_own_column() -> None:
+    text = render_markdown(_fixture())
+    row = next(line for line in text.splitlines() if line.startswith("| 9 size points | 5 |"))
+    assert row == "| 9 size points | 5 | 2 | 2 | 1 | 18% |"
+    assert "A size point is a relative size, not hours." in text
+    assert "(secrets first)" in text and "dep.secrets_first" not in text
+
+
+def test_a_shared_database_is_named_when_the_repo_has_no_index(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_DB_URL", "sqlite:///elsewhere.db")
+    result = CliRunner().invoke(remediation_command, [str(tmp_path), "--no-workspace"])
+    assert result.exit_code == 1
+    assert "not the database REPOWISE_DB_URL names" in " ".join(result.output.split())

@@ -193,13 +193,16 @@ refactoring plan is attached to a unit only when its plan type is cleared for
 the language. What is not sized is counted under `observations` by theme, kind
 and reason.
 `repowise mark` takes a unit id as it takes a repo report item id. The answer
-goes to the same stored rows, so it shows in both reports.
+goes to the same stored rows, so it shows in both reports. Run it in the
+repository the unit belongs to. An id from a workspace report resolves there too.
 
 `repowise report remediation` builds the document over a repository or every
 workspace member. Units are sized by a sizer on the `remediation-sizer` seam.
 The default, `buckets`, writes no hours. Packages and phases are counted in
 size points (S 1, M 2, L 3, XL 5). A sizer plugin writes hours per unit and per
-package, and packages then group in hours. The `sizing` block records the sizer, its profile
+package, and packages then group in hours. A unit the sizer leaves without hours
+is grouped at the run's own hours per size point, and Markdown marks every hour
+total that misses a unit as partial. The `sizing` block records the sizer, its profile
 and every value it used. JSON is the canonical document. Markdown, CSV and any
 `remediation-renderer` plugin render that document and never read the index,
 so `--from remediation.json` renders it on another machine. Each repository
@@ -223,6 +226,7 @@ the share of scored production NLOC at Needs work or At risk, critical risks ope
 provider keys, advisories shown `package_called` or `imported`, and At risk hotspots
 with a bug fix in about six months), test reach, bus factor 1 on components
 declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
+Markdown shows the At risk hotspots in a column of their own, beside the keys and advisories.
 
 Each repository, and each component inside one, gets a disposition from two
 measured axes. Change activity is the commits in the last 90 indexed days
@@ -283,7 +287,8 @@ counted as progress). A unit that moved to another file, as a Split File does, s
 under its new id instead of reading as resolved plus new. Two runs under different analyzer
 stamps set `comparable: false`, and nothing counts as progress.
 
-Baseline work packages keep their ids and units. Units new since the baseline go to new
+Baseline work packages keep their ids, phases and units. Their scope, files, effort
+and acceptance follow the units still open, and a package with none left reads closed. Units new since the baseline go to new
 packages with an `-r2` suffix on the first re-run, `-r3` on the next. Each package reports
 units resolved and the size points or hours resolved, read from the baseline's own
 estimate. A unit resolved in one re-run stays in its package's total on the next. KPIs (health, at-risk share, live secrets, reached advisories, high-tier dead
