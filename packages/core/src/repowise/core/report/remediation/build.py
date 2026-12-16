@@ -49,6 +49,8 @@ from repowise.core.report.remediation.finding_precision import (
 )
 from repowise.core.report.remediation.member import MemberEvidence, read_member_evidence
 from repowise.core.report.remediation.model import (
+    DISPOSITIONS,
+    PHASES,
     REMEDIATION_KIND,
     REMEDIATION_SCHEMA_VERSION,
     Package,
@@ -330,12 +332,21 @@ async def _read_all(
     return entries, found
 
 
+def _check_overrides(profile: Mapping[str, Any]) -> None:
+    for key, allowed in (("phase_overrides", PHASES), ("disposition_overrides", DISPOSITIONS)):
+        for name, value in (profile.get(key) or {}).items():
+            if value not in allowed:
+                raise ValueError(f"{key}: {name}: {value!r} is not one of {list(allowed)}")
+
+
 def load_profile(sizer: str | None, sizing: Path | None) -> tuple[Sizer, dict[str, Any]]:
     """The sizer and its loaded profile. A profile that cannot be read raises
     :class:`RemediationError`; an unknown sizer raises ``KeyError``."""
     try:
         _, chosen = resolve_sizer(sizer, sizing)
-        return chosen, chosen.load(sizing)
+        profile = chosen.load(sizing)
+        _check_overrides(profile)
+        return chosen, profile
     except (OSError, ValueError, yaml.YAMLError) as exc:
         name = Path(sizing).name if sizing else "the sizing profile"
         raise RemediationError(f"{name}: {exc}") from exc

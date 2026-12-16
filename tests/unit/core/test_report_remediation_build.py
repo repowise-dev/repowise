@@ -633,3 +633,11 @@ def test_a_closed_package_takes_no_heat_map_row() -> None:
     next(p for p in doc["packages"] if p["repo"] == "portal")["units"] = []
     heat = heat_map(doc)
     assert heat["by"] == "component" and "(root)" not in heat["rows"]
+
+
+@pytest.mark.parametrize("line", ["phase_overrides: {wp-a: 9}", "disposition_overrides: {a: keep}"])
+def test_an_unknown_override_value_is_a_usage_error(tmp_path: Path, line: str) -> None:
+    profile = tmp_path / "p.yaml"
+    profile.write_text(line + "\n", encoding="utf-8")
+    result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
+    assert result.exit_code == 2 and "is not one of" in " ".join(result.output.split())

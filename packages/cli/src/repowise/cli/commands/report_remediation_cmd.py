@@ -16,6 +16,7 @@ from typing import Any
 import click
 
 from repowise.cli.commands.report_assessment_cmd import warn_failed_sections
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     cross_repo_cut_inputs,
     err_console,
@@ -74,11 +75,14 @@ def _build(target: Any, **options: Any) -> dict[str, Any]:
         # Ceiling: members are read from their own wiki.db, as `report estate` reads them.
         # Reading a shared database needs the workspace store opener to resolve it too.
         if get_configured_db_url() is not None:
-            raise click.ClickException(
+            raise reasoned_error(
                 f"No .repowise/wiki.db in {repos[0][1]}. `report remediation` reads a repo's own "
-                "index, not the database REPOWISE_DB_URL names."
+                "index, not the database REPOWISE_DB_URL names.",
+                reason="no_index",
             )
-        raise click.ClickException(f"No index for {repos[0][1]}. Run `repowise init` there first.")
+        raise reasoned_error(
+            f"No index for {repos[0][1]}. Run `repowise init` there first.", reason="no_index"
+        )
     # Dead code another member uses is cut, as the assessment report cuts it.
     contexts = {
         root: {"cross_repo": cross_repo_cut_inputs(root, target.ws_root)} for _, root in repos
@@ -86,7 +90,7 @@ def _build(target: Any, **options: Any) -> dict[str, Any]:
     try:
         return run_async(build_remediation(repos, scope, contexts=contexts, **options))
     except RemediationError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="invalid_document") from exc
 
 
 def _check_from(from_path: Path | None, *building: Any) -> None:
