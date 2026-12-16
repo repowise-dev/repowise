@@ -487,7 +487,9 @@ def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
         if count:
             rows.append(
                 _runtime_grammar_row(
-                    grammar, f"the {grammar.upper()} queries in {count:,} files would be skipped"
+                    grammar,
+                    f"string-literal {grammar.upper()} queries in up to {count:,} files "
+                    "would be skipped",
                 )
             )
     return rows

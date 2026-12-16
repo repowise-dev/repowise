@@ -93,7 +93,8 @@ _RUNTIME_DOWNLOAD_PACKAGE = "tree_sitter_language_pack"
 # A pre-staged language-pack cache, for machines with no network.
 GRAMMAR_DIR_ENV = "REPOWISE_GRAMMAR_DIR"
 # Runtime grammars with no file language of their own, mapped to the languages
-# whose files are read with them: Apex re-parses its inline SOQL and SOSL, and
+# whose files are read with them: Apex re-parses queries passed as string
+# literals (``Database.query``, ``Search.query``) with them, and
 # ``.soql`` files are read with the SOQL grammar.
 EMBEDDED_RUNTIME_GRAMMARS: dict[str, tuple[str, ...]] = {
     "soql": ("apex", "soql"),

@@ -372,10 +372,10 @@ def test_an_update_names_a_failed_grammar_and_records_it_as_degraded(
     assert entries[0].startswith("COBOL grammar unavailable: 1 files indexed without symbols")
 
 
-def test_inline_soql_reads_the_staged_grammar_dir(
+def test_string_literal_soql_reads_the_staged_grammar_dir(
     fresh_registry: None, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Apex's inline queries load through the shared loader, so the staged cache applies."""
+    """Apex's string-literal queries load through the shared loader, so the staged cache applies."""
     import tree_sitter_language_pack as pack
     import tree_sitter_python
 
@@ -430,8 +430,8 @@ def test_doctor_reports_the_query_grammars_an_apex_repo_needs(
         ("SOQL grammar", False),
         ("SOSL grammar", False),
     ]
-    assert "the SOQL queries in 2 files would be skipped" in rows[1].detail
-    assert "the SOSL queries in 1 files would be skipped" in rows[2].detail
+    assert "SOQL queries in up to 2 files would be skipped" in rows[1].detail
+    assert "SOSL queries in up to 1 files would be skipped" in rows[2].detail
     assert offline_pack == []
 
 

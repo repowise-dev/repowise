@@ -84,7 +84,7 @@ instead.
    ```
 
 3. The COBOL, Apex, Perl and Tcl grammars, and the SOQL and SOSL grammars
-   Apex reads its inline queries with, download on first use. Run
+   Apex reads string-literal queries with, download on first use. Run
    `repowise grammars fetch grammars/` on a connected machine, copy
    `grammars/` across and set `REPOWISE_GRAMMAR_DIR` to it. `repowise doctor`
    reports each grammar the repo needs and whether it is cached.
