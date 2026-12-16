@@ -227,6 +227,9 @@ provider keys, advisories shown `package_called` or `imported`, and At risk hots
 with a bug fix in about six months), test reach, bus factor 1 on components
 declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
 Markdown shows the At risk hotspots in a column of their own, beside the keys and advisories.
+A risk with nothing to check (no advisory file imported, no git history) is `null` in the
+row and reads as not checked, never as 0. The estate's share at risk weighs each
+repository by its scored code.
 
 Each repository, and each component inside one, gets a disposition from two
 measured axes. Change activity is the commits in the last 90 indexed days
@@ -243,7 +246,8 @@ A quiet component declared `repowise.dev/criticality: critical` with a critical
 risk open in its files moves to Invest. A quiet repository moves when one of its
 components is declared critical and the repository has a critical risk open. A sizing profile can override a disposition by repo
 or `repo/component` (`disposition_overrides`), and the basis keeps the measured
-one. A row with no git history or no scored production file gets no
+one. The quadrant in the report places each repository by the two axes alone (`quadrant`
+in the row) and names a disposition set otherwise beside it. A row with no git history or no scored production file gets no
 disposition. The axes are change activity and code health, not business value.
 
 #### The change report period

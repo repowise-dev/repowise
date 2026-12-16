@@ -189,6 +189,8 @@ class _Collector:
         metric = self.files.metric(path)
         if metric is not None:
             out["nloc"] = int(metric.nloc or 0)
+            if metric.score is not None:
+                extra.setdefault("file_health", float(metric.score))
             if metric.max_ccn is not None:
                 out["ccn"] = int(metric.max_ccn)
             if metric.line_coverage_pct is not None:

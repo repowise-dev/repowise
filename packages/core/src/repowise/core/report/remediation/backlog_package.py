@@ -206,7 +206,9 @@ def _lead_note(unit: Unit) -> str:
 
 def _scope(group: Group, files: list[PackageFile], lead: Unit) -> str:
     functions = sum(len(f["functions"]) for f in files)
-    where = f"{_plural(len(group.units), 'unit')} in {_plural(len(files), 'file')}"
+    where = _plural(len(group.units), "unit")
+    if files:  # a knowledge unit names a component, not files
+        where += f" in {_plural(len(files), 'file')}"
     if functions:
         where += f" and {_plural(functions, 'function')}"
     folded = ""

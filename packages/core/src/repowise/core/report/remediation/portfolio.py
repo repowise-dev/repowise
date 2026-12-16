@@ -41,7 +41,7 @@ from typing import Any
 
 from repowise.core.report.index_coverage import coverage_caveat, coverage_for
 from repowise.core.report.model import ReportContext
-from repowise.core.report.remediation.model import DISPOSITIONS, THEMES, PortfolioRow
+from repowise.core.report.remediation.model import DISPOSITIONS, THEMES, Disposition, PortfolioRow
 
 #: Health below this is low on the quadrant's y axis (the 1-10 file health scale).
 HEALTH_LINE = 7.0
@@ -95,10 +95,14 @@ def _health(rows: list[Any], hotspots: set[str]) -> dict[str, float | None]:
     }
 
 
+def _scored_nloc(rows: list[Any]) -> int:
+    return sum(max(r.nloc or 0, 1) for r in rows)
+
+
 def _at_risk_share(rows: list[Any]) -> float | None:
     from repowise.core.analysis.health.grading import band_for
 
-    total = sum(max(r.nloc or 0, 1) for r in rows)
+    total = _scored_nloc(rows)
     if not total:
         return None
     low = sum(max(r.nloc or 0, 1) for r in rows if band_for(float(r.score)) in AT_RISK_BANDS)
@@ -187,18 +191,20 @@ async def _facts(ctx: ReportContext) -> dict[str, Any]:
     production, nloc = await _production(ctx)
     hotspots = await get_hotspot_file_paths(ctx.session, ctx.repository_id)
     advisories = await _reached_advisories(ctx)
+    activity = await load_activity(ctx.session, ctx.repository_id, everything)
+    fixed = await _at_risk_hotspots_fixed(ctx, production, hotspots) if activity.available else None
     facts = {
         "components": found.resolved.components,
         "files": files,
         "production": production,
         "nloc": nloc,
         "hotspots": hotspots,
-        "activity": await load_activity(ctx.session, ctx.repository_id, everything),
+        "activity": activity,
         "everything": everything,
         "risks": {
             "live_secrets": await _live_secrets(ctx),
             "reached_advisories": advisories,
-            "at_risk_hotspots_fixed": await _at_risk_hotspots_fixed(ctx, production, hotspots),
+            "at_risk_hotspots_fixed": fixed,
         },
     }
     ctx._cache["remediation_portfolio"] = facts
@@ -240,8 +246,9 @@ def _bus_factor_1(components: list[Any], rollups: dict[Any, dict[str, Any]]) -> 
     )
 
 
-def _risk_counts(risks: dict[str, Any]) -> dict[str, int]:
-    return {k: len(v or ()) for k, v in risks.items()}
+def _risk_counts(risks: dict[str, Any]) -> dict[str, int | None]:
+    """A count per critical risk; ``None``, never 0, for one with no evidence to count."""
+    return {k: None if v is None else len(v) for k, v in risks.items()}
 
 
 def _declared_critical(components: list[Any]) -> str | None:
@@ -266,12 +273,14 @@ async def portfolio_row(ctx: ReportContext) -> PortfolioRow:
         "languages": languages,
         "health": _health(rows, facts["hotspots"]),
         "at_risk_share": _at_risk_share(rows),
+        "scored_nloc": _scored_nloc(rows),
         "critical_risks": _risk_counts(facts["risks"]),
         "test_reach": _test_reach(rollups.get(None)),
         "bus_factor_1_critical": _bus_factor_1(facts["components"], rollups),
         "activity_90d": _activity(facts["activity"], facts["everything"]),
         "disposition": None,
         "disposition_basis": "",
+        "quadrant": None,
         "coverage_caveat": coverage_caveat(await coverage_for(ctx)),
         "criticality": _declared_critical(facts["components"]),
     }
@@ -288,7 +297,7 @@ async def component_axes(ctx: ReportContext) -> list[dict[str, Any]]:
     by_path = {r.file_path: r for r in facts["production"]}
     risk_paths = [
         *facts["risks"]["live_secrets"],
-        *facts["risks"]["at_risk_hotspots_fixed"],
+        *(facts["risks"]["at_risk_hotspots_fixed"] or ()),
     ]
     advisory_paths = facts["risks"]["reached_advisories"] or []
     out = []
@@ -340,6 +349,25 @@ def _y(health: Mapping[str, Any] | None) -> tuple[float | None, str]:
     return None, ""
 
 
+def _quadrant(
+    activity: Mapping[str, Any] | None, health: Mapping[str, Any] | None, reference: float
+) -> Disposition | None:
+    """The cell activity and health place a row in; ``None`` when either is unknown."""
+    y, _ = _y(health)
+    if activity is None or y is None:
+        return None
+    commits = int(activity.get("commits") or 0)
+    active = commits > 0 and commits >= reference
+    low = y < HEALTH_LINE
+    cells: dict[tuple[bool, bool], Disposition] = {
+        (True, True): "invest",
+        (True, False): "maintain",
+        (False, True): "contain",
+        (False, False): "leave",
+    }
+    return cells[(active, low)]
+
+
 def _measured(
     activity: Mapping[str, Any] | None,
     health: Mapping[str, Any] | None,
@@ -355,18 +383,12 @@ def _measured(
     if y is None:
         return None, "no production file has a health score"
     commits = int(activity.get("commits") or 0)
-    active = commits > 0 and commits >= reference[0]
-    low = y < HEALTH_LINE
+    disposition: str | None = _quadrant(activity, health, reference[0])
+    active, low = disposition in ("invest", "maintain"), disposition in ("invest", "contain")
     x_text = (
         f"{'active' if active else 'quiet'}: {commits} commit(s) in 90 days against {reference[1]}"
     )
     y_text = f"{y_label} {y:g} {'below' if low else 'at or above'} {HEALTH_LINE:g}"
-    disposition = {
-        (True, True): "invest",
-        (True, False): "maintain",
-        (False, True): "contain",
-        (False, False): "leave",
-    }[(active, low)]
     basis = f"{x_text}; {y_text}"
     if not active and critical and live_risks:
         disposition = "invest"
@@ -404,8 +426,9 @@ def assign_dispositions(
             row.get("health"),
             reference,
             critical=row.get("criticality") == CRITICAL,
-            live_risks=sum((row.get("critical_risks") or {}).values()),
+            live_risks=sum(n or 0 for n in (row.get("critical_risks") or {}).values()),
         )
+        row["quadrant"] = _quadrant(row.get("activity_90d"), row.get("health"), reference[0])
         row["disposition"], row["disposition_basis"] = _override(measured, row["repo"], overrides)
 
 

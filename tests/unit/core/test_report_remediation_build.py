@@ -619,6 +619,8 @@ def test_an_edge_a_frozen_package_will_not_get_never_blocks_a_new_one() -> None:
 
 def test_markdown_survives_zero_hours_and_a_plugin_weight_list() -> None:
     doc = _fixture()
+    for unit in doc["units"]:
+        unit["effort"] = {"hours": [0.0, 0.0, 0.0]}
     doc["sizing"]["values"] = {"bucket_weights": [1, 2, 3, 5]}
     for pkg in doc["packages"]:
         pkg["effort"]["hours"] = [0, 0, 0]
@@ -649,3 +651,49 @@ def test_an_override_that_is_not_a_mapping_is_a_usage_error(tmp_path: Path, line
     profile.write_text(line + "\n", encoding="utf-8")
     result = CliRunner().invoke(remediation_command, [str(tmp_path), "--sizing", str(profile)])
     assert result.exit_code == 2 and "expected a mapping" in " ".join(result.output.split())
+
+
+def test_missing_evidence_never_reads_as_a_zero() -> None:
+    doc = _fixture()
+    for row in doc["portfolio"]:
+        row["critical_risks"] = {
+            "live_secrets": 0,
+            "reached_advisories": None,
+            "at_risk_hotspots_fixed": None,
+        }
+    text = render_markdown(doc)
+    assert "| not fully checked | n/a |" in text
+    assert "0 live secrets; reached advisories not checked" in text
+    assert "0 (advisories not checked)" in text
+    doc["portfolio"][0]["critical_risks"]["reached_advisories"] = 2
+    text = render_markdown(doc)
+    assert "| 2 or more |" in text
+    assert "2 reached advisories, not checked in 1 of 2 repositories" in text
+    assert "0 live credentials and 2 reached advisories need containment first." in text
+
+
+def test_the_quadrant_places_by_measure_and_names_what_was_set() -> None:
+    doc = _fixture()
+    lending, portal = doc["portfolio"]
+    lending.update(quadrant="leave", disposition="invest")
+    portal.update(quadrant=None, disposition=None)
+    text = render_markdown(doc)
+    assert "Leave: lending (set to invest)" in text and "Invest: none" in text
+    assert "Not placed, with no history or no health score: portal." in text
+
+
+def test_at_risk_share_weighs_scored_code() -> None:
+    doc = _fixture()
+    doc["portfolio"][0].update(at_risk_share=0.5, nloc=99_000, scored_nloc=1_000)
+    doc["portfolio"][1].update(at_risk_share=0.1, nloc=1_000, scored_nloc=1_000)
+    assert "| 30% |" in render_markdown(doc)
+
+
+def test_the_lowest_health_comes_from_the_evidence_not_the_order() -> None:
+    doc = _fixture()
+    assert "lowest file health" not in render_markdown(doc)  # no unit carries a file health
+    for pkg, health in zip(doc["packages"], (6.0, 2.5, 4.0), strict=False):
+        unit = next(u for u in doc["units"] if u["id"] == pkg["units"][0])
+        unit["facts"].setdefault("extra", {})["file_health"] = health
+    title = doc["packages"][1]["title"]
+    assert f"The lowest file health is in {title}: 2.5 of 10." in render_markdown(doc)
