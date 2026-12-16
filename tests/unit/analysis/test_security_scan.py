@@ -2569,6 +2569,11 @@ class TestValueNamesSomething:
             'var accentToken = "var(--accent, #61a8ff)";\n',
             "const REDACTED_LINK_TOKEN = '[link removed]';\n",
             'private const string IdToken = "[GTM_ID]";\n',
+            'private const string PrivateDataToken = "PrivateData";\n',
+            'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',
+            'static final String THIRD_PARAM_TOKEN = "&client_secret=";\n',
+            'String token = "license-provenance-" + id + ".json";\n',
+            'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
             "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
             'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
             # A message and a slot a tool fills in.
@@ -2598,6 +2603,7 @@ class TestValueNamesSomething:
             'WEBHOOK_SECRET = "https://hooks.acme.dev/services/7f3a/92e1/4b6d/8c20"\n',
             'PASSWORD = "oak and river cloud amber stone 8Qv2#N4r"\n',
             'PASSWORD = "p9!{salt}!q5"\n',
+            'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
             'PASSWORD = "correct horse and battery staple pony"\n',
             'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
@@ -2612,6 +2618,8 @@ class TestValueNamesSomething:
             'newPassword = "newPasswordString"\n',
             'USER_PROPERTY_CHANGE_PASSWORD = "forcePassword"\n',
             'API_TOKEN = "productionAccessKey"\n',
+            'OPTION_PASSWORD = "send-mail-password"\n',
+            'SESSIONCONFIGTOKEN = "sessionconfigurationdata"\n',
             'COOKIE_SECRET = "OceanBisonCactusSunset"\n',
             # A vendor's public client key.
             'POSTHOG_API_KEY = "phc_' + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo" + '"\n',
