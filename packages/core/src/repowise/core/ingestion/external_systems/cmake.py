@@ -273,9 +273,21 @@ def _local_source(cmd: _Command) -> str | None:
     return source if _RELATIVE_LITERAL.fullmatch(source) else None
 
 
+def _first_declarations(text: str) -> Iterator[_Command]:
+    """A prior FetchContent declaration can win even when it is conditional."""
+    declared: set[str] = set()
+    for cmd in _scan_commands(_SOURCE_TOKENS.sub(_source_token, text), strict=True):
+        if cmd.name == "fetchcontent_declare" and cmd.args:
+            name = cmd.args[0].lower()
+            if name in declared:
+                continue
+            declared.add(name)
+        yield cmd
+
+
 def _top_level_commands(text: str) -> Iterator[_Command]:
     blocks: list[str] = []
-    for cmd in _scan_commands(_SOURCE_TOKENS.sub(_source_token, text), strict=True):
+    for cmd in _first_declarations(text):
         if cmd.name in _BLOCKS:
             blocks.append("end" + cmd.name)
         elif blocks and cmd.name == blocks[-1]:
@@ -292,14 +304,7 @@ def local_source_dirs(path: Path) -> Iterator[str]:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         return
-    declared: set[str] = set()
     for cmd in _top_level_commands(text):
-        if cmd.name == "fetchcontent_declare" and cmd.args:
-            # First declaration wins, even if it specified a remote source.
-            name = cmd.args[0].lower()
-            if name in declared:
-                continue
-            declared.add(name)
         if source := _local_source(cmd):
             yield source
 

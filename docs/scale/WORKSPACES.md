@@ -178,7 +178,7 @@ Test trees and test-named files are skipped, since a route or topic that exists 
 
 ### Package Dependency Scanning
 
-repowise reads package manifests (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `.csproj`, and Maven `pom.xml`) to detect when one repo depends on another as a package or project. A dependency links through a local path into a sibling repo, or a package name exactly one sibling repo publishes. Maven matching reads files only and never runs Maven or downloads artifacts. Details are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#package-matching).
+repowise reads package manifests (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `.csproj`, CMake `CMakeLists.txt`, and Maven `pom.xml`) to detect when one repo depends on another as a package or project. A dependency links through a local path into a sibling repo, or a package name exactly one sibling repo publishes. Maven matching reads files only and never runs Maven or downloads artifacts. Details are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#package-matching).
 
 ---
 

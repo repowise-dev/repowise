@@ -233,6 +233,22 @@ class TestCMakePaths:
         _text(app / "CMakeLists.txt", text)
         assert _deps({"app": app, "shared": shared}) == []
 
+    def test_conditional_first_declaration_only_shadows_the_same_name(self, tmp_path: Path) -> None:
+        app, shared, other = tmp_path / "app", tmp_path / "shared", tmp_path / "other"
+        shared.mkdir()
+        other.mkdir()
+        _text(
+            app / "CMakeLists.txt",
+            "if(USE_REMOTE)\n"
+            "  FetchContent_Declare(lib URL https://example.org/lib)\n"
+            "endif()\n"
+            "FetchContent_Declare(LIB SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)\n"
+            "FetchContent_Declare(other SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../other)\n",
+        )
+        assert _deps({"app": app, "shared": shared, "other": other}) == [
+            ("app", "other", "CMakeLists.txt", "cmake_path", "")
+        ]
+
     def test_missing_and_aliased_roots_are_not_targets(self, tmp_path: Path) -> None:
         app, shared = tmp_path / "app", tmp_path / "shared"
         _text(app / "CMakeLists.txt", "add_subdirectory(../shared out)")
