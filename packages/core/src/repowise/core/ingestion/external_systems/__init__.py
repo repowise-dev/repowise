@@ -66,7 +66,7 @@ def _matches_pattern(filename: str) -> ModuleType | None:
     lower = filename.lower()
     if lower.startswith("requirements") and lower.endswith(".txt"):
         return pypi
-    if lower.endswith(".csproj"):
+    if lower.endswith(".csproj") or lower == "packages.config":
         return nuget
     if lower.endswith(".gemspec"):
         return gem
