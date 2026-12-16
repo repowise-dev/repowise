@@ -19,7 +19,10 @@ from repowise.core.analysis.health.dataflow import (
     analyze_file,
     find_extractions,
 )
-from repowise.core.analysis.health.dataflow.dialects.csharp import awaits_context_free
+from repowise.core.analysis.health.dataflow.dialects.csharp import (
+    awaits_context_free,
+    tied_locals,
+)
 from repowise.core.analysis.health.refactoring.extract_method import (
     ExtractMethodDetector,
     host_is_async,
@@ -458,6 +461,9 @@ def test_csharp_call_is_plainly_awaited_when_an_await_keeps_the_context(replacem
         ("await using var t = session.S(r).ConfigureAwait(false);", True),
         ("Func<Task> f = async () => await session.S(r);", False),
         ("await session.S(r).ConfigureAwait(true);", False),
+        # The outer await, and the disposal, keep the context.
+        ("await session.S(await session.T(r).ConfigureAwait(false));", False),
+        ("await using var t = await session.S(r).ConfigureAwait(false);", False),
     ],
 )
 def test_csharp_awaits_context_free(replacement: str, expected: bool):
@@ -507,3 +513,16 @@ def test_csharp_span_using_a_ref_it_does_not_return_is_refused(old: str, new: st
     plans, refused = _csharp_refusals(src)
     assert "by_ref_lost" in refused
     assert plans == []
+
+
+def test_csharp_tied_locals_by_declaration():
+    src = """
+    class C { void F(ref int a, out int b, in int c, int d, scoped Span<int> e) {
+        ref int f = ref a;
+        foreach (ref var g in e) { }
+        foreach (var h in e) { }
+    } }
+    """
+    tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
+    assert tied.by_ref == {"a", "b", "f", "g"}
+    assert tied.stack_only == {"e"}

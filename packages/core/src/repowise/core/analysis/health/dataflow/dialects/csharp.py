@@ -76,7 +76,7 @@ CSHARP_TAGS = frozenset({"csharp", "razor"})
 _BY_REF = frozenset({"ref", "out"})
 # The types only a stack frame may hold: no async method takes or returns one.
 _STACK_ONLY = re.compile(r"(?:^|[\s.])(?:ReadOnly)?Span<")
-_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*false\s*\)[\s;)]*$")
+_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*false\s*\)$")
 
 # Callee node kinds that name a function/method, not a variable.
 _CALLEE_NAME_KINDS = frozenset({"generic_name", "qualified_name"})
@@ -416,7 +416,7 @@ def tied_locals(fn_node: Node) -> TiedLocals:
         node = stack.pop()
         stack.extend(node.named_children)
         typ = node.child_by_field_name("type")
-        if typ is None or node.type not in ("parameter", "variable_declaration"):
+        if typ is None or node.type not in ("parameter", "variable_declaration", _FOREACH):
             continue
         names = _declared_names(node)
         modifiers = {node_text(c) for c in node.children if c.type == "modifier"}
@@ -428,7 +428,10 @@ def tied_locals(fn_node: Node) -> TiedLocals:
 
 
 def _declared_names(node: Node) -> set[str]:
-    """What a parameter or a ``variable_declaration`` names."""
+    """What a parameter, a ``variable_declaration`` or a ``foreach`` names."""
+    if node.type == _FOREACH:
+        left = node.child_by_field_name("left")
+        return {node_text(left)} if left is not None else set()
     holders = [c for c in node.named_children if c.type == _DECLARATOR] or [node]
     names = (h.child_by_field_name("name") for h in holders)
     return {node_text(n) for n in names if n is not None}
@@ -445,14 +448,24 @@ def awaits_context_free(fn_node: Node, start: int, end: int) -> bool:
         if node.end_point[0] + 1 < start or node.start_point[0] + 1 > end:
             continue
         if node.type == "await":
-            if not _CONTEXT_FREE.search(_awaited_text(node.parent)):
+            if not all(_is_context_free(v) for v in _awaited(node.parent)):
                 return False
             found = True
         stack.extend(c for c in node.children if not DIALECT._is_scope_boundary(c))
     return found
 
 
-def _awaited_text(node: Node) -> str:
-    """*node* (``await x``, ``await foreach``, ``await using``) up to its body."""
-    body = node.child_by_field_name("body")
-    return "".join(node_text(c) for c in node.children if body is None or c.id != body.id)
+def _is_context_free(value: Node) -> bool:
+    """Whether awaited *value* is itself a ``.ConfigureAwait(false)`` call."""
+    return value.type == _INVOCATION and bool(_CONTEXT_FREE.search(node_text(value)))
+
+
+def _awaited(node: Node) -> list[Node]:
+    """The values *node* awaits: the operand of ``await x``, the stream of
+    ``await foreach``, the resources of ``await using``."""
+    if node.type == _FOREACH:
+        return [v for v in (node.child_by_field_name("right"),) if v is not None]
+    value = node.named_children[0]  # a ``using`` statement's body comes after it
+    if value.type != "variable_declaration":
+        return [value]
+    return [d.named_children[-1] for d in value.named_children if d.type == _DECLARATOR]
