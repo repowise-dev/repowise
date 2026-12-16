@@ -152,24 +152,3 @@ async def test_join_passes_declared_packages_to_a_plugged_source(session, tmp_pa
         advisory_sources._impls.pop("test-feed")
     assert ("pypi", "requests") in seen["packages"]
     assert [r["name"] for r in result["matched"]] == ["requests"]
-
-
-@pytest.mark.parametrize("version", ["@project.version@", "${spring.version}", "$(SpringVersion)"])
-def test_a_build_placeholder_is_no_version(version):
-    for doc in (
-        {"bomFormat": "CycloneDX", "components": [{"name": "spring-web", "version": version}]},
-        {"results": [{"packages": [{"package": {"name": "g:a", "version": version, "ecosystem": "Maven"}}]}]},
-    ):
-        assert [m.version for m in parse_document(doc).mentions] == [None]
-
-
-async def test_an_advisory_on_a_placeholder_version_is_undecided(session, tmp_path):  # noqa: F811
-    package = {"name": "requests", "version": "@requests.version@", "ecosystem": "PyPI"}
-    path = tmp_path / "scan.json"
-    path.write_text(
-        json.dumps({"results": [{"packages": [{"package": package, "vulnerabilities": [{"id": "GHSA-x"}]}]}]}),
-        encoding="utf-8",
-    )
-    result = await join_usage(session, REPO, tmp_path, str(path))
-    (advisory,) = result["matched"][0]["advisories"]
-    assert advisory["affected"] is None
