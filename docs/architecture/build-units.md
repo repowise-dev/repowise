@@ -12,6 +12,9 @@ questions:
 - Which units own this file?
 - Which in-repo units does a unit depend on, and which depend on it?
 
+Each unit also carries the runtime and framework versions its build files
+declare, with the file and line of each ([Declared versions](#declared-versions)).
+
 There is one model, available live on `GraphBuilder.build_units` during a
 build and from the store afterwards. Code that needs any of these answers reads
 units instead of reading a manifest. See
@@ -19,7 +22,8 @@ units instead of reading a manifest. See
 
 | File | Role |
 |---|---|
-| `build_units/model.py` | `BuildUnit` and `BuildUnitIndex` |
+| `build_units/model.py` | `BuildUnit`, `UnitFacts` and `BuildUnitIndex` |
+| `ingestion/declared_versions.py` | `DeclaredVersion`, one version with its file and line |
 | `build_units/collect.py` | `collect_build_units(ctx)`, the one entry point, and the `_ADAPTERS` registry |
 | `build_units/adapters/<ecosystem>.py` | One `units(ctx) -> Found` function per ecosystem |
 | `build_units/adapters/manifest_roots.py` | The fallback for every package root no adapter claimed |
@@ -40,6 +44,7 @@ Paths are relative to `packages/core/src/repowise/core/`.
 | `manifest` | Repo-relative path of the file that declares the unit |
 | `source` | The reader that produced it: `msbuild`, `cargo`, `gradle`, `npm-workspace`, `go-mod`, `maven`, `pyproject`, `pubspec`, `swiftpm`, `composer`, `pascal`, `sbt`, `cmake`, `manifest-root` |
 | `deps` | Sorted ids of the in-repo units this one depends on. Third-party dependencies are not units |
+| `facts` | `UnitFacts`: the runtime and framework versions the unit's build files declare. Empty when they declare none |
 
 `BuildUnitIndex` holds every unit by id and the owners of each file:
 
@@ -188,11 +193,11 @@ answer:
 ## Storage
 
 Three tables, created in migration `0129_build_units` and by `init_db` for
-local stores:
+local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
 
 | Table | Key | Holds |
 |---|---|---|
-| `build_units` | `(repository_id, unit_id)` | `ecosystem`, `name`, `root`, `manifest`, `source` |
+| `build_units` | `(repository_id, unit_id)` | `ecosystem`, `name`, `root`, `manifest`, `source`, and `facts_json` (the unit's `UnitFacts` as one JSON object, NULL when it declares none) |
 | `build_unit_deps` | `(repository_id, unit_id, dep_unit_id)` | One row per in-repo dependency |
 | `build_unit_files` | `(repository_id, path, unit_id)`, indexed on `(repository_id, unit_id)` | One row per file and owning unit |
 
@@ -217,6 +222,60 @@ local stores:
   from SQL carries its units without re-reading a manifest. It passes `None`
   for an empty index, so a store with no rows reads as "unknown", not as "no
   units".
+
+## Declared versions
+
+`UnitFacts` holds what a unit's build files say about its platform, as
+written. Nothing is inferred from a default, and no version is normalised or
+ordered here: `1.8` stays `1.8` and `v4.7.2` stays `v4.7.2`.
+
+| Field | Holds |
+|---|---|
+| `runtimes` | One `DeclaredVersion` per runtime the unit targets, with id `java`, `dotnet`, `dotnet-framework`, `python` or `node`. A .NET project gets one per target framework, so `net48;net8.0` gives a `dotnet-framework` and a `dotnet` entry |
+| `frameworks` | `spring-boot` and `spring-framework`, each once |
+| `sdk` | The `dotnet-sdk` version the nearest `global.json` at or above a .NET project pins |
+| `project_style` | `sdk` or `legacy` for a .NET project |
+
+A `DeclaredVersion` has `id`, `version`, `file` (repo-relative), `line`
+(1-based, 0 when the line could not be placed) and `via`. Each ecosystem's
+existing manifest reader produces them, so no build file is parsed twice:
+
+| Ecosystem | Reader | Runtime from | Frameworks from |
+|---|---|---|---|
+| Maven | `maven_model.load_maven_reactor` (`MavenProject.java`, `.frameworks`) | The effective POM's `maven-compiler-plugin` `<release>`, then `maven.compiler.release`, `<target>`, `maven.compiler.target`, `<source>`, `maven.compiler.source`, then `java.version` under a Spring Boot parent. Local parents and `<pluginManagement>` are inherited, and the module's own setting wins | `spring-boot` from an external `spring-boot-starter-parent` (or `spring-boot-dependencies`) parent, else a `spring-boot-dependencies` BOM import (`pom` type, `import` scope). `spring-framework` from a `spring-framework-bom` import or a pinned `spring-core` or `spring-context` |
+| Gradle | `external_systems/gradle.py` `DeclaredJvmVersions` | A toolchain `languageVersion` or `jvmToolchain(n)`, then `targetCompatibility`, `sourceCompatibility`, then Kotlin `jvmTarget`, in Groovy and Kotlin DSL | The `org.springframework.boot` plugin with a version, an `alias(libs.plugins.*)` resolved through `gradle/libs.versions.toml`, or a Boot plugin or BOM coordinate. A project applying the plugin without a version takes the one the root build script or settings script declares |
+| .NET | `resolvers/dotnet/msbuild.py` `declared_runtimes`, `declared_sdk` | `TargetFramework`, else `TargetFrameworks` (the SDK multi-targets only when the singular is empty), else legacy `TargetFrameworkVersion`, the last unconditioned value, from the project or else the nearest `Directory.Build.props`. `$(Name)` values are read from both files' literal properties. A sole `netstandard` target is kept under `dotnet` | None |
+| npm, Python, fallback | `external_systems/npm.py` `declared_node_engine`, `external_systems/pypi.py` `declared_requires_python` | `engines.node`; `[project] requires-python`, else Poetry's `python` dependency. A `manifest:` unit gets the runtime of the `package.json` or `pyproject.toml` at its root | None |
+
+A property only an external parent POM can define is kept as written:
+`<release>${java.version}</release>` under `spring-boot-starter-parent`
+gives version `${java.version}` with
+`via: "external parent org.springframework.boot:spring-boot-starter-parent:2.7.18"`.
+A reference nothing can define is left out.
+
+The repo-level tech stack (`ingestion/tech_stack.py`) reads its Java version
+and .NET target framework through the same readers.
+
+Ceilings:
+
+- **Gradle shared configuration is not applied.** `allprojects` and
+  `subprojects` blocks and convention plugins under build logic do not reach a
+  project, so a project configured only through them has no Java level.
+- **MSBuild reads the nearest `Directory.Build.props` only**, without its
+  `<Import>` chain, `Directory.Build.targets` or a conditioned target
+  framework. Unconditioned values count, and a `$(Name)` reference reads the
+  final literal value of `Name`, not its value at that point of evaluation.
+- **Maven compiler settings are read per plugin, not per execution.** An
+  `<execution>`'s own configuration and `<inherited>false</inherited>` are not
+  read.
+- **Gradle reads literals.** A `subprojects { }` block is skipped for the
+  project that declares it, and an expression (`JavaLanguageVersion.of(a + b)`)
+  is not evaluated.
+- **JSON and TOML lines are found by key.** The line is that of the first
+  matching key under the expected table or object name, so an identically
+  named key nested earlier can take its place.
+- **Python reads `pyproject.toml` only.** `setup.cfg` `python_requires` and
+  `setup.py` are not read.
 
 ## How precision is measured
 
