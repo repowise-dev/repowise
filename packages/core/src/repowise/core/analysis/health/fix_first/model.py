@@ -27,7 +27,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #: confirms (#6912), a measured hotspot with no next step is labelled and counted
 #: ``investigate``, not ``now`` (#6951, #6954), and a measured item carries its
 #: database time (#7012).
-FIX_FIRST_MODEL_VERSION = 5
+#:
+#: 6: a finding item is sized from the lines its fix touches (the function's
+#: code lines, or a line-bounded finding's own lines), not a default ``M``.
+FIX_FIRST_MODEL_VERSION = 6
 
 #: The tier a measured hotspot with no next step is labelled (``perf_units._perf_unit``):
 #: no rule names what its time is, so a person reads the function before

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from repowise.core.analysis.health.effort import effort_bucket
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.scoring import biomarker_dimension, ranked_severity
 from repowise.core.analysis.health.suggestions import suggestion_for
@@ -82,6 +83,7 @@ def _finding_unit(
     if led is None and marker in SIZE_MARKERS:
         # A size finding's step is only ever its leading plan's lift.
         first = None
+    effort = _finding_effort(lead, rank.shape, function or text.basename(path), led)
 
     def fields() -> dict[str, Any]:
         where = function or text.basename(path)
@@ -114,6 +116,7 @@ def _finding_unit(
                 validate(path, function, line, field(lead, "line_end")) if validate else None
             ),
             "context": files.context(path, function),
+            "effort": effort,
             **_finding_plan_fields(led, path, public_id),
         }
 
@@ -123,7 +126,7 @@ def _finding_unit(
         source_id=public_id or f"{path}::{marker}::{function or ''}",
         ready=False,
         confidence="medium",
-        effort="M",
+        effort=effort.bucket,
         improves=_one_of(biomarker_dimension(marker), FIX_IMPROVES, "defect"),
         fields=fields,
     )
@@ -179,7 +182,6 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
     findings = (finding_id,) if finding_id else ()
     if led is None:
         return {
-            "effort": FixEffortEstimate("M", "not sized; no stored plan covers this finding"),
             "confidence": FixConfidence(
                 "medium", "Measured from the code; no stored plan has checked a fix."
             ),
@@ -198,13 +200,47 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
     return {
         # The plan sizes and checks its first lift only, so the item's own
         # effort and confidence stay the finding's.
-        "effort": FixEffortEstimate("M", "not sized for the whole fix"),
         "confidence": FixConfidence(
             "medium", "Measured from the code; no plan checks the whole fix."
         ),
         "source": FixSource(None, (plan_id,) if plan_id else (), findings),
         "next_call": next_call,
     }
+
+
+#: Findings whose fix stays inside the lines the finding names: one condition,
+#: one handler. Every other marker outside :data:`SIZE_MARKERS` reaches past
+#: them (a parameter group's callers, a duplicate's other copies, the tests a
+#: coverage gap needs, a class split), so its lines do not size it.
+_LINE_BOUNDED = frozenset({"complex_conditional", "error_handling"})
+
+
+def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -> FixEffortEstimate:
+    """The whole fix's size through :func:`~..effort.effort_bucket`, from the
+    lines it touches: the function's code lines for a size finding, which the
+    fix rewrites, or the finding's own lines for a line-bounded one. A stored
+    plan sizes its first lift only, so it never sizes the item.
+
+    Ceiling: lines alone. Callers and tests are the item's risk and verify
+    block, not its size; a finding outside both sets reads "not sized"."""
+    marker = field(lead, "biomarker_type") or ""
+    plan = (
+        "no stored plan covers this finding"
+        if led is None
+        else "the plan sizes its first lift only"
+    )
+    lines, what = 0, ""
+    if marker in SIZE_MARKERS:
+        lines = measured_nloc(shape)
+        ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
+        what = f"{text.plural(lines, 'line')} of {where}{ccn}"
+    elif marker in _LINE_BOUNDED:
+        start, end = field(lead, "line_start"), field(lead, "line_end")
+        lines = end - start + 1 if start and end and end >= start else 1 if start else 0
+        what = f"the {text.plural(lines, 'line')} the finding names"
+    if not lines:
+        return FixEffortEstimate("M", f"not sized; no measured lines bound the fix, and {plan}")
+    return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}")
 
 
 def _file_findings_call(path: str) -> ActionCommand:

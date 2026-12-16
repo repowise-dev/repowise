@@ -589,6 +589,11 @@ def test_a_finding_whose_plan_is_below_the_worth_floor_leads_with_that_plan() ->
     assert run.next_call.arguments == {"plan_id": "refac2_big"}
     assert run.next_call.cli == "repowise health --plan refac2_big"
     assert "stored plan" not in run.confidence.reason + run.effort.basis
+    # The whole fix is sized from the function's lines, not the plan's lift.
+    assert (run.effort.bucket, run.effort.basis) == (
+        "M",
+        "inferred from 50 lines of run, CCN 44; the plan sizes its first lift only",
+    )
     # Ranked as the finding was: only what it says about its plan changes.
     before = _run(PLANS, refactoring)
     assert (run.id, run.rank, run.tier, run.value) == (
@@ -754,3 +759,26 @@ def test_a_fix_gain_rescores_its_file_with_hidden_findings() -> None:
     assert [f["public_id"] for f in split["src/big.py"][0]] == ["finding_b1", "finding_b2"]
     assert files.gain(lead) == removal_gain([*rows, *hidden], [(lead, 1.0)])
     assert files.gain(lead) < removal_gain(rows, [(lead, 1.0)])
+
+
+def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
+    from repowise.core.analysis.health.fix_first.finding_units import _finding_effort
+
+    def lead(marker: str, start: int | None = None, end: int | None = None) -> dict:
+        return {"biomarker_type": marker, "line_start": start, "line_end": end}
+
+    big = _finding_effort(lead("complex_method"), {"ccn": 94, "nloc": 369}, "updateFrom", None)
+    assert (big.bucket, big.basis) == (
+        "L",
+        "inferred from 369 lines of updateFrom, CCN 94; no stored plan covers this finding",
+    )
+    # No stored NLOC: the span its size findings place it on bounds it.
+    spanned = _finding_effort(lead("nested_complexity"), {"start": 1, "end": 30}, "f", None)
+    assert spanned.bucket == "S"
+    one = _finding_effort(lead("complex_conditional", 12, 12), {"nloc": 500}, "f", None)
+    assert one.bucket == "S"
+    assert one.basis.startswith("inferred from the 1 line the finding names")
+    # A fix that reaches past its lines (callers, other copies, tests) is not sized.
+    for marker, shape in (("primitive_obsession", {"nloc": 20}), ("complex_method", {})):
+        unsized = _finding_effort(lead(marker, 3, 9), shape, "f", None)
+        assert unsized.bucket == "M" and unsized.basis.startswith("not sized")
