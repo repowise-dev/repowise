@@ -16,7 +16,6 @@ from repowise.core.platform.offline import is_offline, require_online
 
 from ..language_configs import LANGUAGE_CONFIGS
 from ..languages.registry import REGISTRY as _LANG_REGISTRY
-from ..languages.spec import LanguageSpec
 from ..parser_helpers import _collect_error_nodes
 
 # One logger for the whole package, under the package's public name.
