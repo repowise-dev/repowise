@@ -30,9 +30,10 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -250,12 +251,13 @@ async def _run_pairs(
     before = await run_facts(session, previous.id)
     old, new = before.get(REPO_ROW), facts.get(REPO_ROW)
     in_files = repo_occurrences(old, new)
-    # Git is asked only when something looks new.
-    if in_files and (renames := _renames(root, previous.commit_sha, head)):
-        in_files = repo_occurrences(old, new, renames)
+    # Git is asked only when something looks new, and once.
+    renames = cache(lambda: _renames(root, previous.commit_sha, head))
+    if in_files and renames():
+        in_files = repo_occurrences(old, new, renames())
     found = diff_snapshots(before, facts) + in_files
     if "health_regression" in kinds:
-        found += await _band_drops(session, old, new, settings.health_regression_band)
+        found += await _band_drops(session, old, new, settings.health_regression_band, renames)
     return [(previous, o) for o in found if o[0] in kinds]
 
 
@@ -281,10 +283,21 @@ def _health_snapshot_id(facts: dict[str, Any] | None) -> str | None:
     return ((facts or {}).get("health") or {}).get("snapshot_id")
 
 
+def _with_new_paths(scores: dict[str, float], renames: dict[str, str]) -> dict[str, float]:
+    """*scores* with each renamed file's score at its new path too."""
+    moved = {new: scores[old] for old, new in renames.items() if old in scores}
+    return {**moved, **scores}
+
+
 async def _band_drops(
-    session: Any, before: dict[str, Any] | None, after: dict[str, Any] | None, threshold: str
+    session: Any,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    threshold: str,
+    renames: Callable[[], dict[str, str]],
 ) -> list[Any]:
-    """:func:`~.diff.band_drops` between the health snapshots current at two runs.
+    """:func:`~.diff.band_drops` between the health snapshots current at two
+    runs, a renamed file compared with its score at the old path.
 
     Nothing when either run names none, both name the same one (this run wrote
     no new scores), one was pruned, or they were scored by different analyzer
@@ -301,6 +314,8 @@ async def _band_drops(
     if old is None or new is None or old.analyzer_version != new.analyzer_version:
         return []
     was, now = json.loads(old.per_file_scores_json), json.loads(new.per_file_scores_json)
+    if set(now) - set(was):
+        was = _with_new_paths(was, renames())
     paths = sorted(set(was) & set(now))
     origins = origins_of(paths, await stored_origins(session, new.repository_id, paths))
     return band_drops(was, now, origins, threshold)

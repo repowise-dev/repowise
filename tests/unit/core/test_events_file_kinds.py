@@ -449,20 +449,9 @@ async def test_the_configured_band_decides_what_is_stored(repo_db, monkeypatch, 
     assert [e.evidence["band"] for e in events] == bands
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("below_top_level", [False, True])
-async def test_a_git_rename_does_not_introduce_its_finding_again(
-    repo_db, monkeypatch, below_top_level
-):
+def _renamed_in_git(root, top):
+    """The commits before and after ``app/old.py`` is renamed ``app/new.py``, in a repo at *top*."""
     import subprocess
-
-    from sqlalchemy import update
-
-    from repowise.core.persistence.database import get_session
-    from repowise.core.persistence.models import SecurityFinding
-
-    factory, repo_id, root = repo_db
-    top = root.parent if below_top_level else root
 
     def git(*args):
         ident = ("-c", "user.name=t", "-c", "user.email=t@example.com")
@@ -481,12 +470,67 @@ async def test_a_git_rename_does_not_introduce_its_finding_again(
     (root / "app").mkdir()
     (root / "app" / "old.py").write_text("def run(x):\n    return eval(x)\n", encoding="utf-8")
     first = commit()
+    (root / "app" / "old.py").rename(root / "app" / "new.py")
+    return first, commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("score", "fired"),
+    [(8.0, []), (5.0, [("band_drop", "app/new.py", "good", "needs_work")])],
+)
+async def test_a_renamed_file_regresses_only_when_its_health_fell(
+    repo_db, monkeypatch, score, fired
+):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import HealthFinding
+
+    factory, repo_id, root = repo_db
+    first, second = _renamed_in_git(root, root)
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/old.py", "production"),
+            _health_file(repo_id, "app/new.py", "production"),
+            _health_snapshot(repo_id, {"app/old.py": 7.5}, t0),
+            _health_finding(repo_id, "hf_old", "app/old.py", "critical"),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, first, monkeypatch, t0) == []
+
+    async with get_session(factory) as session:
+        await session.execute(
+            update(HealthFinding).values(file_path="app/new.py", public_id="hf_new")
+        )
+    later = t0 + timedelta(hours=1)
+    await _seed(factory, [_health_snapshot(repo_id, {"app/new.py": score}, later)])
+    events = await _snapshot(factory, repo_id, second, monkeypatch, later)
+    got = [
+        (e.evidence["reason"], e.evidence["file"], e.evidence["previous_band"], e.evidence["band"])
+        for e in events
+    ]
+    assert got == fired
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("below_top_level", [False, True])
+async def test_a_git_rename_does_not_introduce_its_finding_again(
+    repo_db, monkeypatch, below_top_level
+):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import SecurityFinding
+
+    factory, repo_id, root = repo_db
+    first, second = _renamed_in_git(root, root.parent if below_top_level else root)
     await _seed(factory, [_security(repo_id, "app/old.py", "eval_call", "high", 2, "eval(x)")])
     t0 = datetime(2026, 12, 1, tzinfo=UTC)
     assert await _snapshot(factory, repo_id, first, monkeypatch, t0) == []
 
-    (root / "app" / "old.py").rename(root / "app" / "new.py")
-    second = commit()
     async with get_session(factory) as session:
         await session.execute(update(SecurityFinding).values(file_path="app/new.py"))
     assert await _snapshot(factory, repo_id, second, monkeypatch, t0 + timedelta(hours=1)) == []
