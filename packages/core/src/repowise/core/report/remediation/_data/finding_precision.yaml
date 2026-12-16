@@ -10,7 +10,8 @@
 #
 # source says where the verdict comes from:
 #   measured   a measurement (CCN, NLOC, coverage, bus factor). It cannot be a
-#              false alarm, so it is sized wherever it is computed.
+#              false alarm, so it is sized wherever it is computed, unless a
+#              more specific row holds a family back.
 #   policy     sized before any audit on published evidence (live provider keys,
 #              advisory upgrades from the repository's own advisory file).
 #   audit ...  or benchmark: a labelled sample. Fill `precision` and `n`.

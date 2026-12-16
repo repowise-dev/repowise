@@ -187,7 +187,8 @@ Whether a unit is sized or listed as an observation is decided by one table,
 `finding_precision.yaml`, which ships with Repowise. Each row maps a source
 layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`,
 `cobol`, `c_cpp`, `other`) to `sized` or `observation`. Measured facts are
-sized wherever they are computed. An inferred claim is sized only when its row
+sized wherever they are computed, except the complexity markers on JavaScript and
+TypeScript, which wait for a larger labelled sample. An inferred claim is sized only when its row
 carries a labelled sample with at least 95% precision on 50 or more findings. A
 refactoring plan is attached to a unit only when its plan type is cleared for
 the language. What is not sized is counted under `observations` by theme, kind

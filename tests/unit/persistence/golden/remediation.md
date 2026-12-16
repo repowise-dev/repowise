@@ -57,10 +57,10 @@ Dispositions are placed on change activity and code health, not on business valu
 
 **Theme heat map** (effort and the worst risk level in each cell)
 
-| Component | security | dependencies | complexity | performance | tests | knowledge |
-|---|---|---|---|---|---|---|
-| (root) | 2 size points, critical |  |  |  |  |  |
-| payments |  | 3 size points, critical | 0 size points, low | 2 size points, low | 2 size points, low | 1 size point, low |
+| Component | security | dependencies | performance | tests | knowledge |
+|---|---|---|---|---|---|
+| (root) | 2 size points, critical |  |  |  |  |
+| payments |  | 3 size points, critical | 2 size points, low | 2 size points, low | 1 size point, low |
 
 ## Remediation roadmap
 
