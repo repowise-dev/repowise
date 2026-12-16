@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Iterator
 
 from ..external_calls import BoundType
 from ..language_data import get_builtin_parents
@@ -400,7 +401,13 @@ class JavaTypeVisibility:
             parsed = self._parsed_files.get(file_path)
             mentions = parsed.type_mentions if parsed else ()
             params = frozenset(m.name for m in mentions if m.kind == "parameter")
-            held = (file_path, java_imports(parsed.imports if parsed else []), {}, params)
+            # A ``javax.`` import gets no node even where the repo declares the type.
+            outside = [
+                imp
+                for imp in (parsed.imports if parsed else ())
+                if imp.resolved_file or not self._java_fqn_in_repo(imp.module_path)
+            ]
+            held = (file_path, java_imports(outside), {}, params)
             self._java_imports_held = held
         return held[1], held[2]
 
@@ -415,6 +422,9 @@ class JavaTypeVisibility:
         A repo type of the name in scope wins: a member type (declared or
         inherited), a type of the file, its package or a repo import, and a
         repo type a wildcard import may bring in. So does a type parameter.
+        Ceiling: no symbol is kept for a class declared inside a method, and no
+        member of a non-repo superclass is known, so either one named like a
+        ``java.lang`` type or a single-type import reads as that type.
         """
         imports, answers = self._java_file_bindings(file_path)
         key = (scope_id, written)
@@ -442,20 +452,34 @@ class JavaTypeVisibility:
         return found
 
     def _java_extends_outside_repo(self, file_path: str) -> bool:
-        """Whether a class of the file extends or implements a non-repo type
-        that may declare members (``java.lang.Object``-like parents aside), so
-        its inherited member types and methods are names no import explains."""
-        held = getattr(self, "_java_outside_super_held", None)
-        if held is None or held[0] != file_path:
-            parsed = self._parsed_files.get(file_path)
-            plain = get_builtin_parents("java")
-            parents = {bare_type_name(h.parent_name) for h in (parsed.heritage if parsed else ())}
-            outside = any(
-                p not in plain and self._visible_top_level_type(file_path, p) is None
-                for p in parents
-            )
-            held = self._java_outside_super_held = (file_path, outside)
-        return held[1]
+        """Whether a class of the file, or a repo parent of one, extends or
+        implements a non-repo type that may declare members (``java.lang.Object``
+        -like parents aside), so its inherited member types and methods are names
+        no import explains.
+
+        Ceiling: one repo parent up and no further, because an incremental update
+        re-reads a file when a name it spells changes, and it spells no
+        grandparent. An anonymous class's parent is not read either.
+        """
+        parents = self._java_parent_files(file_path)
+        return None in parents or any(None in self._java_parent_files(p) for p in parents if p)
+
+    def _java_parent_files(self, file_path: str) -> frozenset[str | None]:
+        """The repo files declaring the parents of the file's classes, None for a
+        parent that is no visible repo type."""
+        cache = getattr(self, "_java_parent_files_by_file", None)
+        if cache is None:
+            cache = self._java_parent_files_by_file = {}
+        if file_path not in cache:
+            cache[file_path] = frozenset(self._read_java_parent_files(file_path))
+        return cache[file_path]
+
+    def _read_java_parent_files(self, file_path: str) -> Iterator[str | None]:
+        parsed = self._parsed_files.get(file_path)
+        parents = {bare_type_name(h.parent_name) for h in (parsed.heritage if parsed else ())}
+        for parent in sorted(parents - get_builtin_parents("java")):
+            type_id = self._visible_top_level_type(file_path, parent)
+            yield file_of_symbol(type_id) if type_id is not None else None
 
     def _java_fqn_in_repo(self, fqn: str) -> bool:
         """Whether a fully qualified name is a repo type, or a member of one."""
@@ -480,13 +504,25 @@ class JavaTypeVisibility:
         return self._java_class_named(file_path, scope_id, name) is not None
 
     def _repo_type_visible(self, file_path: str, name: str) -> bool:
-        """Whether a repo top-level type *name* is visible in *file_path* without
-        a single-type import: its own, its package's, or a wildcard import's."""
-        return any(
-            self._visible_java_type(file_path, name, path)
-            for path, identity, _ in self._declared_types_named(name)
-            if identity[0] == make_symbol_id(path, name)
-        )
+        """Whether a repo type *name* is visible in *file_path* without a
+        single-type import: a top-level one of its own, its package or a wildcard
+        import, or a member of a type imported with ``Outer.*``. Files of the
+        default package, which no index lists, share a directory."""
+        here = posixpath.dirname(file_path)
+        parsed = self._parsed_files.get(file_path)
+        starred = {
+            imp.resolved_file
+            for imp in (parsed.imports if parsed else ())
+            if imp.module_path.endswith(".*")
+        }
+        for path, identity, _ in self._declared_types_named(name):
+            if path in starred:
+                return True
+            if identity[0] == make_symbol_id(path, name) and (
+                posixpath.dirname(path) == here or self._visible_java_type(file_path, name, path)
+            ):
+                return True
+        return False
 
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""

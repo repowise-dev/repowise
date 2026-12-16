@@ -264,6 +264,8 @@
 (instanceof_expression right: (_) @type.mention)
 (class_literal (_) @type.mention)
 (array_creation_expression type: (_) @type.mention)
+(enhanced_for_statement type: (_) @type.mention)
+(resource type: (_) @type.mention)
 (spread_parameter
   [(type_identifier) (scoped_type_identifier) (generic_type) (array_type) (annotated_type)]
   @type.mention)

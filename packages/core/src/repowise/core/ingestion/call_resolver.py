@@ -458,6 +458,7 @@ class CallResolver(
         csharp_project_usings: dict[str, frozenset[str]] | None = None,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
         source_map: dict[str, bytes] | None = None,
     ) -> None:
         # {repo path: bytes} of the revision under analysis, when it is not the
@@ -682,6 +683,9 @@ class CallResolver(
         if rails_index is not None:
             # The Zeitwerk index the type-reference pass already built.
             self._rails_index, self._rails_index_built = rails_index, True
+        if jvm_index is not None:
+            # The JVM package index the warmup already made over these files.
+            self._jvm_index, self._jvm_index_built = jvm_index, True
 
         self._build_indices(parsed_files)
         self._follow_barrel_exports()

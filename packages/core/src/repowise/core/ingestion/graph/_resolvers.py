@@ -675,13 +675,15 @@ class ResolveMixin:
         registrations: bool = True,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
         decorate, over every file. *cpp_index* is the C/C++ workspace index
         the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index, on the same terms.
+        *rails_index* is the Zeitwerk index and *jvm_index* the Java and Kotlin
+        package index, on the same terms.
         """
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
@@ -700,6 +702,7 @@ class ResolveMixin:
             csharp_project_usings=self._csharp_project_usings,
             cpp_index=cpp_index,
             rails_index=rails_index,
+            jvm_index=jvm_index,
             source_map=self._source_map,
         )
 

@@ -288,3 +288,145 @@ class Repo {
     assert not {r for r in rows if r[0] == 15 and r[1] == "new"}
     # The type parameter List is g's alone.
     assert not {r for r in rows if r[0] == 17}
+
+
+def test_a_constant_a_static_import_binds_is_no_type(tmp_path: Path) -> None:
+    src = """package p;
+
+import static org.lib.Logs.LOG;
+
+class A {
+    void f() { LOG.info("x"); }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    assert {r[1] for r in rows} == {"import"}
+
+
+def test_an_on_demand_import_of_members_leaves_a_wildcard_ambiguous(tmp_path: Path) -> None:
+    src = """package p;
+
+import static java.util.Map.*;
+import java.util.*;
+
+class A {
+    Entry e;
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    # Entry is java.util.Map.Entry: no java.util.Entry exists.
+    assert {r[1] for r in rows} == {"import"}
+    alone = _rows(
+        _build(tmp_path / "b", {"src/p/A.java": src.replace("import java.util.*;\n", "")}),
+        "src/p/A.java",
+    )
+    # Nor does the static import name the type by itself.
+    assert {r[1] for r in alone} == {"import"}
+
+
+def test_a_member_of_a_starred_repo_type_wins(tmp_path: Path) -> None:
+    files = {
+        "src/p/A.java": """package p;
+
+import static q.Outer.*;
+import java.util.*;
+
+class A {
+    Entry e;
+    List l;
+}
+""",
+        "src/q/Outer.java": "package q;\npublic class Outer { public static class Entry {} }\n",
+    }
+    rows = _rows(_build(tmp_path, files), "src/p/A.java")
+    assert {r for r in rows if r[1] != "import"} == {
+        (8, "type", "java.util.List", "", "wildcard")
+    }
+
+
+def test_a_member_type_inherited_through_a_repo_parent_is_not_the_wildcards(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "src/p/A.java": """package p;
+
+import org.lib.*;
+
+class A extends B {
+    State s;
+}
+""",
+        "src/p/B.java": "package p;\n\npublic class B extends Thread { }\n",
+    }
+    rows = _rows(_build(tmp_path, files), "src/p/A.java")
+    # Thread.State, inherited, shadows whatever org.lib holds.
+    assert {r[1] for r in rows} == {"import"}
+
+
+def test_default_package_siblings_shadow_java_lang_and_wildcards(tmp_path: Path) -> None:
+    files = {
+        "A.java": "import java.util.*;\n\nclass A {\n    Stack s;\n    Thread t;\n}\n",
+        "Stack.java": "class Stack { }\n",
+        "Thread.java": "class Thread { }\n",
+    }
+    rows = _rows(_build(tmp_path, files), "A.java")
+    assert {r[1] for r in rows} == {"import"}
+
+
+def test_a_javax_type_the_repo_declares_is_not_recorded(tmp_path: Path) -> None:
+    files = {
+        "src/p/A.java": """package p;
+
+import javax.inject.Provider;
+import javax.inject.Named;
+
+class A {
+    Provider p;
+    Named n;
+}
+""",
+        "src/javax/inject/Provider.java": (
+            "package javax.inject;\n\npublic interface Provider { }\n"
+        ),
+    }
+    rows = _rows(_build(tmp_path, files), "src/p/A.java")
+    assert {(r[0], r[2]) for r in rows} == {(4, "javax.inject.Named"), (8, "javax.inject.Named")}
+
+
+def test_loop_and_resource_variables_name_and_type_their_receivers(tmp_path: Path) -> None:
+    src = """package p;
+
+import org.lib.Widget;
+
+class A {
+    void f(Iterable<Widget> all) {
+        for (Widget each : all) {
+            each.run();
+        }
+        try (Widget open = Widget.open()) {
+            open.close();
+        }
+    }
+}
+"""
+    rows = _rows(_build(tmp_path, {"src/p/A.java": src}), "src/p/A.java")
+    widget = "org.lib.Widget"
+    assert {
+        (7, "type", widget, "", "explicit"),
+        (8, "call", widget, "run", "explicit"),
+        (10, "type", widget, "", "explicit"),
+        (10, "static_call", widget, "open", "explicit"),
+        (11, "call", widget, "close", "explicit"),
+    } <= rows
+
+
+def test_the_call_resolver_reuses_the_builds_package_index(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.ingestion.resolvers import jvm_workspace
+
+    built = []
+    build = jvm_workspace.build_jvm_workspace_index
+    monkeypatch.setattr(
+        jvm_workspace, "build_jvm_workspace_index", lambda ctx: built.append(1) or build(ctx)
+    )
+    _build(tmp_path, _FILES)
+    assert built == [1]

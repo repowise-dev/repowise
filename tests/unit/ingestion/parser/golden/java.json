@@ -890,6 +890,11 @@
         "kind": "type"
       },
       {
+        "name": "String",
+        "line": 17,
+        "kind": "type"
+      },
+      {
         "name": "List",
         "line": 22,
         "kind": "type"
@@ -905,6 +910,11 @@
         "kind": "type"
       },
       {
+        "name": "String",
+        "line": 23,
+        "kind": "type"
+      },
+      {
         "name": "List",
         "line": 28,
         "kind": "type"
@@ -915,6 +925,11 @@
         "kind": "type"
       },
       {
+        "name": "String",
+        "line": 29,
+        "kind": "type"
+      },
+      {
         "name": "List",
         "line": 34,
         "kind": "type"
@@ -922,6 +937,11 @@
       {
         "name": "String",
         "line": 34,
+        "kind": "type"
+      },
+      {
+        "name": "String",
+        "line": 35,
         "kind": "type"
       },
       {
@@ -941,6 +961,11 @@
       },
       {
         "name": "String",
+        "line": 41,
+        "kind": "type"
+      },
+      {
+        "name": "String",
         "line": 46,
         "kind": "type"
       },
@@ -955,6 +980,11 @@
         "kind": "type"
       },
       {
+        "name": "String",
+        "line": 48,
+        "kind": "type"
+      },
+      {
         "name": "List",
         "line": 56,
         "kind": "type"
@@ -962,6 +992,11 @@
       {
         "name": "String",
         "line": 56,
+        "kind": "type"
+      },
+      {
+        "name": "String",
+        "line": 58,
         "kind": "type"
       },
       {
@@ -982,6 +1017,11 @@
       {
         "name": "Pattern",
         "line": 68,
+        "kind": "type"
+      },
+      {
+        "name": "String",
+        "line": 69,
         "kind": "type"
       }
     ],

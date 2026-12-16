@@ -164,8 +164,12 @@ class JavaImports:
     types: dict[str, BoundType]
     #: Single static imports: member name to ``(declaring type, member)``.
     members: dict[str, tuple[BoundType, str]]
-    #: On-demand imports of a package, each as a :class:`BoundType` of the package.
+    #: On-demand type imports (``p.*``, ``p.Type.*``), each as a
+    #: :class:`BoundType` of what precedes the ``*``.
     wildcards: tuple[BoundType, ...]
+    #: Whether a static on-demand import (``import static p.Type.*``) is there:
+    #: it brings in member types too, so a wildcard's name is not proven.
+    static_wildcard: bool
     #: One row per import statement: ``(line, local name, target, member)``.
     rows: tuple[tuple[int, str, BoundType, str], ...]
 
@@ -180,6 +184,7 @@ def java_imports(imports: list[Import]) -> JavaImports:
     types: dict[str, BoundType] = {}
     statics: dict[str, set[BoundType]] = {}
     wildcards: list[BoundType] = []
+    static_wildcard = False
     rows: list[tuple[int, str, BoundType, str]] = []
     for imp in imports:
         node = _outside_repo(imp)
@@ -192,14 +197,16 @@ def java_imports(imports: list[Import]) -> JavaImports:
         target = BoundType(fqn, java_package_of(fqn), binding, node)
         rows.append((imp.line, last, target, last if static and last != "*" else ""))
         if last == "*":
-            if not static and path != "java.lang":
+            if static:
+                static_wildcard = True
+            elif path != "java.lang":
                 wildcards.append(target)
         elif static:
             statics.setdefault(last, set()).add(target)
         else:
             types[last] = target
     members = {name: (next(iter(t)), name) for name, t in statics.items() if len(t) == 1}
-    return JavaImports(types, members, tuple(wildcards), tuple(rows))
+    return JavaImports(types, members, tuple(wildcards), static_wildcard, tuple(rows))
 
 
 def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
@@ -209,7 +216,11 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
     one on-demand import of a non-repo package (two leave it ambiguous). A name
     written in full (``javax.persistence.Query``) is its own name. The caller
     has already ruled out a repo type of the name in scope, which wins over
-    all of these. ``Map.Entry`` binds ``Map`` and keeps the rest.
+    all of these. ``Map.Entry`` binds ``Map`` and keeps the rest. An
+    all-capitals name a static import binds is a constant, never a type.
+    Ceiling: a capitalised static method (``import static Expect.That``) reads
+    as the member type its name could be, and a type no indexed file declares (a
+    generated one) reads as the wildcard's.
     """
     head, _, rest = written.partition(".")
     tail = f".{rest}" if rest else ""
@@ -223,11 +234,13 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
         return found._replace(fqn=found.fqn + tail)
     # ``import static java.util.Map.Entry`` imports the member type too.
     member = imports.members.get(head)
-    if member is not None and head[:1].isupper():
+    if member is not None:
+        if head.isupper() or not head[:1].isupper():
+            return None
         return member[0]._replace(fqn=f"{member[0].fqn}.{written}")
     if head in JAVA_LANG_IMPLICIT_TYPES:
         return BoundType(f"java.lang.{written}", "java.lang", "implicit", "")
-    if len(imports.wildcards) == 1:
+    if len(imports.wildcards) == 1 and not imports.static_wildcard:
         package = imports.wildcards[0]
-        return BoundType(f"{package.fqn}.{written}", package.fqn, "wildcard", package.external_node)
+        return package._replace(fqn=f"{package.fqn}.{written}")
     return None

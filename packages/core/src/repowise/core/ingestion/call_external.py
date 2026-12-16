@@ -33,6 +33,7 @@ from .external_calls import (
 )
 from .languages.receiver_types import external_type_name
 from .models import CallSite, NamedBinding
+from .parser_helpers import _find_enclosing_symbol
 from .source_text import source_bytes
 from .symbol_identity import module_symbol_id
 from .type_names import strip_type_arguments
@@ -146,7 +147,7 @@ class ExternalCallsMixin:
         type bound (``call``); one that is no variable is a type name
         (``static_call``, or ``call`` when written ``new X().m()`` or
         ``((X) x).m()``). Ceiling: a field declared in a repo ancestor's file,
-        a field path (``a.b.m()``) and an untyped local (``var``) are not read.
+        a field path (``a.b.m()``) and a ``var`` no construction types are not read.
         """
         # No argument list: the site names a method without calling it (``Api::send``).
         if call.argument_count is None:
@@ -195,6 +196,7 @@ class ExternalCallsMixin:
         # ``new X().m()``, ``((X) x).m()``: X's instance method.
         on_value = _receiver_is_value(self._raw_source(file_path), call.start_byte)  # type: ignore[attr-defined]
         return receiver, "call" if on_value else "static_call"
+
     def external_refs_of_file(self, file_path: str) -> list[ExternalCallSite]:
         """The non-call references of *file_path* to non-repo types: its imports
         and the types it names (:attr:`ParsedFile.type_mentions`), for a
@@ -219,14 +221,17 @@ class ExternalCallsMixin:
             for line, local, target, member in binder.import_rows(self, file_path)
         ]
         parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
-        holders = _innermost_holders(self._spans_for(file_path))  # type: ignore[attr-defined]
+        spans = self._spans_for(file_path)  # type: ignore[attr-defined]
+        ranges = sorted((start, end, sym_id) for sym_id, (start, end) in spans.items())
         scopes: dict[int, str] = {}
         for mention in parsed.type_mentions if parsed else ():
             if mention.kind == "parameter":
                 continue  # a declaration, read by the binder's scope check
             scope = scopes.get(mention.line)
             if scope is None:
-                scope = scopes[mention.line] = _holder_at(holders, mention.line) or module_id
+                scope = scopes[mention.line] = (
+                    _find_enclosing_symbol(mention.line, ranges) or module_id
+                )
             target = binder.bind(self, file_path, scope, mention.name)
             if target is not None:
                 member = "<init>" if mention.kind == "new" else ""
@@ -503,20 +508,11 @@ def _written_type(declared: str | None) -> str | None:
     return name
 
 
-def _innermost_holders(spans: dict[str, tuple[int, int]]) -> list[tuple[int, int, str]]:
-    """``(start, end, symbol)`` sorted so the first span holding a line is the innermost."""
-    return sorted(((s, e, sym) for sym, (s, e) in spans.items()), key=lambda h: (h[1] - h[0], -h[0]))
-
-
-def _holder_at(holders: list[tuple[int, int, str]], line: int) -> str | None:
-    """The innermost symbol whose span holds *line*."""
-    return next((sym for start, end, sym in holders if start <= line <= end), None)
-
-
 def _type_path(written: str) -> bool:
     """Whether a dotted receiver can only be a type: an optional package
     (lower-case segments), then type names alone (``Map.Entry``,
-    ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``)."""
+    ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``).
+    Ceiling: a field named like a type (``Config.Client``) reads as one."""
     parts = written.split(".")
     while len(parts) > 1 and parts[0][:1].islower():
         parts.pop(0)
@@ -528,7 +524,8 @@ def _type_path(written: str) -> bool:
 
 def _receiver_is_value(data: bytes, name_start: int) -> bool:
     """Whether the receiver before the method name at *name_start* ends in a
-    bracket (``new X().m()``, ``((X) x).m()``), so the call is on an instance."""
+    bracket (``new X().m()``, ``((X) x).m()``), so the call is on an instance.
+    Ceiling: a comment before the dot hides the bracket, and the call reads as static."""
     at = name_start - 1
     for expected in b".)":
         while at >= 0 and data[at] in b" \t\r\n":

@@ -32,6 +32,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Without the column every row reads as a call.
+    op.execute("DELETE FROM external_call_sites WHERE kind <> 'call'")
     with op.batch_alter_table("external_call_sites") as batch_op:
         batch_op.drop_column("kind")
     # Rows without their kind no longer say what they are: refill on the next update.
