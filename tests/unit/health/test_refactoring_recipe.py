@@ -180,5 +180,6 @@ def test_an_awaiting_helper_without_a_header_is_told_to_be_async_once() -> None:
     assert stored["new_symbol"]["notes"].count(async_note(None, returns_value=False)) == 1
     csharp = async_note("csharp", returns_value=True)
     assert "`async Task<T>`" in csharp
+    assert "`async Task`," in async_note("csharp", returns_value=False)
     (planned,) = build_recipe(_untexted_async([csharp]))["steps"]
     assert [n for n in planned["new_symbol"]["notes"] if "await" in n] == [csharp]
