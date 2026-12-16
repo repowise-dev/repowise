@@ -1964,6 +1964,7 @@ def test_a_notice_most_of_the_repository_carries_is_its_own(tmp_path) -> None:
         "/*\n * Copyright 2013 The Android Open Source Project\n * Copyright 2024 Acme\n */\n",
         "// Permission is hereby granted, free of charge\n",
         "/*\n * Copyright 2013 The Android Open Source Project\n * Based on BottomSheet.\n */\n",
+        "// Copyright 2021 The Prometheus Authors\npackage tsdb\n\n// Largely inspired from theirs.\n",
     ],
 )
 def test_contributor_company_and_shared_notices_stay_production(tmp_path, notice: str) -> None:
@@ -2015,6 +2016,15 @@ def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
     assert _origin_in(root, "app/libs/mixed/classes/Theirs.cls") == "production"
     assert _origin_in(root, "app/libs/mixed/classes/Ours.cls") == "production"
     assert _origin_in(root, "app/libs/billing/classes/Pricing.cls") == "production"
+
+
+def test_the_owner_of_the_remote_is_no_stranger(tmp_path, monkeypatch) -> None:
+    notice = "/*\n * Copyright 2018 Example Labs\n * Licensed under the Apache License\n */\n"
+    path = "clients/lib/plugin/Output.java"
+    files = {**_own(60), "LICENSE": "GNU AGPL", path: notice + "class O {}"}
+    assert _origin_in(_repo(tmp_path / "a", files), path) == "vendored"
+    monkeypatch.setattr("repowise.core.git_refs.remote_owner", lambda _root: "example")
+    assert _origin_in(_repo(tmp_path / "b", files), path) == "production"
 
 
 def test_a_repository_that_lives_under_lib_is_not_a_shelf(tmp_path) -> None:

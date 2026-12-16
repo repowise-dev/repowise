@@ -118,6 +118,12 @@ def remote_name(repo_path: str) -> str:
     return name[: -len(".git")] if name.endswith(".git") else name
 
 
+def remote_owner(repo_path: str) -> str:
+    """The account or group the ``origin`` remote belongs to, ``""`` when no forge parses it."""
+    ref = parse_remote(_read(repo_path, ["config", "--get", "remote.origin.url"]))
+    return ref.namespace[0] if ref is not None and ref.namespace else ""
+
+
 def tracked_paths(repo_path: str) -> frozenset[str]:
     """Every path git tracks, repo-relative POSIX, or empty when git cannot answer."""
     return frozenset(p for p in _read(repo_path, ["ls-files", "-z"]).split("\0") if p)

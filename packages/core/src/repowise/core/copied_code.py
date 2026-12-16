@@ -98,10 +98,10 @@ _GRANT_TEXTS = {
     "mpl": "mozillapublic",
     "mozilla": "mozillapublic",
 }
-# This repository's own file, crediting what it started from.
-_DERIVED_RE = re.compile(
-    r"\b(?:based (?:(?:in part|partly|loosely|heavily) )?(?:up)?on|inspired by)\b"
-)
+# This repository's own file, crediting what it started from. "Based on" says so
+# only in the notice itself; the code's own comments use it for anything.
+_DERIVED_RE = re.compile(r"\bbased (?:(?:in part|partly|loosely|heavily) )?(?:up)?on\b")
+_INSPIRED_RE = re.compile(r"\binspired (?:by|from)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -149,7 +149,7 @@ def _notice(head: str) -> _Notice:
         frozenset(squash(n) for n in names if _PROJECT_HOLDER_RE.match(n)),
         next((name for name, phrase in _LICENSE_TEXTS if phrase in words), None),
         grant.group(1) if grant else None,
-        bool(_DERIVED_RE.search(words)),
+        bool(_DERIVED_RE.search(words) or _INSPIRED_RE.search(head)),
     )
 
 
@@ -176,6 +176,8 @@ _OFF_SHELF_SHARE = 0.01
 # A license text on more than this share is the repository's own habit, and a
 # contributor's file there carries the contributor's name under it.
 _TEXT_SHARE = 0.01
+# A shorter repository or owner name is inside too many other names to mean anything.
+_MIN_NAME = 3
 _LICENSE_NAMES = ("license", "licence", "copying", "copyright", "unlicense", "authors")
 
 
@@ -219,7 +221,7 @@ def _read_head(path: str) -> str:
 @lru_cache(maxsize=64)
 def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
     from .fs_walk import INDEX_BLOCKED_DIRS, walk_repo
-    from .git_refs import remote_name
+    from .git_refs import remote_name, remote_owner
 
     files = sorted(
         os.path.join(folder, name)
@@ -246,7 +248,11 @@ def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
         off_shelf_files > len(sample) * _SHELVED_SHARE,
         frozenset(t for t, n in texts.items() if n > len(sample) * _TEXT_SHARE),
         _license_files(root),
-        frozenset(filter(None, (squash(os.path.basename(root)), squash(remote_name(root))))),
+        frozenset(
+            name
+            for text in (os.path.basename(root), remote_name(root), remote_owner(root))
+            if len(name := squash(text)) >= _MIN_NAME
+        ),
     )
 
 
