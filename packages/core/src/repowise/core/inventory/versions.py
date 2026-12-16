@@ -218,18 +218,19 @@ _BARE = re.compile(r"^\s*([^\s,\[\]()*]+)\s*$")
 _POM = "pom.xml"
 
 
-def _bare_pins(ecosystem: str, manifest: str | None) -> bool:
-    """Whether a bare version, with no range syntax, is the version the build resolves.
+def _declaration_pins(ecosystem: str, manifest: str | None) -> bool:
+    """Whether a version declared in *manifest* is the version the build resolves.
 
     NuGet resolves a direct ``PackageReference`` to the lowest version it
     admits, and a direct dependency wins over a transitive one. Maven picks
     the nearest declaration, so a ``pom.xml`` version is the one used. Gradle
     records its dependencies as ``maven`` too, but resolves to the highest
-    version any path asks for, so a Gradle version is a minimum.
+    version any path asks for, so a Gradle version, even ``[1.2.3]``, is not
+    a pin.
     """
     if ecosystem == "nuget":
         return True
-    return ecosystem == "maven" and manifest is not None and PurePosixPath(manifest).name == _POM
+    return manifest is not None and PurePosixPath(manifest).name == _POM
 
 
 def exact_version(
@@ -238,10 +239,10 @@ def exact_version(
     """The one version a declared *spec* pins, or ``None`` for a range or an unknown form.
 
     ``==2.31.0`` or a bare ``2.31.0`` (pypi), ``1.2.3`` or ``=1.2.3`` (npm), ``=1.2.3`` (cargo, where a
-    bare ``1.2.3`` means ``^1.2.3``), ``[1.2.3]`` (maven, nuget), and a bare
-    ``1.2.3`` in a NuGet project or in a ``pom.xml`` (*manifest*, the declaring
-    file). A go.mod ``require`` is a minimum that the build may raise, so it
-    pins nothing here.
+    bare ``1.2.3`` means ``^1.2.3``), and ``[1.2.3]`` or a bare ``1.2.3`` in a
+    NuGet project or a ``pom.xml`` (*manifest*, the declaring file). A go.mod
+    ``require`` and a Gradle version are minimums that the build may raise, so
+    they pin nothing here.
     """
     if not spec or not isinstance(spec, str):
         return None
@@ -252,8 +253,10 @@ def exact_version(
     elif ecosystem == "cargo":
         m = _CARGO_EXACT.match(spec)
     elif ecosystem in ("maven", "nuget"):
-        m = _BRACKET_EXACT.match(spec) or (
-            _BARE.match(spec) if _bare_pins(ecosystem, manifest) else None
+        m = (
+            _BRACKET_EXACT.match(spec) or _BARE.match(spec)
+            if _declaration_pins(ecosystem, manifest)
+            else None
         )
     else:
         # go.mod names a minimum: the build may select a higher version.

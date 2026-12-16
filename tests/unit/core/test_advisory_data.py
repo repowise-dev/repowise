@@ -102,8 +102,7 @@ def test_unknown_orders_give_none():
         ("cargo", "1.2.3", None),  # a bare cargo version is a caret range
         ("go", "v1.2.3", None),  # a go.mod require is a minimum
         ("maven", "1.2.3", None),  # the declaring file decides: see below
-        ("maven", "[1.2.3]", "1.2.3"),
-        ("maven", "[1.0,2.0)", None),
+        ("maven", "[1.2.3]", None),
         ("nuget", "13.0.1", "13.0.1"),
         ("nuget", "[13.0.1]", "13.0.1"),
         ("nuget", "[1.0,2.0)", None),
@@ -119,6 +118,9 @@ def test_a_bare_maven_version_pins_only_in_a_pom():
     # Maven uses the nearest declaration; Gradle (recorded as maven) takes the
     # highest version any path asks for, so its bare version is a minimum.
     assert exact_version("maven", "2.14.1", "services/api/pom.xml") == "2.14.1"
+    assert exact_version("maven", "[2.14.1]", "pom.xml") == "2.14.1"
+    assert exact_version("maven", "[1.0,2.0)", "pom.xml") is None
+    assert exact_version("maven", "[2.14.1]", "build.gradle") is None
     assert exact_version("maven", "2.14.1", "build.gradle.kts") is None
     assert exact_version("maven", "2.14.1", "gradle/libs.versions.toml") is None
     assert exact_version("maven", "RELEASE", "pom.xml") is None
