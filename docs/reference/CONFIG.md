@@ -80,7 +80,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `max_file_pages` | unset | >= 0 | Most per-file pages to write; 0 means every file. Unset lets the repo size decide. |  |
 | `folder_coverage` | `[]` |  | Least share of files per folder that get their own page, as "glob=0.5". |  |
 | `enable_onboarding` | `true` |  | Write the onboarding pages. |  |
-| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
+| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
 | `embedding_model` | unset |  | The embedding model id. Unset uses the embedder's default. | `REPOWISE_EMBEDDING_MODEL` (wins over the file) |
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
@@ -1326,6 +1326,7 @@ The embedder is separate from the LLM provider.
 | `openrouter` | `OPENROUTER_API_KEY` | Routed through OpenRouter |
 | `ollama` | `OLLAMA_EMBEDDING_MODEL` | Local, no API key |
 | `edenai` | `EDENAI_API_KEY` | See [Eden AI](#eden-ai-hosted-with-an-eu-endpoint) |
+| `litellm` | `LITELLM_EMBEDDING_MODEL`, plus the cloud's own credentials | Bedrock, Azure OpenAI, Vertex or a gateway. See [Embeddings from your cloud](#embeddings-from-your-cloud-bedrock-azure-vertex) |
 | `mock` | n/a | No semantic search; default when no key is found |
 
 ```bash
@@ -1335,7 +1336,7 @@ repowise reindex --embedder gemini   # switch embedder and rebuild index
 
 Resolution, first match wins: `--embedder`, `REPOWISE_EMBEDDER`, the
 `embedder` pin in `.repowise/config.yaml`, the first key present (gemini,
-openai, openrouter, ollama, edenai), `embedder` in `~/.repowise/config.yaml`,
+openai, openrouter, ollama, litellm, edenai), `embedder` in `~/.repowise/config.yaml`,
 then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 
 - The pin records what built the vector store. `search`, `serve` and MCP use
@@ -1356,6 +1357,41 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
   a non-local URL there is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
+
+### Embeddings from your cloud (Bedrock, Azure, Vertex)
+
+The `litellm` embedder sends embedding calls to your own cloud account
+through the `repowise[litellm]` extra. Bedrock also needs `pip install boto3`. `LITELLM_EMBEDDING_MODEL` names the
+model in LiteLLM's `<provider>/<model>` form and selects the embedder.
+Credentials are LiteLLM's standard variables. Titan, Cohere v3, OpenAI
+`text-embedding-*` and Vertex `text-embedding-00x` models have a known width.
+For any other model or deployment name, set `REPOWISE_EMBEDDING_DIMS`, or
+`REPOWISE_EMBEDDING_DECLARED_DIMS` for a model that rejects a `dimensions`
+parameter, such as `text-embedding-ada-002`.
+
+```bash
+# AWS Bedrock
+export AWS_ACCESS_KEY_ID="..." AWS_SECRET_ACCESS_KEY="..." AWS_REGION_NAME="us-east-1"
+export LITELLM_EMBEDDING_MODEL="bedrock/amazon.titan-embed-text-v2:0"   # or bedrock/cohere.embed-english-v3
+repowise reindex --embedder litellm
+
+# Azure OpenAI
+export AZURE_API_KEY="..." AZURE_API_BASE="https://<resource>.openai.azure.com" AZURE_API_VERSION="2024-10-21"
+export LITELLM_EMBEDDING_MODEL="azure/<deployment>"
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1536   # the deployment's model width
+repowise reindex --embedder litellm
+
+# A self-hosted LiteLLM gateway
+export LITELLM_API_BASE="https://llm-gateway.internal" LITELLM_API_KEY="..."
+export LITELLM_EMBEDDING_MODEL="litellm_proxy/<model alias>"
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1024
+repowise reindex --embedder litellm
+```
+
+Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
+`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
+Cohere models get `search_query` or `search_document` as their input type.
 
 ### Gemini Embedding 2
 
@@ -1425,7 +1461,7 @@ and carries on.
 | `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
-| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
+| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
 | `REPOWISE_EMBEDDING_MODEL` | unset |  | The embedding model id. Unset uses the embedder's default. | `embedding_model` (this wins) |
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
@@ -1441,7 +1477,8 @@ and carries on.
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_`, `LITELLM_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `LITELLM_EMBEDDING_MODEL` | LiteLLM embedding model (`bedrock/...`, `azure/...`, `vertex_ai/...`); also selects the `litellm` embedder |
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 
@@ -1611,12 +1648,17 @@ setup runs as usual.
 |----------|---------|--------------|
 | `REPOWISE_GITLAB_TOKEN` | unset | GitLab access token (api scope) that posts the CI summary as a merge-request note. |
 | `REPOWISE_AZURE_TOKEN` | unset | Azure DevOps personal access token (Code, read and write) that posts the CI summary as a pull-request thread. Unset, the pipeline's System.AccessToken is used. |
+| `REPOWISE_BITBUCKET_TOKEN` | unset | Bitbucket access token (pull requests, read and write) that posts the CI summary as a pull-request comment on Bitbucket Cloud or Data Center. |
+| `REPOWISE_BITBUCKET_USER` | unset | Account the Bitbucket token belongs to (its email for a Cloud API token), sent with Basic auth. Unset, the token is sent as a Bearer token, as access tokens need. |
+| `REPOWISE_BITBUCKET_PR_URL` | unset | Web address of the Bitbucket pull request the CI summary comment goes to, outside Bitbucket Pipelines. Unset, Jenkins' CHANGE_URL is read. |
 <!-- END GENERATED settings:env-health -->
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 `REPOWISE_AZURE_TOKEN` is read by `repowise ci-summary --azure-thread`; set it
 as a secret pipeline variable ([CI.md](../start/CI.md#azure-devops)).
+The `REPOWISE_BITBUCKET_*` variables are read by `repowise ci-summary
+--bitbucket-comment` ([CI.md](../start/CI.md#bitbucket)).
 
 ### Issue links
 
