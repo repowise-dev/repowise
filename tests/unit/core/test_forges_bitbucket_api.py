@@ -374,6 +374,10 @@ def test_an_address_that_could_send_the_token_elsewhere_names_no_pull_request(ur
         ),
         ({"BITBUCKET_PR_ID": ""}, "Not a Bitbucket pull-request build"),
         ({"REPOWISE_BITBUCKET_TOKEN": ""}, "REPOWISE_BITBUCKET_TOKEN is not set"),
+        (
+            {"BITBUCKET_PR_ID": "", "REPOWISE_BITBUCKET_PR_URL": "https://git.example/pr/3"},
+            "REPOWISE_BITBUCKET_PR_URL is not a Bitbucket pull request address",
+        ),
     ],
 )
 def test_without_a_pull_request_or_a_token_nothing_is_sent(capsys, env, expected) -> None:

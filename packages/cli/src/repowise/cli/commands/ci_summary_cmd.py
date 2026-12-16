@@ -206,6 +206,15 @@ def post_bitbucket_comment(
 
     env = os.environ if env is None else env
     pr = _bitbucket_pull_request(env)
+    address = env.get(BITBUCKET_PR_URL_ENV, "")
+    if pr is None and address:
+        click.echo(
+            f"No pull-request comment: {BITBUCKET_PR_URL_ENV} is not a Bitbucket pull request "
+            "address (https://HOST/projects/KEY/repos/SLUG/pull-requests/N, or "
+            "https://bitbucket.org/WORKSPACE/REPO/pull-requests/N).",
+            err=True,
+        )
+        return
     if pr is None:
         click.echo(
             "Not a Bitbucket pull-request build, so no pull-request comment is posted. "
