@@ -141,3 +141,33 @@ async def test_a_worktrees_own_index_is_checked_by_its_own_id(tmp_path, monkeypa
             assert await _resolve_repo_context(str(main))
     finally:
         await engine.dispose()
+
+
+async def test_an_alias_does_not_cover_a_worktree_indexed_on_its_own(workspace) -> None:
+    from repowise.server.mcp_server._helpers import _resolve_repo_context, authorize_context
+
+    by_alias = Principal("token:ci", "token", repo_scope=frozenset({"alpha"}))
+    own = await _resolve_repo_context("alpha")
+    other = await _resolve_repo_context("beta")
+    other.alias = "alpha"  # as a worktree's own index is opened
+    with auth.acting_as(by_alias):
+        await authorize_context(own)
+        with pytest.raises(LookupError, match="scope"):
+            await authorize_context(other)
+
+
+def test_kept_output_of_the_whole_machine_needs_a_full_credential(tmp_path, monkeypatch) -> None:
+    from repowise.core.distill.store import OmissionStore, default_store_path
+    from repowise.server.mcp_server.tool_symbol.omission import _resolve_omission_ref
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    path = default_store_path(tmp_path / "home")
+    path.parent.mkdir(parents=True)
+    store = OmissionStore(path)
+    ref = store.put("kept beta output", source="x", original_tokens=9, kept_tokens=1)
+    store.close()
+    ref = ref.removeprefix("repowise#")
+    found = _resolve_omission_ref(ref, ref, None, None, 0.0)
+    assert found["content"] == "kept beta output"
+    with auth.acting_as(SCOPED):
+        assert "content" not in _resolve_omission_ref(ref, ref, None, None, 0.0)

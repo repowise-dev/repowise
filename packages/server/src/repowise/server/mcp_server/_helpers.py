@@ -273,7 +273,12 @@ async def authorize_context(ctx: Any) -> None:
 
     async with _get_session(ctx.session_factory) as session:
         identifiers = await repo_identifiers(session, await _get_repo(session))
-    alias = ctx.alias if _state._registry is not None else None
+    registry, alias = _state._registry, None
+    if registry is not None:
+        # The alias names the member's own index, not a worktree's beside it.
+        await registry.ensure_repo_ids()
+        if registry.repo_id(ctx.alias) == identifiers[0]:
+            alias = ctx.alias
     if not authorize_repo(principal, (*identifiers, alias)):
         raise LookupError("Repository is outside this credential's scope.")
 
