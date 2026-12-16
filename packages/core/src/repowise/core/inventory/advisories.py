@@ -163,12 +163,19 @@ def from_purl(purl: str) -> tuple[str | None, str | None, str | None]:
     return eco, name, unquote(version) or None
 
 
+#: A build placeholder a scanner copied out of a manifest as if it were a
+#: version: ``${spring.version}``, ``$(SerilogVersion)``, ``@project.version@``.
+_PLACEHOLDER = re.compile(r"\$[{(]|^\s*@[^@]+@\s*$")
+
+
 def _mention(name: Any, version: Any, purl: Any, eco: Any = None) -> PackageMention | None:
     p_eco, p_name, p_version = from_purl(purl) if isinstance(purl, str) else (None, None, None)
     name = p_name or name
     if not isinstance(name, str) or not name.strip():
         return None
     version = version if isinstance(version, str) and version else p_version
+    if version and _PLACEHOLDER.search(version):
+        version = None
     return PackageMention(name.strip(), p_eco or _ecosystem(eco), version)
 
 

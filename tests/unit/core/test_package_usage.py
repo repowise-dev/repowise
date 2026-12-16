@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.components.resolve import repo_wide_when_flat
 from repowise.core.inventory.components import component_inventory
 from repowise.core.inventory.cyclonedx import cyclonedx_bom, purl
@@ -255,3 +257,26 @@ def test_an_unscoped_query_takes_only_curated_import_names():
     index = UsageIndex(nodes={"external:date_fns": None, "external:typing_extensions": None})
     assert index.match("date-fns")[1] == {}
     assert index.match("typing-extensions", "pypi")[1] == {"external:typing_extensions": "inferred"}
+
+
+@pytest.mark.parametrize(
+    ("language", "module", "line"),
+    [
+        ("java", "org.springframework.web.client.RestTemplate", 4),
+        ("java", "org.apache.logging.log4j.Logger", 5),  # imported by wildcard
+        ("java", "org.junit.Test", None),  # ``org`` alone names no package
+        ("python", "google.cloud.storage", 6),
+    ],
+)
+def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
+    from repowise.core.inventory.usage import FileFacts, _enrich
+
+    (tmp_path / "A").write_text(
+        "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
+        "import org.springframework.web.client.RestTemplate;\n"
+        "import org.apache.logging.log4j.*;\nfrom google import cloud\n",
+        encoding="utf-8",
+    )
+    facts = FileFacts(repo_root=tmp_path, language={"A": language})
+    site = {"path": "A", "modules": [{"name": module, "mapping": "declared"}], "mapping": "declared"}
+    assert _enrich(site, "some-artifact", facts).get("line") == line
