@@ -836,7 +836,7 @@ agent_provenance:
 | `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
 | `kinds.health_regression` | `true` |  | Record when a production file falls in health or gains a high finding. |
 | `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
-| `health_regression_band` | `needs_work` | `fair`, `needs_work`, `at_risk` | The mildest health band a file must fall into to record health_regression. |
+| `health_regression_band` | `needs_work` | `fair`, `needs_work`, `at_risk` | The mildest band a file's score must fall into to record health_regression. New high findings record it in any band. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 

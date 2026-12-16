@@ -255,7 +255,9 @@ def _new_findings(
 
     Keys hold the path, so a renamed file's findings all get new ones. Each
     that pairs with a finding gone from the old path, by *identity* (what the
-    finding is, path aside), is the same finding moved.
+    finding is, path aside), is the same finding moved. Ceiling: a health
+    finding's identity is its marker and function, so one swapped for another
+    of the same marker in the same function of a renamed file is missed.
     """
     if a.get("basis") != "measured" or b.get("basis") != "measured":
         return []

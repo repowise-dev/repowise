@@ -502,7 +502,9 @@ def change_diff(
 
 def renamed_and_deleted(repo_path: str, base: str, head: str) -> tuple[dict[str, str], set[str]]:
     """``({old path: new path}, deleted paths)`` from commit *base* to *head*, as git names them."""
-    fields = _diff(repo_path, ["diff", "--name-status", "-z", "-M", base, head]).split("\0")
+    # A user's ``diff.relative`` would name the paths from *repo_path* instead.
+    args = ["-c", "diff.relative=false", "diff", "--name-status", "-z", "-M", base, head]
+    fields = _diff(repo_path, args).split("\0")
     renames: dict[str, str] = {}
     deleted: set[str] = set()
     i = 0

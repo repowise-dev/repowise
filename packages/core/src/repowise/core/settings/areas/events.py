@@ -56,7 +56,7 @@ SETTINGS: tuple[Setting, ...] = (
         "events.health_regression_band",
         "str",
         "needs_work",
-        "The mildest health band a file must fall into to record health_regression.",
+        "The mildest band a file's score must fall into to record health_regression. New high findings record it in any band.",
         choices=REGRESSION_BANDS,
     ),
     _s(

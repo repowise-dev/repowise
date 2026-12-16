@@ -477,6 +477,7 @@ async def test_a_git_rename_does_not_introduce_its_finding_again(
         return git("rev-parse", "HEAD")
 
     git("init", "-q")
+    git("config", "diff.relative", "true")  # a user's setting never changes the answer
     (root / "app").mkdir()
     (root / "app" / "old.py").write_text("def run(x):\n    return eval(x)\n", encoding="utf-8")
     first = commit()
