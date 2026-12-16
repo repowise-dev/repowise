@@ -1,0 +1,25 @@
+# Repowise CI gates for Bitbucket Cloud pull requests.
+#
+# Copy the step into your bitbucket-pipelines.yml and commit
+# ci/repowise-gates.sh beside it. pip installs Repowise from PIP_INDEX_URL when
+# set (an internal package mirror, as a repository variable), else from PyPI,
+# and nothing else is downloaded. Gate settings are the REPOWISE_* variables
+# listed in ci/repowise-gates.sh, set as repository variables.
+#
+# A secured repository variable REPOWISE_BITBUCKET_TOKEN (a repository access
+# token with the Pull requests: Write scope) posts one pull-request comment
+# with every gate's result. With a .repowise/policies.yaml, `repowise check`
+# writes JUnit XML to test-results/, which Pipelines shows in the Tests tab.
+
+clone:
+  depth: full
+
+pipelines:
+  pull-requests:
+    "**":
+      - step:
+          name: Repowise gates
+          image: python:3.12 # or the same image from your internal registry
+          script:
+            - python -m pip install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
+            - REPOWISE_CHECKS="doc-drift security" bash ci/repowise-gates.sh
