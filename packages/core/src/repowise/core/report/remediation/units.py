@@ -651,7 +651,8 @@ def _fix_members(fix: Any) -> tuple[Member, ...]:
 
 def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fields: Any) -> None:
     t = fix.target
-    lines = _span(t.line_start, t.line_end)
+    # The lines Fix first sized the item from; the target's span where it has none.
+    lines = fix.effort.lines or _span(t.line_start, t.line_end)
     path = t.file_path
     first = fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
     c.add(
