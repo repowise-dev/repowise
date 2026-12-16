@@ -16,7 +16,6 @@ from repowise.server.auth import (
     current_principal,
     get_authorizer,
 )
-from repowise.server.mcp_server._http_auth import reads_every_repo
 from repowise.server.mcp_server._tool_selection import (
     get_registered_tool,
     selected_tool_entries,
@@ -137,6 +136,9 @@ async def execute_entry(
     With a ``principal``, the tool must be in its scope, and a repo-restricted
     principal is pinned to ``repo`` (or ``repo_id`` outside a workspace).
     """
+    # Here, not at the top: it loads the MCP SDK, which the web app starts without.
+    from repowise.server.mcp_server._http_auth import reads_every_repo
+
     if principal is not None and not authorize_tool(
         principal, entry.name, action_for_safety(entry.safety)
     ):
