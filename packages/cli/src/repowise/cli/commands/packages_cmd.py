@@ -201,7 +201,9 @@ def packages_import(file: str, repo: str | None, fmt: str) -> None:
             f"{result['cleared']} advisory match(es) left out: the document marks them "
             "not affected, false positive or resolved."
         )
-    if not result["judges"]:
+    if not result["stored"]:
+        console.print("[yellow]The file names no package, so the last imported document was kept.[/yellow]")
+    elif not result["judges"]:
         console.print(f"[yellow]{escape(_NOT_JUDGED.format(format=result['format']))}[/yellow]")
     console.print(f"[dim]{escape(result['method'])}.[/dim]")
 

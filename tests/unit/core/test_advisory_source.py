@@ -9,6 +9,7 @@ import pytest
 
 from repowise.core.inventory.advisories import (
     FileAdvisorySource,
+    StoredAdvisories,
     advisory_sources,
     from_purl,
     join_usage,
@@ -209,6 +210,7 @@ def test_cyclonedx_vulnerabilities_land_on_the_components_they_name():
         ([], (None, None)),
         ([{"severity": "low"}, {"severity": "high"}, {"severity": "none"}], (None, "high")),
         ([{"method": "CVSSv31", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}], (9.8, "critical")),
+        ([{"method": "CVSSv2", "score": 9.8}], (9.8, "high")),
         ([{"method": "CVSSv31", "score": "9.8"}, {"severity": 3}, "x"], (None, None)),
     ],
 )
@@ -227,6 +229,7 @@ def test_cyclonedx_ratings(ratings, want):
         ("resolved_with_pedigree", False),
         ("exploitable", True),
         ("in_triage", True),
+        (["resolved"], True),
     ],
 )
 def test_cyclonedx_analysis_state_decides_whether_a_vulnerability_stands(state, kept):
@@ -248,13 +251,16 @@ def test_cyclonedx_version_status_clears_only_the_component_version_it_names():
     ("affects", "package"),
     [
         ([{"ref": "urn:cdx:11111111-2222-3333-4444-555555555555/1#c1"}], "requests"),
-        # Another document's "c1" is not this one's.
+        # Another document's "c1", or another version's, is not this one's.
+        ([{"ref": "urn:cdx:11111111-2222-3333-4444-555555555555/2#c1"}],
+         "urn:cdx:11111111-2222-3333-4444-555555555555/2#c1"),
         ([{"ref": "urn:cdx:99999999-2222-3333-4444-555555555555/1#c1"}],
          "urn:cdx:99999999-2222-3333-4444-555555555555/1#c1"),
         ([{"ref": "urn:cdx:99999999-2222-3333-4444-555555555555/1#pkg%3Apypi%2Fflask%402.0"}], "flask"),
         ([{"ref": "pkg:pypi/flask@2.0"}], "flask"),
         ([{"ref": "app"}], "shop"),
         ([], "(no component named)"),
+        ([{"ref": " "}], "(no component named)"),
     ],
 )  # fmt: skip
 def test_a_cyclonedx_vulnerability_is_never_dropped(affects, package):
@@ -266,3 +272,19 @@ def test_a_cyclonedx_vulnerability_is_never_dropped(affects, package):
 @pytest.mark.parametrize("empty", [None, [], "x"])
 def test_a_cyclonedx_sbom_without_vulnerabilities_is_a_package_list(empty):
     assert parse_document(_vex(empty)).format == "cyclonedx"
+
+
+def test_cyclonedx_vulnerabilities_without_an_id_stay_apart():
+    _, found = _by_package(_vex([{"affects": [{"ref": "c1"}]}, {"affects": [{"ref": "c1"}]}]))
+    assert found["requests"] == ["unidentified-1", "unidentified-2"]
+
+
+def test_a_component_without_a_purl_does_not_hide_the_advisory():
+    from datetime import UTC, datetime
+
+    bare = {"bom-ref": "c0", "name": "requests"}
+    doc = _vex([{"id": "CVE-1", "affects": [{"ref": "c1"}]}])
+    doc["components"].insert(0, bare)
+    parsed = parse_document(doc)
+    stored = StoredAdvisories(parsed.format, None, None, datetime.now(UTC), merge_mentions(parsed.mentions))
+    assert [a.id for a in stored.get("pypi", "requests").advisories] == ["CVE-1"]

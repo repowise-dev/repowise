@@ -289,16 +289,20 @@ def _cdx_severity(vuln: dict) -> tuple[float | None, str | None]:
         if scored:
             score, rating = max(scored, key=lambda s: s[0])
             label = rating.get("severity")
-            return score, label if label in _SEVERITIES else label_for_score(score)
+            if label not in _SEVERITIES:
+                label = label_for_score(score)
+                # CVSS v2 has no critical band.
+                label = "high" if method == "CVSS_V2" and label == "critical" else label
+            return score, label
     labels = {r.get("severity") for r in ratings if isinstance(r.get("severity"), str)}
     return None, next((s for s in _SEVERITIES if s in labels), None)
 
 
-def _cdx_advisory(vuln: dict) -> Advisory:
+def _cdx_advisory(vuln: dict, index: int) -> Advisory:
     """No ranges and no fixed version: CycloneDX gives a fix only as prose, so none is claimed."""
     score, severity = _cdx_severity(vuln)
     ids = [vuln.get("id"), vuln.get("bom-ref")]
-    name = next((i for i in ids if isinstance(i, str) and i), "unidentified")
+    name = next((i for i in ids if isinstance(i, str) and i), f"unidentified-{index}")
     aliases = [r.get("id") for r in _rows(vuln.get("references"))]
     description = vuln.get("description")
     return Advisory(
@@ -310,14 +314,15 @@ def _cdx_advisory(vuln: dict) -> Advisory:
     )
 
 
-def _cdx_target(ref: str, serial: Any, known: Collection[str]) -> str:
-    """The ``bom-ref`` or purl *ref* names. A BOM-Link (``urn:cdx:serial/1#ref``)
-    reaches this document's component only when the serial is this document's own."""
+def _cdx_target(ref: str, doc: dict, known: Collection[str]) -> str:
+    """The ``bom-ref`` or purl *ref* names. A BOM-Link (``urn:cdx:serial/version#ref``)
+    reaches *doc*'s component only when the serial and version are its own."""
     if ref in known or not ref.startswith("urn:cdx:"):
         return ref
     bom, _, fragment = ref.partition("#")
     fragment = unquote(fragment)
-    own = isinstance(serial, str) and bom.split(":", 2)[2].split("/", 1)[0] == serial.removeprefix("urn:uuid:")
+    serial = str(doc.get("serialNumber")).removeprefix("urn:uuid:")
+    own = bom == f"urn:cdx:{serial}/{doc.get('version', 1)}"
     return fragment if (own and fragment in known) or fragment.startswith("pkg:") else ref
 
 
@@ -336,7 +341,7 @@ def _cdx_refs(doc: dict) -> dict[str, dict]:
 
 def _cdx_affects(vuln: dict) -> list[dict]:
     """The ``affects[]`` entries naming a component, or one placeholder when none does."""
-    entries = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"]]
+    entries = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"].strip()]
     return entries or [{"ref": "(no component named)"}]
 
 
@@ -344,7 +349,7 @@ def _cdx_clears(vuln: dict, entry: dict, version: Any) -> bool:
     """Whether the document says the component is not affected: the vulnerability's
     ``analysis.state``, or an ``unaffected`` status for the component's own version."""
     analysis = vuln.get("analysis")
-    if isinstance(analysis, dict) and analysis.get("state") in _CDX_CLEARED:
+    if isinstance(analysis, dict) and str(analysis.get("state")) in _CDX_CLEARED:
         return True
     return isinstance(version, str) and any(
         v.get("version") == version and v.get("status") == "unaffected"
@@ -361,10 +366,10 @@ def _cyclonedx_vex(doc: dict) -> SourceDocument:
     components = _cdx_refs(doc)
     placed: dict[str, list[Advisory]] = {}
     cleared = 0
-    for vuln in _rows(doc["vulnerabilities"]):
-        advisory = _cdx_advisory(vuln)
+    for index, vuln in enumerate(_rows(doc["vulnerabilities"]), 1):
+        advisory = _cdx_advisory(vuln, index)
         for entry in _cdx_affects(vuln):
-            ref = _cdx_target(entry["ref"], doc.get("serialNumber"), components.keys())
+            ref = _cdx_target(entry["ref"], doc, components.keys())
             if _cdx_clears(vuln, entry, components.get(ref, {}).get("version")):
                 cleared += 1
             else:
@@ -563,20 +568,19 @@ class StoredAdvisories:
     def get(self, ecosystem: str | None, name: str) -> PackageAdvisories | None:
         """The package's entry, matching the name as the document's ecosystem spells it.
 
-        ``None`` for every package when the document :attr:`judges` none.
+        ``None`` for every package when the document :attr:`judges` none. Of
+        several entries (one naming no ecosystem), one with advisories wins.
         """
         if not self.judges:
             return None
         want = _canonical(ecosystem, name)
-        return next(
-            (
-                p
-                for p in self.packages
-                if _canonical(p.ecosystem or ecosystem, p.name) == want
-                and (ecosystem is None or p.ecosystem in (None, ecosystem))
-            ),
-            None,
-        )
+        found = [
+            p
+            for p in self.packages
+            if _canonical(p.ecosystem or ecosystem, p.name) == want
+            and (ecosystem is None or p.ecosystem in (None, ecosystem))
+        ]
+        return max(found, key=lambda p: bool(p.advisories), default=None)
 
 
 def _direct(seen: Sequence[bool | None]) -> bool | None:
