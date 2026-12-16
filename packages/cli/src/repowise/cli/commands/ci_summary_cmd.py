@@ -54,7 +54,13 @@ def post_gitlab_note(
     decide the job.
     """
     from repowise.core.ci.summary import comment_marker, render_comment
-    from repowise.core.forges.gitlab_api import GitLabClient, GitLabError, find_note, upsert_note
+    from repowise.core.forges.gitlab_api import (
+        GitLabClient,
+        GitLabError,
+        find_note,
+        reconcile_created_note,
+        upsert_note,
+    )
 
     env = os.environ if env is None else env
     iid = env.get("CI_MERGE_REQUEST_IID", "")
@@ -72,10 +78,17 @@ def post_gitlab_note(
         return
     try:
         with GitLabClient(api_url, token, transport=transport) as client:
-            existing = find_note(client, project, int(iid), comment_marker(key))
+            mr_iid = int(iid)
+            marker = comment_marker(key)
+            existing = find_note(client, project, mr_iid, marker)
             previous = existing.get("body") if existing else None
             body = render_comment(rows, previous=previous, key=key)
-            note, created = upsert_note(client, project, int(iid), body, existing=existing)
+            note, created = upsert_note(client, project, mr_iid, body, existing=existing)
+            if created:
+                kept = reconcile_created_note(client, project, mr_iid, marker, note)
+                if kept["id"] != note["id"]:
+                    click.echo(f"Kept merge-request note {kept['id']}.", err=True)
+                    return
         note_id = note["id"]
     except GitLabError as exc:
         click.echo(f"Could not post the merge-request note. {exc}", err=True)

@@ -96,7 +96,7 @@ class GitLabClient:
     ) -> Any:
         """The decoded JSON of ``<api_url>/<path>``; raises :class:`GitLabError`."""
         response = self._send(method, f"{self.api_url}/{path.lstrip('/')}", path, params, json)
-        return _decode(response, path)
+        return None if response.status_code == 204 else _decode(response, path)
 
     def paginate(self, path: str, *, params: Mapping[str, Any] | None = None) -> Iterator[Any]:
         """Every item of a list endpoint, page by page, following GitLab's ``Link`` header."""
@@ -225,24 +225,24 @@ def _notes_path(project: int | str, mr_iid: int) -> str:
     return f"{project_path(project)}/merge_requests/{int(mr_iid)}/notes"
 
 
+def _matching_notes(
+    client: GitLabClient, path: str, marker: str, author_id: int
+) -> Iterator[dict[str, Any]]:
+    for note in client.paginate(path, params={"sort": "asc", "order_by": "created_at"}):
+        if (
+            not note.get("system")
+            and (note.get("author") or {}).get("id") == author_id
+            and str(note.get("body") or "").startswith(marker)
+        ):
+            yield note
+
+
 def find_note(
     client: GitLabClient, project: int | str, mr_iid: int, marker: str
 ) -> dict[str, Any] | None:
-    """The token's own note on the merge request whose body starts with *marker*.
-
-    Only the token's own: anyone can post a note that starts with the marker.
-    """
+    """The token's own note on the merge request whose body starts with *marker*."""
     me = client.request("GET", "user")["id"]
-    for note in client.paginate(
-        _notes_path(project, mr_iid), params={"sort": "asc", "order_by": "created_at"}
-    ):
-        if (
-            not note.get("system")
-            and (note.get("author") or {}).get("id") == me
-            and str(note.get("body") or "").startswith(marker)
-        ):
-            return note
-    return None
+    return next(_matching_notes(client, _notes_path(project, mr_iid), marker, me), None)
 
 
 def create_note(client: GitLabClient, project: int | str, mr_iid: int, body: str) -> dict[str, Any]:
@@ -255,6 +255,33 @@ def update_note(
     return client.request(
         "PUT", f"{_notes_path(project, mr_iid)}/{int(note_id)}", json={"body": body}
     )
+
+
+def reconcile_created_note(
+    client: GitLabClient, project: int | str, mr_iid: int, marker: str, created: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep the lowest note ID if concurrent pipelines created the same summary.
+
+    The POST response identifies the token's author. Take a snapshot of all
+    matching pages before deleting so deletions do not shift the pagination.
+    """
+    path = _notes_path(project, mr_iid)
+    author_id = created["author"]["id"]
+    created_id = created["id"]
+    if type(author_id) is not int or type(created_id) is not int:
+        raise GitLabError("GitLab did not identify the newly posted note or its author.")
+    notes = {created_id: created}
+    for note in _matching_notes(client, path, marker, author_id):
+        if type(note.get("id")) is int:
+            notes[note["id"]] = note
+    oldest_id = min(notes)
+    for note_id in notes.keys() - {oldest_id}:
+        try:
+            client.request("DELETE", f"{path}/{int(note_id)}")
+        except GitLabError as exc:
+            if exc.status != 404:
+                raise
+    return notes[oldest_id]
 
 
 def upsert_note(
