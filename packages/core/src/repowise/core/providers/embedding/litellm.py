@@ -68,10 +68,32 @@ _GATEWAY_PREFIX = "litellm_proxy/"
 def _import_litellm() -> Any:
     """Import litellm with its bundled cost map, so the import makes no network call."""
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    import litellm  # type: ignore[import-untyped]
+    import litellm
 
     litellm.suppress_debug_info = True
     return litellm
+
+
+def _required_model(model: str | None) -> str:
+    model = (model or os.environ.get("LITELLM_EMBEDDING_MODEL") or "").strip()
+    if not model:
+        raise ValueError(
+            "The litellm embedder needs a model, e.g. "
+            "LITELLM_EMBEDDING_MODEL=bedrock/amazon.titan-embed-text-v2:0."
+        )
+    return model
+
+
+def _gateway_url(model: str, explicit: str | None) -> str | None:
+    """The gateway URL, required for a ``litellm_proxy/`` model."""
+    url = (
+        explicit or os.environ.get("LITELLM_API_BASE") or os.environ.get("LITELLM_BASE_URL") or None
+    )
+    if model.startswith(_GATEWAY_PREFIX) and not url:
+        raise ValueError(
+            f"{model!r} is a LiteLLM gateway route: set LITELLM_API_BASE to the gateway's URL."
+        )
+    return url
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -129,25 +151,10 @@ class LiteLLMEmbedder:
         dimensions: int | None = None,
         declared_dimensions: int | None = None,
     ) -> None:
-        model = (model or os.environ.get("LITELLM_EMBEDDING_MODEL") or "").strip()
-        if not model:
-            raise ValueError(
-                "The litellm embedder needs a model, e.g. "
-                "LITELLM_EMBEDDING_MODEL=bedrock/amazon.titan-embed-text-v2:0."
-            )
+        model = _required_model(model)
         self._model = model
         self._api_key = api_key or os.environ.get("LITELLM_API_KEY") or None
-        self._api_base = (
-            api_base
-            or base_url
-            or os.environ.get("LITELLM_API_BASE")
-            or os.environ.get("LITELLM_BASE_URL")
-            or None
-        )
-        if model.startswith(_GATEWAY_PREFIX) and not self._api_base:
-            raise ValueError(
-                f"{model!r} is a LiteLLM gateway route: set LITELLM_API_BASE to the gateway's URL."
-            )
+        self._api_base = _gateway_url(model, api_base or base_url)
         self._timeout = resolve_embedding_timeout(
             timeout, self._DEFAULT_TIMEOUT, provider_env="LITELLM_EMBEDDING_TIMEOUT"
         )
