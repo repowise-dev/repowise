@@ -44,7 +44,8 @@ In the dashboard, open the **Dead code** view of a repository.
 | `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
 
 Methods, fields, properties and enum members are never reported as unused
-exports, because they are reached through their container. `unused_internal`
+exports, because they are reached through their container. Apex methods are
+the exception, see [Salesforce Apex](#salesforce-apex). `unused_internal`
 is withheld from the dashboard and default MCP responses because its precision
 is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
 for it with `--include-internals` or `include_internals=True`.
@@ -248,11 +249,34 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   matches.
 - Rust private items are never reported, because rustc's `dead_code` lint
   covers them.
-- Public methods and fields are not judged by any pass. Outside TypeScript and
-  JavaScript the same holds for public constants. `get_dead_code` says so in
+- Public methods and fields are not judged by any pass, except Apex methods.
+  Outside TypeScript and JavaScript the same holds for public constants. `get_dead_code` says so in
   `coverage`, and `repowise dead-code` prints the same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
+
+### Salesforce Apex
+
+Apex has no imports, so a class is reached by name. Triggers, test classes,
+`global` and `webservice` members, entry annotations (`@AuraEnabled`,
+`@InvocableMethod`, `@RemoteAction`, `@future`, `@RestResource` and the `@Http`
+methods) and platform interfaces (`Schedulable`, `Queueable`,
+`Database.Batchable` and the like) are roots. A class is live when a live Apex
+file names it, any case, or when markup, a flow, a custom metadata record or a
+project config does (Visualforce, Aura, LWC `@salesforce/apex` imports,
+`Type.forName` strings). Access grants and package manifests are not uses.
+
+Apex has no method reflection, so methods are judged by the same name search.
+A public method is an unused export when no live file, metadata or config
+writes its name outside its declaration, and a private method is an unused
+internal when its own file never does. A Visualforce `{!total}` counts as a use of `getTotal()`.
+These methods are never judged: constructors, `override` and `abstract`
+members, interface methods, `equals`, `hashCode` and `toString`, functions of
+an anonymous-Apex script, members with `@TestVisible`, and the non-private
+methods of a class with a platform ancestor, which may implement that
+contract. A name a test writes is a use, so a method only tests call is not
+reported. The methods of a class that is itself reported are left to the
+class's finding. No Apex finding is deletion-ready.
 
 For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 

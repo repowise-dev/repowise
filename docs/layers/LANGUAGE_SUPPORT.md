@@ -80,7 +80,9 @@ definitions outside the repo and dynamic program calls are entry paths the
 repository graph cannot observe. The one COBOL claim is a paragraph that
 nothing names and nothing falls through into, at low confidence and never
 deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name.
+also reaches classes by name. Apex methods are judged too: a method is
+reported when no live Apex file, markup, flow, metadata record or project
+config names it.
 
 The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use. Apex
 reads queries passed as string literals (`Database.query`, `Search.query`) with

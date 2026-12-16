@@ -8,6 +8,10 @@ types, compared case-folded, or lands a use edge on it. Every non-Apex file
 except docs, access grants and package manifests counts as live, which is how
 Lightning, Visualforce, flows and custom metadata reach a class.
 
+Apex has no method reflection, so a method is judged by the same name search
+(:func:`settle_apex_findings`), less the ones dispatch or the platform reaches
+(:meth:`ApexLiveness.reached_by_runtime`).
+
 A fixpoint like the Swift pass: it only rescues, and two dead classes naming
 each other stay dead. Ceiling: a name in a comment or string counts as a use
 (strings because ``Type.forName('Foo')`` reaches classes that way).
@@ -16,6 +20,7 @@ each other stay dead. Ceiling: a name in a comment or string counts as a use
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -65,6 +70,16 @@ _ENTRY_MODIFIERS: frozenset[str] = frozenset({"global", "webservice", "testmetho
 
 #: Top-level kinds a name use reaches (a trigger is a ``function``, never judged).
 _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "enum"})
+
+#: Methods the runtime calls on any object: maps and sets hash and compare
+#: keys, and string concatenation prints.
+_OBJECT_METHODS: frozenset[str] = frozenset({"equals", "hashcode", "tostring"})
+
+#: A member called through its base type's name, not its own.
+_DISPATCH_MODIFIERS: frozenset[str] = frozenset({"override", "abstract"})
+
+#: Visualforce binds ``{!total}`` to ``getTotal()`` and ``assignTo`` to ``setTotal()``.
+_ACCESSOR_PREFIXES: tuple[bytes, ...] = (b"get", b"set")
 
 #: Salesforce CLI state, and metadata types that cannot name an Apex class.
 _SKIP_DIRS: frozenset[str] = PRUNED_DIRS | frozenset(
@@ -127,6 +142,32 @@ def is_apex_entry_member(sym: Mapping[str, Any], *, as_root: bool = False) -> bo
     if annotations & _ENTRY_ANNOTATIONS or (not as_root and _TEST_VISIBLE in annotations):
         return True
     return not _ENTRY_MODIFIERS.isdisjoint(sym.get("modifiers") or ())
+
+
+def _bound_names(name: bytes) -> tuple[bytes, ...]:
+    """The folded names a use of method *name* may be written as: its own and,
+    for an accessor, the property a Visualforce expression binds."""
+    for prefix in _ACCESSOR_PREFIXES:
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return (name, name[len(prefix) :])
+    return (name,)
+
+
+def _dispatched_by_shape(sym: Mapping[str, Any], parent: str) -> bool:
+    """A method the runtime or a base type's call reaches whatever its name.
+
+    A function outside any type (an anonymous-Apex script's, which the config
+    that runs the file calls), a constructor, ``equals``/``hashCode``/
+    ``toString``, and an ``override`` or ``abstract`` member.
+    """
+    modifiers = {str(m).casefold() for m in sym.get("modifiers") or ()}
+    name = (sym.get("name") or "").casefold()
+    return (
+        not parent
+        or name == parent
+        or name in _OBJECT_METHODS
+        or not _DISPATCH_MODIFIERS.isdisjoint(modifiers)
+    )
 
 
 def _is_page_bound(sym: Mapping[str, Any]) -> bool:
@@ -201,8 +242,9 @@ class _ApexFacts:
         unread: frozenset[bytes],
     ) -> None:
         self.declared: dict[str, set[bytes]] = {}  # apex file -> folded top-level type names
-        nested = self._read_declarations(graph, files)
-        names = frozenset(nested.union(*self.declared.values()))
+        self.nested: set[bytes] = set()  # folded nested type names
+        members = self._read_declarations(graph, files)
+        names = frozenset(members.union(self.nested, *self.declared.values()))
         apex = set(files)
         self.users: dict[bytes, set[str]] = {}  # folded name -> apex files writing it
         self.external: set[bytes] = set()  # folded names written outside Apex
@@ -218,20 +260,25 @@ class _ApexFacts:
         self.complete = repo_root is not None and self._read_metadata(repo_root, source_map, names)
 
     def _read_declarations(self, graph: Any, files: list[str]) -> set[bytes]:
-        """Fill :attr:`declared`; return the folded nested type names."""
-        nested: set[bytes] = set()
+        """Fill :attr:`declared` and :attr:`nested`; return the folded names a
+        method use may be written as."""
+        members: set[bytes] = set()
         for path in files:
             # The stem names the class, and a script kept as ``.cls`` that a config runs by path.
             self.declared[path] = {_folded(PurePosixPath(path).stem)}
             for data in _defined(graph, path):
                 name = _folded(data.get("name") or "")
-                if data.get("kind") not in _TYPE_KINDS or not name:
+                if not name:
                     continue
-                if data.get("parent_name"):
-                    nested.add(name)
+                if data.get("kind") == "method":
+                    members.update(_bound_names(name))
+                elif data.get("kind") not in _TYPE_KINDS:
+                    continue
+                elif data.get("parent_name"):
+                    self.nested.add(name)
                 else:
                     self.declared[path].add(name)
-        return nested
+        return members
 
     def _read_metadata(
         self, repo_root: Path, source_map: Mapping[str, bytes], names: frozenset[bytes]
@@ -358,6 +405,8 @@ class ApexLiveness:
         """*unread* holds the folded identifiers of files ingestion skipped."""
         files = _apex_files(graph)
         self.files = frozenset(files)
+        self._graph = graph
+        self._parsed_files = parsed_files
         self.facts: _ApexFacts | None = None
         self.live = self.files
         # Unread means unjudged: an Apex file, or the metadata, we could not read.
@@ -370,14 +419,74 @@ class ApexLiveness:
         candidates = {path for path in files if not _is_root(graph, path, parsed_files)}
         self.live = self.files - candidates | _Reach(graph, facts, candidates).run()
 
-    def named_outside(self, name: str, path: str) -> bool:
-        """Whether a live file other than *path*, or any non-Apex file, writes *name*."""
+    def named_outside(self, name: str, path: str, *, method: bool = False) -> bool:
+        """Whether a live file other than *path*, or any non-Apex file, writes
+        *name* (or, for an accessor *method*, the property it binds)."""
         if self.facts is None:
             return True
+        facts = self.facts
         folded = _folded(name)
-        if folded in self.facts.external:
+        return any(
+            written in facts.external
+            or any(user != path and user in self.live for user in facts.users.get(written, ()))
+            for written in (_bound_names(folded) if method else (folded,))
+        )
+
+    def reached_by_runtime(self, sym: Mapping[str, Any]) -> bool:
+        """Whether something other than a name use reaches this Apex symbol.
+
+        An entry member (:func:`is_apex_entry_member`), a method its shape says
+        is called by dispatch (:func:`_dispatched_by_shape`), an interface's own
+        method, and a non-private method of a type with a platform ancestor,
+        which may implement that contract (``execute`` of a ``Queueable``).
+        """
+        if is_apex_entry_member(sym):
             return True
-        return any(user != path and user in self.live for user in self.facts.users.get(folded, ()))
+        if sym.get("language") != APEX_LANGUAGE or sym.get("kind") != "method":
+            return False
+        parent = (sym.get("parent_name") or "").casefold()
+        return (
+            _dispatched_by_shape(sym, parent)
+            or (sym.get("file_path"), parent) in self._interfaces
+            or (sym.get("visibility") != "private" and parent in self._contract_types)
+        )
+
+    @cached_property
+    def _interfaces(self) -> frozenset[tuple[str, str]]:
+        """``(file, folded interface name)`` of every Apex interface."""
+        return frozenset(
+            (path, (data.get("name") or "").casefold())
+            for path in self.files
+            for data in _defined(self._graph, path)
+            if data.get("kind") == "interface"
+        )
+
+    @cached_property
+    def _contract_types(self) -> frozenset[str]:
+        """Folded names of Apex types with an ancestor declared outside the
+        repository (a platform interface or class), directly or through a
+        repository parent."""
+        declared = {
+            (data.get("name") or "").casefold()
+            for path in self.files
+            for data in _defined(self._graph, path)
+            if data.get("kind") in _TYPE_KINDS
+        }
+        parents: dict[str, set[str]] = {}
+        for path in self.files:
+            for relation in getattr(self._parsed_files.get(path), "heritage", None) or ():
+                parents.setdefault((relation.child_name or "").casefold(), set()).add(
+                    (relation.parent_name or "").casefold()
+                )
+        contract: set[str] = set()
+        changed = True
+        while changed:
+            changed = False
+            for child, bases in parents.items():
+                if child not in contract and any(b not in declared or b in contract for b in bases):
+                    contract.add(child)
+                    changed = True
+        return frozenset(contract)
 
 
 def _token_lines(blob: bytes) -> dict[bytes, list[int]]:
@@ -396,10 +505,12 @@ def settle_apex_findings(
 ) -> list[DeadCodeFindingData]:
     """Drop Apex symbol findings a case-folded name use answers; returns a new list.
 
-    A top-level type of a live file is used (that is what made the file live).
-    Any other type or private member is used when its own file writes its
-    name, any case, outside its declaration (an overload's header line is not
-    a use), and a nested type also when a live file names it (``Outer.Inner``).
+    A top-level type of a live file is used (that is what made the file live),
+    and a method of a dead file is left to its class's finding. Any other type
+    or member is used when its own file writes its name, any case, outside its
+    declaration (an overload's header line is not a use), and a nested type or
+    public method also when a live file or any metadata names it (a method also
+    by the property a Visualforce expression binds to its accessor).
     What survives stays below deletion-ready: with no import statement, no
     importer can show an Apex class unused.
     """
@@ -446,6 +557,9 @@ def _apex_symbol_used(
     top_level = facts is not None and folded in facts.declared.get(f.file_path, ())
     if f.kind is DeadCodeKind.UNUSED_EXPORT and top_level:
         return f.file_path in liveness.live
+    method = f.symbol_kind == "method"
+    if method and f.file_path not in liveness.live:
+        return True  # the class's own finding covers its methods
     blob = source_map.get(f.file_path)
     if blob is None or f.start_line is None or f.end_line is None:
         return True  # unread, so unchecked
@@ -459,5 +573,5 @@ def _apex_symbol_used(
     ):
         return True
     return f.kind is DeadCodeKind.UNUSED_EXPORT and liveness.named_outside(
-        f.symbol_name, f.file_path
+        f.symbol_name, f.file_path, method=method
     )
