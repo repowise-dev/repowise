@@ -48,7 +48,10 @@ repowise reindex --embedder ollama
 ```
 
 `OLLAMA_BASE_URL` points at an Ollama server other than
-`http://localhost:11434`. Ollama also serves as the documentation model:
+`http://localhost:11434`. An `ollama.base_url` on another host in the repo's
+`.repowise/config.yaml` is used once you confirm it on each machine by
+running `repowise config set ollama.base_url <url>` in a terminal.
+Ollama also serves as the documentation model:
 `repowise generate --provider ollama`.
 
 ## Local semantic search without a service

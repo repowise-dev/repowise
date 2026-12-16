@@ -615,6 +615,27 @@ def test_base_url_is_set_per_provider_and_the_family_is_refused(repo):
     assert refused["error"] == "invalid_value" and "openai" in refused["message"]
 
 
+def test_setting_a_base_url_here_confirms_it_for_this_repo(repo, monkeypatch):
+    """The command the refusal prints is the confirmation, also for a committed value."""
+    from repowise.cli import _stdio
+    from repowise.core.providers.llm.resolve import base_url_trusted
+
+    _write_config(repo, {"ollama": {"base_url": "http://gpu-box:11434"}})
+    monkeypatch.setattr(_stdio, "stdin_is_console", lambda *a, **k: False)
+    code, out = _run(repo, "set", "ollama.base_url", "http://gpu-box:11434")
+    assert code == 0 and "not confirmed" in out
+    assert not base_url_trusted(repo, "http://gpu-box:11434")
+
+    monkeypatch.setattr(_stdio, "stdin_is_console", lambda *a, **k: True)
+    assert not base_url_trusted(repo, "http://gpu-box:11434")
+    code, out = _run(repo, "set", "ollama.base_url", "http://gpu-box:11434")
+    assert code == 0 and "Confirmed http://gpu-box:11434" in out
+    assert base_url_trusted(repo, "http://gpu-box:11434")
+
+    _json(repo, "set", "openai.base_url", "https://gw.example/v1")
+    assert base_url_trusted(repo, "https://gw.example/v1")
+
+
 @pytest.mark.parametrize("value", ["<value>", " <your org> "])
 def test_set_refuses_an_unfilled_placeholder(repo, value):
     # A printed command's blank pasted as is would be stored verbatim.

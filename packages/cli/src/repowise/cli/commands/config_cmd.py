@@ -366,6 +366,38 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
 
         record_provider_configured(str(change.after.value), "config")
     _report(action, change, root, path, fmt)
+    if action == "set":
+        _confirm_endpoint(key, change, root, fmt)
+
+
+def _confirm_endpoint(key: str, change: Any, root: Path, fmt: str) -> None:
+    """Confirm a ``<provider>.base_url`` typed here for this repo on this machine.
+
+    A committed ``config.yaml`` endpoint is refused until someone here
+    confirms it. Setting it from a terminal a person types into is that
+    confirmation, as saving it in Settings or running ``repowise init`` is.
+    A run with no console (an agent, a script) only writes the value, so a
+    repo's own instructions cannot get an agent to confirm its host. The
+    settings API writes the same key without confirming it.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.core.providers.llm.resolve import trust_base_url
+    from repowise.core.settings.areas.providers import base_url_providers
+
+    provider, _, field = key.partition(".")
+    url = change.main.written_after
+    if field != "base_url" or provider not in base_url_providers() or not isinstance(url, str):
+        return
+    if not stdin_is_console():
+        if fmt != "json":
+            console.print(
+                f"  [dim]{escape(url)} is not confirmed: run this in a terminal to "
+                "confirm it.[/dim]"
+            )
+        return
+    trust_base_url(root, url)
+    if fmt != "json":
+        console.print(f"  [dim]Confirmed {escape(url)} for this repo on this machine.[/dim]")
 
 
 def _missing_provider_extra(change: Any) -> str | None:
