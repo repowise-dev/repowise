@@ -50,6 +50,7 @@ def test_the_snapshot_is_dated_versioned_and_sourced():
         ("dotnet", "netcoreapp3.1", "3.1", False),
         ("dotnet", "net6.0-windows", "6.0", False),
         ("dotnet", "net6.0;net8.0", "6.0", True),
+        ("dotnet", "net8.0;netstandard2.0", "8.0", True),
         # .NET Framework: TargetFrameworkVersion and SDK-style monikers.
         ("dotnet-framework", "v4.7.2", "4.7.2", False),
         ("dotnet-framework", "v4.8", "4.8", False),
@@ -70,6 +71,7 @@ def test_the_snapshot_is_dated_versioned_and_sourced():
         ("node", "16 || 18 || 20", "16", True),
         ("node", ">=16 <21", "16", True),
         ("node", "14.17.0 - 18", "14", True),
+        ("node", "14.17.0\t-\t18", "14", True),
         # Spring: release-train qualifiers and milestones stay in their cycle.
         ("spring-boot", "2.7.18", "2.7", False),
         ("spring-boot", "3.2.0-M1", "3.2", False),
@@ -93,6 +95,9 @@ def test_lookup_places_a_declared_version_in_its_cycle(product, declared, cycle,
         ("node", "*"),
         ("node", "lts/*"),
         ("node", ">=18 || <16"),  # one alternative has no lower bound
+        ("node", ">18"),  # exclusive: npm starts it at 19, PEP 440 inside 18
+        ("python", ">3.8"),
+        ("dotnet", "netstandard2.0;netstandard2.1"),
         ("ruby", "3.2"),  # a product the snapshot does not cover
         ("python", ""),
         ("python", None),

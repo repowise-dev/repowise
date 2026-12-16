@@ -62,6 +62,7 @@ from tests.unit.core.inventory_fixture import REPO, session  # noqa: F401  (fixt
         ("maven", "1-1", "1.1", -1),
         ("maven", "1.foo", "1-foo", 0),
         ("maven", "1.0.0-foo.0.0", "1-foo", 0),
+        ("maven", "1.foo.1", "1.0.foo.1", -1),  # a zero before a qualifier between dots counts
         ("nuget", "1.0", "1.0.0.0", 0),
         ("nuget", "01.02.03", "1.2.3", 0),
         ("nuget", "1.0.0.1", "1.0.0", 1),

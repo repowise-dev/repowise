@@ -114,10 +114,19 @@ def _maven_token(sep: str, text: str, digit_next: bool) -> tuple:
 
 
 def _maven_tokens(version: str) -> tuple[tuple, ...]:
-    """The normalised tokens: every group (from one "-" token to the next) loses its trailing nulls."""
+    """The normalised tokens: every group (from one "-" token to the next) loses its trailing nulls.
+
+    A "." qualifier opens a group, as a "-" one does, only when it ends the
+    version or a number follows it directly (``.RELEASE``, ``.M1``, ``.SR1``).
+    Between dots (``1.0.foo.1``) it stays in its group, so the zero before it
+    still counts.
+    """
+    raw = _maven_split(version.lower())
     groups: list[list[tuple]] = [[]]
-    for token in (_maven_token(*t) for t in _maven_split(version.lower())):
-        if token[0] != 2 and groups[-1]:
+    for i, (sep, text, digit_next) in enumerate(raw):
+        token = _maven_token(sep, text, digit_next)
+        opens = sep == "-" or (token[0] == 0 and (digit_next or i == len(raw) - 1))
+        if opens and groups[-1]:
             groups.append([])
         groups[-1].append(token)
     out: list[tuple] = []

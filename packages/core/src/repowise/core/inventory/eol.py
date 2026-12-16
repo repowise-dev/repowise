@@ -12,6 +12,8 @@ Framework 4.7 and later follow the Windows release they ship with).
 ``support`` is the end of active support where the vendor separates it (Node
 LTS maintenance, Oracle Premier Support) and ``extended`` the end of paid
 extended support (Oracle Extended Support, Spring commercial support).
+``lts`` marks a cycle the vendor supports for longer than its neighbours
+(Java, .NET and Node LTS releases, Spring's extended-support generations).
 
 :func:`lookup` places a version as a build declares it in its cycle: ``1.8``
 is Java 8, ``net48`` and ``v4.8`` are .NET Framework 4.8, ``net8.0`` and
@@ -105,6 +107,7 @@ _OPERATOR_GAP = re.compile(r"(===|>=|<=|==|!=|~=|>|<|=|~|\^)\s+")
 _CONSTRAINT = re.compile(r"^(===|>=|<=|==|!=|~=|>|<|=|~|\^)?(.+)$")
 #: Constraints that cap a range from above or exclude a version: no lower bound.
 _NOT_LOWER = frozenset({"<", "<=", "!="})
+_HYPHEN_RANGE = re.compile(r"\s+-\s+")
 
 
 def _normalise(product: str, text: str) -> str:
@@ -145,23 +148,30 @@ def _cycle_of(rows: tuple[EolCycle, ...], version: str) -> EolCycle | None:
 def _lower_bounds(spec: str) -> list[list[str]] | None:
     """Per ``||`` alternative, the versions its constraints start from.
 
-    ``None`` when an alternative has no lower bound (``<3``, ``*``): the range
-    then admits every cycle, and no lowest one can be named.
+    ``None`` when an alternative has no lower bound (``<3``, ``*``), since the
+    range then admits every cycle, or an exclusive one (``>18``), which npm
+    reads as ``>=19.0.0`` and PEP 440 as above ``18.0``. Exclusions
+    (``!=3.8.*``) are not applied to the start.
     """
     out: list[list[str]] = []
     # A multi-targeted project (TargetFrameworks "net6.0;net8.0") admits each target.
     for alt in spec.replace(";", "||").split("||"):
+        # netstandard is a library contract, not a runtime: it bounds no cycle.
+        if alt.strip().lower().startswith("netstandard"):
+            continue
         # An npm hyphen range "1.2 - 2.3" starts at its left end.
-        alt = alt.split(" - ", 1)[0]
+        alt = _HYPHEN_RANGE.split(alt, maxsplit=1)[0]
         lows = []
         for token in re.split(r"[,\s]+", _OPERATOR_GAP.sub(r"\1", alt).strip()):
             m = _CONSTRAINT.match(token)
+            if m and m.group(1) == ">":
+                return None
             if m and m.group(1) not in _NOT_LOWER:
                 lows.append(m.group(2))
         if not lows:
             return None
         out.append(lows)
-    return out
+    return out or None
 
 
 def lookup(product: str, declared: str | None) -> EolMatch | None:
@@ -176,9 +186,8 @@ def lookup(product: str, declared: str | None) -> EolMatch | None:
     rows = cycles(product)
     if not rows or not declared or not isinstance(declared, str):
         return None
-    text = _normalise(product, declared)
-    if not _RANGE_CHARS.search(text):
-        row = _cycle_of(rows, text)
+    if not _RANGE_CHARS.search(declared):
+        row = _cycle_of(rows, _normalise(product, declared))
         return EolMatch(declared, row, False) if row is not None else None
     row = _lowest_cycle(rows, product, declared)
     return EolMatch(declared, row, True) if row is not None else None
