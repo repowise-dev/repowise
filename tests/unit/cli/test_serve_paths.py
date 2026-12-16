@@ -487,6 +487,31 @@ def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, overri
     assert fake_download["urls"] == [("GET", url)]
 
 
+def test_a_mirror_error_page_keeps_the_cached_ui(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("old")
+    (web_cache / ".version").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", "https://mirror.example/repowise/")
+    fake_download["body"] = b"<html>Sign in</html>"
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "old"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_a_bundle_for_another_version_is_refused(
+    web_cache, fake_download, monkeypatch, tmp_path
+) -> None:
+    staged = tmp_path / "bundle"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// old"}))
+    (staged / "VERSION").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(staged))
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert not (web_cache / ".version").exists()
+
+
 def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> None:
     fake_download["body"] = b"not a tarball"
     assert serve_cmd._download_web("1.2.3") is False

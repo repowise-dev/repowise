@@ -11,10 +11,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
-import posixpath
 import subprocess
 import sys
-import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -137,6 +135,7 @@ def _stage_web(target: Path) -> _Step:
     from repowise.cli.commands.serve_cmd._web_assets import (
         WEB_BUNDLE_ENV,
         WEB_TARBALL,
+        WEB_VERSION_FILE,
         fetch_web_tarball,
         web_bundle_source,
     )
@@ -147,22 +146,13 @@ def _stage_web(target: Path) -> _Step:
     # Through a temp name: a failed fetch keeps a tarball already in the bundle,
     # and a source that is the bundle itself never deletes its only copy.
     partial = dest.with_name(dest.name + ".part")
-    error = fetch_web_tarball(source, partial) or _web_tarball_error(partial)
+    error = fetch_web_tarball(source, partial, __version__)
     if error is not None:
         partial.unlink(missing_ok=True)
         return _Step("web UI", "FAIL", f"{source}: {error}")
     partial.replace(dest)
+    (target / WEB_VERSION_FILE).write_text(__version__, encoding="utf-8")
     return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
-
-
-def _web_tarball_error(path: Path) -> str | None:
-    """Why *path* is not a web UI tarball (a mirror's error page, say), or None."""
-    try:
-        with tarfile.open(path, "r:gz") as tar:
-            names = {posixpath.normpath(name) for name in tar.getnames()}
-    except (tarfile.TarError, OSError) as exc:
-        return f"not a web UI tarball: {exc}"
-    return None if "server.js" in names else "not a web UI tarball: no server.js"
 
 
 def _stage_wheels(

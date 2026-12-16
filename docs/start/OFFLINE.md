@@ -103,7 +103,9 @@ instead.
    `REPOWISE_OFFLINE=1` turns off every network path repowise owns
    (telemetry, update and release checks, plan status, agent sign-in checks,
    decision sync). `REPOWISE_WEB_BUNDLE` also takes the tarball's URL on an
-   internal mirror.
+   internal mirror, which must serve the tarball for the installed version.
+   A bundle folder names its version in `web/VERSION`, and `serve` refuses
+   a bundle made for another version.
 4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
    run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's

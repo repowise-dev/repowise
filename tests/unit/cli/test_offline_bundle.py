@@ -63,7 +63,12 @@ def test_bundle_stages_web_ui_skips_the_rest_and_writes_a_manifest(tmp_path: Pat
     tarball = out / "web" / "repowise-web.tar.gz"
     assert tarball.read_bytes() == WEB_BYTES
     digest = hashlib.sha256(WEB_BYTES).hexdigest()
-    assert (out / "MANIFEST").read_bytes() == f"{digest}  web/repowise-web.tar.gz\n".encode()
+    from repowise.cli import __version__
+
+    version_digest = hashlib.sha256(__version__.encode()).hexdigest()
+    assert (out / "MANIFEST").read_bytes() == (
+        f"{version_digest}  web/VERSION\n{digest}  web/repowise-web.tar.gz\n".encode()
+    )
     assert "REPOWISE_OFFLINE=1" in result.output
     assert f"REPOWISE_WEB_BUNDLE={out / 'web'}" in result.output
     assert "REPOWISE_GRAMMAR_DIR" not in result.output
@@ -171,3 +176,28 @@ def test_a_mirror_error_page_is_not_staged_as_the_web_ui(
     assert result.exit_code == 1
     assert "not a web UI tarball" in result.output
     assert not list((tmp_path / "bundle" / "web").iterdir())
+
+
+def test_a_missing_tarball_reports_the_real_cause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(tmp_path / "gone" / "repowise-web.tar.gz"))
+    result = _run(str(tmp_path / "bundle"))
+
+    assert result.exit_code == 1
+    assert "not a web UI tarball" not in result.output
+
+
+def test_rebundling_from_a_bundle_for_another_version_fails_and_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "bundle"
+    assert _run(str(out)).exit_code == 0
+    (out / "web" / "VERSION").write_text("0.0.1")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(out / "web"))
+
+    result = _run(str(out))
+
+    assert result.exit_code == 1
+    assert "is the web UI for 0.0.1" in result.output
+    assert (out / "web" / "repowise-web.tar.gz").read_bytes() == WEB_BYTES

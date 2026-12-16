@@ -2209,7 +2209,8 @@ repowise grammars fetch ./grammars
 ### `repowise offline bundle DIR`
 
 Stage everything an air-gapped machine needs into `DIR`: the grammars that download on first use, the fastembed
-model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version.
+model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
+its version in `web/VERSION`).
 `--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
 `PIP_INDEX_URL` (run it with the target's Python version, since pip reads dependency markers for its own). It
 writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if

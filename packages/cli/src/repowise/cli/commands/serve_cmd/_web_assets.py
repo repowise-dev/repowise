@@ -20,6 +20,7 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
 WEB_TARBALL = "repowise-web.tar.gz"
+WEB_VERSION_FILE = "VERSION"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
 _MARKER_FILE = _WEB_CACHE_DIR / ".version"
 
@@ -203,15 +204,42 @@ def web_bundle_source(version: str) -> str:
     return str(path / WEB_TARBALL if path.is_dir() else path)
 
 
-def fetch_web_tarball(source: str, dest: Path) -> str | None:
-    """Copy or download the tarball at *source* to *dest*; the error, or None."""
-    if "://" not in source:
-        try:
-            shutil.copyfile(source, dest)
-        except OSError as exc:
-            return str(exc)
-        return None
+def fetch_web_tarball(source: str, dest: Path, version: str) -> str | None:
+    """Copy or download the web UI tarball for *version* to *dest*; the error, or None.
 
+    Checks the result before the caller replaces anything: a mirror's error page
+    is not a tarball, and a bundle's ``VERSION`` file must name *version*.
+    """
+    if "://" in source:
+        error = _get_web_tarball(source, dest)
+    else:
+        error = _copy_web_tarball(source, dest, version)
+    return error or _web_tarball_error(dest)
+
+
+def _web_tarball_error(path: Path) -> str | None:
+    """Why *path* is not a web UI tarball (a mirror's error page, say), or None."""
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            names = {posixpath.normpath(name) for name in tar.getnames()}
+    except (tarfile.TarError, OSError) as exc:
+        return f"not a web UI tarball: {exc}"
+    return None if "server.js" in names else "not a web UI tarball: no server.js"
+
+
+def _copy_web_tarball(source: str, dest: Path, version: str) -> str | None:
+    # The tarball carries no version, so a bundle writes one beside it.
+    staged = Path(source).with_name(WEB_VERSION_FILE)
+    if staged.is_file() and (found := staged.read_text().strip()) != version:
+        return f"{source} is the web UI for {found}, not {version}"
+    try:
+        shutil.copyfile(source, dest)
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
     try:
@@ -233,7 +261,7 @@ def _download_web(version: str) -> bool:
     console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         tmp_path = tmp.name
-    error = fetch_web_tarball(source, Path(tmp_path))
+    error = fetch_web_tarball(source, Path(tmp_path), version)
     if error is not None:
         console.print(f"[yellow]Could not fetch web UI: {escape(error)}[/yellow]")
         os.unlink(tmp_path)
@@ -254,7 +282,7 @@ def _download_web(version: str) -> bool:
         console.print("[green]Web UI cached.[/green]")
         return True
     except Exception as exc:
-        console.print(f"[yellow]Failed to extract web UI: {exc}[/yellow]")
+        console.print(f"[yellow]Failed to extract web UI: {escape(str(exc))}[/yellow]")
         return False
     finally:
         os.unlink(tmp_path)
