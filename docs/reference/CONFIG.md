@@ -1604,12 +1604,17 @@ setup runs as usual.
 |----------|---------|--------------|
 | `REPOWISE_GITLAB_TOKEN` | unset | GitLab access token (api scope) that posts the CI summary as a merge-request note. |
 | `REPOWISE_AZURE_TOKEN` | unset | Azure DevOps personal access token (Code, read and write) that posts the CI summary as a pull-request thread. Unset, the pipeline's System.AccessToken is used. |
+| `REPOWISE_BITBUCKET_TOKEN` | unset | Bitbucket access token (pull requests, read and write) that posts the CI summary as a pull-request comment on Bitbucket Cloud or Data Center. |
+| `REPOWISE_BITBUCKET_USER` | unset | Account the Bitbucket token belongs to (its email for a Cloud API token), sent with Basic auth. Unset, the token is sent as a Bearer token, as access tokens need. |
+| `REPOWISE_BITBUCKET_PR_URL` | unset | Web address of the Bitbucket pull request the CI summary comment goes to, outside Bitbucket Pipelines. Unset, Jenkins' CHANGE_URL is read. |
 <!-- END GENERATED settings:env-health -->
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 `REPOWISE_AZURE_TOKEN` is read by `repowise ci-summary --azure-thread`; set it
 as a secret pipeline variable ([CI.md](../start/CI.md#azure-devops)).
+The `REPOWISE_BITBUCKET_*` variables are read by `repowise ci-summary
+--bitbucket-comment` ([CI.md](../start/CI.md#bitbucket)).
 
 ### Issue links
 
