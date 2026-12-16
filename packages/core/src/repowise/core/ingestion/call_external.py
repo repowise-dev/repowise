@@ -256,7 +256,7 @@ class ExternalCallsMixin:
         ranges = sorted((start, end, sym_id) for sym_id, (start, end) in spans.items())
         scopes: dict[int, str] = {}
         for mention in parsed.type_mentions if parsed else ():
-            if mention.kind == "parameter":
+            if mention.kind in ("parameter", "variable"):
                 continue  # a declaration, read by the binder's scope check
             scope = scopes.get(mention.line)
             if scope is None:

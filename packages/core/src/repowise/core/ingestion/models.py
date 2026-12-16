@@ -861,8 +861,11 @@ class TypeReference:
 #: superclasses and implemented interfaces. ``parameter`` declares a type
 #: parameter of that name, which shadows a type in its scope. ``member`` is a
 #: member path read in an expression (``HttpContext.Current``), which starts with
-#: a type only if the binder says so.
-TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter", "member"]
+#: a type only if the binder says so, and ``variable`` a name a body declares with
+#: no type written (``var x``, ``x => ..``) or under which a type could be misread.
+TypeMentionKind = Literal[
+    "type", "annotation", "extends", "new", "parameter", "member", "variable"
+]
 
 
 @dataclass(frozen=True, slots=True)

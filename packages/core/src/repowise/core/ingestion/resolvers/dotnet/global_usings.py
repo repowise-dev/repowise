@@ -49,6 +49,10 @@ _WORKER_IMPLICIT_USINGS = frozenset(
 )
 
 
+# ``net48`` among target frameworks; .NET 5 and later write a dot.
+_FRAMEWORK_TARGET_RE = re.compile(r"(?:^|;)\s*net[1-4]\d*\s*(?:;|$)")
+
+
 def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
     """The namespaces ``ImplicitUsings`` adds to a project of *sdk*, as the SDK
     itself picks them, given the project's literal *properties* (lower-cased
@@ -61,6 +65,9 @@ def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
         return frozenset()
     name = sdk.partition("/")[0].strip().lower()
     usings = set(_DEFAULT_IMPLICIT_USINGS)
+    frameworks = properties.get("targetframework") or properties.get("targetframeworks", "")
+    if _FRAMEWORK_TARGET_RE.search(frameworks.lower()):
+        usings.discard("System.Net.Http")  # the SDK leaves it out for .NET Framework
     if name.endswith((".web", ".worker")):
         usings |= _WEB_IMPLICIT_USINGS if name.endswith(".web") else _WORKER_IMPLICIT_USINGS
     if properties.get("usewindowsforms", "").lower() == "true":

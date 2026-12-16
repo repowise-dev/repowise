@@ -25,7 +25,7 @@ from ..resolvers.dotnet.usings import (
     read_directive,
     usings_of,
 )
-from ..symbol_identity import make_symbol_id, outer_scope
+from ..symbol_identity import outer_scope
 from ._shared import _TYPE_KINDS
 
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet", "fsharp"})
@@ -58,6 +58,8 @@ class _CSharpFile(NamedTuple):
     target_frameworks: tuple[str, ...]
     #: Names the file declares as type parameters.
     parameters: frozenset[str]
+    #: Local names a type could be misread from, to the lines declaring them.
+    variables: dict[str, list[int]]
     #: Last names of the types the file writes with a qualifier.
     qualified: frozenset[str]
     #: ``(line, name)`` to the type constructed there, with its arity.
@@ -98,15 +100,12 @@ class CSharpScopes:
         )
         targets = ((d, scope.import_target(d.target, is_type=d.names_type)) for d in directives)
         rows = tuple((d.line, d.alias or d.target, t, "") for d, t in targets if t is not None)
-        parameters, qualified, constructed = _mentioned_names(parsed.type_mentions)
         return _CSharpFile(
             file_path,
             scope,
             rows,
             project.target_frameworks,
-            parameters,
-            qualified,
-            constructed,
+            *_mentioned_names(parsed.type_mentions),
             {},
             {},
         )
@@ -115,7 +114,6 @@ class CSharpScopes:
         """Each ``using`` of the file with its target in full, and the index of
         the namespace declaration holding it, -1 for none."""
         spans = self._csharp_namespaces(file_path)
-        known = self._csharp_repo_types().prefixes | type_catalog().namespaces
         out = []
         for imp in self._parsed_files[file_path].imports:
             directive = read_directive(imp)
@@ -124,11 +122,19 @@ class CSharpScopes:
             at = max(
                 (i for i, (s, e, _) in enumerate(spans) if s <= directive.line <= e), default=-1
             )
-            if at >= 0:
-                target = absolute_target(directive.target, spans[at][2], known)
-                directive = directive._replace(target=target)
-            out.append((at, directive))
+            around = spans[at][2] if at >= 0 else ""
+            target = absolute_target(directive.target, around, self._csharp_holds)
+            out.append((at, directive._replace(target=target)))
         return out
+
+    def _csharp_holds(self, namespace: str, name: str) -> bool:
+        """Whether *namespace* has a namespace, or a repo type, called *name*."""
+        repo, inner = self._csharp_repo_types(), f"{namespace}.{name}"
+        return (
+            inner in repo.prefixes
+            or inner in type_catalog().namespaces
+            or repo.declares(namespace, name)
+        )
 
     def _csharp_namespaces(self, file_path: str) -> list[tuple[int, int, str]]:
         """``(first line, last line, full name)`` of each namespace declaration,
@@ -172,9 +178,10 @@ class CSharpScopes:
         around = list(self._csharp_types_around(class_id))
         ids = [s.id for s in around]
         for symbol in around:
-            fragments = self._partial_fragments.get((held.path, symbol.name), ())
-            ids += [make_symbol_id(path, symbol.name) for path in fragments if path != held.path]
-            ids += self._ancestors_of(symbol.id)
+            fragments = self._partial_fragments.get((held.path, symbol.name), (held.path,))
+            found = (self._only_type_in(path, symbol.name) for path in fragments)
+            for fragment in (symbol.id, *(i for i in found if i is not None)):
+                ids += [fragment, *self._ancestors_of(fragment)]
         names = {s.name for i in ids if (s := self._symbols_by_id.get(i)) is not None}
         own = {s.name for s in around}
         bases, unknown = [], False
@@ -260,11 +267,17 @@ class CSharpScopes:
 
 def _mentioned_names(
     mentions: list[TypeMention],
-) -> tuple[frozenset[str], frozenset[str], dict[tuple[int, str], str]]:
-    """``_CSharpFile``'s *parameters*, *qualified* and *constructed*, off the file's mentions."""
-    types = [m for m in mentions if m.kind not in ("member", "parameter")]
+) -> tuple[frozenset[str], dict[str, list[int]], frozenset[str], dict[tuple[int, str], str]]:
+    """``_CSharpFile``'s *parameters*, *variables*, *qualified* and *constructed*,
+    off the file's mentions."""
+    types = [m for m in mentions if m.kind not in ("member", "parameter", "variable")]
+    variables: dict[str, list[int]] = {}
+    for mention in mentions:
+        if mention.kind == "variable":
+            variables.setdefault(mention.name, []).append(mention.line)
     return (
         frozenset(m.name for m in mentions if m.kind == "parameter"),
+        variables,
         frozenset(segments(m.name)[-1].partition("`")[0] for m in types if "." in m.name),
         {(m.line, m.name.partition("`")[0]): m.name for m in types if m.kind == "new"},
     )

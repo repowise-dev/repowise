@@ -876,7 +876,9 @@ def _csharp_written_type(type_node: Node, src: str) -> str | None:
         count = sum(1 for c in arguments.children if c.type == ",") + 1
         return f"{node_text(name, src)}`{count}"
     if kind == "alias_qualified_name":  # ``global::System``, ``Alias::Type``
-        return node_text(node, src).replace(" ", "")
+        name = node.child_by_field_name("name")
+        written = _csharp_written_type(name, src) if name is not None else None
+        return f"{node_text(node.children[0], src)}::{written}" if written else None
     if kind != "qualified_name":
         return None
     parts = (node.child_by_field_name("qualifier"), node.child_by_field_name("name"))
@@ -889,7 +891,7 @@ def _csharp_member_path(head: Node, src: str) -> str | None:
     ``HttpContext.Current.Clear()``), None when only a call follows the head:
     the call site records that one."""
     names = [node_text(head, src)]
-    if not names[0][:1].isupper():
+    if not names[0].removeprefix("global::")[:1].isupper():
         return None
     parent = head.parent
     while parent is not None and parent.type == "member_access_expression":
@@ -899,16 +901,42 @@ def _csharp_member_path(head: Node, src: str) -> str | None:
     # An argument's parent is an ``argument``, so this is the called path.
     if parent is not None and parent.type == "invocation_expression":
         names.pop()
-    return ".".join(names) if len(names) > 1 and all(n.isidentifier() for n in names) else None
+    plain = all(n.isidentifier() for n in (names[0].replace("::", ""), *names[1:]))
+    return ".".join(names) if len(names) > 1 and plain else None
+
+
+def _csharp_hides_a_type(node: Node, src: str) -> bool:
+    """Whether the variable *node* declares must not be read as a type, or as
+    typed: it writes no type, or is spelled as a type other than its own could be.
+
+    A field is a symbol and left out. ``var x = new X()`` writes its type.
+    """
+    owner = node.parent
+    if owner is None or owner.type == "local_function_statement":
+        return True
+    holder = owner
+    if owner.type == "variable_declarator" and owner.parent is not None:
+        holder = owner.parent
+        if holder.parent is not None and holder.parent.type.endswith("field_declaration"):
+            return False
+    written = holder.child_by_field_name("type")
+    if written is not None and written.type == "implicit_type":
+        built = next((c for c in owner.children if c.type == "object_creation_expression"), None)
+        written = built.child_by_field_name("type") if built is not None else None
+    if written is None:
+        return True
+    name = node_text(node, src)
+    return name[:1].isupper() and _csharp_written_type(written, src) != name
 
 
 def csharp_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     """Every type a C# file names, each type parameter it declares
-    (``parameter``) and each member path starting with a capital (``member``)."""
+    (``parameter``), each member path starting with a capital (``member``) and
+    each local name a type could be misread from (``variable``)."""
     captured = (
         (node, capture)
         for match in matches
-        for capture in ("param.type", "type.mention", "type.param", "type.head")
+        for capture in ("param.type", "type.mention", "type.param", "type.head", "type.var")
         for node in match.get(capture, ())
     )
     read = (_csharp_mention(node, capture, src) for node, capture in captured)
@@ -919,11 +947,16 @@ def _csharp_mention(node: Node, capture: str, src: str) -> TypeMention | None:
     line = node.start_point[0] + 1
     if capture == "type.param":
         return TypeMention(node_text(node, src), line, "parameter")
+    if capture == "type.var":
+        hides = _csharp_hides_a_type(node, src)
+        return TypeMention(node_text(node, src), line, "variable") if hides else None
     if capture == "type.head":
         path = _csharp_member_path(node, src)
         return TypeMention(path, line, "member") if path else None
     name = _csharp_written_type(node, src)
     parent = node.parent.type if node.parent is not None else ""
+    if parent == "constant_pattern":  # ``x is Uri``: a type or a constant
+        return TypeMention(name, line, "member") if name else None
     return TypeMention(name, line, _CSHARP_MENTION_KINDS.get(parent, "type")) if name else None
 
 

@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from ..external_calls import BoundType, ExternalRefKind
 from ..languages.receiver_types import external_type_name
-from ..models import CallSite, TypeMention
+from ..models import CallSite, Symbol, TypeMention
 from ..resolvers.dotnet.type_catalog import type_catalog
 from ..resolvers.dotnet.type_scope import segments
 from ..return_types import declared_return_type
-from ..symbol_identity import make_symbol_id
+from ..symbol_identity import file_of_symbol, make_symbol_id
 from ..type_names import bare_type_name
 from ._shared import _TYPE_KINDS
 from .csharp_scope import CSharpScopes, ImportRow, _CSharpFile
@@ -51,15 +51,14 @@ class CSharpTypeVisibility(CSharpScopes):
         """``(type, name as written, member)`` of one mention, or None."""
         if mention.kind == "member":
             return self._csharp_member_read(file_path, scope_id, mention.name)
-        local = mention.name.partition("`")[0] if mention.name.count("`") == 1 else mention.name
-        if mention.kind == "annotation" and not mention.name.endswith("Attribute"):
+        name = mention.name
+        if mention.kind == "annotation":
             # ``[Authorize]`` is ``AuthorizeAttribute``.
-            found = self._csharp_external_type(file_path, scope_id, f"{mention.name}Attribute")
-        else:
-            found = self._csharp_external_type(file_path, scope_id, mention.name)
-        if found is None:
+            name = f"{name.removesuffix('Attribute')}Attribute"
+        found = self._csharp_external_type(file_path, scope_id, name)
+        if found is None or (mention.kind == "annotation" and not found.fqn.endswith("Attribute")):
             return None
-        return found, local, "<init>" if mention.kind == "new" else ""
+        return found, mention.name, "<init>" if mention.kind == "new" else ""
 
     def _csharp_call(
         self, file_path: str, call: CallSite
@@ -107,9 +106,12 @@ class CSharpTypeVisibility(CSharpScopes):
         if declared is None:
             return "" if self._csharp_is_variable(held, caller_id, head) else None
         name = declared.partition("`")[0]
+        start, end = self._spans_for(held.path).get(caller_id, (0, 1 << 30))
         readable = (
             head == receiver
             and declared_in == held.path
+            # Another declaration of the name in this body writes no type.
+            and not any(start <= at <= end for at in held.variables.get(head, ()))
             and external_type_name(declared) is None  # an array
             and name.isidentifier()
             # The scan keeps the last name only, and ``A.Request r`` is no ``Request``.
@@ -121,13 +123,26 @@ class CSharpTypeVisibility(CSharpScopes):
         """Whether *name* is a local, a parameter, a type parameter, or a field
         or property of a type around the caller or of its repo ancestors, not
         named as its type."""
-        if name in held.parameters or self._body_binds(held.path, caller_id, "csharp", name):
+        if (
+            name in held.parameters
+            or name in held.variables
+            or self._body_binds(held.path, caller_id, "csharp", name)
+        ):
             return True
-        for class_id in self._csharp_classes(held, caller_id).ids:
-            member = self._symbols_by_id.get(make_symbol_id(class_id, name))
-            if member is not None and member.kind not in (*_TYPE_KINDS, "method", "function"):
-                return bare_type_name(declared_return_type(member.signature or "") or "") != name
-        return False
+        member = self._csharp_member(self._csharp_classes(held, caller_id).ids, name)
+        if member is None or member.kind in (*_TYPE_KINDS, "method", "function"):
+            return False
+        return bare_type_name(declared_return_type(member.signature or "") or "") != name
+
+    def _csharp_member(self, class_ids: tuple[str, ...], name: str) -> Symbol | None:
+        """The member *name* of the first of *class_ids* to declare one. A class in
+        a namespace block carries it in its id, and its members do not."""
+        for class_id in class_ids:
+            path, owner = file_of_symbol(class_id), self._symbols_by_id[class_id].name
+            for member_id in (make_symbol_id(path, owner, name), make_symbol_id(class_id, name)):
+                if (member := self._symbols_by_id.get(member_id)) is not None:
+                    return member
+        return None
 
     def _csharp_static_call(
         self, held: _CSharpFile, caller_id: str, receiver: str, call: CallSite
@@ -168,7 +183,8 @@ class CSharpTypeVisibility(CSharpScopes):
             return None
         found = held.scope.bind_prefix(path, self._csharp_scope(held, scope_id))
         if found is None or found.used >= len(parts):
-            return None
+            # ``x is Uri`` names the type alone, unless ``Uri`` is a constant.
+            return (found.type, path, "") if found is not None and len(parts) == 1 else None
         member = parts[found.used]
         if held.scope.is_catalogued(found.type.fqn) and not type_catalog().has_static(
             found.type.fqn, member
@@ -187,10 +203,11 @@ class CSharpTypeVisibility(CSharpScopes):
         bound = [held.scope.import_target(target, is_type=True) for target in statics]
         outside = {b.fqn: b for b in bound if b is not None}
         holding = [t for t in outside if type_catalog().has_static(t, name, call.argument_count)]
+        # The catalog cannot say what an unknown type holds, so one may hold any name.
+        holding += [t for t in outside if not held.scope.is_catalogued(t)]
         # A repo type among them (None) may declare the method itself.
-        if not holding and not (None in bound and name in self._global_symbols):
-            # The catalog cannot say what an unknown type holds: it answers as the one left.
-            holding = [t for t in outside if not held.scope.is_catalogued(t)]
+        if None in bound and name in self._global_symbols:
+            return None
         return (outside[holding[0]], name, name, "static_call") if len(holding) == 1 else None
 
     def _csharp_owns_method(self, held: _CSharpFile, call: CallSite) -> bool:
@@ -200,6 +217,7 @@ class CSharpTypeVisibility(CSharpScopes):
         classes, catalog = self._csharp_classes(held, caller_id or ""), type_catalog()
         return (
             classes.unknown_base
+            or name in held.variables
             or self._body_binds(held.path, caller_id or "", "csharp", name)
             or any(
                 self._symbol_paths_by_id[sym_id] == held.path

@@ -18,7 +18,7 @@ import re
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 CATALOG_PATH = Path(__file__).parent / "_data" / "types.json.gz"
 
@@ -29,12 +29,21 @@ _CORE_TFM = re.compile(r"net(?:coreapp)?(\d+)\.\d")
 Held = Literal["certain", "possible"]
 
 
-def _arity_range(spelled: str) -> tuple[int, int]:
-    """``2``, ``1-3`` or ``0+`` (a ``params`` method) as (fewest, most) arguments."""
+class _Taken(NamedTuple):
+    """Argument counts a member takes, in the framework versions of a mask."""
+
+    frames: int
+    arguments: range
+
+
+def _arguments(spelled: str) -> range:
+    """``2``, ``1-3`` or ``0+`` (a ``params`` method) as counts, none for no method."""
+    if not spelled:
+        return range(0)
     if spelled.endswith("+"):
-        return int(spelled[:-1]), 1 << 30
+        return range(int(spelled[:-1]), 1 << 30)
     low, _, high = spelled.partition("-")
-    return int(low), int(high or low)
+    return range(int(low), int(high or low) + 1)
 
 
 class TypeCatalog:
@@ -44,9 +53,7 @@ class TypeCatalog:
         self._frames: list[str] = data["frames"]
         self._types: dict[str, dict[str, list]] = data["namespaces"]
         self._held_in: dict[str, int] = {}
-        self._members: dict[
-            tuple[str, str, int], dict[str, tuple[int, tuple[int, int] | None]]
-        ] = {}
+        self._members: dict[tuple[str, str, int], dict[str, list[_Taken]]] = {}
         #: Every namespace holding a type, and each one around it.
         self.namespaces: frozenset[str] = frozenset(
             ns.rsplit(".", depth)[0] for ns in self._types for depth in range(ns.count(".") + 1)
@@ -121,42 +128,40 @@ class TypeCatalog:
                     seen.add(base)
                     queue.append(base)
 
-    def _members_of(
-        self, namespace: str, name: str, column: int
-    ) -> dict[str, tuple[int, tuple[int, int] | None]]:
+    def _taken(self, namespace: str, name: str, column: int, member: str) -> list[_Taken]:
+        """What the type itself lists for *member*, one entry per range of argument counts."""
         key = (namespace, name, column)
         found = self._members.get(key)
         if found is None:
             entry = self._types[namespace][name]
-            found = {}
+            found = self._members[key] = {}
             for word in entry[column].split():
                 text, _, frames = word.partition("@")
-                member, _, arity = text.partition(":")
-                found[member] = (
-                    int(frames, 16) if frames else entry[0],
-                    _arity_range(arity) if arity else None,
-                )
-            self._members[key] = found
-        return found
+                listed, _, counts = text.partition(":")
+                mask = int(frames, 16) if frames else entry[0]
+                found.setdefault(listed, []).append(_Taken(mask, _arguments(counts)))
+        return found.get(member, [])
 
     def has_static(self, full_name: str, member: str, arguments: int | None = None) -> bool:
         """Whether *full_name* or a base has the static *member*: any kind of
         member, or with *arguments* a method some overload of which takes that many."""
-        for namespace, name in self._chain(full_name):
-            found = self._members_of(namespace, name, 2).get(member)
-            if found is not None:
-                return arguments is None or _takes(found[1], arguments)
-        return False
+        return any(
+            arguments is None or arguments in taken.arguments
+            for namespace, name in self._chain(full_name)
+            for taken in self._taken(namespace, name, 2, member)
+        )
 
     def has_method(self, full_name: str, member: str, arguments: int, frames: int = 0) -> bool:
-        """Whether ``value.member(...)`` with *arguments* calls *full_name*'s own
-        or inherited instance method in every version *frames* the type is in,
-        so no extension method can be meant."""
+        """Whether ``value.member(...)`` with *arguments* can call *full_name*'s
+        own or inherited instance method in every version *frames* the type is in."""
         for namespace, name in self._chain(full_name):
-            found = self._members_of(namespace, name, 3).get(member)
-            if found is not None and _takes(found[1], arguments):
+            held = 0
+            for taken in self._taken(namespace, name, 3, member):
+                if arguments in taken.arguments:
+                    held |= taken.frames
+            if held:
                 relevant = self._relevant(namespace, frames) & self._types[namespace][name][0]
-                return found[0] & relevant == relevant
+                return held & relevant == relevant
         return False
 
     def nested_in(self, full_name: str, member: str) -> bool:
@@ -165,10 +170,6 @@ class TypeCatalog:
             f"{name}.{member}" in self._types[namespace]
             for namespace, name in self._chain(full_name)
         )
-
-
-def _takes(arity: tuple[int, int] | None, arguments: int) -> bool:
-    return arity is not None and arity[0] <= arguments <= arity[1]
 
 
 @lru_cache(maxsize=1)

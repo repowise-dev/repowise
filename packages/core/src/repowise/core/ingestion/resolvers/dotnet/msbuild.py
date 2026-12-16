@@ -168,7 +168,10 @@ def _add_using(project: MSBuildProject, elem: ET.Element) -> None:
         return
     project.project_usings.add(include)
     if alias := elem.get("Alias"):
-        project.using_aliases[alias.strip()] = include
+        # Items under different conditions: which one counts depends on the target.
+        held = project.using_aliases.setdefault(alias.strip(), include)
+        if held != include:
+            project.using_aliases[alias.strip()] = ""
     elif _bool(elem.get("Static")):
         project.static_usings.add(include)
 

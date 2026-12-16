@@ -8,6 +8,7 @@ from pathlib import Path
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
+from repowise.core.ingestion.resolvers.dotnet.type_catalog import type_catalog
 
 _SDK = '<Project Sdk="Microsoft.NET.Sdk{sdk}"><PropertyGroup>{props}</PropertyGroup><ItemGroup>{items}</ItemGroup></Project>'
 
@@ -328,8 +329,8 @@ def test_aliases_static_usings_and_full_names(tmp_path: Path) -> None:
             "A/Global.cs": "global using WF = System.Windows.Forms;\nglobal using static System.Math;\n",
             "A/C.cs": """using Folder = System.Environment.SpecialFolder;
 using Moq = Vendor.Mocks.Mock;
-using static Vendor.Assertions.Assert;
 using static Acme.Repo;
+// A repo type's static members stay the repo's.
 class C
 {
     WF.Button button;
@@ -339,8 +340,8 @@ class C
     {
         var x = Max(1, 2);
         WriteLine("a");
-        AreEqual(1, 2);
         Helper();
+        // ``Log.Logger`` is a member of ``Log``, not a type.
         Moq.Of();
         Serilog.Log.Information("x");
         Serilog.Log.Logger.Information("x");
@@ -352,9 +353,11 @@ class C
     }
 }
 """,
+            "A/D.cs": "using static Vendor.Assert;\nclass D { void M() { AreEqual(1, 2); } }\n",
             "A/Repo.cs": "namespace Acme { static class Repo { public static void Helper() { } } }",
         },
     )
+    assert _refs(builder, "A/D.cs") == {(2, "static_call", "Vendor.Assert", "AreEqual")}
     assert _refs(builder, "A/C.cs") == {
         (7, "type", "System.Windows.Forms.Button", ""),
         (8, "type", "System.Text.StringBuilder", ""),
@@ -363,7 +366,6 @@ class C
         (10, "type", "System.Uri", ""),
         (12, "static_call", "System.Math", "Max"),
         (13, "static_call", "System.Console", "WriteLine"),
-        (14, "static_call", "Vendor.Assertions.Assert", "AreEqual"),
         (16, "static_call", "Vendor.Mocks.Mock", "Of"),
         (17, "static_call", "Serilog.Log", "Information"),
         (19, "type", "System.Environment.SpecialFolder", "Desktop"),
@@ -404,6 +406,117 @@ def test_directory_build_props_sets_the_framework_and_implicit_usings(tmp_path: 
         (2, "type", "System.Threading.Tasks.Task", ""),
     }
     assert _refs(builder, "B/C.cs") == set()
+
+
+def test_a_variable_named_like_a_type_is_no_type(tmp_path: Path) -> None:
+    """A field, a parameter or an untyped local hides the type of its name."""
+    hidden = {
+        "Field": "string File; void M() { File.Delete(p); }",
+        "Inherited": "void M() { Path.Combine(p); }",
+        "Loop": "void M() { foreach (var File in xs) File.Delete(p); }",
+        "Lambda": "void M() { Run(File => File.Delete(p)); Run((File, y) => File.Delete(p)); }",
+        "Query": "object M() => from File in xs select File.Delete(p);",
+        "Tuple": "void M() { var (File, y) = f; File.Delete(p); }",
+        "Pattern": "void M() { if (o is { X: var File }) File.Delete(p); }",
+        "Constant": "const int File = 1; bool M(int x) => x is File;",
+        "LocalFunction": "void M() { int Abs(int x) => x; Abs(1); }",
+        "Retyped": (
+            "void M() {\nforeach (StringBuilder it in a) { }\n"
+            "foreach (var it in b) { it.ToString(); }\n}"
+        ),
+    }
+    files = {
+        f"A/{name}.cs": (
+            "using System.IO;\nusing System.Text;\nusing static System.Math;\n"
+            f"namespace N.Inner\n{{\nclass {name} : Base\n{{\n{body}\n}}\n}}\n"
+        )
+        for name, body in hidden.items()
+    }
+    files["A/Base.cs"] = "namespace N\n{\nclass Base\n{\nprotected string Path;\n}\n}\n"
+    files["A/Same.cs"] = (
+        "using System.Text;\nclass S { Encoding Encoding => Encoding.UTF8; "
+        "object M(object x) => Encoding.GetEncoding(1); bool N(object x) => x is Encoding; }\n"
+    )
+    builder = _build(tmp_path, {"A/A.csproj": _csproj(), **files})
+    found = {name: _refs(builder, f"A/{name}.cs") for name in hidden}
+    assert found.pop("Retyped") == {(9, "type", "System.Text.StringBuilder", "")}
+    assert found == {name: set() for name in hidden if name != "Retyped"}
+    assert _refs(builder, "A/Same.cs") == {
+        (2, "type", "System.Text.Encoding", ""),
+        (2, "type", "System.Text.Encoding", "UTF8"),
+        (2, "static_call", "System.Text.Encoding", "GetEncoding"),
+    }
+
+
+def test_names_the_lookup_leaves_open_bind_nothing(tmp_path: Path) -> None:
+    builder = _build(
+        tmp_path,
+        {
+            "A/A.csproj": _csproj(),
+            # Both arms of an ``#if`` are read.
+            "A/Arms.cs": """#if NET9_0
+using T = System.Text.StringBuilder;
+#else
+using T = System.IO.MemoryStream;
+#endif
+class C { T field; }
+""",
+            # ``namespace A.B``'s usings come before the types of ``A``.
+            "A/Dotted.cs": """namespace System.Threading.Demo
+{
+    using System.Timers;
+    class C { Timer timer; }
+}
+""",
+            # An alias relative to its namespace, for a repo type.
+            "A/Relative.cs": """namespace N
+{
+    using Alias = Outer.Inner;
+    class Outer { public class Inner { } }
+    class D { Alias field; }
+}
+""",
+            # A nested type inherited through the other half of a partial class.
+            "A/PartOne.cs": "namespace P { partial class E : Holder { } }\n",
+            "A/PartTwo.cs": "using System;\nnamespace P\n{\npartial class E { Random field; }\n}\n",
+            "A/Holder.cs": "namespace P { class Holder { protected class Random { } } }\n",
+            # The unknown type may hold ``Max`` too.
+            "A/Statics.cs": """using static System.Math;
+using static Vendor.Helper;
+class F { void M() { Max(1, 2); } }
+""",
+            "A/Generic.cs": """using A = System.Collections.Generic;
+class G { A::List<int> list; global::System.Uri uri; object o = global::System.Environment.NewLine; }
+""",
+        },
+    )
+    assert _refs(builder, "A/Arms.cs") == set()
+    assert _refs(builder, "A/Dotted.cs") == {(4, "type", "System.Timers.Timer", "")}
+    assert _refs(builder, "A/Relative.cs") == set()
+    assert "A/Relative.cs" not in (builder.external_call_sites or {})
+    assert _refs(builder, "A/PartTwo.cs") == set()
+    assert _refs(builder, "A/Statics.cs") == set()
+    assert _refs(builder, "A/Generic.cs") == {
+        (2, "type", "System.Collections.Generic.List`1", ""),
+        (2, "type", "System.Uri", ""),
+        (2, "type", "System.Environment", "NewLine"),
+    }
+
+
+def test_the_catalog_knows_exact_argument_counts_per_framework() -> None:
+    catalog = type_catalog()
+    modern, framework = catalog.frames_of(["net8.0"]), catalog.frames_of(["net48"])
+    builder = "System.Text.StringBuilder"
+    assert catalog.has_method(builder, "Append", 1, framework)
+    assert not catalog.has_method(builder, "Append", 7, modern)
+    # ``WaitAsync`` came with .NET 6: on .NET Framework it can only be an extension.
+    task = "System.Threading.Tasks.Task"
+    assert catalog.has_method(task, "WaitAsync", 1, modern)
+    assert not catalog.has_method("System.String", "Contains", 2, framework)
+    assert catalog.has_method("System.String", "Contains", 2, modern)
+    assert catalog.holds("System", "Index", framework) == "possible"
+    assert catalog.has_static("System.String", "Join", 5)
+    assert catalog.frames_of(["net48"]) != catalog.frames_of(["net7.0"]) != 0
 
 
 def test_a_variable_of_a_qualified_or_unread_type_makes_no_call(tmp_path: Path) -> None:

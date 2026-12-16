@@ -265,7 +265,16 @@ class Metadata:
 Arity = tuple[int, int]
 #: The most a ``params`` method takes.
 OPEN = 999
-_PARAM_ARRAY = ("System", "ParamArrayAttribute")
+#: Argument counts from here on are spelled as open-ended. No listed method
+#: without ``params`` takes as many.
+MOST = 40
+#: What the compiler marks a ``params`` parameter with: an array, a collection.
+_PARAMS_MARKS = frozenset(
+    {
+        ("System", "ParamArrayAttribute"),
+        ("System.Runtime.CompilerServices", "ParamCollectionAttribute"),
+    }
+)
 
 
 @dataclass
@@ -275,25 +284,16 @@ class ClrType:
     name: str
     #: The base class, or an interface's base interfaces.
     bases: list[str]
-    #: Public and protected members by name; None for one that is no method.
-    static: dict[str, Arity | None] = field(default_factory=dict)
+    #: Public and protected members by name, with each overload's arity; none
+    #: for a member that is no method.
+    static: dict[str, set[Arity]] = field(default_factory=dict)
     #: Instance methods only.
-    instance: dict[str, Arity | None] = field(default_factory=dict)
+    instance: dict[str, set[Arity]] = field(default_factory=dict)
 
 
 def _visible(access: int) -> bool:
     """Public, protected or protected internal."""
     return access & 7 in (4, 5, 6)
-
-
-def _merge(members: dict[str, Arity | None], name: str, arity: Arity | None) -> None:
-    held = members.get(name)
-    if arity is None:
-        members.setdefault(name, None)
-    elif held is None:
-        members[name] = arity
-    else:
-        members[name] = (min(held[0], arity[0]), max(held[1], arity[1]))
 
 
 class Assembly:
@@ -341,11 +341,11 @@ class Assembly:
             row << 3 | 3
             for row, (parent, name, _) in enumerate(self.md.rows(MEMBER_REF), 1)
             if parent & 7 == 1
-            and self._referenced(parent >> 3) == _PARAM_ARRAY
+            and self._referenced(parent >> 3) in _PARAMS_MARKS
             and self.md.string(name) == ".ctor"
         }
         for row in range(1, len(self.types) + 1):
-            if self._defined(row) == _PARAM_ARRAY:
+            if self._defined(row) in _PARAMS_MARKS:
                 constructors.update(method << 3 | 2 for method in self._owned(row, 5, METHOD))
         return {
             parent >> 5
@@ -385,9 +385,10 @@ class Assembly:
                 continue
             if flags & 0x800 and name.startswith(("get_", "set_", "add_", "remove_")):
                 if static:
-                    _merge(found.static, name.split("_", 1)[1], None)
+                    found.static.setdefault(name.split("_", 1)[1], set())
                 continue
-            _merge(found.static if static else found.instance, name, self._arity(method))
+            side = found.static if static else found.instance
+            side.setdefault(name, set()).add(self._arity(method))
 
     def public_types(self) -> Iterator[ClrType]:
         for row, (flags, _, _, extends, *_) in enumerate(self.types, 1):
@@ -398,7 +399,7 @@ class Assembly:
             for member in self._owned(row, 4, FIELD):
                 access, name, _ = self.md.rows(FIELD)[member - 1]
                 if _visible(access) and access & 0x10:
-                    found.static.setdefault(self.md.string(name), None)
+                    found.static.setdefault(self.md.string(name), set())
             self._add_methods(found, row)
             yield found
 
@@ -445,34 +446,49 @@ def assemblies(source: Source, package: zipfile.ZipFile) -> Iterator[ClrType]:
 
 @dataclass
 class Merged:
-    """One type over every frame that holds it: each member with the frames it is in."""
+    """One type over every frame that holds it: each member with the frames it
+    is in, and the frames each argument count is taken in."""
 
     frames: int = 0
     bases: list[str] = field(default_factory=list)
-    static: dict[str, list] = field(default_factory=dict)
-    instance: dict[str, list] = field(default_factory=dict)
+    static: dict[str, dict[int | None, int]] = field(default_factory=dict)
+    instance: dict[str, dict[int | None, int]] = field(default_factory=dict)
 
     def add(self, found: ClrType, bit: int) -> None:
         self.frames |= bit
         self.bases = found.bases
         for held, members in ((self.static, found.static), (self.instance, found.instance)):
-            for name, arity in members.items():
-                entry = held.setdefault(name, [0, {}])
-                entry[0] |= bit
-                _merge(entry[1], name, arity)
+            for name, arities in members.items():
+                counts = {n for low, high in arities for n in range(low, min(high, MOST) + 1)}
+                entry = held.setdefault(name, {})
+                for count in counts or {None}:
+                    entry[count] = entry.get(count, 0) | bit
 
-    def spell(self, members: dict[str, list]) -> str:
-        """``Join:1+ Sleep:1 Current Yield:0@6``: each member's argument counts,
-        and the frames it is in (hex) where those are not all of the type's."""
-        out = []
-        for name, (frames, arities) in sorted(members.items()):
-            arity = arities[name]
-            text = name
-            if arity is not None:
-                low, high = arity
-                text += f":{low}" + ("+" if high == OPEN else f"-{high}" if high != low else "")
-            out.append(text if frames == self.frames else f"{text}@{frames:x}")
-        return " ".join(out)
+    def spell(self, members: dict[str, dict[int | None, int]]) -> str:
+        """``Join:1+ Sleep:1 Current Yield:0@6``: each member with a range of
+        argument counts it takes, and the frames it is taken in (hex) where
+        those are not all of the type's. A member may be listed several times."""
+        return " ".join(
+            f"{name}{counts}" + ("" if frames == self.frames else f"@{frames:x}")
+            for name, taken in sorted(members.items())
+            for counts, frames in _runs(taken)
+        )
+
+
+def _runs(taken: dict[int | None, int]) -> Iterator[tuple[str, int]]:
+    """Each run of counts taken in the same frames, as ``(":1-3", frames)``."""
+    if None in taken:
+        yield "", taken[None]
+    counts = sorted(c for c in taken if c is not None)
+    start = 0
+    for i, count in enumerate(counts):
+        following = counts[i + 1] if i + 1 < len(counts) else None
+        if following == count + 1 and taken[following] == taken[count]:
+            continue
+        low = counts[start]
+        end = "+" if count == MOST else f"-{count}" if count != low else ""
+        yield f":{low}{end}", taken[count]
+        start = i + 1
 
 
 #: Bases every type of its kind has.

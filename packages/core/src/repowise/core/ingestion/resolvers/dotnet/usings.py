@@ -6,7 +6,7 @@ alias. :mod:`.type_scope` looks names up in the result.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -32,7 +32,8 @@ class Usings:
     """What the ``using`` directives of one namespace declaration, or of the file, import."""
 
     namespaces: tuple[str, ...] = ()
-    #: Alias to the namespace or type it stands for.
+    #: Alias to the namespace or type it stands for, empty when two directives
+    #: (the arms of an ``#if``) give it different ones.
     aliases: dict[str, str] = field(default_factory=dict)
     #: The types ``using static`` names.
     statics: tuple[str, ...] = ()
@@ -78,10 +79,10 @@ def read_directive(imp: Import) -> Directive | None:
     if not imp.bindings or imp.line is None:
         return None
     binding = imp.bindings[0]
-    target = "".join(imp.module_path.split()).removeprefix("global::")
+    target = "".join(imp.module_path.split())
     if count := type_argument_count(target):
         target = f"{strip_type_arguments(target)}`{count}"
-    if not all(part.partition("`")[0].isidentifier() for part in target.split(".")):
+    if not _is_plain(target):
         return None
     alias = binding.local_name if binding.is_module_alias else ""
     node = imp.resolved_file or ""
@@ -90,11 +91,23 @@ def read_directive(imp: Import) -> Directive | None:
     )
 
 
+def _is_plain(target: str) -> bool:
+    """Whether *target* is a dotted name, its generic arity aside."""
+    name, _, arity = target.removeprefix("global::").partition("`")
+    return all(part.isidentifier() for part in name.split(".")) and (arity.isdigit() or not arity)
+
+
 def usings_of(directives: Iterable[Directive]) -> Usings:
     directives = list(directives)
+    aliases: dict[str, str] = {}
+    for directive in directives:
+        if directive.alias:
+            held = aliases.setdefault(directive.alias, directive.target)
+            if held != directive.target:
+                aliases[directive.alias] = ""
     return Usings(
         tuple(dict.fromkeys(d.target for d in directives if not d.names_type)),
-        {d.alias: d.target for d in directives if d.alias},
+        aliases,
         tuple(dict.fromkeys(d.target for d in directives if d.static)),
     )
 
@@ -103,12 +116,14 @@ def nodes_of(directives: Iterable[Directive]) -> dict[str, str]:
     return {d.target: d.node for d in directives if d.node}
 
 
-def absolute_target(target: str, around: str, known: frozenset[str]) -> str:
+def absolute_target(target: str, around: str, declares: Callable[[str, str], bool]) -> str:
     """*target* from the global namespace: a ``using`` inside ``namespace A.B``
-    may name ``A.B.C`` as ``C``, when *known* holds that namespace."""
+    may name ``A.B.C`` as ``C``, when *declares* finds ``C`` in ``A.B``."""
+    if target.startswith("global::"):
+        return target.removeprefix("global::")
     head = target.partition(".")[0]
     while around:
-        if f"{around}.{head}" in known:
+        if declares(around, head):
             return f"{around}.{target}"
         around = around.rpartition(".")[0]
     return target
@@ -157,6 +172,6 @@ def _msbuild_usings(
     namespaces |= sdk_implicit_usings(project.sdk, properties)
     return Usings(
         tuple(sorted(namespaces - project.removed_usings)),
-        dict(project.using_aliases),
+        {alias: target for alias, target in project.using_aliases.items() if _is_plain(target)},
         tuple(sorted(project.static_usings)),
     )

@@ -186,14 +186,18 @@ Microsoft's MIT-licensed reference packages, which the header of
   `<PackageReference>` matches), empty where no `using` did.
 - An instance call is recorded only when the type or a base below
   `System.Object` declares a method of that name taking that many arguments, so
-  an extension method (`list.Where(...)`) is never shown as the type's own.
+  an extension method (`list.Where(...)`) is not shown as the type's own. One
+  with the same name and argument count as a method of the type is.
+- A variable with no type written (`var x = Get()`, `x => ...`) has no
+  instance-call rows. `var x = new X()` is typed.
 - A name two imported namespaces hold, and a name from a package outside the
   catalog, gets no row. A package type binds through an alias, `using static` or
   its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web
   API 2 are such packages.
 - Receivers typed `Task`, `Type`, `Uri`, `Guid`, `DateTime`, `Stream` and a few
   other framework types have no instance-call rows, nor do C# keyword types
-  (`string.Join`), `new()` with no type name and field paths (`this.x.M()`).
+  (`string.Join`), `new()` with no type name, field paths (`this.x.M()`) and
+  calls through `global::`.
 - Razor and Blazor files (`.cshtml`, `.razor`), VB.NET and F# are not read.
 
 ## Beyond code files

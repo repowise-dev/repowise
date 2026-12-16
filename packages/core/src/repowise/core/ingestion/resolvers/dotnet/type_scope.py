@@ -154,11 +154,13 @@ class FileScope:
             for block in self._blocks:
                 if not block.start <= line <= block.end:
                     continue
-                chain, name = [], block.name
+                chain, name = [], block.name.rpartition(".")[0]
                 while name and name != around:
                     chain.append(name)
                     name = name.rpartition(".")[0]
-                levels.append((tuple(chain), block.usings))
+                # ``namespace A.B`` is ``B`` inside ``A``, and its usings are ``B``'s.
+                levels.append((tuple(chain), Usings()))
+                levels.append(((block.name,), block.usings))
                 around = block.name
             found = self._levels[line] = tuple(reversed(levels))
         return found
