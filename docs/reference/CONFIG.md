@@ -1338,6 +1338,11 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- The `openai`, `ollama` and `edenai` embedders read the same
+  `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
+  of the provider's `*_BASE_URL` variable. The same key guard applies, so a
+  non-local URL there gets a key from outside `.repowise/.env` only after you
+  confirm it.
 
 ### Gemini Embedding 2
 

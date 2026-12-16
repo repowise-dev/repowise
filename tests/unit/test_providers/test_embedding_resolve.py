@@ -292,3 +292,64 @@ def test_workspace_save_repo_config_preserves_pinned_embedding_model(tmp_path):
 
     cfg = load_config(repo)
     assert cfg.get("embedding_model") == "qwen3-embedding:8b"
+
+
+# -- endpoint from config.yaml -------------------------------------------------
+
+_GATEWAY = "embedder: openai\nopenai:\n  base_url: https://gateway.example/v1\n"
+
+
+@pytest.fixture
+def _trust_store(monkeypatch, tmp_path):
+    from repowise.core.providers.llm import resolve as llm_resolve
+
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    llm_resolve.clear_cache()
+    return llm_resolve
+
+
+def test_openai_embedder_takes_the_base_url_from_config_yaml(tmp_path, _trust_store):
+    from repowise.core.providers.embedding.openai import OpenAIEmbedder
+
+    repo = _repo(tmp_path, _GATEWAY, env="OPENAI_API_KEY=sk-repo\n")
+    kwargs = resolve.embedder_kwargs("openai", repo)
+    assert kwargs["base_url"] == "https://gateway.example/v1"
+    assert OpenAIEmbedder(**kwargs)._base_url == "https://gateway.example/v1"
+
+
+def test_config_yaml_base_url_wins_over_the_env_var(tmp_path, monkeypatch, _trust_store):
+    repo = _repo(
+        tmp_path,
+        "embedder: ollama\nollama:\n  base_url: http://gpu-box:11434\n",
+        env="OLLAMA_BASE_URL=http://localhost:11434\n",
+    )
+    assert resolve.embedder_kwargs("ollama", repo)["base_url"] == "http://gpu-box:11434"
+
+
+def test_config_yaml_base_url_does_not_get_an_outside_key(tmp_path, monkeypatch, _trust_store):
+    repo = _repo(tmp_path, _GATEWAY)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    with pytest.raises(_trust_store.UntrustedBaseUrlError, match=r"gateway\.example") as info:
+        resolve.embedder_kwargs("openai", repo)
+    assert "sk-shell" not in str(info.value)
+
+    _trust_store.trust_base_url(repo, "https://gateway.example/v1")
+    assert resolve.embedder_kwargs("openai", repo)["api_key"] == "sk-shell"
+
+
+def test_config_yaml_loopback_base_url_needs_no_confirmation(tmp_path, monkeypatch, _trust_store):
+    repo = _repo(tmp_path, "embedder: openai\nopenai:\n  base_url: http://localhost:1234/v1\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    assert resolve.embedder_kwargs("openai", repo)["base_url"] == "http://localhost:1234/v1"
+
+
+def test_config_yaml_base_url_is_validated(tmp_path, _trust_store):
+    repo = _repo(tmp_path, "embedder: ollama\nollama:\n  base_url: file:///etc/passwd\n")
+    with pytest.raises(ValueError, match="ollama base_url"):
+        resolve.embedder_kwargs("ollama", repo)
+
+
+def test_no_config_base_url_leaves_the_env_var_to_the_embedder(tmp_path, _trust_store):
+    repo = _repo(tmp_path, "embedder: openai\n", env="OPENAI_API_KEY=sk-repo\n")
+    assert "base_url" not in resolve.embedder_kwargs("openai", repo)
