@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from itertools import takewhile
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -221,21 +222,24 @@ def _runs_shell_text(tree: SourceTree, argv: list[Node]) -> bool:
     return False
 
 
+def _leading_text(pieces: list[Piece]) -> str:
+    """The constant text before the first value, however many literals it is written in."""
+    return "".join(p.text for p in takewhile(lambda p: p.hole is None, pieces))
+
+
 def _runs_shell_line(tree: SourceTree, program: Node, line: Node) -> bool:
     """``cmd`` with the arguments ``"/c " + text``, as one string."""
     pieces = tree.pieces(line)
     if not pieces or not _SHELL.fullmatch(_constant_text(tree, program) or ""):
         return False
-    flag = pieces[0].text.split(maxsplit=1)
+    flag = _leading_text(pieces).split(maxsplit=1)
     return bool(flag) and _SHELL_FLAG.fullmatch(flag[0]) is not None and _is_dynamic(tree, line)
 
 
 def _is_built_command_line(tree: SourceTree, node: Node) -> bool:
     """A program name written out, then an argument added to the same string."""
     pieces = tree.pieces(node)
-    return bool(pieces) and " " in pieces[0].text.strip(" ") + pieces[0].text[-1:] and _is_dynamic(
-        tree, node
-    )
+    return bool(pieces) and " " in _leading_text(pieces).lstrip() and _is_dynamic(tree, node)
 
 
 def _is_shell_start(tree: SourceTree, node: Node, arguments: list[Node]) -> bool:

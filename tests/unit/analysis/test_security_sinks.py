@@ -137,6 +137,7 @@ class TestProcesses:
         "body",
         [
             'Runtime.getRuntime().exec("sh -c " + id);',
+            'Runtime.getRuntime().exec("rm" + " -rf " + id);',
             'Runtime.getRuntime().exec(new String[] {"sh", "-c", "ls " + id});',
             'new ProcessBuilder("sh", "-c", id).start();',
             'new ProcessBuilder(List.of("/bin/bash", "-lc", id)).start();',
@@ -166,6 +167,7 @@ class TestProcesses:
         "body",
         [
             'Process.Start("cmd.exe", "/c " + id);',
+            'Process.Start("cmd.exe", "/" + "c " + id);',
             'Process.Start(new ProcessStartInfo("powershell", $"-Command {id}"));',
             'var i = new ProcessStartInfo { FileName = "/bin/bash", Arguments = $"-c \\"{id}\\"" };',
             'var info = new ProcessStartInfo(); info.FileName = "cmd"; info.Arguments = "/c " + id;',
