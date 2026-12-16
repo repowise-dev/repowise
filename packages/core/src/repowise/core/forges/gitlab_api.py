@@ -23,8 +23,9 @@ from .rest import ForgeApi, ForgeApiError, edit_own_or_post
 #: Largest page GitLab serves.
 PER_PAGE = 100
 #: The one answer to an edit that moves on to a new note: the note was deleted.
-#: :func:`find_note` gives only the token's own note, so a 403 is a token that
-#: may not write notes, not another account's note.
+#: GitLab lets a Maintainer's token edit other people's notes, so a refused edit
+#: can't tell whose note it is. :func:`find_note` checks the author instead, and a
+#: 403 on the token's own note is an error.
 _DELETED = frozenset({404})
 
 
@@ -100,10 +101,7 @@ def find_note(
 ) -> dict[str, Any] | None:
     """The token's own note on the merge request whose body starts with *marker*.
 
-    Anyone can post a note that starts with the marker, and GitLab lets a token
-    with the Maintainer role edit other people's notes. So the author is checked
-    here, not left to GitLab to refuse the edit. A token that cannot read its
-    own account raises, and nothing is written.
+    Only the token's own: anyone can post a note that starts with the marker.
     """
     me = client.request("GET", "user")["id"]
     for note in client.paginate(
