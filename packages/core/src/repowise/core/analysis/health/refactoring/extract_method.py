@@ -117,6 +117,7 @@ from ..complexity.cyclomatic import _is_boolean_operator, is_markup
 from ..complexity.languages import get_language_map
 from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
+from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
 from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
 from ..effort import effort_bucket
@@ -749,7 +750,14 @@ def _render_fields(
     }
     notes = [*(texts.notes if texts else ()), *_undeclared_outputs_note(analysis, extraction)]
     if texts is None and extraction.needs_async:
-        notes.append(render.async_note(language, returns_value=bool(returns)))
+        span_lines = (extraction.start_line, extraction.end_line)
+        notes.append(
+            render.async_note(
+                language,
+                returns_value=bool(returns),
+                context_free=language in CSHARP_TAGS and awaits_context_free(fn_node, *span_lines),
+            )
+        )
     if notes:
         rendered["notes"] = notes
     span = {"start": extraction.start_line, "end": extraction.end_line}
@@ -835,6 +843,12 @@ OUTER_DECLARATION = "outer_declaration"
 #: Why a span was refused: a Rust helper would take a value and, in another
 #: argument, a live mutable borrow into it, which the borrow checker rejects.
 BORROW_CONFLICT = "borrow_conflict"
+#: Why a span was refused: it uses a C# ``ref`` / ``out`` name without
+#: returning it, so a write in the helper would not reach the aliased variable.
+BY_REF_LOST = "by_ref_lost"
+#: Why a span was refused: it awaits, and its C# helper would take or return a
+#: ``Span<T>``, which no async method may.
+ASYNC_STACK_ONLY = "async_stack_only"
 
 
 def _writable_spans(
@@ -849,9 +863,12 @@ def _writable_spans(
         return list(spans)
     def_lines = _def_lines(analysis)
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
+    tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     kept = []
     for x in spans:
         reason = _unwritable(analysis, x, language, def_lines, borrows)
+        if reason is None and tied is not None:
+            reason = _tied_to_caller(analysis, x, tied)
         if reason is None:
             kept.append(x)
         else:
@@ -874,6 +891,17 @@ def _unwritable(
     if borrows and _borrow_conflict(x, borrows):
         return BORROW_CONFLICT
     return None
+
+
+def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals) -> str | None:
+    """Why a C# helper cannot take *x*'s names by value, None when it can. A
+    by-ref name the span declares itself stays inside the helper."""
+    if x.needs_async and tied.stack_only & {*x.params, *x.returns}:
+        return ASYNC_STACK_ONLY
+    inside = range(x.start_line, x.end_line + 1)
+    held = [d for d in analysis.def_use.definitions if d.var in tied.by_ref and d.line in inside]
+    written = {d.var for d in held} - {d.var for d in held if d.declares}
+    return BY_REF_LOST if (written | set(x.params)) & tied.by_ref - set(x.returns) else None
 
 
 def _borrow_conflict(x: Extraction, borrows: Mapping[str, frozenset[str]]) -> bool:

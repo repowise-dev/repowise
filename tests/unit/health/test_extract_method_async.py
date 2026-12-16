@@ -19,6 +19,7 @@ from repowise.core.analysis.health.dataflow import (
     analyze_file,
     find_extractions,
 )
+from repowise.core.analysis.health.dataflow.dialects.csharp import awaits_context_free
 from repowise.core.analysis.health.refactoring.extract_method import (
     ExtractMethodDetector,
     host_is_async,
@@ -430,3 +431,79 @@ def test_csharp_awaiting_plan_names_the_task_return_type():
     expected = "`async Task<T>`" if plan["returns"] else "`async Task`"
     assert any(expected in n and "await its call" in n for n in notes)
     assert "async_helper_unexpressible" not in classify_step(plans[0]).reasons
+    assert any("await its call with `.ConfigureAwait(false)`" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "total += await session.CountAsync(r);",
+        # One await returns to the caller's context, so the call does too.
+        "total += await session.CountAsync(r).ConfigureAwait(false);\n"
+        "                await session.FlushAsync();",
+    ],
+)
+def test_csharp_call_is_plainly_awaited_when_an_await_keeps_the_context(replacement: str):
+    plans = _plans("csharp", "cs", _CSHARP.replace(_CS_AWAIT, replacement))
+    notes = [n for p in plans if p.plan["needs_async"] for n in p.plan["new_symbol"]["notes"]]
+    assert notes and not any("ConfigureAwait" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    ("replacement", "expected"),
+    [
+        ("await foreach (var x in session.S(r).ConfigureAwait(false)) { total += x; }", True),
+        ("await foreach (var x in session.S(r)) { total += x.ConfigureAwait(false); }", False),
+        ("await using (session.S(r).ConfigureAwait( false )) { total += 1; }", True),
+        ("await using var t = session.S(r).ConfigureAwait(false);", True),
+        ("Func<Task> f = async () => await session.S(r);", False),
+        ("await session.S(r).ConfigureAwait(true);", False),
+    ],
+)
+def test_csharp_awaits_context_free(replacement: str, expected: bool):
+    fn = _functions("csharp", "cs", _CSHARP.replace(_CS_AWAIT, replacement))[0]
+    assert awaits_context_free(fn.fn_node, 5, 17) is expected
+
+
+def _csharp_refusals(src: str) -> tuple[list[RefactoringSuggestion], set[str]]:
+    """The C# plans of *src*, and why its spans were refused."""
+    fn = _functions("csharp", "cs", src)[0]
+    finding = _Finding("complex_method", fn.name, fn.start_line, 1.5)
+    finding.details = {}
+    ctx = RefactoringContext(
+        file_path="m.cs", language="csharp", nloc=100, findings=[finding], function_analyses=[fn]
+    )
+    plans = ExtractMethodDetector().detect(ctx)
+    return plans, set(finding.details.get("extract_method_stage_refused", ()))
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["ReadOnlySpan<int> data = Get();", "System.Span<int> data = Get();"],
+)
+def test_csharp_awaiting_span_never_passes_a_stack_only_value(declaration: str):
+    src = _CSHARP.replace("var total = 0;", f"{declaration}\n        var total = 0;", 1)
+    src = src.replace("total -= 1;", "total -= data[0];").replace("seen -= 1;", "seen -= data[1];")
+    plans, refused = _csharp_refusals(src)
+    assert "async_stack_only" in refused
+    assert not any(p.plan["needs_async"] and "data" in p.plan["params"] for p in plans)
+
+
+_CS_BY_REF = _CSHARP.replace("async Task<int>", "int").replace(_CS_AWAIT, "total += r.Size;")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("int limit)", "int limit, ref int hits)"),
+        ("int limit)", "int limit, out int hits)"),
+        # A struct changed by its own method: no write the def/use pass sees.
+        ("int limit)", "int limit, ref Reader hits)"),
+    ],
+)
+def test_csharp_span_using_a_ref_it_does_not_return_is_refused(old: str, new: str):
+    use = "hits.Read();" if "Reader" in new else "hits = 1;"
+    src = _CS_BY_REF.replace(old, new).replace("total -= 1;", use).replace("seen -= 1;", use)
+    plans, refused = _csharp_refusals(src)
+    assert "by_ref_lost" in refused
+    assert plans == []

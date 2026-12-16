@@ -56,10 +56,11 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   `await using`; Rust `.await`; C++ `co_await`) carries `needs_async: true`:
   the helper is async and its call is awaited. Where no header is written out
   (C#), a note names the form: `async Task`, or `async Task<T>` when the helper
-  returns a value. An await inside a nested function, closure, C# anonymous
-  delegate or Rust `async` block does not count. When the function holding the span is not declared async (a
-  C++ coroutine), the step is a judgment call with reason
-  `async_helper_unexpressible`.
+  returns a value, and the call keeps `.ConfigureAwait(false)` when every await
+  in the span has it. An await inside a nested function, closure, C# anonymous
+  delegate or Rust `async` block does not count. When the function holding the
+  span is not declared async (a C++ coroutine), the step is a judgment call
+  with reason `async_helper_unexpressible`.
 - Receivers: the plan says under `new_symbol` whether the helper must be a
   method on the same object (the span uses `self`, `this` or a Go receiver)
   and which of the object's fields the span assigns directly. A span that uses
@@ -108,7 +109,10 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   helper would take both a value and a local holding a mutable borrow into it
   (`files` built from `&mut theme.index`), recorded as `borrow_conflict`. A
   Rust helper takes the names a format string captures (`"{name}"`) and the
-  outer name a shadowing `let` reads in its own initializer.
+  outer name a shadowing `let` reads in its own initializer. A C# span is not
+  offered when it uses a `ref` or `out` name without returning it
+  (`by_ref_lost`), or when it awaits and its helper would take or return a
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`).
 - Payoff: a plan the index stops detecting is resolved, with a `payoff`
   outcome. `applied` (Extract Method only) means the target lost at least half
   the predicted complexity and a function the size of the extracted span

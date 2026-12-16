@@ -24,7 +24,8 @@ must-def proof conservative.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, NamedTuple
 
 from .base import BaseDefUseDialect, HandlerHead, Occurrence, StatementDefUse, node_text
 
@@ -68,6 +69,14 @@ _SCOPE_BOUNDARIES = frozenset(
         "interface_declaration",
     }
 )
+
+#: The language tags this dialect reads.
+CSHARP_TAGS = frozenset({"csharp", "razor"})
+# The modifiers of a parameter that aliases the caller's variable.
+_BY_REF = frozenset({"ref", "out"})
+# The types only a stack frame may hold: no async method takes or returns one.
+_STACK_ONLY = re.compile(r"(?:^|[\s.])(?:ReadOnly)?Span<")
+_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*false\s*\)[\s;)]*$")
 
 # Callee node kinds that name a function/method, not a variable.
 _CALLEE_NAME_KINDS = frozenset({"generic_name", "qualified_name"})
@@ -385,3 +394,65 @@ class CSharpDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = CSharpDefUseDialect()
+
+
+class TiedLocals(NamedTuple):
+    """The names of a function that a helper cannot simply take by value."""
+
+    #: ``ref`` / ``out`` parameters and ``ref`` locals: a write through one
+    #: lands in a variable outside the function.
+    by_ref: frozenset[str]
+    #: ``Span<T>`` / ``ReadOnlySpan<T>`` names, illegal in an async signature.
+    stack_only: frozenset[str]
+
+
+def tied_locals(fn_node: Node) -> TiedLocals:
+    """:class:`TiedLocals` of *fn_node*, by name over the whole function, which
+    can only refuse more. A ``var`` holding a span is not recognised."""
+    by_ref: set[str] = set()
+    stack_only: set[str] = set()
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        typ = node.child_by_field_name("type")
+        if typ is None or node.type not in ("parameter", "variable_declaration"):
+            continue
+        names = _declared_names(node)
+        modifiers = {node_text(c) for c in node.children if c.type == "modifier"}
+        if typ.type == "ref_type" or modifiers & _BY_REF:
+            by_ref |= names
+        if _STACK_ONLY.search(node_text(typ)):
+            stack_only |= names
+    return TiedLocals(frozenset(by_ref), frozenset(stack_only))
+
+
+def _declared_names(node: Node) -> set[str]:
+    """What a parameter or a ``variable_declaration`` names."""
+    holders = [c for c in node.named_children if c.type == _DECLARATOR] or [node]
+    names = (h.child_by_field_name("name") for h in holders)
+    return {node_text(n) for n in names if n is not None}
+
+
+def awaits_context_free(fn_node: Node, start: int, end: int) -> bool:
+    """Whether every await on lines *start*-*end* is ``ConfigureAwait(false)``,
+    so the code after them does not return to the caller's context. A nested
+    function's awaits are its own."""
+    found = False
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        if node.end_point[0] + 1 < start or node.start_point[0] + 1 > end:
+            continue
+        if node.type == "await":
+            if not _CONTEXT_FREE.search(_awaited_text(node.parent)):
+                return False
+            found = True
+        stack.extend(c for c in node.children if not DIALECT._is_scope_boundary(c))
+    return found
+
+
+def _awaited_text(node: Node) -> str:
+    """*node* (``await x``, ``await foreach``, ``await using``) up to its body."""
+    body = node.child_by_field_name("body")
+    return "".join(node_text(c) for c in node.children if body is None or c.id != body.id)
