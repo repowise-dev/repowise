@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import struct
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -52,12 +53,38 @@ def test_the_wheel_grammars_are_every_grammar_repowise_loads_from_the_pack(
     assert set(build.GRAMMARS) == runtime | set(grammars.EMBEDDED_RUNTIME_GRAMMARS)
 
 
+def _locked_pack() -> dict:
+    lock = tomllib.loads((_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    return next(p for p in lock["package"] if p["name"] == "tree-sitter-language-pack")
+
+
+def test_the_wheels_come_from_the_pack_release_uv_lock_installs(build: ModuleType) -> None:
+    """CI tests the queries against the locked pack, so the wheels carry those grammars."""
+    assert _locked_pack()["version"] == build.PACK_VERSION, (
+        "bump PACK_VERSION in scripts/build_grammar_wheels.py and release repowise-grammars"
+    )
+
+
+def test_a_linux_wheel_needs_no_older_glibc_than_the_pack_wheel_it_pins(
+    build: ModuleType,
+) -> None:
+    """Older glibc must miss the platform wheel, or its pin would build the pack from source."""
+    import re
+
+    floors = {
+        tuple(map(int, m.groups()))
+        for wheel in _locked_pack().get("wheels", [])
+        if (m := re.search(r"manylinux_(\d+)_(\d+)_", wheel["url"]))
+    }
+    assert floors and max(floors) <= build._GLIBC_FLOOR
+
+
 @pytest.mark.parametrize(
     ("symbols", "tag"),
     [
-        ([b"GLIBC_2.2.5", b"GLIBC_2.4"], "manylinux_2_17_x86_64"),
-        ([b"GLIBC_2.4", b"GLIBC_2.28"], "manylinux_2_28_x86_64"),
-        ([], "manylinux_2_17_x86_64"),
+        ([b"GLIBC_2.2.5", b"GLIBC_2.4"], "manylinux_2_34_x86_64"),
+        ([b"GLIBC_2.4", b"GLIBC_2.35"], "manylinux_2_35_x86_64"),
+        ([], "manylinux_2_34_x86_64"),
     ],
 )
 def test_a_linux_wheel_is_tagged_with_the_newest_glibc_its_libraries_need(
@@ -97,6 +124,7 @@ def test_the_wheel_holds_the_libraries_and_a_record_that_matches(
         assert "Tag: py3-none-win_amd64" in wheel_meta
         assert "Root-Is-Purelib: false" in wheel_meta
         metadata = archive.read("repowise_grammars-0.1.0.dist-info/METADATA").decode()
+        # The pack finds the libraries only in its own version's cache folder.
         assert f"Requires-Dist: tree-sitter-language-pack=={build.PACK_VERSION}" in metadata
         record = archive.read("repowise_grammars-0.1.0.dist-info/RECORD").decode()
         for line in filter(None, record.splitlines()):
@@ -108,6 +136,25 @@ def test_the_wheel_holds_the_libraries_and_a_record_that_matches(
             assert digest == f"sha256={expected.decode()}"
             assert int(size) == len(data)
         assert names == {line.split(",")[0] for line in record.splitlines() if line}
+
+
+def test_the_any_wheel_holds_no_libraries_and_pins_no_pack(
+    build: ModuleType, tmp_path: Path
+) -> None:
+    """Every other platform keeps whatever pack it resolves and downloads on first use."""
+    wheel = build.write_wheel(tmp_path, "any", {})
+
+    assert wheel.name == "repowise_grammars-0.1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel) as archive:
+        assert not [n for n in archive.namelist() if "/cache/" in n]
+        assert (
+            "Requires-Dist"
+            not in archive.read("repowise_grammars-0.1.0.dist-info/METADATA").decode()
+        )
+        assert (
+            "Root-Is-Purelib: true"
+            in archive.read("repowise_grammars-0.1.0.dist-info/WHEEL").decode()
+        )
 
 
 def test_a_bundle_missing_a_grammar_fails_the_build(build: ModuleType) -> None:

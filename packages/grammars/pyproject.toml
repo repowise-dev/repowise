@@ -4,9 +4,10 @@
 #
 # The platform wheels are written by scripts/build_grammar_wheels.py from the
 # language pack's release bundles, and published by
-# .github/workflows/publish-grammars.yml. The sdist built from this folder holds
-# no libraries: a platform with no wheel installs it and repowise downloads the
-# grammars on first use, as it does without this package.
+# .github/workflows/publish-grammars.yml, with a py3-none-any wheel and an sdist
+# that hold no libraries: a platform with no platform wheel installs one of
+# those and repowise downloads the grammars on first use, as it does without
+# this package.
 # ---------------------------------------------------------------------------
 [build-system]
 requires = ["hatchling"]
@@ -20,9 +21,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-# The release the wheel's libraries come from: the pack finds them only in its
-# own version's cache folder. scripts/build_grammar_wheels.py reads it from here.
-dependencies = ["tree-sitter-language-pack==1.29.0"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Libraries",

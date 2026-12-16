@@ -3,7 +3,7 @@ name: Publish repowise-grammars to PyPI
 # repowise-grammars (packages/grammars) ships on its own version line: platform
 # wheels holding the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, written by
 # scripts/build_grammar_wheels.py from the language pack's release bundles, plus
-# an sdist with no libraries for every other platform.
+# a py3-none-any wheel and an sdist with no libraries for every other platform.
 #
 # Tag grammars-v<version>, matching packages/grammars/pyproject.toml, to publish.
 # Run it by hand to build and check the wheels without publishing.

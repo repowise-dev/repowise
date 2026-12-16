@@ -5,7 +5,10 @@ For each platform this downloads the pack's ``parsers-<platform>.tar.zst`` for
 the six grammar libraries out unchanged, and writes one ``py3-none-<platform>``
 wheel. Nothing is compiled. The wheel tag is read from the libraries
 themselves: the newest glibc symbol version on Linux, the minimum OS version on
-macOS.
+macOS. Each platform wheel pins the pack release, since the pack reads the
+libraries only from its own version's cache folder. A ``py3-none-any`` wheel
+with no libraries and no pin covers every other platform, where the pack
+downloads the grammars on first use.
 
     uv run --python 3.14 --no-project scripts/build_grammar_wheels.py --out-dir dist
 
@@ -32,16 +35,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = ROOT / "packages" / "grammars"
 
-# The pack release the libraries come from: the package's pinned pack
-# dependency, since the pack reads them only from its own version's cache
-# folder. A unit test holds it to the version uv.lock installs, so the wheels
-# carry the grammars CI tests the queries against.
-_PROJECT = tomllib.loads((PACKAGE_DIR / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-(PACK_VERSION,) = (
-    d.split("==", 1)[1]
-    for d in _PROJECT["dependencies"]
-    if d.startswith("tree-sitter-language-pack==")
-)
+# The pack release the libraries come from. A unit test holds it to the
+# version uv.lock installs, so the wheels carry the grammars CI tests the
+# queries against.
+PACK_VERSION = "1.29.0"
 RELEASE_URL = (
     "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v{version}/{name}"
 )
@@ -61,8 +58,10 @@ PLATFORMS: dict[str, tuple[str, str]] = {
     "windows-aarch64": ("arm64", "tree_sitter_{}.dll"),
 }
 
-# manylinux2014's glibc: older systems install the sdist and download instead.
-_GLIBC_FLOOR = (2, 17)
+# The glibc of the pack's own PACK_VERSION Linux wheels, which a platform wheel
+# pins: an older system takes the any wheel and keeps its pack. A unit test
+# holds it to the pack wheels in uv.lock.
+_GLIBC_FLOOR = (2, 34)
 _GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)")
 _LC_VERSION_MIN_MACOSX = 0x24
 _LC_BUILD_VERSION = 0x32
@@ -156,7 +155,7 @@ def _record_line(path: str, data: bytes) -> str:
     return f"{path},sha256={digest},{len(data)}"
 
 
-def _metadata(project: dict) -> str:
+def _metadata(project: dict, pinned: bool) -> str:
     lines = [
         "Metadata-Version: 2.4",
         f"Name: {project['name']}",
@@ -166,7 +165,8 @@ def _metadata(project: dict) -> str:
         "License-File: LICENSE",
         f"Requires-Python: {project['requires-python']}",
     ]
-    lines += [f"Requires-Dist: {d}" for d in project.get("dependencies", [])]
+    if pinned:
+        lines.append(f"Requires-Dist: tree-sitter-language-pack=={PACK_VERSION}")
     lines += [f"Classifier: {c}" for c in project.get("classifiers", [])]
     lines += [f"Project-URL: {k}, {v}" for k, v in project.get("urls", {}).items()]
     readme = (PACKAGE_DIR / project["readme"]).read_text(encoding="utf-8")
@@ -175,8 +175,8 @@ def _metadata(project: dict) -> str:
 
 
 def write_wheel(out_dir: Path, tag: str, libraries: dict[str, bytes]) -> Path:
-    """One platform wheel: the package module, the libraries and the dist-info."""
-    project = _PROJECT
+    """One wheel: the package module, the libraries (none for ``any``) and the dist-info."""
+    project = tomllib.loads((PACKAGE_DIR / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dist = f"{project['name'].replace('-', '_')}-{project['version']}"
     files: dict[str, bytes] = {
         "repowise_grammars/__init__.py": (
@@ -187,11 +187,11 @@ def write_wheel(out_dir: Path, tag: str, libraries: dict[str, bytes]) -> Path:
     libs = f"repowise_grammars/cache/tree-sitter-language-pack/v{PACK_VERSION}/libs"
     for name in sorted(libraries):
         files[f"{libs}/{name}"] = libraries[name]
-    files[f"{dist}.dist-info/METADATA"] = _metadata(project).encode()
+    files[f"{dist}.dist-info/METADATA"] = _metadata(project, pinned=bool(libraries)).encode()
     files[f"{dist}.dist-info/WHEEL"] = (
         "Wheel-Version: 1.0\n"
         "Generator: repowise build_grammar_wheels\n"
-        "Root-Is-Purelib: false\n"
+        f"Root-Is-Purelib: {'false' if libraries else 'true'}\n"
         f"Tag: py3-none-{tag}\n"
     ).encode()
     files[f"{dist}.dist-info/licenses/LICENSE"] = (PACKAGE_DIR / "LICENSE").read_bytes()
@@ -237,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     for platform in args.platform or sorted(PLATFORMS):
         wheel = build(platform, args.out_dir, args.bundle_dir, manifest)
         print(f"{platform}: {wheel.name} ({wheel.stat().st_size // 1024:,} KB)")
+    print(f"any: {write_wheel(args.out_dir, 'any', {}).name}")
     return 0
 
 

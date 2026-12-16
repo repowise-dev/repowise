@@ -57,9 +57,10 @@ dependencies = [
     # otherwise from a download on first use.
     "tree-sitter-language-pack>=1.14,<2",
     # Those grammars prebuilt as the pack's own cache, so nothing downloads at
-    # runtime. It pins the pack release it was built from. Only where a
-    # platform wheel is published: a glibc or macOS too old for it gets the
-    # sdist, which holds no libraries and leaves the download in place.
+    # runtime. A platform wheel pins the pack release it was built from. Only
+    # where a platform wheel is published: a glibc or macOS too old for it gets
+    # the any wheel, which holds no libraries, pins nothing and leaves the
+    # download in place.
     "repowise-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64'))",
     "tree-sitter-luau>=1.2,<2",
     "tree-sitter-bash>=0.23,<1",

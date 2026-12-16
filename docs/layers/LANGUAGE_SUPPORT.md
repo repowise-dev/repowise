@@ -86,7 +86,7 @@ The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
 `repowise-grammars` wheel that installs with repowise, so nothing downloads at
 runtime. Apex reads queries passed as string literals (`Database.query`,
 `Search.query`) with the SOQL and SOSL grammars. Wheels cover Linux (x86_64 and
-aarch64, glibc 2.17 or newer), macOS 15 or newer (x86_64 and arm64) and Windows
+aarch64, glibc 2.34 or newer), macOS 15 or newer (x86_64 and arm64) and Windows
 (x86_64 and arm64). On any other platform the grammars download on first use.
 To use them there offline, run `repowise grammars fetch <dir>` on a machine
 with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
