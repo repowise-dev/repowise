@@ -762,10 +762,13 @@ async def test_test_gap_rows_are_the_findings_every_surface_serves(ctx) -> None:
         biomarker_type="untested_complexity",
         status="open,acknowledged,false_positive",
     )
-    ids = {r.public_id for r in rows}
-    assert ids == {r.public_id for r in served}
+    ids = [r.public_id for r in rows]
+    # Each row once, in path order, whatever order the ranked read serves.
+    assert ids == [
+        r.public_id for r in sorted(served, key=lambda r: (r.file_path, r.line_start or 0))
+    ]
     assert "hf_more2" in ids
-    assert not ids & {"hf_more0", "hf_more3"}
+    assert not {"hf_more0", "hf_more3"} & set(ids)
 
 
 async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
