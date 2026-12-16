@@ -9,7 +9,9 @@ write through the area's own writer.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
+import sys
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import click
@@ -339,6 +341,22 @@ def config_explain(key: str, path: str | None, fmt: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _warn_msys_path(setting: Setting, value: str) -> None:
+    if sys.platform != "win32" or not os.environ.get("MSYSTEM"):
+        return
+    # Paths such as plugins.sentry.runtime_root are registered as plain strings.
+    suffix = setting.key.rsplit(".", 1)[-1].replace("-", "_").rsplit("_", 1)[-1]
+    if setting.type != "str" or suffix not in {"root", "path", "dir", "directory", "file"}:
+        return
+    program_files = PureWindowsPath(os.environ.get("ProgramFiles", "C:/Program Files"))
+    git_dir = os.environ.get("EXEPATH") or program_files / "Git"
+    if PureWindowsPath(value).is_relative_to(git_dir):
+        click.echo(
+            "Warning: Git Bash may have rewritten this path. Retry with MSYS_NO_PATHCONV=1.",
+            err=True,
+        )
+
+
 def _write(action: str, key: str, value: str | None, path: str | None, fmt: str) -> None:
     from repowise.core.repo_config import RepoConfigError
     from repowise.core.settings.writers import EnvOnlyError, parse_text, reset_value, set_value
@@ -348,6 +366,7 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
     try:
         if action == "set":
             change = set_value(root, key, parse_text(setting, value or ""))
+            _warn_msys_path(setting, value or "")
         else:
             change = reset_value(root, key)
     except EnvOnlyError as exc:

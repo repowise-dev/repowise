@@ -2342,6 +2342,11 @@ repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token wit
 `list`, `explain`, `get`, `set`, `reset` and `set-secret` take `--path` (a path inside the repository, default the
 current directory) and `--format` (`table` or `json`, default `table`).
 
+Git Bash on Windows rewrites a POSIX path argument such as `/app` into a path
+under the Git install. Run the command as
+`MSYS_NO_PATHCONV=1 repowise config set plugins.sentry.runtime_root /app`,
+or from PowerShell or cmd.
+
 #### `repowise config set-secret VAR`
 
 Saves a token once, so every later run, shell and agent session in the repository has it.
