@@ -246,8 +246,8 @@ def test_a_transient_download_failure_is_retried_until_it_loads(
         ]
     )
 
-    assert grammars.unavailable_runtime_grammars(["apex"]) == []
-    assert calls == ["apex", "apex", "apex"]
+    assert grammars.unavailable_runtime_grammars(["tcl"]) == []
+    assert calls == ["tcl", "tcl", "tcl"]
     assert grammars.failed_runtime_grammars() == []
 
 
@@ -278,8 +278,8 @@ def test_a_404_is_not_retried(
     calls, script = flaky_pack
     script.append(_download_error("Download error: http status: 404 Not Found"))
 
-    assert grammars.unavailable_runtime_grammars(["apex"]) != []
-    assert calls == ["apex"]
+    assert grammars.unavailable_runtime_grammars(["tcl"]) != []
+    assert calls == ["tcl"]
 
 
 def test_a_parse_worker_tries_a_runtime_grammar_once(
@@ -432,4 +432,24 @@ def test_doctor_reports_the_query_grammars_an_apex_repo_needs(
     ]
     assert "the SOQL queries in 2 files would be skipped" in rows[1].detail
     assert "the SOSL queries in 1 files would be skipped" in rows[2].detail
+    assert offline_pack == []
+
+
+def test_the_preflight_loads_the_query_grammars_an_apex_run_needs(
+    fresh_registry: None, flaky_pack: tuple[list[str], list[object]]
+) -> None:
+    """Loaded and retried in the parent, so parse workers find them cached."""
+    calls, script = flaky_pack
+    script.extend([None, None, _download_error("Download error: http status: 503")])
+
+    assert grammars.unavailable_runtime_grammars(["apex"]) == []
+
+    assert sorted(calls) == ["apex", "soql", "sosl", "sosl"]
+    assert set(grammars._EMBEDDED_LOADED) == {"soql", "sosl"}
+
+
+def test_the_preflight_skips_the_query_grammars_without_apex_or_soql_files(
+    fresh_registry: None, offline_pack: list[str]
+) -> None:
+    assert grammars.unavailable_runtime_grammars(["python"]) == []
     assert offline_pack == []

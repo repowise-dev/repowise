@@ -221,13 +221,13 @@ def _load_runtime_grammar(
         return None
 
 
-def get_embedded_grammar(name: str) -> Language | None:
+def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
     """One of ``EMBEDDED_RUNTIME_GRAMMARS``, loaded once per process like any runtime grammar."""
     if name in _EMBEDDED_LOADED:
         return _EMBEDDED_LOADED[name]
     if name in _GRAMMAR_FAILURES:
         return None
-    language = _load_runtime_grammar(name, "get_language", (name,), attempts=1)
+    language = _load_runtime_grammar(name, "get_language", (name,), attempts)
     if language is not None:
         _EMBEDDED_LOADED[name] = language
     return language
@@ -375,13 +375,20 @@ def unavailable_runtime_grammars(language_tags: Iterable[str]) -> list[tuple[str
     Loaded in the parent, which also fills the cache before the parse workers start.
     """
     failed: list[tuple[str, str]] = []
-    for tag in sorted(set(language_tags)):
+    tags = set(language_tags)
+    for tag in sorted(tags):
         if (
             tag in LANGUAGE_CONFIGS
             and downloads_grammar_at_runtime(tag)
             and _get_language(tag, attempts=_DOWNLOAD_ATTEMPTS) is None
         ):
             failed.append((tag, _GRAMMAR_FAILURES.get(tag, "not loadable")))
+    # Fill the cache for the query grammars too, so parse workers do not each
+    # download them. A failure is logged by the loader, not listed here: the
+    # callers count files per language and these grammars have none of their own.
+    for grammar, languages in EMBEDDED_RUNTIME_GRAMMARS.items():
+        if not tags.isdisjoint(languages):
+            get_embedded_grammar(grammar, attempts=_DOWNLOAD_ATTEMPTS)
     return failed
 
 
