@@ -1155,6 +1155,19 @@ class TestNestedGitignore:
         paths = {f.path for f in FileTraverser(tmp_path).traverse()}
         assert paths == {"pkg/src/keep.py"}
 
+    def test_nested_gitignore_negation_overrides_root_rule(self, tmp_path: Path) -> None:
+        # A nested .gitignore outranks the root one in git.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("!keep.py\n")
+        (pkg / "keep.py").write_text("pass")
+        (pkg / "drop.py").write_text("pass")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (tmp_path / "keep.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/keep.py", "pkg/src/keep.py"}
+
     def test_nested_gitignore_and_repowise_ignore_merge(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"
         pkg.mkdir()

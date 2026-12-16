@@ -795,19 +795,22 @@ class FileTraverser:
             return True
         if dir_ignore is not None and dir_ignore.extra.match_file(dir_slash):
             return True
-        nested = dir_ignore is not None and self._nested_gitignored(Path(rel_str), is_dir=True)
+        nested = (
+            dir_ignore is not None and self._nested_gitignored(Path(rel_str), is_dir=True) is True
+        )
         return self._dir_gitignored(rel_str, nested)
 
-    def _nested_gitignored(self, rel_path: Path, *, is_dir: bool = False) -> bool:
-        """Whether a nested ``.gitignore`` in a directory above *rel_path* matches it.
+    def _nested_gitignored(self, rel_path: Path, *, is_dir: bool = False) -> bool | None:
+        """Whether a nested ``.gitignore`` in a directory above *rel_path* ignores it.
 
         Git applies a directory's ``.gitignore`` to everything below it, each
         pattern matched relative to that directory, so ``pkg/.gitignore``
         holding ``gen/`` or ``src/local.py`` reaches ``pkg/src/gen`` and
         ``pkg/src/local.py``, not only ``pkg``'s own children. As in git, the
         deepest file with a matching rule decides, so a ``!`` rule nearer the
-        path overrides one further up. The repo-root file is
-        :attr:`_gitignore`'s job and is not consulted here.
+        path overrides one further up. ``None`` when no nested file has a
+        matching rule, so a file's root :attr:`_gitignore` match yields to a
+        nested ``!`` rule (see :meth:`_root_gitignored`).
         """
         parts = rel_path.parts
         suffix = "/" if is_dir else ""
@@ -816,7 +819,7 @@ class FileTraverser:
             include = spec.check_file("/".join(parts[depth:]) + suffix).include
             if include is not None:
                 return include
-        return False
+        return None
 
     def _should_skip_dir(
         self,
@@ -951,9 +954,11 @@ class FileTraverser:
 
     def _root_gitignored(self, rel_str: str) -> bool:
         """Whether the root ``.gitignore`` (or a kept ignored dir) drops an untracked file."""
-        return (
-            self._gitignore.match_file(rel_str) or self._in_ignored_tracked_dir(rel_str)
-        ) and not self._is_tracked(rel_str)
+        root_match = self._gitignore.match_file(rel_str) and (
+            self._nested_gitignored(Path(rel_str)) is not False
+        )
+        ignored = root_match or self._in_ignored_tracked_dir(rel_str)
+        return ignored and not self._is_tracked(rel_str)
 
     def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
         """Whether nested ignore files drop the file: the parent's ``.repowiseIgnore``
@@ -961,7 +966,7 @@ class FileTraverser:
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        return self._nested_gitignored(Path(rel_str)) and not self._is_tracked(rel_str)
+        return self._nested_gitignored(Path(rel_str)) is True and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
