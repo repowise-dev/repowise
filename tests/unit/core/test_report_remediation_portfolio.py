@@ -190,6 +190,20 @@ async def test_portfolio_row_reads_production_health_risks_and_activity(ctx):
     assert row["coverage_caveat"] == "1 of 5 files did not parse cleanly"
 
 
+async def test_an_answered_key_is_no_open_risk(ctx):
+    from repowise.core.report.first_look.marks import mark_item
+    from repowise.core.report.remediation.model import unit_id
+    from repowise.core.report.remediation.units import open_secrets
+
+    found = await open_secrets(ctx)
+    path, kind = key = ("api/b.py", "aws_access_key")
+    assert found[key] == 1  # distinct credentials, not finding rows
+    uid = unit_id("shop", "security", kind, f"{path}:{kind}")
+    await mark_item(ctx.session, ctx.repository_id, uid, "ack", reason="x", repo_root=ctx.repo_root)
+    assert key not in await open_secrets(ctx)
+    assert (await portfolio_row(ctx))["critical_risks"]["live_secrets"] == 0
+
+
 async def test_component_axes_attribute_risks_and_commits_to_their_component(ctx):
     axes = {a["component"]: a for a in await component_axes(ctx)}
     assert axes["api"]["activity_90d"] == {"commits": 2, "authors": 2}

@@ -542,11 +542,11 @@ def _dead_kpi(
 ) -> dict:
     """Sold dead-code units are high tier only, so their lines are the high-tier lines.
 
-    A baseline dead-code unit the re-run could not assess makes the drop
-    unproven, so the row is not comparable.
+    A baseline dead-code unit the re-run could not assess, or one withdrawn by
+    an answer, drops lines nobody removed, so the row is not comparable.
     """
     unassessed = any(
-        states.get(u["id"]) in ("unknown", "not_assessed")
+        states.get(u["id"]) in ("unknown", "not_assessed", "withdrawn")
         for u in baseline.get("units") or ()
         if u["repo"] == repo and u.get("theme") == "dead-code"
     )
@@ -589,7 +589,7 @@ def compute_delta(
     states = {r["id"]: r["state"] for r in rows}
     skip = {u["id"] for u in baseline_units} | set(moved.values())
     new_units = [
-        u["id"] for u in current_units if u["id"] not in skip and u.get("status") not in _WITHDRAWN
+        u["id"] for u in current_units if u["id"] not in skip and u.get("status", "open") == "open"
     ]
     repos = _repos_block(baseline, current)
     counts = Counter({s: 0 for s in DELTA_STATES}) + Counter(states.values())

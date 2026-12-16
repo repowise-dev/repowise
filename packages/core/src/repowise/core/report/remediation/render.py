@@ -166,10 +166,18 @@ class _Doc:
             hours += f", partial: {_plural(unsized, 'unit')} with no estimate"
         return hours
 
+    @property
+    def repositories(self) -> int:
+        return max(len(self.d.get("repos") or ()), len(self.d.get("portfolio") or ()))
+
     def risk(self, key: str) -> tuple[int, int]:
-        """``(count, repositories with no evidence on it)`` of one critical risk."""
+        """``(count, repositories with no evidence on it)`` of one critical risk.
+
+        A repository with no readable index has no portfolio row, and no evidence.
+        """
         values = [(r.get("critical_risks") or {}).get(key) for r in self.d.get("portfolio") or ()]
-        return sum(v or 0 for v in values), sum(v is None for v in values)
+        unread = self.repositories - len(values)
+        return sum(v or 0 for v in values), sum(v is None for v in values) + unread
 
     def at_risk_share(self) -> float | None:
         """Over the scored code: a repository weighs what its share was measured on."""
@@ -247,7 +255,7 @@ def _critical_cells(doc: _Doc) -> tuple[str, str, str]:
 
     Missing evidence never reads as a zero.
     """
-    total = len(doc.d.get("portfolio") or ())
+    total = doc.repositories
     secrets, no_secrets = doc.risk("live_secrets")
     advisories, no_advisories = doc.risk("reached_advisories")
     hotspots, no_history = doc.risk("at_risk_hotspots_fixed")
@@ -348,11 +356,20 @@ def _containment(doc: _Doc) -> str:
     return f"{' and '.join(found)} {verb} containment first."
 
 
+def _no_work(doc: _Doc) -> str:
+    """Why there is no open unit."""
+    if not doc.d.get("portfolio"):
+        return "No open unit of work: no repository index was read."
+    if doc.units:
+        return "No open unit of work: every unit was answered or closed."
+    return "No open unit of work: nothing in scope cleared the finding precision table."
+
+
 def _finding(doc: _Doc) -> str:
     what, shares = _shares(doc)
     total = sum(shares.values())
     if not doc.open:
-        return "No open unit of work: nothing in scope cleared the finding precision table."
+        return _no_work(doc)
     many = {"repository": "repositories"}.get(what)
     units = sum(len(p["units"]) for p in doc.open)
     places = _places(doc, what)
@@ -614,7 +631,7 @@ def _portfolio(doc: _Doc) -> list[str]:
         "At-risk hotspots",
         "Test reach",
         "Bus factor 1 critical",
-        "90-day commits / authors",
+        "Commits / authors, last 90 indexed days",
         "Backlog",
         "Disposition",
     ]
@@ -644,9 +661,11 @@ def _portfolio(doc: _Doc) -> list[str]:
 
 def _depends(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     deps = pkg.get("depends_on") or []
+    closed = {p["id"] for p in doc.packages if not p.get("units")}
     return (
         ", ".join(
-            f"{doc.label(d['package'])} ({d['rule'].removeprefix('dep.').replace('_', ' ')})"
+            f"{doc.label(d['package'])} ({d['rule'].removeprefix('dep.').replace('_', ' ')}"
+            f"{', closed' if d['package'] in closed else ''})"
             for d in deps
         )
         or "none"
@@ -678,6 +697,9 @@ def _tests_text(unit: Mapping[str, Any]) -> str:
         return f"{_plural(len(reaching), 'test file')}: {', '.join(reaching[:3])}"
     if unit.get("safe_to_delete"):
         return "safe to delete"
+    counted = (unit.get("facts") or {}).get("reaching_tests")
+    if counted:
+        return _plural(counted, "test file")
     nearest = tests.get("nearest_test_file")
     if nearest:
         return f"none reaching, nearest test file {nearest}"
@@ -733,10 +755,14 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     tests = pkg.get("protecting_tests") or {}
     count = tests.get("reaching") or 0
     bases = {(doc.units[u].get("tests") or {}).get("basis") for u in pkg["units"]}
-    if count or "graph" in bases:
+    if tests.get("top_files"):
         text = f"{_plural(count, 'test file')} reach these units"
+    elif count:  # a count per unit, with no file to tell which tests are shared
+        text = f"at least {_plural(count, 'test file')} reach these units"
     elif "measured" in bases:
         text = "measured by the coverage report, which names no test file"
+    elif "graph" in bases:
+        text = "0 test files reach these units"
     else:
         text = "not looked up"
     if tests.get("top_files"):
@@ -793,7 +819,7 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         f"**Tests that protect it**: {_package_tests(doc, pkg)}",
         "",
         f"**Agent-executable plans**: {len(plans.get('units') or [])} of "
-        f"{len(pkg.get('units') or [])} units ({_pct(plans.get('share'))} of the effort).",
+        f"{len(pkg.get('units') or [])} units ({_pct(plans.get('share'))} of the units' own effort).",
         "",
         "**Done when** (checked by the next run):",
         *(f"- {_line(a)}" for a in pkg.get("acceptance") or ()),

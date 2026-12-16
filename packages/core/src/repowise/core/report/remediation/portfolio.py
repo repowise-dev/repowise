@@ -110,11 +110,13 @@ def _at_risk_share(rows: list[Any]) -> float | None:
 
 
 async def _live_secrets(ctx: ReportContext) -> list[str]:
-    """The path of every live secret: a provider's key format in the working tree.
+    """The path of every live secret, once per distinct credential in it: a
+    provider's key format in the working tree.
 
     Read through the rows and the ``live_secret`` rule ``repowise next`` uses
     (outside tests), keeping provider key formats only: a keyword match or a
-    public environment variable is worth a look, not a critical risk.
+    public environment variable is worth a look, not a critical risk. A finding
+    dismissed or marked is answered, so it is not open.
     """
     from repowise.core.analysis.actions.facts import RepoFacts
     from repowise.core.analysis.actions.rules.hygiene import live_secret
@@ -123,7 +125,18 @@ async def _live_secrets(ctx: ReportContext) -> list[str]:
 
     facts = RepoFacts(anchor=None, **await _secrets(ctx.session, ctx.repository_id, {}))
     outcome = live_secret(facts, None)  # the rule reads no context
-    return [d.path for a in outcome.actions for d in a.details if is_provider_key(d.marker or "")]
+    live = {
+        (d.path, d.marker)
+        for a in outcome.actions
+        for d in a.details
+        if is_provider_key(d.marker or "")
+    }
+    if not live:
+        return []
+    from repowise.core.report.remediation.units import open_secrets
+
+    still_open = await open_secrets(ctx)
+    return [path for path, kind in sorted(live) for _ in range(still_open.get((path, kind), 0))]
 
 
 async def _reached_advisories(ctx: ReportContext) -> list[list[str]] | None:
@@ -236,7 +249,7 @@ def _test_reach(whole: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _bus_factor_1(components: list[Any], rollups: dict[Any, dict[str, Any]]) -> int | None:
-    """Critical components one person holds; ``None`` when no critical one has an owner count."""
+    """Critical components one person holds; ``None`` when none is found but one is unknown."""
     from repowise.core.components.ownership import CRITICAL_LEVELS
 
     values = [
@@ -244,9 +257,8 @@ def _bus_factor_1(components: list[Any], rollups: dict[Any, dict[str, Any]]) -> 
         for c in components
         if c.criticality in CRITICAL_LEVELS
     ]
-    if values and all(v is None for v in values):
-        return None
-    return sum(v == 1 for v in values)
+    held = sum(v == 1 for v in values)
+    return None if not held and None in values else held
 
 
 def _risk_counts(risks: dict[str, Any]) -> dict[str, int | None]:
@@ -490,9 +502,10 @@ def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
     """
     if pkg.get("component"):
         return str(pkg["component"])
-    if any((units.get(u) or {}).get("component") for u in pkg.get("units") or ()):
-        return "small fixes in several components"
-    return "code outside any component"
+    held = {(units.get(u) or {}).get("component") for u in pkg.get("units") or ()}
+    if len(held) == 1:  # what is left of the fold, or never folded
+        return held.pop() or "code outside any component"
+    return "small fixes across components" if held else "code outside any component"
 
 
 def _worst(levels: Iterable[str]) -> str:
