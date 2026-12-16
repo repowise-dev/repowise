@@ -51,18 +51,32 @@ def facts_to_json(facts: UnitFacts) -> str | None:
     return json.dumps(out, sort_keys=True)
 
 
+_VERSION_FIELDS = ("id", "version", "file", "line", "via")
+
+
+def _version(data: dict) -> DeclaredVersion:
+    return DeclaredVersion(**{k: data[k] for k in _VERSION_FIELDS if k in data})
+
+
 def facts_from_json(text: str | None) -> UnitFacts:
-    """The :class:`UnitFacts` a ``facts_json`` value holds; empty for NULL."""
+    """The :class:`UnitFacts` a ``facts_json`` value holds; empty for NULL.
+
+    Keys this version does not know are ignored, and a value it cannot read
+    gives empty facts rather than failing the whole read of the units.
+    """
     if not text:
         return UnitFacts()
-    data = json.loads(text)
-    sdk = data.get("sdk")
-    return UnitFacts(
-        runtimes=tuple(DeclaredVersion(**v) for v in data.get("runtimes", ())),
-        frameworks=tuple(DeclaredVersion(**v) for v in data.get("frameworks", ())),
-        sdk=DeclaredVersion(**sdk) if sdk else None,
-        project_style=data.get("project_style", ""),
-    )
+    try:
+        data = json.loads(text)
+        sdk = data.get("sdk")
+        return UnitFacts(
+            runtimes=tuple(_version(v) for v in data.get("runtimes", ())),
+            frameworks=tuple(_version(v) for v in data.get("frameworks", ())),
+            sdk=_version(sdk) if sdk else None,
+            project_style=data.get("project_style", ""),
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return UnitFacts()
 
 
 async def replace_build_units(

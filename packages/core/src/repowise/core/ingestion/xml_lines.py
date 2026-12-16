@@ -44,14 +44,22 @@ def parse_with_lines(path: Path) -> tuple[ET.Element, dict[ET.Element, int]]:
 
     Raises ``ET.ParseError`` on malformed XML and ``OSError`` when the file
     cannot be read, as ``ET.parse`` does. A document in an encoding expat
-    does not know (``windows-1252``) is decoded through its declaration.
+    does not know (``windows-1252``, ``shift_jis``) is decoded through its
+    declaration, and one whose declared encoding Python does not know either
+    raises ``ET.ParseError``.
     """
     data = path.read_bytes()
     try:
         return _build(data, None)
-    except expat.ExpatError as exc:
+    except (expat.ExpatError, ValueError, LookupError) as exc:
+        # expat raises ValueError for a multi-byte codec it cannot drive (``shift_jis``)
+        # and LookupError for an unknown name; both retry through Python's codecs.
         declared = _DECLARED_ENCODING_RE.match(data)
-        if exc.code != expat.errors.codes[expat.errors.XML_ERROR_UNKNOWN_ENCODING] or not declared:
+        unknown = (
+            not isinstance(exc, expat.ExpatError)
+            or exc.code == expat.errors.codes[expat.errors.XML_ERROR_UNKNOWN_ENCODING]
+        )
+        if not (unknown and declared):
             raise ET.ParseError(str(exc)) from exc
         try:
             text = data.decode(declared.group(1).decode("ascii"))
@@ -59,7 +67,7 @@ def parse_with_lines(path: Path) -> tuple[ET.Element, dict[ET.Element, int]]:
             raise ET.ParseError(str(decode_exc)) from decode_exc
     try:
         return _build(text.encode("utf-8"), "utf-8")
-    except expat.ExpatError as exc:
+    except (expat.ExpatError, ValueError) as exc:
         raise ET.ParseError(str(exc)) from exc
 
 

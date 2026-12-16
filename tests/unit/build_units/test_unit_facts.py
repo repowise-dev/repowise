@@ -388,3 +388,151 @@ def test_tech_stack_reads_the_java_level_and_legacy_target_framework(tmp_path):
     items = {item.name: item.version for item in _detect_tech_stack_uncached(tmp_path)}
     assert items["Java"] == "11"
     assert items["C#"] == items[".NET"] == "v4.7.2"
+
+
+def test_gradle_java_level_spellings(tmp_path):
+    from repowise.core.ingestion.external_systems.gradle import DeclaredJvmVersions
+
+    cases = {
+        "java.sourceCompatibility = JavaVersion.VERSION_17\n": "17",
+        "kotlin {\n    jvmToolchain(21)\n}\n": "21",
+        "sourceCompatibility '11'\n": "11",
+        "java {\n    sourceCompatibility JavaVersion.VERSION_1_8\n}\n": "1.8",
+        "kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }\n": "17",
+    }
+    for script, expected in cases.items():
+        (tmp_path / "build.gradle").write_text(script, encoding="utf-8")
+        java, _ = DeclaredJvmVersions(tmp_path).read(tmp_path)
+        assert java is not None and java.version == expected, script
+
+
+def test_gradle_catalog_alias_apply_false_is_the_roots_version_only(tmp_path):
+    index = _collect(
+        tmp_path,
+        {
+            "settings.gradle.kts": _SETTINGS,
+            "gradle/libs.versions.toml": '[plugins]\nspring-boot = "org.springframework.boot:3.1.0"\n',
+            "build.gradle.kts": "plugins {\n    alias(libs.plugins.spring.boot) apply false\n}\n",
+            "app/build.gradle.kts": 'plugins {\n    id("org.springframework.boot")\n}\n',
+            "app/src/main/java/A.java": "class A {}",
+        },
+    )
+    assert index.unit("gradle::").facts.frameworks == ()
+    assert index.unit("gradle::app").facts.frameworks == (
+        DeclaredVersion("spring-boot", "3.1.0", "gradle/libs.versions.toml", 2),
+    )
+
+
+def test_dotnet_last_unconditioned_target_framework_wins(tmp_path):
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>\n"
+        "  <PropertyGroup Condition=\"'$(Configuration)' == 'Debug'\"><TargetFramework>net7.0</TargetFramework></PropertyGroup>\n"
+        "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
+        "</Project>\n"
+    )
+    index = _collect(tmp_path, {"App/App.csproj": csproj, "App/Program.cs": "class P {}"})
+    assert index.unit("dotnet:App/App.csproj").facts.runtimes == (
+        DeclaredVersion("dotnet", "net8.0", "App/App.csproj", 4),
+    )
+
+
+def test_unreadable_facts_json_reads_as_no_facts():
+    from repowise.core.build_units import UnitFacts
+    from repowise.core.persistence.crud.build_units import facts_from_json
+
+    assert facts_from_json("{not json") == UnitFacts()
+    newer = (
+        '{"runtimes": [{"id": "java", "version": "17", "file": "pom.xml", "line": 3, "extra": 1}]}'
+    )
+    assert facts_from_json(newer).runtimes == (DeclaredVersion("java", "17", "pom.xml", 3),)
+
+
+def test_xml_in_a_multibyte_or_unknown_encoding_parses_or_fails_cleanly(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    import pytest
+
+    from repowise.core.ingestion.xml_lines import parse_with_lines
+
+    path = tmp_path / "pom.xml"
+    path.write_bytes(
+        '<?xml version="1.0" encoding="shift_jis"?>\n<project><name>名前</name></project>'.encode(
+            "shift_jis"
+        )
+    )
+    root, lines = parse_with_lines(path)
+    assert root.find("name").text == "名前" and lines[root] == 2
+    path.write_bytes(b'<?xml version="1.0" encoding="no-such-codec"?><project/>')
+    with pytest.raises(ET.ParseError):
+        parse_with_lines(path)
+
+
+def test_dotnet_singular_target_framework_wins_and_tech_stack_reads_a_conditioned_one(tmp_path):
+    both = (
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>\n'
+        "<TargetFrameworks>net6.0;net7.0</TargetFrameworks>\n<TargetFramework>net8.0</TargetFramework>\n"
+        "</PropertyGroup></Project>"
+    )
+    index = _collect(tmp_path / "a", {"App/App.csproj": both, "App/P.cs": "class P {}"})
+    assert [r.version for r in index.unit("dotnet:App/App.csproj").facts.runtimes] == ["net8.0"]
+
+    conditioned = (
+        '<Project Sdk="Microsoft.NET.Sdk">'
+        "<PropertyGroup Condition=\"'$(Configuration)' == 'Debug'\"><TargetFramework>net8.0</TargetFramework></PropertyGroup>"
+        "</Project>"
+    )
+    repo = tmp_path / "b"
+    _collect(repo, {"App/App.csproj": conditioned, "App/P.cs": "class P {}"})
+    items = {item.name: item.version for item in _detect_tech_stack_uncached(repo)}
+    assert items["C#"] == "net8.0"
+
+
+def test_maven_java_version_alone_and_import_without_pom_type_are_no_facts(tmp_path):
+    pom = (
+        "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version>"
+        "<properties><java.version>21</java.version></properties>"
+        "<dependencyManagement><dependencies><dependency><groupId>org.springframework.boot</groupId>"
+        "<artifactId>spring-boot-dependencies</artifactId><version>3.4.0</version><scope>import</scope>"
+        "</dependency></dependencies></dependencyManagement></project>"
+    )
+    facts = _collect(tmp_path, {"pom.xml": pom, "A.java": "class A {}"}).unit("maven:g:a").facts
+    assert (facts.runtimes, facts.frameworks) == ((), ())
+
+
+def test_gradle_subprojects_block_and_root_bom_do_not_leak(tmp_path):
+    root = (
+        "subprojects {\n    sourceCompatibility = JavaVersion.VERSION_17\n}\n"
+        "dependencies {\n    implementation platform('org.springframework.boot:spring-boot-dependencies:2.7.18')\n}\n"
+    )
+    settings = "pluginManagement {\n  plugins {\n    id 'org.springframework.boot' version '3.2.5'\n  }\n}\ninclude 'app'\n"
+    index = _collect(
+        tmp_path,
+        {
+            "settings.gradle": settings,
+            "build.gradle": root,
+            "app/build.gradle": "plugins { id 'org.springframework.boot' }\n"
+            "dependencies { implementation 'org.springframework:spring-core:[6.0,7.0)' }\n",
+            "app/src/main/java/A.java": "class A {}",
+        },
+    )
+    assert index.unit("gradle::").facts.runtimes == ()
+    app = index.unit("gradle::app").facts
+    assert app.frameworks == (
+        DeclaredVersion("spring-boot", "3.2.5", "settings.gradle", 3),
+        DeclaredVersion("spring-framework", "[6.0,7.0)", "app/build.gradle", 2),
+    )
+
+
+def test_global_json_with_comments_and_capitalised_packages_config(tmp_path):
+    from repowise.core.ingestion.resolvers.dotnet.msbuild import global_json_sdk
+
+    assert (
+        global_json_sdk('// pinned for CI\n{ /* sdk */ "sdk": {"version": "8.0.204"} }')
+        == "8.0.204"
+    )
+    project = tmp_path / "Web"
+    project.mkdir()
+    (project / "Packages.config").write_text(_PACKAGES_CONFIG, encoding="utf-8")
+    names = {r.name for r in extract_external_systems(tmp_path)}
+    assert "EntityFramework" in names

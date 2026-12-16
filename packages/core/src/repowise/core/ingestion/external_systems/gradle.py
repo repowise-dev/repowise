@@ -412,9 +412,10 @@ _JAVA_LEVEL_RES = (
     re.compile(
         r"""languageVersion\s*(?:=|\.set\s*\(|\.value\s*\()\s*JavaLanguageVersion\s*\.\s*of\s*\(\s*['"]?(\d+)"""
     ),
-    re.compile(r"(?<![\w.])jvmToolchain\s*\(\s*(\d+)"),
-    re.compile(rf"(?<![\w.])targetCompatibility\s*(?:=|\.set\s*\()\s*{_JAVA_VERSION}"),
-    re.compile(rf"(?<![\w.])sourceCompatibility\s*(?:=|\.set\s*\()\s*{_JAVA_VERSION}"),
+    # ``kotlin.jvmToolchain(17)`` and ``java.sourceCompatibility = ...`` too; Groovy may drop the ``=``.
+    re.compile(r"(?<!\w)jvmToolchain\s*\(\s*(\d+)"),
+    re.compile(rf"(?<!\w)targetCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_VERSION}"),
+    re.compile(rf"(?<!\w)sourceCompatibility(?:\s*=|\s*\.set\s*\(|\s)\s*{_JAVA_VERSION}"),
     re.compile(r"""jvmTarget\s*(?:=|\.set\s*\()\s*(?:JvmTarget\s*\.\s*JVM_([\d_]+)|['"]([\d.]+)['"])"""),
 )
 _BOOT_PLUGIN_RE = re.compile(
@@ -426,13 +427,17 @@ _ALIAS_RE = re.compile(
     r"alias\s*\(\s*libs\.plugins\.([\w.]+?)(?:\.get\(\))?\s*\)(\s*apply\s*\(?\s*false)?"
 )
 # (framework id, coordinate prefix): the Boot Gradle plugin or BOM, the Framework BOM or a pinned core jar.
+# The bool marks plugin evidence: only that sets the version of a plugin applied without one.
 _FRAMEWORK_COORDS = (
-    ("spring-boot", re.compile(r"""org\.springframework\.boot:spring-boot-(?:gradle-plugin|dependencies):([^'"\s)]+)""")),
+    ("spring-boot", True, re.compile(r"""org\.springframework\.boot:spring-boot-gradle-plugin:([^'"\s]+)""")),
+    ("spring-boot", False, re.compile(r"""org\.springframework\.boot:spring-boot-dependencies:([^'"\s]+)""")),
     (
         "spring-framework",
-        re.compile(r"""org\.springframework:spring-(?:framework-bom|core|context):([^'"\s)]+)"""),
+        False,
+        re.compile(r"""org\.springframework:spring-(?:framework-bom|core|context):([^'"\s]+)"""),
     ),
 )
+_SUBPROJECTS_RE = re.compile(r"(?<![\w.])subprojects\s*\{")
 _SETTINGS_SCRIPTS = ("settings.gradle.kts", "settings.gradle")
 _BUILD_SCRIPTS = ("build.gradle.kts", "build.gradle")
 
@@ -445,6 +450,23 @@ def _line_preserving_text(path: Path) -> str:
         return ""
     text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
     return _GRADLE_LINE_COMMENT_RE.sub("", text)
+
+
+def _without_subprojects(text: str) -> str:
+    """*text* with each ``subprojects { ... }`` block blanked (newlines kept): it configures other projects."""
+    out, pos = [], 0
+    for m in _SUBPROJECTS_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        depth, end = 1, m.end()
+        while end < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        out.append(text[pos : m.start()])
+        out.append("\n" * text.count("\n", m.start(), end))
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _line(text: str, pos: int) -> int:
@@ -493,7 +515,7 @@ class DeclaredJvmVersions:
             if not text:
                 continue
             file = path.relative_to(self.repo_root).as_posix()
-            java = java or _java_level(text, file)
+            java = java or _java_level(_without_subprojects(text), file)
             applies_boot |= self._frameworks(text, file, project_dir, frameworks)
         if applies_boot and "spring-boot" not in frameworks and (root := self._root_spring_boot()):
             frameworks["spring-boot"] = root
@@ -511,7 +533,9 @@ class DeclaredJvmVersions:
         """Add *text*'s Spring versions to *found*; whether it applies the Boot plugin.
 
         A plugin declared ``apply false`` only puts a version on the build's
-        classpath, so it counts only with *unapplied* (the root's version).
+        classpath, so it counts only with *unapplied*, the read of the version
+        a project's versionless plugin takes; that read keeps plugin evidence
+        only, never a BOM or dependency version.
         """
         props = _properties(project_dir, self.repo_root, self._props)
         applies, plugin_version = _boot_plugin(text, file, props, unapplied)
@@ -522,7 +546,7 @@ class DeclaredJvmVersions:
             if plugin is not None and (unapplied or not m.group(2)):
                 applies = True
                 found.setdefault("spring-boot", plugin)
-        for fact_id, coordinate in _coordinate_versions(text, file, props):
+        for fact_id, coordinate in _coordinate_versions(text, file, props, plugins_only=unapplied):
             found.setdefault(fact_id, coordinate)
         return applies
 
@@ -559,10 +583,14 @@ def _boot_plugin(
     return applies, found
 
 
-def _coordinate_versions(text: str, file: str, props: dict[str, str]) -> list[tuple[str, DeclaredVersion]]:
-    """The first resolvable Spring coordinate version per framework in *text*."""
+def _coordinate_versions(
+    text: str, file: str, props: dict[str, str], *, plugins_only: bool = False
+) -> list[tuple[str, DeclaredVersion]]:
+    """The first resolvable Spring coordinate version per pattern in *text*, plugin ones first."""
     out: list[tuple[str, DeclaredVersion]] = []
-    for fact_id, pattern in _FRAMEWORK_COORDS:
+    for fact_id, is_plugin, pattern in _FRAMEWORK_COORDS:
+        if plugins_only and not is_plugin:
+            continue
         for m in pattern.finditer(text):
             if version := _resolve_version(m.group(1), props):
                 out.append((fact_id, DeclaredVersion(fact_id, version, file, _line(text, m.start()))))

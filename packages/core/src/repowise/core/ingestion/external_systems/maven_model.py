@@ -25,7 +25,9 @@ _WHOLE_PROP_RE = re.compile(r"\$\{([^}]+)\}")
 
 # Where a POM sets the Java language level, strongest first: the compiler
 # plugin's ``<release>``, then the matching ``maven.compiler.*`` property, then
-# ``target`` and ``source``, then Spring Boot's ``java.version`` convention.
+# ``target`` and ``source``, then ``java.version``, which only a Spring Boot
+# parent feeds to the compiler on its own (elsewhere it counts through a
+# ``${java.version}`` reference in one of the settings above).
 _JAVA_LEVEL_SOURCES = (
     ("compiler", "release"),
     ("property", "maven.compiler.release"),
@@ -471,6 +473,8 @@ def _java_level(
         if kind == "compiler" and key in compiler:
             value, file, line = compiler[key]
         elif kind == "property" and key in scope.raw_properties:
+            if key == "java.version" and _boot_parent(scope) is None:
+                continue
             value = scope.raw_properties[key]
             file, line = scope.origins.get(key, ("", 0))
         else:
@@ -497,9 +501,17 @@ def _matching_entry(
             continue
         if _resolve(dependency.artifact_id, scope.properties) not in artifact_ids:
             continue
-        if not bom or _resolve(dependency.scope, scope.properties).strip().lower() == "import":
+        if not bom or _is_bom_import(dependency, scope):
             return dependency, declared_in
     return None
+
+
+def _is_bom_import(dependency: _RawDependency, scope: _FactScope) -> bool:
+    """``<type>pom</type>`` with ``<scope>import</scope>``: a BOM import."""
+    kind = _resolve(dependency.dependency_type, scope.properties).strip().lower()
+    return (
+        kind == "pom" and _resolve(dependency.scope, scope.properties).strip().lower() == "import"
+    )
 
 
 def _frameworks(

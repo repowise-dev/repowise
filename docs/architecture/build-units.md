@@ -242,9 +242,9 @@ existing manifest reader produces them, so no build file is parsed twice:
 
 | Ecosystem | Reader | Runtime from | Frameworks from |
 |---|---|---|---|
-| Maven | `maven_model.load_maven_reactor` (`MavenProject.java`, `.frameworks`) | The effective POM's `maven-compiler-plugin` `<release>`, then `maven.compiler.release`, `<target>`, `maven.compiler.target`, `<source>`, `maven.compiler.source`, then `java.version`. Local parents and `<pluginManagement>` are inherited, and the module's own setting wins | `spring-boot` from an external `spring-boot-starter-parent` (or `spring-boot-dependencies`) parent, else a `spring-boot-dependencies` BOM import. `spring-framework` from a `spring-framework-bom` import or a pinned `spring-core` or `spring-context` |
+| Maven | `maven_model.load_maven_reactor` (`MavenProject.java`, `.frameworks`) | The effective POM's `maven-compiler-plugin` `<release>`, then `maven.compiler.release`, `<target>`, `maven.compiler.target`, `<source>`, `maven.compiler.source`, then `java.version` under a Spring Boot parent. Local parents and `<pluginManagement>` are inherited, and the module's own setting wins | `spring-boot` from an external `spring-boot-starter-parent` (or `spring-boot-dependencies`) parent, else a `spring-boot-dependencies` BOM import (`pom` type, `import` scope). `spring-framework` from a `spring-framework-bom` import or a pinned `spring-core` or `spring-context` |
 | Gradle | `external_systems/gradle.py` `DeclaredJvmVersions` | A toolchain `languageVersion` or `jvmToolchain(n)`, then `targetCompatibility`, `sourceCompatibility`, then Kotlin `jvmTarget`, in Groovy and Kotlin DSL | The `org.springframework.boot` plugin with a version, an `alias(libs.plugins.*)` resolved through `gradle/libs.versions.toml`, or a Boot plugin or BOM coordinate. A project applying the plugin without a version takes the one the root build script or settings script declares |
-| .NET | `resolvers/dotnet/msbuild.py` `declared_runtimes`, `declared_sdk` | `TargetFrameworks`, else `TargetFramework`, else legacy `TargetFrameworkVersion`, from the project or else the nearest `Directory.Build.props`. `$(Name)` values are read from both files' literal properties. A sole `netstandard` target is kept under `dotnet` | None |
+| .NET | `resolvers/dotnet/msbuild.py` `declared_runtimes`, `declared_sdk` | `TargetFramework`, else `TargetFrameworks` (the SDK multi-targets only when the singular is empty), else legacy `TargetFrameworkVersion`, the last unconditioned value, from the project or else the nearest `Directory.Build.props`. `$(Name)` values are read from both files' literal properties. A sole `netstandard` target is kept under `dotnet` | None |
 | npm, Python, fallback | `external_systems/npm.py` `declared_node_engine`, `external_systems/pypi.py` `declared_requires_python` | `engines.node`; `[project] requires-python`, else Poetry's `python` dependency. A `manifest:` unit gets the runtime of the `package.json` or `pyproject.toml` at its root | None |
 
 A property only an external parent POM can define is kept as written:
@@ -263,7 +263,17 @@ Ceilings:
   project, so a project configured only through them has no Java level.
 - **MSBuild reads the nearest `Directory.Build.props` only**, without its
   `<Import>` chain, `Directory.Build.targets` or a conditioned target
-  framework. Unconditioned values count.
+  framework. Unconditioned values count, and a `$(Name)` reference reads the
+  final literal value of `Name`, not its value at that point of evaluation.
+- **Maven compiler settings are read per plugin, not per execution.** An
+  `<execution>`'s own configuration and `<inherited>false</inherited>` are not
+  read.
+- **Gradle reads literals.** A `subprojects { }` block is skipped for the
+  project that declares it, and an expression (`JavaLanguageVersion.of(a + b)`)
+  is not evaluated.
+- **JSON and TOML lines are found by key.** The line is that of the first
+  matching key under the expected table or object name, so an identically
+  named key nested earlier can take its place.
 - **Python reads `pyproject.toml` only.** `setup.cfg` `python_requires` and
   `setup.py` are not read.
 

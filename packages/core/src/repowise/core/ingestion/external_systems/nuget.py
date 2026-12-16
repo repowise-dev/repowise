@@ -29,7 +29,7 @@ def _record(name: str, declared_in: str, version: str | None, is_dev: bool) -> E
         name=name,
         ecosystem=ecosystem,
         declared_in=declared_in,
-        version=version.strip() if version and version.strip() else None,
+        version=version.strip() if version else None,
         display_name=display_name_for(name.split(".")[-1]),
         category=classify(name),
         io_kind=classify_io_kind(name),

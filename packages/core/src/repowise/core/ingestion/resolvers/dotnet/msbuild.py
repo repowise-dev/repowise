@@ -90,19 +90,25 @@ class MSBuildProject:
     properties: dict[str, str] = field(default_factory=dict)
     #: ``(package id, version)`` of each ``<PackageReference>``, in file order.
     package_versions: list[tuple[str, str | None]] = field(default_factory=list)
-    #: The first unconditioned ``TargetFrameworks``, ``TargetFramework`` and
+    #: The last unconditioned ``TargetFramework``, ``TargetFrameworks`` and
     #: (legacy) ``TargetFrameworkVersion`` value as written, with its line.
     framework_properties: dict[str, tuple[str, int]] = field(default_factory=dict)
+    #: The first target framework written under a ``Condition``, for a reader
+    #: that wants any declared target when no unconditioned one exists.
+    conditioned_framework: str | None = None
     #: SDK-style (an ``Sdk`` on ``<Project>``, an ``<Sdk>`` or an ``<Import Sdk>``).
     sdk_style: bool = False
 
     @property
     def first_target_framework(self) -> str | None:
-        """The first target framework as written (``net8.0``, ``v4.7.2``, ``$(Tfm)``), or None."""
+        """The first target framework as written (``net8.0``, ``v4.7.2``, ``$(Tfm)``), or None.
+
+        An unconditioned declaration first, else the first conditioned one.
+        """
         for tag in _FRAMEWORK_PROPERTIES:
             if tag in self.framework_properties:
                 return self.framework_properties[tag][0].split(";")[0].strip() or None
-        return None
+        return self.conditioned_framework
 
     @property
     def name(self) -> str:
@@ -182,7 +188,7 @@ def _add_package_reference(project: MSBuildProject, elem: ET.Element, conditione
     if pkg := include or update:
         project.package_references.add(pkg.strip())
         version = elem.get("Version") or _child_text(elem, "Version")
-        project.package_versions.append((pkg.strip(), version.strip() if version else None))
+        project.package_versions.append((pkg.strip(), version))
         # An ``Update`` only changes a reference that exists, so it never makes a
         # shared build file declare tests.
         if include and not conditioned:
@@ -230,15 +236,27 @@ def _collect_properties(
 ) -> None:
     """Literal ``<PropertyGroup>`` values outside any ``Condition``, and the target framework."""
     for prop in group:
+        tag, text = _local(prop.tag), (prop.text or "").strip()
+        if tag in _FRAMEWORK_PROPERTIES:
+            _record_framework(project, tag, text, lines.get(prop, 0), id(prop) in conditioned)
         if not prop.text or id(prop) in conditioned:
             continue
-        tag, text = _local(prop.tag), prop.text.strip()
         project.properties[tag.lower()] = text
-        if tag in _FRAMEWORK_PROPERTIES and text:
-            project.framework_properties.setdefault(tag, (text, lines.get(prop, 0)))
 
 
-_FRAMEWORK_PROPERTIES = ("TargetFrameworks", "TargetFramework", "TargetFrameworkVersion")
+def _record_framework(project: MSBuildProject, tag: str, text: str, line: int, conditioned: bool) -> None:
+    """Keep the last unconditioned target-framework value (an empty one clears it)."""
+    if conditioned:
+        if text and project.conditioned_framework is None:
+            project.conditioned_framework = text.split(";")[0].strip() or None
+    elif text:
+        project.framework_properties[tag] = (text, line)
+    else:
+        project.framework_properties.pop(tag, None)
+
+
+# The SDK multi-targets only when ``TargetFramework`` is empty, so the singular wins.
+_FRAMEWORK_PROPERTIES = ("TargetFramework", "TargetFrameworks", "TargetFrameworkVersion")
 
 
 def _is_sdk_style(root: ET.Element) -> bool:
@@ -281,7 +299,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             ns = elem.get("Include")
             if ns:
                 project.project_usings.add(ns.strip())
-        elif tag == "PropertyGroup" and id(elem) not in conditioned:
+        elif tag == "PropertyGroup":  # a conditioned group adds only its target framework
             _collect_properties(project, elem, conditioned, lines)
 
     return project
@@ -478,10 +496,15 @@ def _runtimes_in(
     return ()
 
 
+# ``global.json`` allows ``//`` and ``/* */`` comments; strings are matched first so a URL survives.
+_JSON_COMMENT_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
+
+
 def global_json_sdk(text: str) -> str | None:
-    """The ``sdk.version`` a ``global.json`` pins, or None. A leading BOM is allowed."""
+    """The ``sdk.version`` a ``global.json`` pins, or None. A leading BOM and comments are allowed."""
+    text = _JSON_COMMENT_RE.sub(lambda m: m.group(1) or "", text.lstrip("\ufeff"))
     try:
-        sdk = json.loads(text.lstrip("\ufeff")).get("sdk")
+        sdk = json.loads(text).get("sdk")
     except (ValueError, AttributeError):
         return None
     version = sdk.get("version") if isinstance(sdk, dict) else None
