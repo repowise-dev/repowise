@@ -108,6 +108,8 @@ instead.
    (telemetry, update and release checks, plan status, agent sign-in checks,
    decision sync). `REPOWISE_WEB_BUNDLE` also takes the tarball's URL on an
    internal mirror, which must serve the tarball for the installed version.
+   A token in that URL (user info or query) is left out of what `serve` and
+   `offline bundle` print.
    A bundle folder names its version in `web/VERSION`, and `serve` refuses
    a bundle made for another version.
 4. Index keyless with `repowise init --yes --no-prose`. For semantic search,

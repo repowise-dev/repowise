@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from rich.markup import escape
 
 from repowise.cli.helpers import console
+from repowise.core.forges.remote import strip_credentials
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 
 _GITHUB_REPO = "repowise-dev/repowise"
@@ -204,6 +205,11 @@ def web_bundle_source(version: str) -> str:
     return str(path / WEB_TARBALL if path.is_dir() else path)
 
 
+def shown_source(source: str) -> str:
+    """*source* as it may be printed: a mirror URL can carry a token in its userinfo or query."""
+    return strip_credentials(source) if "://" in source else source
+
+
 def fetch_web_tarball(source: str, dest: Path, version: str) -> str | None:
     """Copy or download the web UI tarball for *version* to *dest*; the error, or None.
 
@@ -242,12 +248,22 @@ def _copy_web_tarball(source: str, dest: Path, version: str) -> str | None:
 def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
+    # No message below quotes the URL: it can hold a token (see shown_source),
+    # and so can the signed URL a mirror redirects to.
+    try:
+        httpx.URL(source)
+    except httpx.InvalidURL:
+        return "not a valid URL"
+
     try:
         with (
             open(dest, "wb") as out,
             httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
         ):
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                return f"the server answered HTTP {exc.response.status_code}"
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
     except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
@@ -258,7 +274,7 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
 def _download_web(version: str) -> bool:
     """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
     source = web_bundle_source(version)
-    console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
+    console.print(f"[dim]Fetching web UI ({escape(shown_source(source))})...[/dim]")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         tmp_path = tmp.name
     error = fetch_web_tarball(source, Path(tmp_path), version)

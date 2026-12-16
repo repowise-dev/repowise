@@ -519,6 +519,37 @@ def test_a_bundle_for_another_version_is_refused(
     assert not (web_cache / ".version").exists()
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ci:s3cret@mirror.example/web.tar.gz",
+        "https://s3cret@mirror.example/web.tar.gz",
+        "https://mirror.example/web.tar.gz?token=s3cret",
+        "https://mirror.example/web.tar.gz#s3cret",
+        "https://ci:s3cret/x@mirror.example/web.tar.gz",  # httpx quotes it as an invalid port
+    ],
+)
+def test_a_mirror_token_is_never_printed(
+    web_cache, fake_download, monkeypatch, tmp_path, capsys, url
+) -> None:
+    """Neither the source line nor the error names the token, its own or a redirect's."""
+    from repowise.cli.commands.offline_cmd import _stage_web
+
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", url)
+    signed = httpx.Request("GET", "https://cdn.example/web.tar.gz?sig=s3cret")
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        httpx.Response(403, request=signed).raise_for_status()
+    assert "s3cret" in str(refused.value)
+    fake_download["error"] = refused.value
+
+    assert serve_cmd._download_web("1.2.3") is False
+    out = capsys.readouterr().out
+    assert "mirror.example" in out
+    step = _stage_web(tmp_path / "web")
+    assert step.status == "FAIL" and "mirror.example" in step.detail
+    assert "s3cret" not in out + step.detail
+
+
 def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> None:
     fake_download["body"] = b"not a tarball"
     assert serve_cmd._download_web("1.2.3") is False

@@ -138,6 +138,7 @@ def _stage_web(target: Path) -> _Step:
         WEB_TARBALL,
         WEB_VERSION_FILE,
         fetch_web_tarball,
+        shown_source,
         web_bundle_source,
     )
 
@@ -150,7 +151,7 @@ def _stage_web(target: Path) -> _Step:
     error = fetch_web_tarball(source, partial, __version__)
     if error is not None:
         partial.unlink(missing_ok=True)
-        return _Step("web UI", "FAIL", f"{source}: {error}")
+        return _Step("web UI", "FAIL", f"{shown_source(source)}: {error}")
     partial.replace(dest)
     (target / WEB_VERSION_FILE).write_text(__version__, encoding="utf-8")
     return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
