@@ -123,6 +123,10 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
         "runs from"
     ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
+    "litellm": (
+        "set LITELLM_EMBEDDING_MODEL and the cloud's credentials (AWS_*, AZURE_API_*) in the "
+        f"MCP server's environment (and `pip install {install_spec('litellm')}`)"
+    ),
 }
 
 
