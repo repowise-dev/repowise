@@ -7,7 +7,9 @@ project) is ruled out, so the fallback skips it too. A POM it could not
 parse, or one whose coordinates keep an unresolved ``${...}``, is left to the
 fallback. Deps are the ``<dependencies>`` naming another module's
 ``groupId:artifactId``, inherited parent dependencies included, at every
-scope: a ``test`` dependency is built first like any other.
+scope: a ``test`` dependency is built first like any other. Facts are the
+Java level and Spring versions the effective POM declares
+(:class:`~repowise.core.ingestion.external_systems.maven_model.MavenProject`).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import posixpath
 
 from repowise.core.build_units.adapters import Found
 from repowise.core.build_units.adapters.manifest_roots import package_manifests
-from repowise.core.build_units.model import BuildUnit
+from repowise.core.build_units.model import BuildUnit, UnitFacts
 from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
 from repowise.core.ingestion.resolvers.context import ResolverContext
 
@@ -56,6 +58,10 @@ def units(ctx: ResolverContext) -> Found:
             manifest=project.manifest,
             source="maven",
             deps=tuple(deps),
+            facts=UnitFacts(
+                runtimes=(project.java,) if project.java else (),
+                frameworks=project.frameworks,
+            ),
         )
         out.append((unit, ()))
     outside = frozenset(p.manifest for p in reactor.projects if p.manifest not in declared)

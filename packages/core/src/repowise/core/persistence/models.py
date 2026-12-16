@@ -3578,6 +3578,9 @@ class BuildUnitRow(Base):
     manifest: Mapped[str] = mapped_column(Text, nullable=False)
     # The reader that produced the unit (``npm-workspace``, ``manifest-root``).
     source: Mapped[str] = mapped_column(String(32), nullable=False)
+    # JSON ``UnitFacts``: the runtime and framework versions the unit's build
+    # files declare, each with file and line. NULL when they declare none.
+    facts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
