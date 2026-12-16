@@ -61,6 +61,10 @@ _OUTCOME_CHILDREN = (("failure", "failed"), ("error", "error"), ("skipped", "ski
 
 
 def sniff(head: bytes) -> bool:
+    if head.startswith(b"\xff\xfe"):
+        head = head[2:].decode("utf-16-le", errors="ignore").encode("utf-8")
+    elif head.startswith(b"\xfe\xff"):
+        head = head[2:].decode("utf-16-be", errors="ignore").encode("utf-8")
     return _ROOT.match(head.lstrip(b"\xef\xbb\xbf")) is not None
 
 
