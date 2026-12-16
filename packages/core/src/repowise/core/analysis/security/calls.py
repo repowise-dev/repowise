@@ -332,8 +332,11 @@ _JVM_SCRIPT_ENGINE = re.compile(
     r"\bjavax\.script\b|\bScriptEngine\b|\borg\.graalvm\.polyglot\b|\bbsh\.|\borg\.python\.util\b"
 )
 
-# A wrapper's own ``eval``, told by its receiver (``script.eval(bindings)``).
-_JVM_SCRIPT_RECEIVER = re.compile(r"(?i:script|engine)\s*(?:\(\s*\)\s*)?\.\s*\Z")
+# A wrapper's own ``eval``, told by its receiver (``script.eval(bindings)``,
+# ``GroovyUtil.eval(code)``).
+_JVM_SCRIPT_RECEIVER = re.compile(
+    r"(?i:script|engine|groovy|interpreter)\w{0,20}\s*(?:\(\s*\)\s*)?\.\s*\Z"
+)
 
 # ``fun eval(`` and ``def eval(``: no ``;`` ends the import or statement above.
 _JVM_FUNCTION = re.compile(r"\b(?:fun|def)\b[^\n=(]*\Z")

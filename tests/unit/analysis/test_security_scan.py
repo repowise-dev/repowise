@@ -2662,8 +2662,8 @@ class TestJvmCalls:
             "}\n"
         )
         assert self._lines(source, "eval_call") == [3, 4]
-        wrapped = "claim = script.eval(bindings);\n"
-        assert self._lines(wrapped, "eval_call") == [1]
+        wrapped = "claim = script.eval(bindings);\nGroovyUtil.eval(code);\n"
+        assert self._lines(wrapped, "eval_call") == [1, 2]
 
     @pytest.mark.parametrize(
         ("path", "line"),
