@@ -15,7 +15,7 @@ This report is evidence about code and components, gathered from the index. It i
 
 A size point is a relative size, not hours. Each unit counts by its size: S 1, M 2, L 3, XL 5.
 
-**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. The lowest file health is in Add a test safety net in payments (shop): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
+**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. Of the files to work on, the lowest health is in Add a test safety net in payments (shop): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
 
 **Proposed first engagement**: phases 0 and 1, 2 work packages, 5 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
 
@@ -109,11 +109,11 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Risk if not done**
 - 2 advisory(ies) on requests, tier package_called
-- 1 call site(s) in production code
+- 1 place(s) in production code import or call it
 
 **Depends on**: none
 
-**Tests that protect it**: 0 test files reach these units.
+**Tests that protect it**: not looked up.
 
 **Agent-executable plans**: 0 of 1 units (0% of the effort).
 
@@ -140,7 +140,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Depends on**: none
 
-**Tests that protect it**: 0 test files reach these units.
+**Tests that protect it**: not looked up.
 
 **Agent-executable plans**: 0 of 1 units (0% of the effort).
 
@@ -172,7 +172,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Depends on**: none
 
-**Tests that protect it**: 0 test files reach these units.
+**Tests that protect it**: not looked up.
 
 **Agent-executable plans**: 0 of 1 units (0% of the effort).
 
@@ -199,7 +199,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Depends on**: none
 
-**Tests that protect it**: 0 test files reach these units.
+**Tests that protect it**: not looked up.
 
 **Agent-executable plans**: 0 of 1 units (0% of the effort).
 

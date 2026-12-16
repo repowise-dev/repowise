@@ -309,7 +309,7 @@
         "repo": "shop",
         "risk_if_not_done": [
           "2 advisory(ies) on requests, tier package_called",
-          "1 call site(s) in production code"
+          "1 place(s) in production code import or call it"
         ],
         "scope": "1 unit in 1 file. Lead finding: Upgrade requests 1.2.0 to 2.32.0.",
         "theme": "dependencies",
@@ -1485,7 +1485,7 @@
         "repo": "shop",
         "risk_if_not_done": [
           "2 advisory(ies) on requests, tier package_called",
-          "1 call site(s) in production code"
+          "1 place(s) in production code import or call it"
         ],
         "rule": "package_called",
         "safe_to_delete": false,

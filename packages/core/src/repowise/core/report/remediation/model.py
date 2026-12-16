@@ -341,7 +341,7 @@ class PortfolioRow(TypedDict, total=False):
     #: ``None`` for a risk the index holds no evidence on (no advisory file, no git history).
     critical_risks: dict[str, int | None]
     test_reach: dict[str, Any]
-    bus_factor_1_critical: int
+    bus_factor_1_critical: int | None
     activity_90d: dict[str, int]  # commits, authors (counted)
     backlog: dict[str, Any]  # units, packages, hours or size_points
     disposition: Disposition | None

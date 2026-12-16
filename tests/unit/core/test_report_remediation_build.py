@@ -687,7 +687,8 @@ def test_missing_evidence_never_reads_as_a_zero() -> None:
     text = render_markdown(doc)
     assert "| 2 or more |" in text
     assert "2 reached advisories, not checked in 1 of 2 repositories" in text
-    assert "0 live credentials and 2 reached advisories need containment first." in text
+    assert "2 reached advisories need containment first." in text
+    assert "0 live credentials" not in text and "0 reached advisories" not in text
 
 
 def test_the_quadrant_places_by_measure_and_names_what_was_set() -> None:
@@ -709,9 +710,53 @@ def test_at_risk_share_weighs_scored_code() -> None:
 
 def test_the_lowest_health_comes_from_the_evidence_not_the_order() -> None:
     doc = _fixture()
-    assert "lowest file health" not in render_markdown(doc)  # no unit carries a file health
+    assert "the lowest health" not in render_markdown(doc)  # no unit carries a file health
     for pkg, health in zip(doc["packages"], (6.0, 2.5, 4.0), strict=False):
         unit = next(u for u in doc["units"] if u["id"] == pkg["units"][0])
         unit["facts"].setdefault("extra", {})["file_health"] = health
     title = doc["packages"][1]["title"]
-    assert f"The lowest file health is in {title}: 2.5 of 10." in render_markdown(doc)
+    assert (
+        f"Of the files to work on, the lowest health is in {title}: 2.5 of 10."
+        in render_markdown(doc)
+    )
+
+
+def test_no_repository_read_means_no_risk_was_checked() -> None:
+    doc = _fixture()
+    doc.update(portfolio=[], units=[], packages=[], quick_wins=[], roadmap=[])
+    text = render_markdown(doc)
+    assert "| not fully checked | n/a |" in text and "live secrets not checked" in text
+
+
+def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
+    doc = _fixture()
+    doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
+    doc["packages"][0]["component"] = None
+    text = render_markdown(doc)
+    assert "| small fixes in several components |" in text
+    assert "outside any component" not in text and "(root)" not in text
+
+
+def test_tests_that_were_not_counted_do_not_read_as_none() -> None:
+    doc = _fixture()
+    pkg = doc["packages"][0]
+    pkg["protecting_tests"] = {"reaching": 0, "top_files": [], "missing": []}
+    unit = next(u for u in doc["units"] if u["id"] == pkg["units"][0])
+    pkg["units"] = [unit["id"]]
+    for basis, says in (
+        ("graph", "0 test files reach these units."),
+        ("measured", "measured by the coverage report, which names no test file."),
+        ("unknown", "not looked up."),
+    ):
+        unit["tests"] = {"reaching": [], "basis": basis}
+        assert f"**Tests that protect it**: {says}" in render_markdown(doc)
+
+
+def test_csv_marks_a_closed_package_and_a_partial_estimate() -> None:
+    doc = _fixture()
+    doc["units"][0]["effort"] = {"hours": [1.0, 2.0, 3.0]}
+    doc["packages"][1]["units"] = []
+    rows = list(csv.DictReader(io.StringIO(render_csv(doc))))
+    packages = [r for r in rows if r["record"] == "package"]
+    assert [r["status"] for r in packages[:3]] == ["open", "closed", "open"]
+    assert packages[2]["units_without_hours"] == str(len(doc["packages"][2]["units"]))
