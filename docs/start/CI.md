@@ -278,8 +278,8 @@ pipelines:
   comment its own token's account posted.
 - **Token.** Create a repository access token with the Pull requests: Write
   scope and add it as a secured repository variable named
-  `REPOWISE_BITBUCKET_TOKEN`. An account API token works too, with the account
-  in `REPOWISE_BITBUCKET_USER`.
+  `REPOWISE_BITBUCKET_TOKEN`. Access tokens need no user name. An account API
+  token works too, with the account's email in `REPOWISE_BITBUCKET_USER`.
 - **Bitbucket Data Center** takes the same command from Jenkins or any other
   CI. It reads the pull request's address from Jenkins' `CHANGE_URL`, or from
   `REPOWISE_BITBUCKET_PR_URL` elsewhere, and posts to that server's REST API.

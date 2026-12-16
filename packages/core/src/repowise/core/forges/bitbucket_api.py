@@ -27,9 +27,10 @@ CLOUD_API = "https://api.bitbucket.org/2.0"
 PAGE_SIZE = 100
 
 # A pull request's web address on Data Center (a project's or a user's
-# repository, under any context path) and on Cloud.
+# repository, under any context path) and on Cloud. The host part takes no
+# user info or backslash, so the token goes to the host a reader sees.
 _DATA_CENTER_URL = re.compile(
-    r"^(?P<base>https?://[^/?#]+(?:/[^?#]*?)?)"
+    r"^(?P<base>https?://[^/?#@\\\s]+(?:/[^?#\\\s]*?)?)"
     r"/(?:projects/(?P<project>[^/?#]+)|users/(?P<user>[^/?#]+))"
     r"/repos/(?P<repo>[^/?#]+)/pull-requests/(?P<number>[0-9]{1,9})(?:[/?#].*)?$"
 )
@@ -161,6 +162,8 @@ def _data_center_comments(client: BitbucketClient, pr: PullRequest) -> Iterator[
                 continue
             if activity.get("commentAction") != "ADDED" or activity.get("commentAnchor"):
                 continue
+            if comment.get("parent"):
+                continue
             yield {
                 "id": comment["id"],
                 "text": comment.get("text"),
@@ -187,5 +190,7 @@ def edit_comment(
     path = f"{pr.comments}/{int(comment['id'])}"
     if pr.cloud:
         return client.request("PUT", path, json={"content": {"raw": body}})
-    # Data Center refuses an edit that does not name the version it replaces.
-    return client.request("PUT", path, json={"text": body, "version": comment["version"]})
+    # Data Center refuses an edit that does not name the version it replaces,
+    # and the activity list can show an older one, so read it fresh.
+    version = client.request("GET", path)["version"]
+    return client.request("PUT", path, json={"text": body, "version": version})

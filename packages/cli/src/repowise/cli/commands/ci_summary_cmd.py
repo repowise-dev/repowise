@@ -256,7 +256,12 @@ def _post_with_reference_markers(
         return with_reference_markers(render_comment(rows, previous=before, key=key))
 
     return edit_own_or_post(
-        candidates, previous=previous, render=render, edit=edit, post=post, not_ours=not_ours or NOT_OURS
+        candidates,
+        previous=previous,
+        render=render,
+        edit=edit,
+        post=post,
+        not_ours=not_ours or NOT_OURS,
     )
 
 

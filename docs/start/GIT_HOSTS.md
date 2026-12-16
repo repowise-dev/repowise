@@ -37,9 +37,8 @@ telling bots from people, and matching webhooks.
 | Gitea / Forgejo | As a generic host | Any [listed CI](#ci-systems) | Yes | `/api/webhooks/gitea` | No | No |
 | Other git hosts (cgit, plain ssh) | As a generic host | Any [listed CI](#ci-systems) | Yes | No | No | No |
 
-Azure DevOps Server needs an override too. The gate summary on Azure DevOps
-Server and Bitbucket Data Center needs none, since it reads the server's
-address from the CI. Bot accounts and noreply addresses
+Azure DevOps Server needs an override too. Posting the gate summary needs no
+override on either server, since it reads the server's address from the CI. Bot accounts and noreply addresses
 from every host are recognised on every repository, since history can predate
 a move between hosts. Remote URLs shown in the dashboard and returned by the
 server have their credentials removed.

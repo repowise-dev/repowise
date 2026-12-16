@@ -174,8 +174,8 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_BITBUCKET_USER",
         "str",
         None,
-        "Account the Bitbucket token belongs to, for an account token sent with Basic auth. "
-        "Unset, the token is sent as a Bearer token.",
+        "Account the Bitbucket token belongs to (its email for a Cloud API token), sent with "
+        "Basic auth. Unset, the token is sent as a Bearer token, as access tokens need.",
     ),
     _e(
         "REPOWISE_BITBUCKET_PR_URL",

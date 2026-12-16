@@ -122,8 +122,10 @@ class FakeDataCenter:
             comment = {"id": 40 + len(self.comments), "version": 0, "text": body["text"], "by": who}
             self.comments.append(comment)
             return 201, comment, {}
-        if method == "PUT" and path.startswith(f"{DC_PR}/comments/"):
+        if path.startswith(f"{DC_PR}/comments/"):
             comment = next(c for c in self.comments if c["id"] == int(path.rsplit("/", 1)[1]))
+            if method == "GET":
+                return 200, comment, {}
             if comment["by"] != who:
                 return 403, {"errors": [{"message": "You may only edit your own comments."}]}, {}
             if body["version"] != comment["version"]:
@@ -260,7 +262,8 @@ def test_data_center_pages_past_a_comment_another_account_wrote(capsys) -> None:
     _post_dc(dc, _rows(), capsys)
     said, seen = _post_dc(dc, _rows(), capsys)
     assert said == "Updated pull-request comment 41."
-    assert [m for m, _ in seen] == ["GET", "PUT", "GET", "PUT"]
+    # Each edit reads the comment's current version first.
+    assert [m for m, _ in seen] == ["GET", "GET", "PUT", "GET", "GET", "PUT"]
 
 
 def test_data_center_says_what_bitbucket_said(capsys) -> None:
@@ -313,6 +316,20 @@ def test_data_center_activity_lists_only_general_comments() -> None:
 def test_a_pull_request_address_names_its_api(url, api_url, comments) -> None:
     pr = pull_request_from_url(url)
     assert (pr.api_url, pr.comments) == (api_url, comments)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bitbucket.corp.example@evil.example/projects/P/repos/r/pull-requests/1",
+        "https://evil.example\\@bitbucket.corp.example/projects/P/repos/r/pull-requests/1",
+        "https://evil.example/x\\y/projects/P/repos/r/pull-requests/1",
+        "https://github.com/acme/app/pull/3",
+        "https://gitlab.com/acme/app/-/merge_requests/3",
+    ],
+)
+def test_an_address_that_could_send_the_token_elsewhere_names_no_pull_request(url) -> None:
+    assert pull_request_from_url(url) is None
 
 
 @pytest.mark.parametrize(
