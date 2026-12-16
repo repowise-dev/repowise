@@ -140,6 +140,10 @@ document under `/.well-known/oauth-protected-resource`. Set
 `REPOWISE_PUBLIC_URL` when serving behind a proxy. With no key and no tokens
 file, the table below applies.
 
+The web UI reads the API as the person viewing it. A request that reaches it
+with a bearer, as behind a sign-in proxy that passes one, is rendered with that
+bearer. Without one, the UI's server uses `REPOWISE_API_KEY`.
+
 ### 2.2 What happens when the header is absent
 
 | Server state | Caller | Result |
