@@ -74,6 +74,18 @@ def test_bundle_stages_web_ui_skips_the_rest_and_writes_a_manifest(tmp_path: Pat
     assert "REPOWISE_GRAMMAR_DIR" not in result.output
 
 
+def test_bundle_refuses_before_staging_when_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    out = tmp_path / "bundle"
+    result = _run(str(out))
+
+    assert result.exit_code == 1
+    assert "REPOWISE_OFFLINE is set" in result.output
+    assert not out.exists()
+
+
 def test_bundle_stages_runtime_grammars_and_names_their_dir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
