@@ -203,15 +203,7 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
 def _load_runtime_grammar(
     tag: str, loader: str, args: tuple[str, ...], attempts: int
 ) -> Language | None:
-    """A runtime grammar: from ``$REPOWISE_GRAMMAR_DIR`` when it is set, else from the
-    ``repowise-grammars`` wheel, else from the language pack's download."""
-    name = args[0] if args else tag
-    bundled = _bundled_grammar_library(name)
-    if bundled is not None:
-        try:
-            return _load_library(bundled, name)
-        except Exception as exc:
-            log.debug("bundled grammar would not load", language=tag, reason=str(exc))
+    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` or the ``repowise-grammars`` wheel."""
     try:
         import tree_sitter_language_pack as pack
 
@@ -242,47 +234,28 @@ def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
     return language
 
 
-def _bundled_grammar_library(name: str) -> Path | None:
-    """*name*'s library in the ``repowise-grammars`` wheel, unless ``$REPOWISE_GRAMMAR_DIR`` is set.
-
-    ``None`` when the package is not installed, was built from the sdist (no
-    libraries), or lacks *name*: the language pack then loads it as before.
-    """
-    if os.environ.get(GRAMMAR_DIR_ENV, "").strip():
-        return None
-    libs = _bundled_grammar_dir()
-    if libs is None:
-        return None
-    return next(libs.glob(f"*tree_sitter_{name}.*"), None)
-
-
 @cache
-def _bundled_grammar_dir() -> Path | None:
+def _bundled_grammar_dir(pack_version: str) -> str | None:
+    """The ``repowise-grammars`` wheel's grammar cache, when it holds this pack version's libraries.
+
+    ``None`` when the package is missing, was built from the sdist (no libraries)
+    or was built for another pack release: the pack then downloads on first use.
+    """
     try:
         import repowise_grammars
     except ImportError:
         return None
-    return repowise_grammars.libs_dir()
-
-
-def _load_library(path: Path, name: str) -> Language:
-    """A grammar from its shared library, the way the language pack loads one."""
-    import ctypes
-
-    library = ctypes.CDLL(str(path))
-    # Kept for the life of the process: the Language points into the library.
-    _BUNDLED_LIBRARIES.append(library)
-    entry = getattr(library, f"tree_sitter_{name}")
-    entry.restype = ctypes.c_void_p
-    capsule_new = ctypes.pythonapi.PyCapsule_New
-    capsule_new.restype = ctypes.py_object
-    capsule_new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
-    return Language(capsule_new(entry(), b"tree_sitter.Language", None))
+    libs = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
+    if libs.is_dir() and any(libs.iterdir()):
+        return str(repowise_grammars.CACHE_DIR)
+    return None
 
 
 def _configure_grammar_dir(pack: object) -> None:
-    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
-    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip()
+    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR``, else at the ``repowise-grammars`` wheel."""
+    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip() or _bundled_grammar_dir(
+        getattr(pack, "__version__", "")
+    )
     if grammar_dir:
         pack.configure(pack.PackConfig(cache_dir=grammar_dir))  # type: ignore[attr-defined]
 
@@ -295,15 +268,11 @@ def downloads_grammar_at_runtime(tag: str) -> bool:
 
 def runtime_grammar_cache(tag: str) -> tuple[bool, str]:
     """``(cached, cache_dir)`` for a runtime-downloaded grammar, with no network call."""
-    spec = _LANG_REGISTRY.get(tag)
-    name = spec.grammar_loader_args[0] if spec and spec.grammar_loader_args else tag
-    bundled = _bundled_grammar_library(name)
-    if bundled is not None:
-        return True, str(bundled.parent)
-
     import tree_sitter_language_pack as pack
 
     _configure_grammar_dir(pack)
+    spec = _LANG_REGISTRY.get(tag)
+    name = spec.grammar_loader_args[0] if spec and spec.grammar_loader_args else tag
     return name in pack.downloaded_languages(), str(pack.cache_dir())
 
 
@@ -339,8 +308,6 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 _LANGUAGE_REGISTRY: dict[str, Language] = {}
 # Failed tags and why; a failure is not retried per file.
 _GRAMMAR_FAILURES: dict[str, str] = {}
-# Libraries loaded from the ``repowise-grammars`` wheel, never unloaded.
-_BUNDLED_LIBRARIES: list[object] = []
 # Loaded ``EMBEDDED_RUNTIME_GRAMMARS``, kept apart from the per-language registry.
 _EMBEDDED_LOADED: dict[str, Language] = {}
 

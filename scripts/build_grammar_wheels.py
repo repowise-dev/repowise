@@ -32,10 +32,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = ROOT / "packages" / "grammars"
 
-# The pack release the libraries come from. Keep it on the version uv.lock
-# installs, so the wheels carry the grammars CI tests the queries against. A
-# unit test holds the two together.
-PACK_VERSION = "1.29.0"
+# The pack release the libraries come from: the package's pinned pack
+# dependency, since the pack reads them only from its own version's cache
+# folder. A unit test holds it to the version uv.lock installs, so the wheels
+# carry the grammars CI tests the queries against.
+_PROJECT = tomllib.loads((PACKAGE_DIR / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+(PACK_VERSION,) = (
+    d.split("==", 1)[1]
+    for d in _PROJECT["dependencies"]
+    if d.startswith("tree-sitter-language-pack==")
+)
 RELEASE_URL = (
     "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v{version}/{name}"
 )
@@ -159,6 +165,7 @@ def _metadata(project: dict) -> str:
         "License-File: LICENSE",
         f"Requires-Python: {project['requires-python']}",
     ]
+    lines += [f"Requires-Dist: {d}" for d in project.get("dependencies", [])]
     lines += [f"Classifier: {c}" for c in project.get("classifiers", [])]
     lines += [f"Project-URL: {k}, {v}" for k, v in project.get("urls", {}).items()]
     readme = (PACKAGE_DIR / project["readme"]).read_text(encoding="utf-8")
@@ -168,15 +175,17 @@ def _metadata(project: dict) -> str:
 
 def write_wheel(out_dir: Path, tag: str, libraries: dict[str, bytes]) -> Path:
     """One platform wheel: the package module, the libraries and the dist-info."""
-    project = tomllib.loads((PACKAGE_DIR / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    project = _PROJECT
     dist = f"{project['name'].replace('-', '_')}-{project['version']}"
     files: dict[str, bytes] = {
         "repowise_grammars/__init__.py": (
             PACKAGE_DIR / "src" / "repowise_grammars" / "__init__.py"
         ).read_bytes()
     }
+    # The pack's own cache layout, so repowise points the pack at ``cache/``.
+    libs = f"repowise_grammars/cache/tree-sitter-language-pack/v{PACK_VERSION}/libs"
     for name in sorted(libraries):
-        files[f"repowise_grammars/libs/{name}"] = libraries[name]
+        files[f"{libs}/{name}"] = libraries[name]
     files[f"{dist}.dist-info/METADATA"] = _metadata(project).encode()
     files[f"{dist}.dist-info/WHEEL"] = (
         "Wheel-Version: 1.0\n"

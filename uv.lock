@@ -3698,6 +3698,12 @@ source = { editable = "packages/core" }
 name = "repowise-grammars"
 version = "0.1.0"
 source = { editable = "packages/grammars" }
+dependencies = [
+    { name = "tree-sitter-language-pack" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "tree-sitter-language-pack", specifier = "==1.29.0" }]
 
 [[package]]
 name = "repowise-server"

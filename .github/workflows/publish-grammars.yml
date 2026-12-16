@@ -86,8 +86,9 @@ jobs:
           uv pip install --python .grammars-venv --find-links dist --only-binary repowise-grammars \
             repowise-grammars "tree-sitter>=0.25,<0.26"
 
-      # The way repowise loads them (parser/grammars.py _load_library), with the
-      # network blocked: every library opens and parses on this platform.
+      # The way repowise loads them (parser/grammars.py _configure_grammar_dir),
+      # cache-only and with the network blocked: every grammar loads and parses
+      # on this platform from the wheel alone.
       - name: Load and parse with every grammar offline
         shell: bash
         env:
@@ -96,21 +97,14 @@ jobs:
         run: |
           if [ -x .grammars-venv/bin/python ]; then py=.grammars-venv/bin/python; else py=.grammars-venv/Scripts/python; fi
           "$py" - <<'PY'
-          import ctypes
-
           import repowise_grammars
+          import tree_sitter_language_pack as pack
           from tree_sitter import Language, Parser
 
-          libs = repowise_grammars.libs_dir()
-          assert libs is not None, "the wheel holds no libraries"
-          capsule = ctypes.pythonapi.PyCapsule_New
-          capsule.restype = ctypes.py_object
-          capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+          pack.configure(pack.PackConfig(cache_dir=str(repowise_grammars.CACHE_DIR)))
           for name in ("apex", "cobol", "perl", "soql", "sosl", "tcl"):
-              (path,) = libs.glob(f"*tree_sitter_{name}.*")
-              entry = getattr(ctypes.CDLL(str(path)), f"tree_sitter_{name}")
-              entry.restype = ctypes.c_void_p
-              language = Language(capsule(entry(), b"tree_sitter.Language", None))
+              loaded = pack.get_language_cache_only(name)
+              language = loaded if isinstance(loaded, Language) else Language(loaded)
               # Empty input: COBOL's scanner does not return on some non-COBOL text.
               tree = Parser(language).parse(b"")
               print(name, language.abi_version, tree.root_node.type)

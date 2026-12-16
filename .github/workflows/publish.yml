@@ -73,6 +73,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      # repowise depends on repowise-grammars on most platforms, so a release
+      # before that version is on PyPI would not install there.
+      - name: repowise-grammars is on PyPI
+        run: |
+          pin=$(grep -o 'repowise-grammars==[^;" ]*' pyproject.toml | head -1)
+          version=${pin#repowise-grammars==}
+          if ! curl -fsS -o /dev/null "https://pypi.org/pypi/repowise-grammars/$version/json"; then
+            echo "::error::repowise depends on $pin, which is not on PyPI. Create the PyPI project and its trusted publisher (see .github/workflows/publish-grammars.yml), push the tag grammars-v$version, and re-run this release."
+            exit 1
+          fi
+
       - name: Install build tools
         run: pip install build
 

@@ -23,7 +23,7 @@ SOFTWARE.
 ---------------------------------------------------------------------------
 Bundled grammar libraries
 
-The libraries in repowise_grammars/libs are built by tree-sitter-language-pack
+The libraries in repowise_grammars/cache are built by tree-sitter-language-pack
 (MIT, https://github.com/xberg-io/tree-sitter-language-pack) from these MIT
 licensed grammars:
 

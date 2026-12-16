@@ -20,6 +20,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
+# The release the wheel's libraries come from: the pack finds them only in its
+# own version's cache folder. scripts/build_grammar_wheels.py reads it from here.
+dependencies = ["tree-sitter-language-pack==1.29.0"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Libraries",
@@ -31,10 +34,10 @@ Source = "https://github.com/repowise-dev/repowise/tree/main/packages/grammars"
 [tool.hatch.build.targets.wheel]
 packages = ["src/repowise_grammars"]
 # Libraries only ever come from the build script, never from a source build.
-exclude = ["src/repowise_grammars/libs"]
+exclude = ["src/repowise_grammars/cache"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["src/repowise_grammars/libs"]
+exclude = ["src/repowise_grammars/cache"]
 
 [tool.uv]
 package = true
