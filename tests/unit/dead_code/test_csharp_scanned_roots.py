@@ -222,3 +222,111 @@ def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
     assert "SubContextMenuEntry.cs" not in flagged
     assert "CSharpLanguage.cs" not in flagged
     assert "PlainDecorated.cs" in flagged
+
+
+#: A repository's own type finder, the library assembly scans and Razor's
+#: ``@addTagHelper``: shapes from nopCommerce, plus the controls.
+_HOST_FILES = {
+    "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+    "Core/TypeFinder.cs": (
+        "namespace Core;\nusing System;\nusing System.Linq;\n"
+        "public interface ITypeFinder {\n"
+        "    IEnumerable<Type> FindClassesOfType<T>(bool onlyConcrete = true);\n"
+        "    IEnumerable<Type> FindClassesOfType(Type assignTypeFrom, bool onlyConcrete = true);\n"
+        "}\n"
+        "public class AppTypeFinder : ITypeFinder {\n"
+        "    public IEnumerable<Type> FindClassesOfType<T>(bool onlyConcrete = true)\n"
+        "        => FindClassesOfType(typeof(T), onlyConcrete);\n"
+        "    public IEnumerable<Type> FindClassesOfType(Type assignTypeFrom, bool onlyConcrete = true)\n"
+        "    {\n"
+        "        foreach (var a in AppDomain.CurrentDomain.GetAssemblies())\n"
+        "            foreach (var t in a.GetTypes())\n"
+        "                if (assignTypeFrom.IsAssignableFrom(t)) yield return t;\n"
+        "    }\n"
+        "    public Type FindPlugin(Assembly a)\n"
+        "        => a.GetTypes().FirstOrDefault(t => typeof(Core.IStartup).IsAssignableFrom(t) && t.Name == \"X\");\n"
+        "}\n"
+        "public interface IStartup {}\npublic interface IConsumer<T> {}\npublic interface IUnfound {}\n"
+        "public interface INeverScanned {}\n"
+    ),
+    "Core/Engine.cs": (
+        "namespace Core;\npublic class Engine {\n"
+        "    public void Start(ITypeFinder finder, object services) {\n"
+        "        var startups = finder.FindClassesOfType<IStartup>();\n"
+        "        var consumers = finder.FindClassesOfType(typeof(IConsumer<>)).ToList();\n"
+        "        services.AddValidatorsFromAssemblies(assemblies);\n"
+        "        runner.ConfigureRunner(rb => rb.ScanIn(assemblies).For.Migrations());\n"
+        "        services.AddSingleton<IUnfound>(null);\n"
+        "    }\n}\n"
+    ),
+    "Plugins/PluginStartup.cs": "namespace Plugins;\npublic class PluginStartup : Core.IStartup {}\n",
+    "Plugins/OrderConsumer.cs": (
+        "namespace Plugins;\npublic class OrderConsumer : Core.IConsumer<OrderPlaced> {}\n"
+    ),
+    "Plugins/AddressValidator.cs": (
+        "namespace Plugins;\npublic class AddressValidator : AbstractValidator<Address> {}\n"
+    ),
+    "Plugins/AddPriceColumn.cs": "namespace Plugins;\npublic class AddPriceColumn : Migration {}\n",
+    "Plugins/AutoUpgrade.cs": (
+        "namespace Plugins;\npublic class AutoUpgrade : AutoReversingMigration {}\n"
+    ),
+    "Web/PriceTagHelper.cs": "namespace Web;\npublic class PriceTagHelper : TagHelper {}\n",
+    "Web/NopTextArea.cs": "namespace Web;\npublic class NopTextArea : TextAreaTagHelper {}\n",
+    "Views/_ViewImports.cshtml": (
+        "@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n@addTagHelper *, App\n"
+    ),
+    "Views/Home/Index.cshtml": '<script src="~/js/site.js"></script>\n',
+    "wwwroot/js/site.js": "function hello() { return 1; }\n",
+    # Controls: an interface named by a generic call that is not a type
+    # finder, one nothing names, and a library base whose scan is absent.
+    "Unused/UnfoundImpl.cs": "namespace Unused;\npublic class UnfoundImpl : Core.IUnfound {}\n",
+    "Unused/NeverScanned.cs": "namespace Unused;\npublic class NeverScanned : Core.INeverScanned {}\n",
+    "Unused/NotAValidator.cs": "namespace Unused;\npublic class NotAValidator : Profile {}\n",
+}
+
+
+def test_types_a_repo_type_finder_library_scan_or_razor_loads_are_not_flagged(
+    tmp_path: Path,
+) -> None:
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in _HOST_FILES.items()}))
+    assert flagged.isdisjoint(
+        {
+            "Plugins/PluginStartup.cs",  # FindClassesOfType<IStartup>()
+            "Plugins/OrderConsumer.cs",  # FindClassesOfType(typeof(IConsumer<>))
+            "Plugins/AddressValidator.cs",  # AddValidatorsFromAssemblies
+            "Plugins/AddPriceColumn.cs",  # FluentMigrator ScanIn, through Migration
+            "Plugins/AutoUpgrade.cs",
+            "Web/PriceTagHelper.cs",  # @addTagHelper *, App
+            "Web/NopTextArea.cs",  # through an ASP.NET Core tag helper base
+            "wwwroot/js/site.js",  # served by a Razor view
+        }
+    ), flagged
+    assert {
+        "Unused/UnfoundImpl.cs",
+        "Unused/NeverScanned.cs",
+        "Unused/NotAValidator.cs",  # no AutoMapper registration in this repo
+    } <= flagged, flagged
+
+
+def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_handed() -> (
+    None
+):
+    from repowise.core.analysis.dead_code.csharp_reachability import _is_type_finder
+
+    lines = [
+        b"public IEnumerable<Type> Find<T>() {",
+        b"    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));",
+        b"}",
+        b"public Type FindPlugin() {",
+        b"    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));",
+        b"}",
+        b"public IEnumerable<Type> Sub(Type baseType) {",
+        b"    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));",
+        b"}",
+    ]
+    finder = {"name": "Find", "signature": "public IEnumerable<Type> Find<T>()"}
+    plugin = {"name": "FindPlugin", "signature": "public Type FindPlugin()"}
+    sub = {"name": "Sub", "signature": "public IEnumerable<Type> Sub(Type baseType)"}
+    assert _is_type_finder({**finder, "start_line": 1, "end_line": 3}, lines)
+    assert not _is_type_finder({**plugin, "start_line": 4, "end_line": 6}, lines)
+    assert _is_type_finder({**sub, "start_line": 7, "end_line": 9}, lines)

@@ -148,8 +148,16 @@ only at `>= 0.7` with no risk factor.
   file in scope, or further down its own file, is a use. Classes named by a
   `build.gradle(.kts)` (`classname`, `implementationClass`, `mainClass`) are
   live.
-- **C#**: a file a .NET reference assembly (`ref/*.cs`) lists is never
-  reported; packaged projects are held at `0.30` by `published_api.py`.
+- **C#** (`csharp_reachability.py`): a type named in another file of a
+  project that can see it is a use. A concrete class is live when it inherits
+  from a type a scan collects: `GetExports<T>`, `AssignableTo<T>`,
+  `typeof(T).IsAssignableFrom`, `IsSubclassOf(typeof(T))`,
+  `AsClosedTypesOf(typeof(T))`, a call to the repository's own type finder (a
+  method that enumerates assembly types and tests each against a type it was
+  handed), the assembly scans of FluentValidation, FluentMigrator, AutoMapper
+  and MediatR, and `@addTagHelper` in a Razor view. MEF `[Export]` classes are
+  live. A file a .NET reference assembly (`ref/*.cs`) lists is never
+  reported, and packaged projects are held at `0.30` by `published_api.py`.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
@@ -177,7 +185,7 @@ scripts are run, not imported.
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
 `asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
-files a CI workflow, task file, manifest or script names by path, framework
+files a CI workflow, task file, manifest, script or Razor view names by path, framework
 routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
 Blazor and Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
 Cython, Roslyn `*.g.cs`, Dart `*.g.dart`, `**/generated/**`), reflective

@@ -990,8 +990,9 @@ _CONTAINER_USE_LANGUAGES: frozenset[str] = frozenset({"csharp", "vbnet"})
 _RUN_NOT_IMPORTED_LANGUAGES: frozenset[str] = frozenset({"dockerfile", "makefile", "shell"})
 
 # Files that run, build or ship what they name by path: CI workflows, build
-# files (``code_origin.is_build_file``), task files, package manifests and
-# shell scripts. A file named there is executed or packaged, which is a use,
+# files (``code_origin.is_build_file``), task files, package manifests, shell
+# scripts and server-rendered views. A file named there is executed, packaged
+# or served (a Razor view's ``<script src="~/js/site.js">``), which is a use,
 # not a mention.
 _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
     {
@@ -1007,7 +1008,16 @@ _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
     }
 )
 _RUNNER_DIRS: tuple[str, ...] = (".github/workflows/", ".circleci/", ".buildkite/")
-_RUNNER_SUFFIXES: tuple[str, ...] = (".sh", ".bash", ".ps1", ".bat", ".cmd", ".dockerfile")
+_RUNNER_SUFFIXES: tuple[str, ...] = (
+    ".sh",
+    ".bash",
+    ".ps1",
+    ".bat",
+    ".cmd",
+    ".dockerfile",
+    ".cshtml",
+    ".razor",
+)
 # Tool configs that load files they name under a load key (below): the JS
 # tool configs above and the changesets config.
 _TOOL_CONFIG_PATHS: tuple[str, ...] = ("/.changeset/config.json",)
