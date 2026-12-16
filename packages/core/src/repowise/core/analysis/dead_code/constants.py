@@ -41,6 +41,11 @@ _DEAD_CODE_EXEMPT_LANGUAGES: frozenset[str] = (
 # a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
 _UNJUDGED_INTERNAL_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
 
+# What a source-text pass still judges inside an exempt language, as
+# ``{language: (unit, confidence)}``: the pass reads its confidence from here
+# and the coverage statement names the unit, so no surface lists languages.
+_EXEMPT_LANGUAGE_UNITS: dict[str, tuple[str, float]] = {"cobol": ("paragraphs", 0.3)}
+
 # Extensions a JS tool's config file may take.
 _JS_TOOL_EXTS: tuple[str, ...] = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 # A JS tool's config file: ``<tool>.config.<ext>`` and variants like

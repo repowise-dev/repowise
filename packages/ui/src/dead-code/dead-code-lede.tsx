@@ -14,6 +14,7 @@ import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
 import { PageLede } from "../shared/page-lede";
 import { RelativeTime } from "../shared/relative-time";
 import { formatNumber } from "../lib/format";
+import { techName } from "../zoom/tech-names";
 
 /** Counts a flagged sentence quotes. */
 export interface DeadCodeFlaggedCounts {
@@ -44,6 +45,8 @@ export interface DeadCodeLedeLabels {
   noneReady: string;
   /** The flagged total, after `noneReady`. */
   flaggedForReview: (c: DeadCodeFlaggedCounts) => string;
+  /** "Not judged for COBOL (118 files)." after the posture. */
+  notJudged: (languages: string) => string;
 }
 
 function plural(n: number, word: string): string {
@@ -68,7 +71,30 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   flaggedInAll: (c) => `${flagged(c)} ${isAre(c.findings)} flagged in all.`,
   noneReady: "Nothing is deletion-ready right now.",
   flaggedForReview: (c) => `${flagged(c)} ${isAre(c.findings)} flagged for review.`,
+  notJudged: (languages) => `Not judged for ${languages}.`,
 };
+
+/**
+ * "COBOL (118 files)" for each production language no dead-code pass judges,
+ * or null when the host reports none.
+ */
+export function notJudgedLanguages(summary: DeadCodeSummary): string | null {
+  const entries = Object.entries(summary.not_judged ?? {});
+  if (entries.length === 0) return null;
+  return entries.map(([lang, files]) => `${techName(lang)} (${plural(files, "file")})`).join(", ");
+}
+
+/**
+ * Whether every production language is one no pass judges, so an empty list
+ * is unresolved rather than clean. False for a host that does not report it.
+ */
+export function nothingJudged(summary: DeadCodeSummary): boolean {
+  return (
+    Array.isArray(summary.judged_languages) &&
+    summary.judged_languages.length === 0 &&
+    notJudgedLanguages(summary) !== null
+  );
+}
 
 export interface DeadCodeLedeProps {
   summary: DeadCodeSummary;
@@ -109,6 +135,7 @@ function posture(summary: DeadCodeSummary, l: DeadCodeLedeLabels): [string, stri
 export function DeadCodeLede({ summary, action, children, labels }: DeadCodeLedeProps) {
   const l = { ...DEFAULT_DEAD_CODE_LEDE_LABELS, ...labels };
   const [lead, rest] = posture(summary, l);
+  const unjudged = notJudgedLanguages(summary);
   const ready = summary.safe_to_delete_count ?? 0;
   // Deletion-ready findings whose size is unknown add no lines: count them
   // instead of showing "0 lines" beside "2 findings are deletion-ready".
@@ -130,6 +157,12 @@ export function DeadCodeLede({ summary, action, children, labels }: DeadCodeLede
             <>
               {l.separator}
               <span className="text-[var(--color-text-tertiary)]">{rest}</span>
+            </>
+          )}
+          {unjudged && (
+            <>
+              {l.separator}
+              <span className="text-[var(--color-text-tertiary)]">{l.notJudged(unjudged)}</span>
             </>
           )}
           <AnalysedAt at={summary.analyzed_at} />

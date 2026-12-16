@@ -2855,7 +2855,8 @@
       "moreFlagged": "{count, plural, one {# more is} other {# more are}} flagged for review.",
       "flaggedInAll": "{findings, plural, one {# finding} other {# findings}} across {lines, plural, one {# line} other {# lines}} {findings, plural, one {is} other {are}} flagged in all.",
       "noneReady": "Nothing is deletion-ready right now.",
-      "flaggedForReview": "{findings, plural, one {# finding} other {# findings}} across {lines, plural, one {# line} other {# lines}} {findings, plural, one {is} other {are}} flagged for review."
+      "flaggedForReview": "{findings, plural, one {# finding} other {# findings}} across {lines, plural, one {# line} other {# lines}} {findings, plural, one {is} other {are}} flagged for review.",
+      "notJudged": "Not judged for {languages}."
     },
     "analysisTimeout": "Analysis is taking longer than expected. Reload to see the results.",
     "syncStarted": "Sync started — findings refresh when it completes",

@@ -38,7 +38,13 @@ import { OverviewSection } from "../overview/section";
 import { AiPromptModal } from "../health/ai-prompt-modal";
 import { buildDeadCodeAiPrompt } from "../health/ai-prompt-builder";
 
-import { AnalysedAt, DeadCodeLede, type DeadCodeLedeLabels } from "./dead-code-lede";
+import {
+  AnalysedAt,
+  DeadCodeLede,
+  notJudgedLanguages,
+  nothingJudged,
+  type DeadCodeLedeLabels,
+} from "./dead-code-lede";
 import { SafeToDeletePile } from "./safe-to-delete-pile";
 import { FindingsTable } from "./findings-table";
 import { DEAD_CODE_STATUS_LABELS } from "./finding-cells";
@@ -361,6 +367,17 @@ export function DeadCodeView({
           >
             {analyzeAction("Run analysis")}
           </EmptyState>
+        ) : clean && nothingJudged(summary) ? (
+          // A zero over code no pass looked at is unresolved, never an all-clear.
+          <EmptyState
+            title="Not judged"
+            description={
+              <>
+                {`Dead-code analysis does not judge ${notJudgedLanguages(summary)}, so there is no finding count for this repository.`}
+                <AnalysedAt at={summary.analyzed_at} />
+              </>
+            }
+          />
         ) : (
           <DeadCodeLede
             summary={summary}
@@ -375,6 +392,8 @@ export function DeadCodeView({
                   <>
                     {cleanCopy?.description ??
                       "No unreachable files, unused exports or zombie packages across this repository."}
+                    {notJudgedLanguages(summary) &&
+                      ` Not judged for ${notJudgedLanguages(summary)}.`}
                     <AnalysedAt at={summary.analyzed_at} />
                   </>
                 }

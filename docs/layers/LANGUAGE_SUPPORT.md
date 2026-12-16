@@ -64,7 +64,7 @@ listed per language and framework in
 | Heritage (extends / implements) | ✅ | ✅ | no | no | no |
 | Named bindings | ✅ | ✅ | no | no | no |
 | Code-health markers | ✅ | partial, see [coverage](#code-health-coverage) | Razor | no | no |
-| Dead code detection | ✅ | ✅* | ✅ | ✅ | ✅ |
+| Dead code detection | ✅ | ✅ (COBOL not judged*) | ✅ | ✅ | ✅ |
 | Semantic search and wiki pages | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Every Full and Good language has a dedicated import resolver except
@@ -75,14 +75,15 @@ that compile each unit, and its form files (`.dfm`, `.fmx`, `.lfm`) bind the
 event handlers they name. Scala, Elixir and F# have dedicated import resolvers
 with known gaps. See [Accuracy and limits](#accuracy-and-limits).
 
-\* COBOL files and programs get no dead-code claims, because schedulers, region
-definitions outside the repo and dynamic program calls are entry paths the
-repository graph cannot observe. The one COBOL claim is a paragraph that
-nothing names and nothing falls through into, at low confidence and never
-deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name. Apex methods are judged too: a method is
-reported when no live Apex file, markup, flow, metadata record or project
-config names it.
+\* COBOL is not judged for dead code: its files and programs get no claims,
+because schedulers, region definitions outside the repo and dynamic program
+calls are entry paths the repository graph cannot observe. Every dead-code
+surface names its production files as not judged rather than counting zero
+findings. The one COBOL claim is a paragraph that nothing names and nothing
+falls through into, at low confidence and never deletion-ready. Apex dead-code
+findings are review-only, since the platform also reaches classes by name.
+Apex methods are judged too: a method is reported when no live Apex file,
+markup, flow, metadata record or project config names it.
 
 The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
 `repowise-grammars` wheel that installs with repowise, so nothing downloads at

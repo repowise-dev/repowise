@@ -19,6 +19,7 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     finding_origins_from,
     is_safe,
+    judged_split,
     serve_findings,
     split_production,
     tier_of,
@@ -342,16 +343,17 @@ async def finding_origins(
     return finding_origins_from(findings, stored, held=held)
 
 
-async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
-    """The languages of the repository's production files, most files first,
-    for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
-    files every dead-code surface lists findings for. Empty when dead-code
-    analysis never stored a result, so no surface says what it judged."""
+async def production_languages(session: AsyncSession, repository_id: str) -> dict[str, int]:
+    """``{language: production files}``, most files first, for
+    :func:`~repowise.core.analysis.dead_code.serving.coverage_line` and
+    :func:`~repowise.core.analysis.dead_code.serving.judged_split`: the files
+    every dead-code surface lists findings for. Empty when dead-code analysis
+    never stored a result, so no surface says what it judged."""
     from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.components.store import dead_code_ran
 
     if not await dead_code_ran(session, repository_id):
-        return []
+        return {}
 
     rows = await session.execute(
         select(GraphNode.node_id, GraphNode.language).where(
@@ -364,7 +366,7 @@ async def production_languages(session: AsyncSession, repository_id: str) -> lis
         for path, language in rows.tuples()
         if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
     )
-    return [language for language, _ in counts.most_common()]
+    return dict(counts.most_common())
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:
@@ -464,6 +466,9 @@ async def get_dead_code_summary(
     ``outside_production``.
 
     ``gated`` counts the open findings a language gate held back, by language.
+    ``judged_languages`` lists the production languages the passes judge and
+    ``not_judged`` counts the production files of those no pass judges, so a
+    zero over code never looked at reads as unresolved rather than clean.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
@@ -495,6 +500,7 @@ async def get_dead_code_summary(
     # Totals sum the known counts; an unknown (NULL) count adds nothing.
     deletable = [f for f in findings if is_safe(f)]
     deletable_lines = sum(f.lines or 0 for f in deletable)
+    judged, not_judged = judged_split(await production_languages(session, repository_id))
 
     return {
         "total_findings": len(findings),
@@ -505,4 +511,6 @@ async def get_dead_code_summary(
         "by_kind": by_kind,
         "gated": gated,
         "outside_production": outside_production,
+        "judged_languages": judged,
+        "not_judged": not_judged,
     }

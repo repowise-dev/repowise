@@ -35,7 +35,7 @@ from repowise.core.ingestion.cobol import (
     procedure_division,
 )
 
-from .constants import _is_fixture_path
+from .constants import _EXEMPT_LANGUAGE_UNITS, _is_fixture_path
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import path_risk_factors
 
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 #: Low tier: below the stored floor, so only a live run with a lower
 #: ``--min-confidence`` shows one.
-COBOL_PARAGRAPH_CONFIDENCE = 0.3
+COBOL_PARAGRAPH_CONFIDENCE = _EXEMPT_LANGUAGE_UNITS["cobol"][1]
 
 _PROCEDURE = re.compile(r"\bPROCEDURE\s+DIVISION\b", re.IGNORECASE)
 _HEADER = re.compile(

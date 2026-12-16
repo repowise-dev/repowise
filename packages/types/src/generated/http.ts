@@ -1763,6 +1763,8 @@ export interface DeadCodeSummaryResponse {
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
   outside_production?: Record<string, unknown>;
+  judged_languages?: string[];
+  not_judged?: Record<string, number>;
 }
 
 /**
