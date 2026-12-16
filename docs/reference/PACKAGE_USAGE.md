@@ -24,14 +24,14 @@
 
 | Tier | Meaning |
 |---|---|
-| `package_called` | A function production code reaches makes a proven call into the package, at the call site shown. Python code. |
-| `imported` | Shipping code imports the package. No call into it is claimed. JavaScript, TypeScript and Go stop here. |
+| `package_called` | A function production code reaches makes a proven call into the package, at the call site shown. Python and Java code. |
+| `imported` | Shipping code imports the package. No call into it is claimed. JavaScript, TypeScript, Go, Kotlin and C# stop here. |
 | `unknown` | No shipping import was found. The package may still come through another dependency, or under an import name the index does not link to it, so it ranks with `imported`, never below it. |
 
 What each tier rests on:
 
 - **Production roots:** entry points, files a framework loads by convention, the functions serving stored HTTP routes, and CLI commands, kept only in production code (`code_origin`). Reach walks the reliable call graph from them.
-- **Calls into a package:** a call bound to the package by an import in the caller's file (`from x import y; y()`, `import x; x.y()`). Method calls on a value of a package type are not recorded, so such an advisory stays at `imported`.
+- **Calls into a package:** in Python, a call bound to the package by an import in the caller's file (`from x import y; y()`, `import x; x.y()`). Method calls on a value of a package type are not recorded, so such an advisory stays at `imported`. In Java, a construction, a static call or a call on a variable whose declared type a single-type import names, when that import links to a declared Maven artifact. Imports, annotations and types named without a call are never call evidence.
 - **No discounting:** Repowise never says a vulnerable package is unused or test-only, and makes no claim about which function inside a package an advisory affects.
 
 `--fail-on TIER` (default `package_called`) exits 1 when an advisory sits at that tier or stronger, for CI (`imported` also counts `unknown`). `--format sarif` writes one result per advisory at its first site, for code scanning.
