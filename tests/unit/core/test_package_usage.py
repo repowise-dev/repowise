@@ -266,6 +266,7 @@ def test_an_unscoped_query_takes_only_curated_import_names():
         ("java", "org.apache.logging.log4j.Logger", 5),  # imported by wildcard
         ("java", "org.junit.Test", None),  # ``org`` alone names no package
         ("python", "google.cloud.storage", 6),
+        ("rust", "serde::Serialize", 7),  # the first import of the crate
     ],
 )
 def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
@@ -274,7 +275,8 @@ def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
     (tmp_path / "A").write_text(
         "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
         "import org.springframework.web.client.RestTemplate;\n"
-        "import org.apache.logging.log4j.*;\nfrom google import cloud\n",
+        "import org.apache.logging.log4j.*;\nfrom google import cloud\n"
+        "use serde::{Deserialize};\nuse serde::Serialize;\n",
         encoding="utf-8",
     )
     facts = FileFacts(repo_root=tmp_path, language={"A": language})

@@ -165,7 +165,7 @@ def from_purl(purl: str) -> tuple[str | None, str | None, str | None]:
 
 #: A build placeholder a scanner copied out of a manifest as if it were a
 #: version: ``${spring.version}``, ``$(SerilogVersion)``, ``@project.version@``.
-_PLACEHOLDER = re.compile(r"\$[{(]|^\s*@[^@]+@\s*$")
+_PLACEHOLDER = re.compile(r"\$[{(]|@[^@/\s]+@")
 
 
 def _mention(name: Any, version: Any, purl: Any, eco: Any = None) -> PackageMention | None:

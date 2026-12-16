@@ -503,7 +503,7 @@ def test_maven_and_nuget_fixes_pick_the_smallest_above():
     assert pick_fixed("nuget", ["13.0.1", "12.0.4"], "12.0.3") == "12.0.4"
 
 
-@pytest.mark.parametrize("version", ["@project.version@", "${spring.version}", "$(SpringVersion)"])
+@pytest.mark.parametrize("version", ["@project.version@", "1.0-@build.number@", "${spring.version}", "$(SpringVersion)"])
 def test_a_build_placeholder_is_no_version(version):
     for doc in (
         {"bomFormat": "CycloneDX", "components": [{"name": "spring-web", "version": version}]},

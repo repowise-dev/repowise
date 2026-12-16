@@ -520,13 +520,14 @@ def _sites(
 def _enrich(site: dict[str, Any], name: str, facts: FileFacts) -> dict[str, Any]:
     path = site["path"]
     names = [m["name"] for m in site["modules"] if m["mapping"] == site["mapping"]]
-    # Longest prefix first: ``org.springframework.web`` before ``org``, which every
-    # other import may share. A JVM import never names a package by one segment.
-    prefixes = {c for m in names for c in declaration_name_candidates(m)} | {name}
+    tokens = [*names, *(c for m in names for c in declaration_name_candidates(m)), name]
+    groups = [tokens]
     if LANGUAGE_ECOSYSTEM.get(facts.language.get(path, "")) == "maven":
-        prefixes = {p for p in prefixes if "." in p}
-    ordered = sorted(prefixes, key=lambda p: (-len(p), p))
-    found = facts.line_of(path, [names, *([p] for p in ordered)])
+        # Other packages' imports share a JVM name's prefixes, so the full name is
+        # tried first, then the longest prefix (a wildcard import), and never ``org``.
+        prefixes = sorted({t for t in tokens if "." in t}, key=lambda t: (-len(t), t))
+        groups = [names, *([p] for p in prefixes)]
+    found = facts.line_of(path, groups)
     if found is not None:
         site["line"], site["statement"] = found
     if path in facts.component_of:
