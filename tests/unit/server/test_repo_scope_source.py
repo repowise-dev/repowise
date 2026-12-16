@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import Depends, FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
@@ -129,46 +130,65 @@ def _url(route: APIRoute, repo_id: str) -> str:
     return url
 
 
-async def test_every_route_names_the_repository_it_reads(as_scoped, monkeypatch) -> None:
+def _label(route: APIRoute) -> str:
+    return f"{sorted(route.methods)[0]} {route.path}"
+
+
+def _has_source(route: APIRoute) -> bool:
+    return "{repo_id}" in route.path or deps.declares_query_repo(route.dependant)
+
+
+def _undeclared(route: APIRoute) -> str | None:
+    """What the route still has to say about the repository it reads, if anything."""
+    if deps.verify_api_key not in set(_calls(route.dependant)):
+        return None if route.path in _OWN_AUTH else "add verify_api_key, or a reason in _OWN_AUTH"
+    if _has_source(route):
+        if _takes_repo(route.dependant) or route.endpoint.__name__ in _CHECKED_IN_HANDLER:
+            return None
+        return "repo_id is declared but the handler does not take it"
+    if route.path.startswith("/api/workspace") or _label(route) in _NAMES_NO_REPO:
+        return None
+    if (_label(route).split()[0], route.path) in deps._SCOPE_FILTERED_ROUTES:
+        return None
+    return "take repo_id, or list the route in _NAMES_NO_REPO"
+
+
+def test_every_route_names_the_repository_it_reads() -> None:
+    routes = list(_api_routes(create_app().routes))
+    assert len(routes) > 200
+    assert {_label(r): why for r in routes if (why := _undeclared(r))} == {}
+
+
+def test_a_route_that_names_no_repository_is_reported() -> None:
+    app = FastAPI()
+
+    @app.get("/api/new", dependencies=[Depends(deps.verify_api_key)])
+    async def new_route():
+        return {}
+
+    assert [_undeclared(r) for r in _api_routes(app.routes)] == [
+        "take repo_id, or list the route in _NAMES_NO_REPO"
+    ]
+
+
+async def test_every_route_refuses_another_repository(as_scoped, monkeypatch) -> None:
     async def no_name(request, repo_id):
         return (repo_id,)  # the app has no database here
 
     monkeypatch.setattr(deps, "_repo_identifiers", no_name)
     app = create_app()
-    unchecked, ignored, undeclared, answered = [], [], [], []
-    walked = 0
+    answered = []
     async with _client(app) as client:
         for route in _api_routes(app.routes):
-            walked += 1
-            method = sorted(route.methods)[0]
-            label = f"{method} {route.path}"
-            if deps.verify_api_key not in set(_calls(route.dependant)):
-                if route.path not in _OWN_AUTH:
-                    unchecked.append(label)
+            method = _label(route).split()[0]
+            if route.path in _OWN_AUTH or (method, route.path) in deps._SCOPE_FILTERED_ROUTES:
                 continue
-            in_path = "{repo_id}" in route.path
-            if in_path or deps.declares_query_repo(route.dependant):
-                if (
-                    not _takes_repo(route.dependant)
-                    and route.endpoint.__name__ not in _CHECKED_IN_HANDLER
-                ):
-                    ignored.append(label)
-                query = {} if in_path else {"repo_id": BETA}
-            elif (method, route.path) in deps._SCOPE_FILTERED_ROUTES:
-                continue
-            else:
-                if label not in _NAMES_NO_REPO and not route.path.startswith("/api/workspace"):
-                    undeclared.append(label)
-                # An in-scope id in the query must not open it.
-                query = {"repo_id": ALPHA}
+            # With no source, an in-scope id in the query must not open it.
+            query = {"repo_id": BETA if _has_source(route) else ALPHA}
             response = await client.request(method, _url(route, BETA), params=query)
             if response.status_code != 403:
-                answered.append(f"{label} -> {response.status_code}")
-    assert walked > 200
-    assert not unchecked, f"add verify_api_key, or a reason in _OWN_AUTH: {unchecked}"
-    assert not ignored, f"declares repo_id but the handler does not take it: {ignored}"
-    assert not undeclared, f"take repo_id, or list it in _NAMES_NO_REPO: {undeclared}"
-    assert not answered, f"served outside the credential's scope: {answered}"
+                answered.append(f"{_label(route)} -> {response.status_code}")
+    assert answered == []
 
 
 # ---------------------------------------------------------------------------
@@ -294,6 +314,21 @@ def test_a_tool_is_checked_against_every_repo_it_reads(workspace_registry) -> No
     assert call_denial(SCOPED, "get_conformance", {})
     assert call_denial(SCOPED, "get_context", {}) is None
     assert call_denial(auth.SHARED_KEY_PRINCIPAL, "get_architecture", {}) is None
+
+
+async def test_chat_refuses_a_workspace_wide_tool_to_a_scoped_caller(workspace_registry) -> None:
+    from repowise.core.registry import mcp_tool_registry
+    from repowise.server.chat_tools import execute_entry
+    from repowise.server.mcp_server import ensure_full_surface
+
+    ensure_full_surface()
+    entry = next(e for e in mcp_tool_registry.entries() if e.name == "get_architecture")
+    scoped = await execute_entry(entry, {}, repo="alpha", principal=SCOPED, repo_id=ALPHA)
+    assert scoped["error_code"] == "repo_not_in_scope"
+    full = await execute_entry(
+        entry, {}, repo="alpha", principal=auth.SHARED_KEY_PRINCIPAL, repo_id=ALPHA
+    )
+    assert full.get("error_code") != "repo_not_in_scope"
 
 
 def test_a_single_repo_server_checks_the_served_repo(monkeypatch) -> None:

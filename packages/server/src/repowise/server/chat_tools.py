@@ -16,6 +16,7 @@ from repowise.server.auth import (
     current_principal,
     get_authorizer,
 )
+from repowise.server.mcp_server._http_auth import reads_every_repo
 from repowise.server.mcp_server._tool_selection import (
     get_registered_tool,
     selected_tool_entries,
@@ -157,6 +158,15 @@ async def execute_entry(
     try:
         scoped_arguments = dict(arguments)
         _scope_repo_arg(entry, scoped_arguments, repo, pinned)
+        if (
+            principal is not None
+            and principal.repo_scope is not None
+            and reads_every_repo(entry.name, scoped_arguments)
+        ):
+            return {
+                "error": f"{entry.name} reads every repository in the workspace",
+                "error_code": "repo_not_in_scope",
+            }
         return make_json_serializable(await entry.fn(**scoped_arguments))
     except Exception as exc:
         logger.exception("Tool execution failed: %s", entry.name)

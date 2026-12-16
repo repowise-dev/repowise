@@ -297,14 +297,18 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     return await registry.get(resolved)
 
 
-def _is_served_row(row: Repository) -> bool:
-    if row.id == _state._served_repo_id:
-        return True
+async def _is_served_row(session: AsyncSession, row: Repository) -> bool:
+    """Whether *row* is what this server serves: the row at its path, or the only one."""
     served = _state.served_path()
-    return served is not None and Path(served).resolve() == Path(row.local_path).resolve()
+    if row.id == _state._served_repo_id or (
+        served and Path(served).resolve() == Path(row.local_path).resolve()
+    ):
+        return True
+    other = select(Repository.id).where(Repository.id != row.id).limit(1)
+    return await session.scalar(other) is None
 
 
-def _stored_repo_context(row: Repository) -> Any:
+def _stored_repo_context(row: Repository, engine: Any) -> Any:
     """A context for *row* alone, over the store the server already has open.
 
     Ceiling: full-text search only, unless the loaded vectors are this repo's.
@@ -313,7 +317,6 @@ def _stored_repo_context(row: Repository) -> Any:
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
     from repowise.core.workspace.registry import RepoContext, repository_sessions
 
-    engine = _state._session_factory.kw["bind"]
     path = Path(row.local_path).resolve()
     own_vectors = getattr(_state._vector_store, "_dir", None) == vectors_dir(path)
     store = _state._vector_store if own_vectors else None
@@ -351,7 +354,9 @@ async def _single_repo_checkout(repo: str) -> Any:
                 raise
         else:
             _checkout.note_match(None, Path())
-            return None if _is_served_row(row) else _stored_repo_context(row)
+            if await _is_served_row(session, row):
+                return None
+            return _stored_repo_context(row, session.bind)
     if _checkout.note_match(matched, Path(served).resolve()):
         return await _checkout.own_index_context("default", matched.checkout)
     return None

@@ -325,6 +325,11 @@ def _scope_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return {} if _state._registry is None else {"repo": "all"}
 
 
+def reads_every_repo(tool: str, arguments: dict[str, Any]) -> bool:
+    """Whether the call reads the whole workspace rather than one repo."""
+    return _scope_arguments(tool, arguments).get("repo") == "all"
+
+
 def _call_action(tool: str, authorizer: Authorizer) -> Action:
     # Only an action-aware authorizer reads it; skip the lookup otherwise.
     return tool_action(tool) if is_action_aware(authorizer) else Action.READ
