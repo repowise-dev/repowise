@@ -253,7 +253,7 @@
 ; Type mentions — the type positions the ``@param.type`` captures above leave
 ; out. Read with them, unfiltered, by the Java extractor in
 ; lang_helpers/type_heads.py into ``ParsedFile.type_mentions``; no edge comes
-; from these.
+; from these. ``@type.param`` is a type parameter the file declares.
 ; ---------------------------------------------------------------------------
 (marker_annotation name: (_) @type.mention)
 (annotation name: (_) @type.mention)
@@ -268,3 +268,4 @@
   [(type_identifier) (scoped_type_identifier) (generic_type) (array_type) (annotated_type)]
   @type.mention)
 (type_bound (_) @type.mention)
+(type_parameter (type_identifier) @type.param)

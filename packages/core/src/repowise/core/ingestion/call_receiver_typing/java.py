@@ -398,9 +398,16 @@ class JavaTypeVisibility:
         held = getattr(self, "_java_imports_held", None)
         if held is None or held[0] != file_path:
             parsed = self._parsed_files.get(file_path)
-            held = (file_path, java_imports(parsed.imports if parsed else []), {})
+            mentions = parsed.type_mentions if parsed else ()
+            params = frozenset(m.name for m in mentions if m.kind == "parameter")
+            held = (file_path, java_imports(parsed.imports if parsed else []), {}, params)
             self._java_imports_held = held
         return held[1], held[2]
+
+    def _java_declared_parameters(self, file_path: str) -> frozenset[str]:
+        """Names the file declares as type parameters anywhere."""
+        self._java_file_bindings(file_path)
+        return self._java_imports_held[3]
 
     def _java_external_type(self, file_path: str, scope_id: str, written: str) -> BoundType | None:
         """The non-repo type *written* names in *scope_id*, or None.
@@ -455,11 +462,18 @@ class JavaTypeVisibility:
         return held[1]
 
     def _java_scope_shadows(self, file_path: str, scope_id: str, name: str) -> bool:
-        """Whether a type parameter or a repo type *scope_id* sees is named *name*."""
+        """Whether a type parameter or a repo type *scope_id* sees is named *name*.
+
+        Each check runs only when it can hit: the file declares a type
+        parameter of the name somewhere, or the repo declares a type of it.
+        """
         if scope_id not in self._symbols_by_id:
             return False
-        if name in self._java_type_parameters(file_path, scope_id):
+        declared = self._java_declared_parameters(file_path)
+        if name in declared and name in self._java_type_parameters(file_path, scope_id):
             return True
+        if not self._declared_types_named(name):
+            return False
         return self._java_class_named(file_path, scope_id, name) is not None
 
     def _repo_type_visible(self, file_path: str, name: str) -> bool:

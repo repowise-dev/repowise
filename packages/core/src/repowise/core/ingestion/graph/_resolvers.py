@@ -741,6 +741,8 @@ class ResolveMixin:
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
+            # While the resolver's per-file caches still hold this file.
+            self._add_external_refs(resolver, (path,), external_sites)
             for rc in resolved or ():
                 if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
                     continue
@@ -802,7 +804,9 @@ class ResolveMixin:
             if progress:
                 progress.on_item_done("graph.calls")
 
-        self._add_external_refs(resolver, scope, external_sites)
+        called = {path for path, _ in files_with_calls}
+        uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
+        self._add_external_refs(resolver, uncalled, external_sites)
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -826,12 +830,12 @@ class ResolveMixin:
     def _add_external_refs(
         self,
         resolver: Any,
-        scope: frozenset[str] | None,
+        paths: Iterable[str],
         external_sites: dict[str, list[ExternalCallSite]],
     ) -> None:
-        """Add each scoped file's imports and type names into packages, ahead of
-        its calls, where its language binds them by type (Java)."""
-        for path, _parsed in self._scoped_items(scope):
+        """Add each file's imports and type names into packages, ahead of its
+        calls, where its language binds them by type (Java)."""
+        for path in paths:
             refs = resolver.external_refs_of_file(path)
             if refs:
                 external_sites[path] = refs + external_sites.get(path, [])

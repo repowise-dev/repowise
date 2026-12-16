@@ -207,7 +207,7 @@ class A {
 def test_parser_records_import_lines_and_mentions() -> None:
     src = b"""import java.util.List;
 @Deprecated
-class A extends B implements C {
+class A<K> extends B implements C {
     Object o = (Thread) x;
     void f() throws java.io.IOException { new Foo<Bar>(); }
 }
@@ -222,6 +222,7 @@ class A extends B implements C {
     mentions = set(parsed.type_mentions)
     assert {
         TypeMention("Deprecated", 2, "annotation"),
+        TypeMention("K", 3, "parameter"),
         TypeMention("B", 3, "extends"),
         TypeMention("C", 3, "extends"),
         TypeMention("Object", 4, "type"),

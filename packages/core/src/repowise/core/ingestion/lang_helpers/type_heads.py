@@ -824,10 +824,15 @@ def _java_mention_kind(node: Node, capture: str) -> str:
 
 def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     """Every type a Java file names, from its ``@param.type`` and
-    ``@type.mention`` captures, builtins included. A type parameter is kept:
-    the binder asks the scope of each mention whether it declares one."""
+    ``@type.mention`` captures, builtins included, and each type parameter the
+    file declares (``parameter``): the binder asks the scope of a mention of
+    that name whether it declares it."""
     seen: set[tuple[str, int, str]] = set()
-    out: list[TypeMention] = []
+    out = [
+        TypeMention(node_text(n, src), n.start_point[0] + 1, "parameter")
+        for match in matches
+        for n in match.get("type.param", ())
+    ]
     for match in matches:
         for capture in ("param.type", "type.mention"):
             for node in match.get(capture, ()):

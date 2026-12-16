@@ -858,8 +858,9 @@ class TypeReference:
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both
-#: superclasses and implemented interfaces.
-TypeMentionKind = Literal["type", "annotation", "extends", "new"]
+#: superclasses and implemented interfaces. ``parameter`` declares a type
+#: parameter of that name, which shadows a type in its scope.
+TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter"]
 
 
 @dataclass(frozen=True, slots=True)

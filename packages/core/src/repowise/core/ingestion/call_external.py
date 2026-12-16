@@ -220,8 +220,13 @@ class ExternalCallsMixin:
         ]
         parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
         holders = _innermost_holders(self._spans_for(file_path))  # type: ignore[attr-defined]
+        scopes: dict[int, str] = {}
         for mention in parsed.type_mentions if parsed else ():
-            scope = _holder_at(holders, mention.line) or module_id
+            if mention.kind == "parameter":
+                continue  # a declaration, read by the binder's scope check
+            scope = scopes.get(mention.line)
+            if scope is None:
+                scope = scopes[mention.line] = _holder_at(holders, mention.line) or module_id
             target = binder.bind(self, file_path, scope, mention.name)
             if target is not None:
                 member = "<init>" if mention.kind == "new" else ""
