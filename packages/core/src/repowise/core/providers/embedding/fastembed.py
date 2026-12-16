@@ -68,6 +68,17 @@ def _download_once(model_name: str, cache_dir: str) -> bool:
     return False
 
 
+def fetch_model(cache_dir: str, model: str | None = None) -> str:
+    """Put *model* (the default when None) into *cache_dir* for another machine; its name."""
+    embedder = FastEmbedEmbedder(model)
+    restore_logging = _quiet_fastembed()
+    try:
+        embedder._open(cache_dir)
+    finally:
+        restore_logging()
+    return embedder._model_name
+
+
 def _quiet_fastembed() -> Any:
     """fastembed logs every failed source and retry as an ERROR; the caller says it once."""
     try:

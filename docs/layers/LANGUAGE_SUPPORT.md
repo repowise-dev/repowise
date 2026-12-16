@@ -90,7 +90,8 @@ aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
 (x86_64 and arm64). On any other platform the grammars download on first use.
 To use them there offline, run `repowise grammars fetch <dir>` on a machine
 with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
-`repowise doctor` reports where each grammar loads from.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI. `repowise doctor` reports where each grammar loads from.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL

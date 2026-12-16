@@ -1,0 +1,88 @@
+{
+  "count": 5,
+  "value": [
+    {
+      "id": 1,
+      "publishedDate": "2026-12-16T09:00:00.000Z",
+      "lastUpdatedDate": "2026-12-16T09:00:00.000Z",
+      "comments": [
+        {
+          "id": 1,
+          "parentCommentId": 0,
+          "author": {"displayName": "Microsoft.VisualStudio.Services.TFS", "id": "00000002-0000-8888-8000-000000000000"},
+          "content": "Policies: build validation queued",
+          "commentType": "system"
+        }
+      ],
+      "properties": {"CodeReviewThreadType": {"$type": "System.String", "$value": "PolicyStatusUpdate"}},
+      "identities": null,
+      "isDeleted": false
+    },
+    {
+      "id": 2,
+      "publishedDate": "2026-12-16T09:01:00.000Z",
+      "lastUpdatedDate": "2026-12-16T09:01:00.000Z",
+      "comments": [
+        {
+          "id": 1,
+          "parentCommentId": 0,
+          "author": {"displayName": "Dana Reviewer", "id": "9a5b7c1e-1111-4c2e-9d1f-000000000001"},
+          "content": "[//]: # (repowise-ci-summary)\nquoting the bot",
+          "commentType": "text"
+        }
+      ],
+      "status": "active",
+      "isDeleted": false
+    },
+    {
+      "id": 3,
+      "comments": [
+        {
+          "id": 1,
+          "parentCommentId": 0,
+          "author": {"displayName": "Project Collection Build Service (fabrikam)", "id": "4d2f0a53-2222-4c2e-9d1f-000000000002"},
+          "content": "[//]: # (repowise-ci-summary)\n### Repowise gates: pass",
+          "commentType": "text",
+          "isDeleted": true
+        }
+      ],
+      "status": "closed",
+      "isDeleted": true
+    },
+    {
+      "id": 4,
+      "comments": [
+        {
+          "id": 1,
+          "parentCommentId": 0,
+          "author": {"displayName": "Project Collection Build Service (fabrikam)", "id": "4d2f0a53-2222-4c2e-9d1f-000000000002"},
+          "content": "[//]: # (repowise-ci-summary:services/api)\n### Repowise gates: pass",
+          "commentType": "text"
+        }
+      ],
+      "status": "closed",
+      "isDeleted": false
+    },
+    {
+      "id": 5,
+      "comments": [
+        {
+          "id": 1,
+          "parentCommentId": 0,
+          "author": {"displayName": "Project Collection Build Service (fabrikam)", "id": "4d2f0a53-2222-4c2e-9d1f-000000000002"},
+          "content": "[//]: # (repowise-ci-summary)\n### Repowise gates: pass",
+          "commentType": "text"
+        },
+        {
+          "id": 2,
+          "parentCommentId": 1,
+          "author": {"displayName": "Dana Reviewer", "id": "9a5b7c1e-1111-4c2e-9d1f-000000000001"},
+          "content": "thanks",
+          "commentType": "text"
+        }
+      ],
+      "status": "closed",
+      "isDeleted": false
+    }
+  ]
+}
