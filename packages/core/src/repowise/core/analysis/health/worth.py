@@ -212,8 +212,10 @@ def fix_lines(finding: Any, shape: Mapping[str, int]) -> int:
     (:func:`measured_nloc` of ``shape``, from :func:`measure`). A complex
     condition is stored as its first line and its operator count, so it counts
     one line per term. 0 when nothing stored bounds the fix: an error site has
-    no extent, and other fixes reach past their lines (a parameter group's
-    callers, a duplicate's other copies, the tests a coverage gap needs).
+    no extent, and other findings' fixes reach past their lines (a parameter
+    group's callers, a duplicate finding's other copies, a coverage gap's
+    tests). Splitting a function that holds a duplicate edits that function
+    alone, so it is sized.
 
     Ceiling: lines alone. Callers and the tests to run are not counted.
     """
