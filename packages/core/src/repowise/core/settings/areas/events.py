@@ -23,9 +23,12 @@ KINDS: tuple[tuple[str, bool, str], ...] = (
     ("dead_code_growth", True, "dead code grows"),
     ("test_reach_drop", True, "test reach drops"),
     ("security_finding_introduced", True, "a new high-severity security finding appears"),
-    ("health_regression", True, "a production file falls below good health or gains a high finding"),
+    ("health_regression", True, "a production file falls in health or gains a high finding"),
     ("new_error_group", True, "production reports an error group not seen before"),
 )
+
+#: ``REGRESSION_BANDS`` in ``repowise.core.events.diff``, mildest first.
+REGRESSION_BANDS = ("fair", "needs_work", "at_risk")
 
 SETTINGS: tuple[Setting, ...] = (
     _s("events.enabled", "bool", True, "Snapshot components each index run and record what changed."),
@@ -48,6 +51,13 @@ SETTINGS: tuple[Setting, ...] = (
     *(
         _s(f"events.kinds.{name}", "bool", on, f"Record when {words}.")
         for name, on, words in KINDS
+    ),
+    _s(
+        "events.health_regression_band",
+        "str",
+        "needs_work",
+        "The mildest health band a file must fall into to record health_regression.",
+        choices=REGRESSION_BANDS,
     ),
     _s(
         "events.sinks",
