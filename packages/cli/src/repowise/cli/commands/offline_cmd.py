@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import posixpath
 import subprocess
 import sys
+import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -145,12 +147,22 @@ def _stage_web(target: Path) -> _Step:
     # Through a temp name: a failed fetch keeps a tarball already in the bundle,
     # and a source that is the bundle itself never deletes its only copy.
     partial = dest.with_name(dest.name + ".part")
-    error = fetch_web_tarball(source, partial)
+    error = fetch_web_tarball(source, partial) or _web_tarball_error(partial)
     if error is not None:
         partial.unlink(missing_ok=True)
         return _Step("web UI", "FAIL", f"{source}: {error}")
     partial.replace(dest)
     return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
+
+
+def _web_tarball_error(path: Path) -> str | None:
+    """Why *path* is not a web UI tarball (a mirror's error page, say), or None."""
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            names = {posixpath.normpath(name) for name in tar.getnames()}
+    except (tarfile.TarError, OSError) as exc:
+        return f"not a web UI tarball: {exc}"
+    return None if "server.js" in names else "not a web UI tarball: no server.js"
 
 
 def _stage_wheels(
@@ -172,14 +184,23 @@ def _stage_wheels(
     if result.returncode != 0:
         return _Step("wheels", "FAIL", f"pip exited {result.returncode}, see its output above")
     count = len(list(target.glob("*.whl")))
-    hint = f"pip install --no-index --find-links {target} {spec}"
-    return _Step("wheels", "OK", f"{count} wheels. Install with: {hint}")
+    hint = f'pip install --no-index --find-links "{target}" "{spec}"'
+    detail = f"{count} wheels. Install with: {hint}"
+    host = f"{sys.version_info.major}{sys.version_info.minor}"
+    if python_version and python_version.replace(".", "") != host:
+        # pip evaluates dependency markers (python_version < ...) on this interpreter.
+        detail += f". Dependency markers were read for this Python, so run with {python_version}"
+    return _Step("wheels", "OK", detail)
+
+
+def _raise(error: OSError) -> None:
+    raise error  # an unreadable folder must not drop out of the manifest silently
 
 
 def write_manifest(directory: Path) -> int:
     """Write ``MANIFEST`` (``sha256  relative/path`` per file) and return the file count."""
     lines = []
-    for root, dirs, files in os.walk(directory):
+    for root, dirs, files in os.walk(directory, onerror=_raise):
         dirs.sort()
         for name in sorted(files):
             path = Path(root) / name

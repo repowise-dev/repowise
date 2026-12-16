@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
 
 from rich.markup import escape
 
@@ -195,7 +196,9 @@ def web_bundle_source(version: str) -> str:
     if not override:
         return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
     if "://" in override:
-        return override if override.endswith(".tar.gz") else f"{override.rstrip('/')}/{WEB_TARBALL}"
+        if urlsplit(override).path.endswith(".tar.gz"):
+            return override
+        return f"{override.rstrip('/')}/{WEB_TARBALL}"
     path = Path(override).expanduser()
     return str(path / WEB_TARBALL if path.is_dir() else path)
 
@@ -219,7 +222,7 @@ def fetch_web_tarball(source: str, dest: Path) -> str | None:
             resp.raise_for_status()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
-    except (httpx.HTTPStatusError, httpx.RequestError, OSError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
         return str(exc)
     return None
 

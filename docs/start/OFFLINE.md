@@ -74,20 +74,22 @@ instead.
 ## Air-gapped networks
 
 1. Install from your internal package mirror: point pip or uv at it with
-   `PIP_INDEX_URL` or `UV_INDEX_URL` and install `repowise` as usual. With no
-   mirror, use the wheelhouse from step 2 and run
-   `python -m pip install --no-index --find-links bundle/wheels repowise`.
+   `PIP_INDEX_URL` or `UV_INDEX_URL` and install `repowise` as usual
+   (`repowise[local-embed]` for semantic search). With no mirror, use the
+   wheelhouse from step 2 and run
+   `python -m pip install --no-index --find-links bundle/wheels "repowise[local-embed]"`.
 2. On a machine with network access (or the mirror), stage the rest in one
    folder:
 
    ```bash
-   repowise offline bundle ./bundle --wheels --platform manylinux2014_x86_64 --python-version 3.12
+   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
    ```
 
    It holds the grammars that download on first use, the fastembed model
    when the `local-embed` extra is installed, the web UI, the wheels, and a
    `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
-   when the mirror serves packages.
+   when the mirror serves packages. Run it with the target's Python
+   version, since pip reads dependency markers for the Python it runs on.
 3. Copy the folder across and set the variables the command prints, for
    example:
 
@@ -102,8 +104,8 @@ instead.
    (telemetry, update and release checks, plan status, agent sign-in checks,
    decision sync). `REPOWISE_WEB_BUNDLE` also takes the tarball's URL on an
    internal mirror.
-4. Index keyless with `repowise init --yes --no-prose`, or with semantic
-   search via `repowise reindex --embedder fastembed`. For Ollama instead,
+4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
+   run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
    model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
 5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first

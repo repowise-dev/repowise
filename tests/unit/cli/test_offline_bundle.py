@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,18 @@ from repowise.cli.main import cli
 from repowise.core.ingestion.parser import grammars
 
 from ._real_call_guard import guard_real_calls
+
+
+def _web_tarball() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("server.js")
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"//"))
+    return buf.getvalue()
+
+
+WEB_BYTES = _web_tarball()
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +44,7 @@ def _offline_sources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     )
     staged = tmp_path / "staged"
     staged.mkdir()
-    (staged / "repowise-web.tar.gz").write_bytes(b"web-ui-bytes")
+    (staged / "repowise-web.tar.gz").write_bytes(WEB_BYTES)
     monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(staged))
     return staged
 
@@ -47,8 +61,8 @@ def test_bundle_stages_web_ui_skips_the_rest_and_writes_a_manifest(tmp_path: Pat
     assert "SKIP grammars: every grammar ships in a wheel" in result.output
     assert "SKIP embedding model: local-embed extra not installed" in result.output
     tarball = out / "web" / "repowise-web.tar.gz"
-    assert tarball.read_bytes() == b"web-ui-bytes"
-    digest = hashlib.sha256(b"web-ui-bytes").hexdigest()
+    assert tarball.read_bytes() == WEB_BYTES
+    digest = hashlib.sha256(WEB_BYTES).hexdigest()
     assert (out / "MANIFEST").read_bytes() == f"{digest}  web/repowise-web.tar.gz\n".encode()
     assert "REPOWISE_OFFLINE=1" in result.output
     assert f"REPOWISE_WEB_BUNDLE={out / 'web'}" in result.output
@@ -136,7 +150,7 @@ def test_rebundling_from_the_bundle_itself_keeps_the_tarball(
     result = _run(str(out))
 
     assert result.exit_code == 0, result.output
-    assert (out / "web" / "repowise-web.tar.gz").read_bytes() == b"web-ui-bytes"
+    assert (out / "web" / "repowise-web.tar.gz").read_bytes() == WEB_BYTES
     assert not (out / "web" / "repowise-web.tar.gz.part").exists()
 
 
@@ -146,3 +160,14 @@ def test_printed_variables_keep_brackets_in_paths(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert f"REPOWISE_WEB_BUNDLE={out / 'web'}" in result.output
+
+
+def test_a_mirror_error_page_is_not_staged_as_the_web_ui(
+    _offline_sources: Path, tmp_path: Path
+) -> None:
+    (_offline_sources / "repowise-web.tar.gz").write_bytes(b"<html>Not found</html>")
+    result = _run(str(tmp_path / "bundle"))
+
+    assert result.exit_code == 1
+    assert "not a web UI tarball" in result.output
+    assert not list((tmp_path / "bundle" / "web").iterdir())
