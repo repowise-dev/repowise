@@ -29,7 +29,7 @@ each seam's registry, timing, failure rule and source file.
 |------|-----------|
 | `cli-command`, `mcp-tool`, `pipeline-hook`, `llm-provider`, `embedder` | Add commands, agent tools, phase callbacks and model providers ([registries](PLUGINS_REFERENCE.md#registries)) |
 | `storage-migration` | Create and change your own tables ([storage revisions](PLUGINS_REFERENCE.md#storage-revisions)) |
-| `event-sink` | Deliver component events after an index run |
+| `event-sink` | Deliver events (component moves, new high security findings, health regressions, new production errors) |
 | `index-persistence` | Write your own records inside each index write's transaction |
 | `report-section`, `report-renderer` | Add a section to `repowise report`, or write it in another format |
 | `first-look-section` | Add a section to `repowise report repo` |
@@ -279,7 +279,7 @@ Ideas for a first plugin, and the smallest one written by hand.
 
 | Idea | Uses | What it does |
 |------|------|--------------|
-| Slack or Teams notifier | `event-sink` | Posts component events (a new hotspot, an ownership shift) to a channel |
+| Slack or Teams notifier | `event-sink` | Posts events (a new secret, a health regression, a new production error, an ownership shift) to a channel |
 | Webhook or SIEM forwarder | `event-sink` | Sends each event as CloudEvents JSON to an HTTP endpoint or a log pipeline |
 | Self-hosted model gateway | `llm-provider` | Routes wiki generation and chat through your own model gateway |
 | Local embedding model | `embedder` | Embeds pages with a model that runs on your machines |

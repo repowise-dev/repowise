@@ -3,6 +3,7 @@
 # =============================================================================
 # Usage:
 #   docker build -t repowise -f docker/Dockerfile .
+#   docker build --build-arg OFFLINE=1 -t repowise-offline -f docker/Dockerfile .
 #   docker run -p 7337:7337 -p 3000:3000 -v /path/to/repo/.repowise:/data -e GEMINI_API_KEY=... repowise
 # =============================================================================
 
@@ -61,6 +62,20 @@ COPY packages/cli/ packages/cli/
 COPY packages/server/ packages/server/
 # The image keeps every provider selectable from the web UI, litellm included.
 RUN pip install --no-cache-dir ".[litellm]"
+
+# --build-arg OFFLINE=1 sets REPOWISE_OFFLINE=1 for air-gapped deployments.
+# The default 0 leaves every network feature on.
+ARG OFFLINE=0
+
+# Grammars the language pack would otherwise download on first use, staged at
+# build time so a running container never fetches one. A failed fetch fails
+# any build but OFFLINE=0. The default build carries on and the container
+# downloads what is missing on first use. (The image installs no local-embed extra, so
+# there is no embedding model to stage.)
+ENV REPOWISE_GRAMMAR_DIR=/app/grammars
+RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR" || [ "$OFFLINE" = "0" ]
+
+ENV REPOWISE_OFFLINE=${OFFLINE}
 
 # Copy built Next.js standalone output
 COPY --from=frontend-builder /app/packages/web/.next/standalone /app/web

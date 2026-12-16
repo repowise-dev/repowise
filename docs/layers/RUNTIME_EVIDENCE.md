@@ -482,6 +482,12 @@ Where the groups show up (each reads every error workload's newest run):
   its tests, and a prompt that hands the group to an agent.
 - The agent instruction files gain one line pointing at
   `get_context(include=["errors"])` once an error run is stored.
+- Events: a production group the workload's earlier runs never held, and that
+  passes the alert rule (unhandled, an `error` or `fatal` level, at least 5
+  events or 2 users, raised in a function), is recorded once as a
+  `new_error_group` event for the `event-sink` plugins. It names the function,
+  the route, the counts and the workload, never the message or the request.
+  ([`repowise events`](../reference/CLI_REFERENCE.md#repowise-events)).
 
 With no error run stored, every one of these is unchanged.
 

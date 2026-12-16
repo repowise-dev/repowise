@@ -213,6 +213,79 @@ test:
 
 </details>
 
+## Azure DevOps
+
+Run the gates in a pipeline that a build validation branch policy queues for
+each pull request, then post one thread with every gate's result:
+
+```yaml
+steps:
+  - checkout: self
+    fetchDepth: 0
+  - bash: pip install repowise
+  - bash: |
+      set +e
+      export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
+      repowise doc-drift --check --format markdown; drift=$?
+      repowise security check --format markdown; security=$?
+      repowise ci-summary repowise-summary --gate doc-drift=$drift --gate security=$security --azure-thread
+      [ "$drift" -eq 0 ] && [ "$security" -eq 0 ]
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+```
+
+- **Thread.** `--azure-thread` posts one pull-request thread, and later runs
+  edit it and count the findings a push resolved. It is posted closed, so a
+  comment-resolution policy never waits on it. Outside an Azure Repos
+  pull-request build it posts nothing.
+- **Token.** The pipeline's `System.AccessToken` reaches a script only when
+  mapped into `env:` as above. Its build service account needs Contribute to
+  pull requests on the repository. A personal access token with the Code (read
+  and write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`, takes
+  its place. A run edits only a thread its own token's account posted.
+- **Azure DevOps Server** works the same way. The collection URL comes from
+  the pipeline (`System.CollectionUri`), so an on-prem path such as
+  `/tfs/DefaultCollection` needs no setting.
+
+## Bitbucket
+
+On Bitbucket Cloud, run the gates in a pull-request pipeline, then post one
+comment with every gate's result:
+
+```yaml
+clone:
+  depth: full
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: Repowise gates
+          image: python:3.12
+          script:
+            - git fetch origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
+            - pip install repowise
+            - |
+              set +e
+              export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
+              repowise doc-drift --check --format markdown; drift=$?
+              repowise security check --format markdown; security=$?
+              repowise ci-summary repowise-summary --gate doc-drift=$drift --gate security=$security --bitbucket-comment
+              [ "$drift" -eq 0 ] && [ "$security" -eq 0 ]
+```
+
+- **Comment.** `--bitbucket-comment` posts one pull-request comment, and later
+  builds edit it and count the findings a push resolved. A build edits only a
+  comment its own token's account posted.
+- **Token.** Create a repository access token with the Pull requests: Write
+  scope and add it as a secured repository variable named
+  `REPOWISE_BITBUCKET_TOKEN`. Access tokens need no user name. An account API
+  token works too, with the account's email in `REPOWISE_BITBUCKET_USER`.
+- **Bitbucket Data Center** takes the same command from Jenkins or any other
+  CI. It reads the pull request's address from Jenkins' `CHANGE_URL`, or from
+  `REPOWISE_BITBUCKET_PR_URL` elsewhere, and posts to that server's REST API.
+  Use an HTTP access token with repository write permission. Self-signed
+  certificates need `SSL_CERT_FILE` pointing at the internal CA bundle.
+
 ## Other CI systems
 
 Fetch the target branch, run the commands, and let the exit code fail the
@@ -228,8 +301,10 @@ repowise health check "origin/$CHANGE_TARGET...HEAD"
 repowise risk "origin/$CHANGE_TARGET...HEAD" --fail-above-percentile 95
 ```
 
-Bitbucket Pipelines and others use their own branch variable. `--format
-markdown` or `json` gives something to post.
+Other CIs use their own branch variable. `--format markdown` or `json` gives
+something to post, and `repowise ci-summary` posts it to
+[Bitbucket](#bitbucket), [Azure DevOps](#azure-devops) or
+[GitLab](#gitlab).
 
 ## Gate on coverage
 

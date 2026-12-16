@@ -154,4 +154,34 @@ SETTINGS: tuple[Setting, ...] = (
         "GitLab access token (api scope) that posts the CI summary as a merge-request note.",
         secret=True,
     ),
+    _e(
+        "REPOWISE_AZURE_TOKEN",
+        "str",
+        None,
+        "Azure DevOps personal access token (Code, read and write) that posts the CI summary "
+        "as a pull-request thread. Unset, the pipeline's System.AccessToken is used.",
+        secret=True,
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_TOKEN",
+        "str",
+        None,
+        "Bitbucket access token (pull requests, read and write) that posts the CI summary as "
+        "a pull-request comment on Bitbucket Cloud or Data Center.",
+        secret=True,
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_USER",
+        "str",
+        None,
+        "Account the Bitbucket token belongs to (its email for a Cloud API token), sent with "
+        "Basic auth. Unset, the token is sent as a Bearer token, as access tokens need.",
+    ),
+    _e(
+        "REPOWISE_BITBUCKET_PR_URL",
+        "str",
+        None,
+        "Web address of the Bitbucket pull request the CI summary comment goes to, outside "
+        "Bitbucket Pipelines. Unset, Jenkins' CHANGE_URL is read.",
+    ),
 )

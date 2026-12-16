@@ -20,7 +20,7 @@ from click.testing import CliRunner
 
 from repowise.cli.commands.ci_summary_cmd import ci_summary_command, post_gitlab_note
 from repowise.core.ci.summary import GateSummary, with_exit_code
-from repowise.core.forges import gitlab_api
+from repowise.core.forges import gitlab_api, rest
 from repowise.core.forges.gitlab_api import (
     GitLabClient,
     GitLabError,
@@ -146,7 +146,7 @@ def test_without_a_merge_request_or_a_token_nothing_is_sent(capsys, env, expecte
 def waits(monkeypatch) -> list[float]:
     """The backoff waits a test caused, instead of sleeping through them."""
     slept: list[float] = []
-    monkeypatch.setattr(gitlab_api.time, "sleep", slept.append)
+    monkeypatch.setattr(rest.time, "sleep", slept.append)
     return slept
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from .model import REPO_ROW
+
 #: Criticality levels a "critical component" rule applies to.
 CRITICAL_LEVELS = frozenset({"high", "critical"})
 
@@ -28,7 +30,9 @@ TEST_REACH_MIN_FILES = 5
 #: Measured line coverage must fall by this many points.
 LINE_COVERAGE_MIN_DROP = 5.0
 
-Occurrence = tuple[str, str, str, dict[str, Any]]
+#: ``(kind, component, subject, evidence)``; component None for a
+#: repository-wide kind, whose evidence names its ``severity``.
+Occurrence = tuple[str, str | None, str, dict[str, Any]]
 
 
 def diff_snapshots(
@@ -37,6 +41,8 @@ def diff_snapshots(
     """Every occurrence between *previous* and *current*, in a stable order."""
     out: list[Occurrence] = []
     for name in sorted(current):
+        if name == REPO_ROW:  # repository-wide facts: :func:`repo_occurrences`
+            continue
         before, after = previous.get(name), current[name]
         if before is None or before.get("definition") != after.get("definition"):
             continue
@@ -207,3 +213,106 @@ _RULES = (
     _dead_code,
     _test_reach,
 )
+
+#: Bands a file may drop into for a health regression, worst first. Excellent
+#: and Good share one green and "a 7 is not a warning" (``health.grading``), so
+#: a move inside the green is not one.
+REGRESSION_BANDS = ("at_risk", "needs_work", "fair")
+#: Event severity of a file that dropped into each band.
+BAND_SEVERITY = {"at_risk": "high", "needs_work": "medium", "fair": "low"}
+
+
+def repo_occurrences(
+    previous: Mapping[str, Any] | None, current: Mapping[str, Any] | None
+) -> list[Occurrence]:
+    """The file-level occurrences between two runs' repository rows: each
+    tracked security or health finding the earlier run did not hold."""
+    if not previous or not current:
+        return []
+    out: list[Occurrence] = []
+    for kind, subject, ev in _new_security(_get(previous, "security"), _get(current, "security")):
+        out.append((kind, None, subject, ev))
+    for kind, subject, ev in _new_health(_get(previous, "health"), _get(current, "health")):
+        out.append((kind, None, subject, ev))
+    return out
+
+
+def _new_findings(a: Mapping[str, Any], b: Mapping[str, Any]) -> list[tuple[str, list[Any]]]:
+    """Findings *b* holds and *a* did not, when both were measured in full
+    under one version (a scanner or identity bump re-keys every finding)."""
+    if a.get("basis") != "measured" or b.get("basis") != "measured":
+        return []
+    if a.get("version") != b.get("version"):
+        return []
+    old, new = a.get("findings") or {}, b.get("findings") or {}
+    return [(key, new[key]) for key in sorted(set(new) - set(old))]
+
+
+def _new_security(a: Mapping[str, Any], b: Mapping[str, Any]) -> Iterator[tuple]:
+    # The matched text and its snippet stay out: the key is all a consumer needs.
+    for key, (kind, severity, path, line) in _new_findings(a, b):
+        yield (
+            "security_finding_introduced",
+            key,
+            {
+                "basis": "measured",
+                "severity": severity,
+                "finding_kind": kind,
+                "file": path,
+                "line": line,
+            },
+        )
+
+
+def _new_health(a: Mapping[str, Any], b: Mapping[str, Any]) -> Iterator[tuple]:
+    for public_id, (marker, severity, path, function) in _new_findings(a, b):
+        yield (
+            "health_regression",
+            f"finding:{public_id}",
+            {
+                "basis": "measured",
+                "reason": "high_finding",
+                "severity": severity,
+                "finding_id": public_id,
+                "marker": marker,
+                "file": path,
+                "function": function,
+            },
+        )
+
+
+def band_drops(
+    previous: Mapping[str, float],
+    current: Mapping[str, float],
+    origins: Mapping[str, str],
+) -> list[Occurrence]:
+    """Production files of *current* that dropped a band into
+    :data:`REGRESSION_BANDS` since *previous* (two ``{path: score}`` maps).
+    A file new since *previous* has no band to drop from."""
+    from repowise.core.analysis.health.grading import BAND_ORDER, band_for
+
+    rank = {band: i for i, band in enumerate(BAND_ORDER)}
+    out: list[Occurrence] = []
+    for path in sorted(current):
+        if path not in previous or origins.get(path) != "production":
+            continue
+        was, now = band_for(previous[path]), band_for(current[path])
+        if now in REGRESSION_BANDS and rank[now] < rank[was]:
+            out.append(
+                (
+                    "health_regression",
+                    None,
+                    f"band:{path}",
+                    {
+                        "basis": "measured",
+                        "reason": "band_drop",
+                        "severity": BAND_SEVERITY[now],
+                        "file": path,
+                        "previous_band": was,
+                        "band": now,
+                        "previous_score": previous[path],
+                        "score": current[path],
+                    },
+                )
+            )
+    return out
