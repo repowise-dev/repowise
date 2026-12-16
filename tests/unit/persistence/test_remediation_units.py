@@ -31,6 +31,7 @@ from repowise.core.persistence.models import (
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.finding_precision import (
     FAMILIES,
+    FindingPrecision,
     family_of,
     load_finding_precision,
 )
@@ -392,12 +393,21 @@ def _custom(tmp_path: Path, rows: str) -> object:
     return load_finding_precision(path)
 
 
+def keys_sized() -> FindingPrecision:
+    """The default table with provider keys sized, for tests of what a secret unit is."""
+    table = load_finding_precision()
+    for row in table.rows:
+        if row["layer"] == "security" and is_provider_key(row["kind"]):
+            row.update(verdict="sized", source="policy", precision=None, n=None)
+    return table
+
+
 def _by(units: list[dict]) -> dict[tuple[str, str], dict]:
     return {(u["theme"], u["kind"]): u for u in units}
 
 
-async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
-    units, obs = await collect_units(ctx, load_finding_precision())
+async def test_each_source_sells_what_the_table_clears(ctx) -> None:
+    units, obs = await collect_units(ctx, keys_sized())
     by = _by(units)
     counts = obs["counts"]
 
@@ -405,8 +415,8 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert secret["locations"][0]["path"] == "scripts/tool.py"  # tooling, still sold
     assert secret["facts"]["extra"]["secrets"] == 1
     assert secret["facts"]["extra"]["in_history"] is True
-    assert counts["security:hardcoded_password:unaudited"] == 1
-    assert counts["security:eval_call:unaudited"] == 1  # the test file's is out of scope
+    assert counts["security:hardcoded_password:below_bar"] == 1
+    assert counts["security:eval_call:below_bar"] == 1  # the test file's is out of scope
 
     upgrade = by[("dependencies", "upgrade")]
     assert upgrade["facts"]["extra"]["target"] == "2.32.0"
@@ -427,7 +437,7 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
 
     perf = by[("performance", "io_in_loop")]
     assert perf["basis"] == "measured" and perf["facts"]["extra"]["call_sites"] == 3
-    assert counts["performance:io_in_loop:unaudited"] == 1  # the static cause
+    assert counts["performance:io_in_loop:below_bar"] == 1  # the static cause
     assert counts["performance:io_in_loop:no_next_step"] == 1  # investigate
 
     assert counts["structure:split_file:unaudited"] == 1
@@ -446,6 +456,13 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert all(u["facts"]["owner_active"] is False for u in units if u["theme"] == "knowledge")
     assert obs["items"] == []
     assert all(u["status"] == "open" for u in units)
+
+
+async def test_a_provider_key_is_an_observation_by_default(ctx) -> None:
+    units, obs = await collect_units(ctx, load_finding_precision(), include_observations=True)
+    assert not [u for u in units if u["theme"] == "security"]
+    keys = {i["kind"] for i in obs["items"] if i["theme"] == "security"}
+    assert {"aws_access_key", "github_token"} <= keys
 
 
 async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
@@ -587,8 +604,8 @@ def test_families_and_sizes() -> None:
 
 
 async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
-    first, _ = await collect_units(ctx, load_finding_precision())
-    second, obs = await collect_units(ctx, load_finding_precision(), include_observations=True)
+    first, _ = await collect_units(ctx, keys_sized())
+    second, obs = await collect_units(ctx, keys_sized(), include_observations=True)
     assert [u["id"] for u in first] == [u["id"] for u in second]
     assert len({u["id"] for u in first}) == len(first)
     assert unit_id("shop", "security", "aws_access_key", "scripts/tool.py:aws_access_key") in {
@@ -601,7 +618,7 @@ async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
 async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
     from repowise.core.report.first_look.marks import MarkError, mark_item
 
-    units, _ = await collect_units(ctx, load_finding_precision())
+    units, _ = await collect_units(ctx, keys_sized())
     by = _by(units)
     secret = by[("security", "aws_access_key")]
     finding = next(
@@ -637,7 +654,7 @@ async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
             repo_root=ctx.repo_root,
         )
 
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, keys_sized()))[0]}
     assert again[secret["id"]] == "ack"
     assert again[finding["id"]] == "false_positive"
 
@@ -732,7 +749,7 @@ def test_the_upgrade_target_clears_every_advisory_it_folds() -> None:
 async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) -> None:
     from repowise.core.report.first_look.marks import mark_item
 
-    units, obs = await collect_units(ctx, load_finding_precision())
+    units, obs = await collect_units(ctx, keys_sized())
     assert _by(units)[("security", "github_token")]["locations"][0]["path"] == "README.md"
     assert obs["counts"]["tests:untested_complexity:calls_for_refactor"] == 1
     crap = _by(units)[("tests", "untested_complexity")]
@@ -744,7 +761,7 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
         reason="covered by e2e",
         repo_root=ctx.repo_root,
     )
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, keys_sized()))[0]}
     assert again[crap["id"]] == "ack"
     await mark_item(ctx.session, ctx.repository_id, crap["id"], "done", repo_root=ctx.repo_root)
 

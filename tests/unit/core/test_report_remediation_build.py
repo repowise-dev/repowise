@@ -32,12 +32,21 @@ from repowise.core.report.remediation.render import (
 )
 from repowise.core.report.remediation.seams import remediation_renderers, remediation_sizers
 from tests.unit.core.test_report_remediation_portfolio import _seed
+from tests.unit.persistence.test_remediation_units import keys_sized
 
 _FIXTURE = Path(__file__).parents[2] / "fixtures" / "remediation" / "document_v1.json"
 
 
 def _fixture() -> dict[str, Any]:
     return json.loads(_FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def _sized_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seeded index holds provider keys: size them, so a build has packages to plan."""
+    from repowise.core.report.remediation import build
+
+    monkeypatch.setattr(build, "load_finding_precision", keys_sized)
 
 
 @pytest.fixture

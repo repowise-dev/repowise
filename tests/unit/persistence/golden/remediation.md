@@ -10,22 +10,22 @@ This report is evidence about code and components, gathered from the index. It i
 
 | Backlog | Work packages | Quick wins | Critical risks open | At-risk hotspots | Code at risk |
 |---|---|---|---|---|---|
-| 10 size points | 5 | 0 | 3 | 0 | 100% |
-| 6 units of work | across 3 phases | small, safe first changes | 1 live secret, 2 reached advisories | often changed, low health, a bug fix in 6 months | "Needs work" or "At risk", production NLOC |
+| 8 size points | 4 | 0 | 3 | 0 | 100% |
+| 4 units of work | across 3 phases | small, safe first changes | 1 live secret, 2 reached advisories | often changed, low health, a bug fix in 6 months | "Needs work" or "At risk", production NLOC |
 
 A size point is a relative size, not hours. Each unit counts by its size: S 1, M 2, L 3, XL 5.
 
-**What we found.** 6 units of work in 5 work packages across 2 components, and 80% of the effort sits in payments. 1 live credential and 2 reached vulnerable packages need containment first.
+**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. 1 live credential and 2 reached vulnerable packages need containment first. Check the credentials by hand: they are observations, in no work package.
 
-**Proposed first engagement**: phases 0 and 1, 3 work packages, 7 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
+**Proposed first engagement**: phases 0 and 1, 2 work packages, 5 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
 
 **Coverage**: 1 of 1 repository indexed. Main gap: shop: No coverage report ingested.
 
-**Since baseline** (run 2): 1 resolved and verified, 1 removed with their file, 6 open, 0 new, 0 unknown.
+**Since baseline** (run 2): 1 resolved and verified, 1 removed with their file, 4 open, 0 new, 0 unknown.
 
 | Package | Units resolved | Effort resolved |
 |---|---|---|
-| WP-04 | 2 of 2 | 4 of 4 size points |
+| WP-03 | 2 of 2 | 4 of 4 size points |
 
 | Repository | KPI | Before | After | Comparable |
 |---|---|---|---|---|
@@ -35,7 +35,7 @@ A size point is a relative size, not hours. Each unit counts by its size: S 1, M
 
 | Phase | Packages | Effort |
 |---|---|---|
-| 0 Contain | 2 | 5 size points |
+| 0 Contain | 1 | 3 size points |
 | 1 Quick wins and safety net | 1 | 2 size points |
 | 2 Reduce risk where change happens | 0 | none |
 | 3 Structural and knowledge | 2 | 3 size points |
@@ -44,7 +44,7 @@ A size point is a relative size, not hours. Each unit counts by its size: S 1, M
 
 | Repository | NLOC | Health (avg / hotspots / worst) | At risk | Critical risks | At-risk hotspots | Test reach | Bus factor 1 critical | 90-day commits / authors | Backlog | Disposition |
 |---|---|---|---|---|---|---|---|---|---|---|
-| shop | 720 | 3.33 / n/a / 3 | 100% | 3 | 0 | 0% inferred | 1 | 3 / 1 | 6 units, 5 packages, 10 size points | contain |
+| shop | 720 | 3.33 / n/a / 3 | 100% | 3 | 0 | 0% inferred | 1 | 3 / 1 | 4 units, 4 packages, 8 size points | contain |
 
 **Disposition quadrant**
 
@@ -57,25 +57,23 @@ Dispositions are placed on change activity and code health, not on business valu
 
 **Theme heat map** (effort and the worst risk level in each cell)
 
-| Component | security | dependencies | performance | tests | knowledge |
-|---|---|---|---|---|---|
-| (root) | 2 size points, critical |  |  |  |  |
-| payments |  | 3 size points, critical | 2 size points, low | 2 size points, low | 1 size point, low |
+| Component | dependencies | performance | tests | knowledge |
+|---|---|---|---|---|
+| payments | 3 size points, critical | 2 size points, low | 2 size points, low | 1 size point, low |
 
 ## Remediation roadmap
 
-### Phase 0: Contain (5 size points)
+### Phase 0: Contain (3 size points)
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-01 | Remove live secrets: small fixes (shop) | 2 size points | none |
-| WP-02 | Upgrade vulnerable packages in payments (shop) | 3 size points | WP-01 (secrets first) |
+| WP-01 | Upgrade vulnerable packages in payments (shop) | 3 size points | none |
 
 ### Phase 1: Quick wins and safety net (2 size points)
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-03 | Add a test safety net in payments (shop) | 2 size points | WP-01 (secrets first) |
+| WP-02 | Add a test safety net in payments (shop) | 2 size points | none |
 
 ### Phase 2: Reduce risk where change happens
 
@@ -85,9 +83,9 @@ No work in this phase.
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-04 | Reduce complexity in payments (shop) | closed | WP-01 (secrets first) |
-| WP-05 | Spread knowledge in payments (shop) | 1 size point | WP-01 (secrets first) |
-| WP-06 | Fix slow code paths in payments (shop) | 2 size points | WP-01 (secrets first) |
+| WP-03 | Reduce complexity in payments (shop) | closed | none |
+| WP-04 | Spread knowledge in payments (shop) | 1 size point | none |
+| WP-05 | Fix slow code paths in payments (shop) | 2 size points | none |
 
 ## Quick wins
 
@@ -95,37 +93,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 ## Work packages
 
-### WP-01 · Remove live secrets: small fixes (shop) · Phase 0
-
-`wp-shop-small-fixes-security`
-
-**Scope.** 2 units in 2 files. Lead finding: Rotate and remove the github token in README.md. Folded from 2 components.
-
-**Files**: README.md (whole file), scripts/tool.py (whole file).
-
-**Effort**: 2 size points
-
-| Unit | What | Where | Size |
-|---|---|---|---|
-| ru_4c72a39a542e | Rotate and remove the github token in README.md | README.md (line 2) | S (1 secrets) |
-| ru_f6474370a5cf | Rotate and remove the aws access key in scripts/tool.py | scripts/tool.py (line 3) | S (1 secrets) |
-
-**Risk if not done**
-- a credential in the working tree
-- a credential in the working tree and in git history
-- file health 3.0 of 10, in the at-risk band
-
-**Depends on**: none
-
-**Tests that protect it**: 0 test files reach these units.
-
-**Agent-executable plans**: 0 of 2 units (0% of the effort).
-
-**Done when** (checked by the next run):
-- all 2 units resolved
-- no new secret in these files
-
-### WP-02 · Upgrade vulnerable packages in payments (shop) · Phase 0
+### WP-01 · Upgrade vulnerable packages in payments (shop) · Phase 0
 
 `wp-shop-payments-dependencies` · owner team payments
 
@@ -143,7 +111,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 - 2 advisory(ies) on requests, tier package_called
 - 1 call site(s) in production code
 
-**Depends on**: WP-01 (secrets first)
+**Depends on**: none
 
 **Tests that protect it**: 0 test files reach these units.
 
@@ -153,7 +121,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 - the unit resolved
 - no reached advisory on these packages
 
-### WP-03 · Add a test safety net in payments (shop) · Phase 1
+### WP-02 · Add a test safety net in payments (shop) · Phase 1
 
 `wp-shop-payments-tests` · owner team payments
 
@@ -170,7 +138,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 **Risk if not done**
 - No risk evidence recorded.
 
-**Depends on**: WP-01 (secrets first)
+**Depends on**: none
 
 **Tests that protect it**: 0 test files reach these units.
 
@@ -180,13 +148,13 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 - the unit resolved
 - every target function reached by a test
 
-### WP-04 · Reduce complexity in payments (shop) · Phase 3
+### WP-03 · Reduce complexity in payments (shop) · Phase 3
 
 `wp-shop-payments-complexity` · owner team payments
 
 **Scope.** No unit of this package is open in this run.
 
-### WP-05 · Spread knowledge in payments (shop) · Phase 3
+### WP-04 · Spread knowledge in payments (shop) · Phase 3
 
 `wp-shop-payments-knowledge` · owner team payments
 
@@ -202,7 +170,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 - one person is the primary owner of over half its files
 - criticality high
 
-**Depends on**: WP-01 (secrets first)
+**Depends on**: none
 
 **Tests that protect it**: 0 test files reach these units.
 
@@ -212,7 +180,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 - the unit resolved
 - bus factor of the component at 2 or above
 
-### WP-06 · Fix slow code paths in payments (shop) · Phase 3
+### WP-05 · Fix slow code paths in payments (shop) · Phase 3
 
 `wp-shop-payments-performance` · owner team payments
 
@@ -229,7 +197,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 **Risk if not done**
 - No risk evidence recorded.
 
-**Depends on**: WP-01 (secrets first)
+**Depends on**: none
 
 **Tests that protect it**: 0 test files reach these units.
 
@@ -357,10 +325,12 @@ Counted, not sized: the kind is below the precision bar on this stack, the langu
 | complexity | god_class | unaudited | 1 |
 | dead-code | unused_export | unaudited | 1 |
 | dependencies | unknown | unaudited | 1 |
+| performance | io_in_loop | below bar | 1 |
 | performance | io_in_loop | no next step | 1 |
-| performance | io_in_loop | unaudited | 1 |
-| security | eval_call | unaudited | 1 |
-| security | hardcoded_password | unaudited | 1 |
+| security | aws_access_key | below bar | 1 |
+| security | eval_call | below bar | 1 |
+| security | github_token | below bar | 1 |
+| security | hardcoded_password | below bar | 1 |
 | structure | split_file | unaudited | 1 |
 | tests | untested_complexity | calls for refactor | 1 |
 | tests | untested_complexity | unaudited | 1 |
@@ -391,28 +361,29 @@ Silence is not health: these are the limits of the evidence behind the backlog.
 
 ### Unit rules
 
-A unit is one piece of work read from stored findings: production code only (by code origin, a leaked provider key in any file), confidence high or medium, and a kind the finding precision table sizes for its language. Units group into work packages by repository, component and theme. A unit a reviewer marked false positive or acknowledged leaves the scope and stays counted.
+A unit is one piece of work read from stored findings: production code only (by code origin, a provider key in any file), confidence high or medium, and a kind the finding precision table sizes for its language. Units group into work packages by repository, component and theme. A unit a reviewer marked false positive or acknowledged leaves the scope and stays counted.
 
 ### Finding precision table in force
 
-Version 2 (bundled). An inferred kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Measured facts are sized wherever they are computed, unless a row holds a language family back. Everything else is an observation.
+Version 2 (bundled). A kind is sized on a language family only at 95% precision or more on at least 50 labelled findings. Test coverage, ownership and profiled hotspots are counted facts and are sized wherever they are computed. Everything else is an observation.
 
-| layer | kind | family | verdict | source | date | applied |
-|---|---|---|---|---|---|---|
-| security | aws_access_key | * | sized | policy | 2026-12-16 | sized |
-| security | github_token | * | sized | policy | 2026-12-16 | sized |
-| security | * | * | observation | unaudited | n/a | observation |
-| advisories | package_called | * | sized | policy | 2026-12-16 | sized |
-| advisories | imported | * | sized | policy | 2026-12-16 | sized |
-| advisories | unknown | * | observation | unaudited | n/a | observation |
-| health | * | * | observation | unaudited | n/a | observation |
-| refactoring | * | * | observation | unaudited | n/a | observation |
-| performance | measured_hotspot | * | sized | measured | 2026-12-16 | sized |
-| performance | * | * | observation | unaudited | n/a | observation |
-| dead_code | * | * | observation | unaudited | n/a | observation |
-| coverage | * | * | sized | measured | 2026-12-16 | sized |
-| test_reach | * | * | observation | unaudited | n/a | observation |
-| ownership | * | * | sized | measured | 2026-12-16 | sized |
+| layer | kind | family | verdict | precision | n | source | date | applied |
+|---|---|---|---|---|---|---|---|---|
+| security | aws_access_key | * | observation | 0.593 | 27 | audit 2026-12 | 2026-12-16 | observation |
+| security | github_token | * | observation | 0.593 | 27 | audit 2026-12 | 2026-12-16 | observation |
+| security | hardcoded_password | * | observation | 0.267 | 15 | audit 2026-12 | 2026-12-16 | observation |
+| security | eval_call | * | observation | 0.652 | 23 | audit 2026-12 | 2026-12-16 | observation |
+| advisories | package_called | pypi | sized | 1.0 | 63 | audit 2026-12 | 2026-12-16 | sized |
+| advisories | imported | pypi | sized | 1.0 | 63 | audit 2026-12 | 2026-12-16 | sized |
+| advisories | * | * | observation | n/a | n/a | unaudited | n/a | observation |
+| health | * | * | observation | n/a | n/a | unaudited | n/a | observation |
+| refactoring | * | * | observation | n/a | n/a | unaudited | n/a | observation |
+| performance | measured_hotspot | * | sized | n/a | n/a | measured | 2026-12-16 | sized |
+| performance | io_in_loop | * | observation | 0.333 | 12 | audit 2026-12 | 2026-12-16 | observation |
+| dead_code | * | * | observation | n/a | n/a | unaudited | n/a | observation |
+| coverage | * | * | sized | n/a | n/a | measured | 2026-12-16 | sized |
+| test_reach | * | * | observation | n/a | n/a | unaudited | n/a | observation |
+| ownership | * | * | sized | n/a | n/a | measured | 2026-12-16 | sized |
 
 ### Effort model
 

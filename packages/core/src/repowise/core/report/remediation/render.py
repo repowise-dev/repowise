@@ -303,6 +303,8 @@ def _finding(doc: _Doc) -> str:
             f"{_plural(critical['reached_advisories'], 'reached vulnerable package')} "
             "need containment first."
         )
+    if critical["live_secrets"] and not any(u["theme"] == "security" for u in doc.units.values()):
+        lines.append("Check the credentials by hand: they are observations, in no work package.")
     return _line(" ".join(lines))
 
 

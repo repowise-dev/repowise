@@ -51,53 +51,75 @@
       },
       "rows_used": [
         {
-          "applied": "sized",
+          "applied": "observation",
           "date": "2026-12-16",
           "family": "*",
           "kind": "aws_access_key",
           "layer": "security",
-          "source": "policy",
-          "verdict": "sized"
+          "n": 27,
+          "precision": 0.593,
+          "source": "audit 2026-12",
+          "verdict": "observation"
         },
         {
-          "applied": "sized",
+          "applied": "observation",
           "date": "2026-12-16",
           "family": "*",
           "kind": "github_token",
           "layer": "security",
-          "source": "policy",
-          "verdict": "sized"
+          "n": 27,
+          "precision": 0.593,
+          "source": "audit 2026-12",
+          "verdict": "observation"
         },
         {
           "applied": "observation",
+          "date": "2026-12-16",
           "family": "*",
-          "kind": "*",
+          "kind": "hardcoded_password",
           "layer": "security",
-          "source": "unaudited",
+          "n": 15,
+          "precision": 0.267,
+          "source": "audit 2026-12",
+          "verdict": "observation"
+        },
+        {
+          "applied": "observation",
+          "date": "2026-12-16",
+          "family": "*",
+          "kind": "eval_call",
+          "layer": "security",
+          "n": 23,
+          "precision": 0.652,
+          "source": "audit 2026-12",
           "verdict": "observation"
         },
         {
           "applied": "sized",
           "date": "2026-12-16",
-          "family": "*",
+          "family": "pypi",
           "kind": "package_called",
           "layer": "advisories",
-          "source": "policy",
+          "n": 63,
+          "precision": 1.0,
+          "source": "audit 2026-12",
           "verdict": "sized"
         },
         {
           "applied": "sized",
           "date": "2026-12-16",
-          "family": "*",
+          "family": "pypi",
           "kind": "imported",
           "layer": "advisories",
-          "source": "policy",
+          "n": 63,
+          "precision": 1.0,
+          "source": "audit 2026-12",
           "verdict": "sized"
         },
         {
           "applied": "observation",
           "family": "*",
-          "kind": "unknown",
+          "kind": "*",
           "layer": "advisories",
           "source": "unaudited",
           "verdict": "observation"
@@ -105,10 +127,23 @@
         {
           "applied": "sized",
           "date": "2026-12-16",
-          "family": "*",
+          "family": "python",
           "kind": "complex_method",
           "layer": "health",
-          "source": "measured",
+          "n": 55,
+          "precision": 0.964,
+          "source": "audit 2026-12",
+          "verdict": "sized"
+        },
+        {
+          "applied": "sized",
+          "date": "2026-12-16",
+          "family": "java",
+          "kind": "complex_method",
+          "layer": "health",
+          "n": 69,
+          "precision": 0.957,
+          "source": "audit 2026-12",
           "verdict": "sized"
         },
         {
@@ -122,7 +157,7 @@
         {
           "applied": "observation",
           "date": "2026-12-16",
-          "family": "jvm",
+          "family": "java",
           "kind": "extract_method",
           "layer": "refactoring",
           "n": 5,
@@ -149,20 +184,23 @@
         },
         {
           "applied": "observation",
+          "date": "2026-12-16",
           "family": "*",
-          "kind": "*",
+          "kind": "io_in_loop",
           "layer": "performance",
-          "source": "unaudited",
+          "n": 12,
+          "precision": 0.333,
+          "source": "audit 2026-12",
           "verdict": "observation"
         },
         {
           "applied": "observation",
           "date": "2026-12-16",
-          "family": "jvm",
+          "family": "java",
           "kind": "unreachable_file",
           "layer": "dead_code",
-          "n": 3,
-          "precision": 1.0,
+          "n": 13,
+          "precision": 0.538,
           "source": "audit 2026-12",
           "verdict": "observation"
         },
@@ -220,10 +258,12 @@
         "dead-code:unreachable_file:below_bar": 1,
         "dead-code:unused_export:unaudited": 1,
         "dependencies:unknown:unaudited": 1,
+        "performance:io_in_loop:below_bar": 1,
         "performance:io_in_loop:no_next_step": 1,
-        "performance:io_in_loop:unaudited": 1,
-        "security:eval_call:unaudited": 1,
-        "security:hardcoded_password:unaudited": 1,
+        "security:aws_access_key:below_bar": 1,
+        "security:eval_call:below_bar": 1,
+        "security:github_token:below_bar": 1,
+        "security:hardcoded_password:below_bar": 1,
         "structure:split_file:unaudited": 1,
         "tests:untested_complexity:calls_for_refactor": 1,
         "tests:untested_complexity:unaudited": 1
@@ -231,60 +271,6 @@
       "items": []
     },
     "packages": [
-      {
-        "acceptance": [
-          "all 2 units resolved",
-          "no new secret in these files"
-        ],
-        "agent_plans": {
-          "share": 0.0,
-          "units": []
-        },
-        "component": null,
-        "depends_on": [],
-        "effort": {
-          "breakdown": null,
-          "buckets": {
-            "S": 2
-          },
-          "hours": null,
-          "size_points": 2
-        },
-        "files": [
-          {
-            "functions": [],
-            "lines_touched": 1,
-            "path": "README.md"
-          },
-          {
-            "functions": [],
-            "lines_touched": 1,
-            "path": "scripts/tool.py"
-          }
-        ],
-        "id": "wp-shop-small-fixes-security",
-        "owner_team": null,
-        "phase": 0,
-        "protecting_tests": {
-          "missing": [],
-          "reaching": 0,
-          "top_files": []
-        },
-        "reassess_after": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "a credential in the working tree",
-          "a credential in the working tree and in git history",
-          "file health 3.0 of 10, in the at-risk band"
-        ],
-        "scope": "2 units in 2 files. Lead finding: Rotate and remove the github token in README.md. Folded from 2 components.",
-        "theme": "security",
-        "title": "Remove live secrets: small fixes (shop)",
-        "units": [
-          "ru_4c72a39a542e",
-          "ru_f6474370a5cf"
-        ]
-      },
       {
         "acceptance": [
           "the unit resolved",
@@ -295,12 +281,7 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [
-          {
-            "package": "wp-shop-small-fixes-security",
-            "rule": "dep.secrets_first"
-          }
-        ],
+        "depends_on": [],
         "effort": {
           "breakdown": null,
           "buckets": {
@@ -347,12 +328,7 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [
-          {
-            "package": "wp-shop-small-fixes-security",
-            "rule": "dep.secrets_first"
-          }
-        ],
+        "depends_on": [],
         "effort": {
           "breakdown": null,
           "buckets": {
@@ -401,12 +377,7 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [
-          {
-            "package": "wp-shop-small-fixes-security",
-            "rule": "dep.secrets_first"
-          }
-        ],
+        "depends_on": [],
         "effort": {
           "breakdown": null,
           "buckets": {
@@ -462,12 +433,7 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [
-          {
-            "package": "wp-shop-small-fixes-security",
-            "rule": "dep.secrets_first"
-          }
-        ],
+        "depends_on": [],
         "effort": {
           "breakdown": null,
           "buckets": {
@@ -508,12 +474,7 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [
-          {
-            "package": "wp-shop-small-fixes-security",
-            "rule": "dep.secrets_first"
-          }
-        ],
+        "depends_on": [],
         "effort": {
           "breakdown": null,
           "buckets": {
@@ -560,9 +521,9 @@
         },
         "at_risk_share": 1.0,
         "backlog": {
-          "packages": 6,
-          "size_points": 14,
-          "units": 8
+          "packages": 5,
+          "size_points": 12,
+          "units": 6
         },
         "bus_factor_1_critical": 1,
         "coverage_caveat": "No coverage report ingested",
@@ -611,11 +572,10 @@
         "hours": null,
         "name": "Contain",
         "packages": [
-          "wp-shop-small-fixes-security",
           "wp-shop-payments-dependencies"
         ],
         "phase": 0,
-        "size_points": 5
+        "size_points": 3
       },
       {
         "hours": null,
@@ -1482,54 +1442,6 @@
         "title": "Work on src/core.py"
       },
       {
-        "basis": "inferred",
-        "component": null,
-        "confidence": "high",
-        "effort": null,
-        "facts": {
-          "extra": {
-            "in_history": false,
-            "secrets": 1
-          },
-          "language": "markdown",
-          "origin": "production"
-        },
-        "first_step": "Rotate the credential with its provider, then move it out of the file.",
-        "id": "ru_4c72a39a542e",
-        "identity": "README.md:github_token",
-        "kind": "github_token",
-        "layer": "security",
-        "locations": [
-          {
-            "line_end": 2,
-            "line_start": 2,
-            "path": "README.md",
-            "symbol": null
-          }
-        ],
-        "plan": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "a credential in the working tree"
-        ],
-        "rule": "github_token",
-        "safe_to_delete": false,
-        "size": {
-          "bucket": "S",
-          "driver": "secrets",
-          "value": 1
-        },
-        "status": "open",
-        "tests": {
-          "basis": "unknown",
-          "missing": false,
-          "nearest_test_file": null,
-          "reaching": []
-        },
-        "theme": "security",
-        "title": "Rotate and remove the github token in README.md"
-      },
-      {
         "basis": "measured",
         "component": "payments",
         "confidence": "high",
@@ -1637,57 +1549,6 @@
         },
         "theme": "complexity",
         "title": "Work on src/legacy/Old.java"
-      },
-      {
-        "basis": "inferred",
-        "component": "scripts",
-        "confidence": "high",
-        "effort": null,
-        "facts": {
-          "ccn": 30,
-          "extra": {
-            "in_history": true,
-            "secrets": 1
-          },
-          "language": "python",
-          "nloc": 120,
-          "origin": "tooling"
-        },
-        "first_step": "Rotate the credential with its provider, then move it out of the file.",
-        "id": "ru_f6474370a5cf",
-        "identity": "scripts/tool.py:aws_access_key",
-        "kind": "aws_access_key",
-        "layer": "security",
-        "locations": [
-          {
-            "line_end": 3,
-            "line_start": 3,
-            "path": "scripts/tool.py",
-            "symbol": null
-          }
-        ],
-        "plan": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "a credential in the working tree and in git history",
-          "file health 3.0 of 10, in the at-risk band"
-        ],
-        "rule": "aws_access_key",
-        "safe_to_delete": false,
-        "size": {
-          "bucket": "S",
-          "driver": "secrets",
-          "value": 1
-        },
-        "status": "open",
-        "tests": {
-          "basis": "unknown",
-          "missing": false,
-          "nearest_test_file": null,
-          "reaching": []
-        },
-        "theme": "security",
-        "title": "Rotate and remove the aws access key in scripts/tool.py"
       }
     ]
   },
@@ -1706,7 +1567,7 @@
     "counts": {
       "new": 0,
       "not_assessed": 0,
-      "open": 6,
+      "open": 4,
       "relocated": 0,
       "resolved_removed": 1,
       "resolved_verified": 1,
@@ -1780,16 +1641,6 @@
     ],
     "new_units": [],
     "packages": [
-      {
-        "hours_resolved": null,
-        "hours_total": null,
-        "id": "wp-shop-small-fixes-security",
-        "resolved_units": [],
-        "size_points_resolved": 0,
-        "size_points_total": 2,
-        "units_resolved": 0,
-        "units_total": 2
-      },
       {
         "hours_resolved": null,
         "hours_total": null,
@@ -1886,13 +1737,6 @@
         "evidence": [
           "still detected"
         ],
-        "id": "ru_4c72a39a542e",
-        "state": "open"
-      },
-      {
-        "evidence": [
-          "still detected"
-        ],
         "id": "ru_88abdef18e33",
         "state": "open"
       },
@@ -1902,13 +1746,6 @@
         ],
         "id": "ru_b6ccc0845bbb",
         "state": "resolved_removed"
-      },
-      {
-        "evidence": [
-          "still detected"
-        ],
-        "id": "ru_f6474370a5cf",
-        "state": "open"
       }
     ]
   }
