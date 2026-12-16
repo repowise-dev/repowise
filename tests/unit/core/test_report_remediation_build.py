@@ -732,6 +732,7 @@ def test_tests_that_were_not_counted_do_not_read_as_none() -> None:
     pkg["units"] = [unit["id"]]
     for basis, says in (
         ("graph", "0 test files reach these units."),
+        ("none", "0 test files reach these units."),
         ("measured", "measured by the coverage report, which names no test file."),
         ("unknown", "not looked up."),
     ):
