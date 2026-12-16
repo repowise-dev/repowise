@@ -7,8 +7,8 @@ Existing rows are all calls, so the column defaults to ``call``.
 Local SQLite stores get the column from the model through ``init_db``; this
 migration exists for managed Postgres.
 
-Revision ID: 0164
-Revises: 0163
+Revision ID: 0165
+Revises: 0164
 """
 
 from collections.abc import Sequence
@@ -16,8 +16,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0164"
-down_revision: str | None = "0163"
+revision: str = "0165"
+down_revision: str | None = "0164"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
