@@ -114,6 +114,10 @@ instead.
    run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
    model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
+   An install that reaches an internal embedding endpoint (a LiteLLM gateway,
+   or Bedrock or Azure over a private link) can use the `litellm` embedder
+   instead (see
+   [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)).
 5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first
    run (it needs Node 20 or newer).
 
