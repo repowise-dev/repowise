@@ -159,15 +159,17 @@ def _fold(
 def _unique_ids(groups: list[Group]) -> list[Group]:
     """Give a group whose id another group already holds a suffix from its component.
 
-    Two components can slug to one id (``a/b`` and ``a-b``, ``None`` and
-    ``root``, a component named ``small-fixes``). The first by component
+    Two components or two repos can slug to one id (``a/b`` and ``a-b``,
+    ``None`` and ``root``, a component named ``small-fixes``). The first by component
     keeps the plain id, so the common case never changes.
     """
     seen: set[str] = set()
-    ordered = sorted(groups, key=lambda g: (g.id, g.small, g.component or "", g.units[0]["id"]))
+    ordered = sorted(
+        groups, key=lambda g: (g.id, g.small, g.repo, g.component or "", g.units[0]["id"])
+    )
     for group in ordered:
         if group.id in seen:
-            raw = f"{group.component}|{group.small}".encode()
+            raw = f"{group.repo}|{group.component}|{group.small}".encode()
             group.id = f"{group.id}-{hashlib.sha256(raw).hexdigest()[:6]}"
         seen.add(group.id)
     return sorted(ordered, key=lambda g: g.id)

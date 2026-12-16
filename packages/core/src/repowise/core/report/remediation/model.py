@@ -426,6 +426,8 @@ def validate(document: dict[str, Any]) -> list[str]:
     package_ids = {p.get("id") for p in packages}
     if len(unit_ids) != len(units):
         errors.append("document: duplicate unit ids")
+    if len(package_ids) != len(packages):
+        errors.append("document: duplicate package ids")
     for unit in units:
         _check_unit(errors, unit)
     for pkg in packages:
