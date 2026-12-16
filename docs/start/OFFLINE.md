@@ -136,7 +136,7 @@ instead.
 
 The [Docker image](../../docker/README.md) carries the grammars and the web
 UI. Build it with `--build-arg OFFLINE=1` to set `REPOWISE_OFFLINE=1` too.
-That build fails if a grammar cannot be staged, so no language is left to
+That build fails if a grammar does not load, so no language is left to
 download on the offline host.
 
 Every variable: [Config](../reference/CONFIG.md).
