@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
@@ -172,17 +172,14 @@ def _plan_against_baseline(
     for pkg in frozen:
         pkg["effort"] = package_effort([by_id[u] for u in pkg["units"]])
     planned = plan_backlog(
-        fresh,
-        context=context,
-        grouping=grouping,
-        weight=unit_weight,  # type: ignore[arg-type]
+        cast(list[Unit], fresh), context=context, grouping=grouping, weight=unit_weight
     )
     held = {u for p in frozen for u in p["units"]}
     taken = {p["id"] for p in frozen}
     new = _rerun_suffix(planned, run_number(baseline) + 1, held, taken)
     all_units = list({u["id"]: u for u in [*units, *planned.units]}.values())
     wins = quick_wins([u for u in all_units if is_open(u)])
-    packages = [*frozen, *new]  # type: ignore[list-item]
+    packages = [*cast(list[Package], frozen), *new]
     return Backlog(all_units, packages, wins, roadmap(packages))
 
 
@@ -191,12 +188,9 @@ def _size_packages(
 ) -> None:
     by_id = {u["id"]: u for u in units}
     for pkg in packages:
-        extra = sizer.size_package(
-            dict(pkg),
-            [dict(by_id[u]) for u in pkg["units"]],
-            profile,  # type: ignore[arg-type]
-        )
-        pkg["effort"].update(extra)  # type: ignore[typeddict-item]
+        members = [cast(dict[str, Any], by_id[u]) for u in pkg["units"]]
+        extra = sizer.size_package(cast(dict[str, Any], pkg), members, profile)
+        cast(dict[str, Any], pkg["effort"]).update(extra)
 
 
 def _backlog_column(alias: str, backlog: Backlog) -> dict[str, Any]:
@@ -323,7 +317,7 @@ async def build_remediation(
 
     units = link_tests_first([u for m in read for u in m.units])
     for unit in units:
-        unit["effort"] = chosen.size_unit(dict(unit), profile)  # type: ignore[typeddict-item]
+        unit["effort"] = cast(Any, chosen.size_unit(cast(dict[str, Any], unit), profile))
     context = _context(read, units, profile)
     grouping = _grouping(units, profile)
     if baseline is not None:
