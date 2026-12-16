@@ -58,7 +58,6 @@ def post_gitlab_note(
         GitLabClient,
         GitLabError,
         find_note,
-        reconcile_created_note,
         upsert_note,
     )
 
@@ -85,10 +84,8 @@ def post_gitlab_note(
             body = render_comment(rows, previous=previous, key=key)
             note, created = upsert_note(client, project, mr_iid, body, existing=existing)
             if created:
-                kept = reconcile_created_note(client, project, mr_iid, marker, note)
-                if kept["id"] != note["id"]:
-                    click.echo(f"Kept merge-request note {kept['id']}.", err=True)
-                    return
+                _report_created_note(client, project, mr_iid, marker, note)
+                return
         note_id = note["id"]
     except GitLabError as exc:
         click.echo(f"Could not post the merge-request note. {exc}", err=True)
@@ -97,7 +94,24 @@ def post_gitlab_note(
         # A proxy or a page that is not the API can answer in the wrong shape.
         click.echo(f"Could not post the merge-request note: unexpected answer ({exc!r}).", err=True)
         return
-    click.echo(f"{'Posted' if created else 'Updated'} merge-request note {note_id}.", err=True)
+    click.echo(f"Updated merge-request note {note_id}.", err=True)
+
+
+def _report_created_note(client, project: str, mr_iid: int, marker: str, note: dict) -> None:
+    from repowise.core.forges.gitlab_api import GitLabError, reconcile_created_note
+
+    note_id = note["id"]
+    try:
+        kept_id = reconcile_created_note(client, project, mr_iid, marker, note)["id"]
+    except (GitLabError, LookupError, TypeError, AttributeError) as exc:
+        click.echo(
+            f"Posted merge-request note {note_id}. Could not clean up duplicate notes. {exc}",
+            err=True,
+        )
+        return
+    click.echo(
+        f"{'Posted' if kept_id == note_id else 'Kept'} merge-request note {kept_id}.", err=True
+    )
 
 
 @click.command("ci-summary")

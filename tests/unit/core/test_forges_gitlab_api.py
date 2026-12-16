@@ -221,7 +221,10 @@ def test_a_failed_duplicate_cleanup_is_best_effort(capsys) -> None:
         return httpx.Response(200, json=notes)
 
     post_gitlab_note(_rows(), env=ENV, transport=httpx.MockTransport(handler))
-    assert "403" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert said.startswith("Posted merge-request note 2. Could not clean up duplicate notes.")
+    assert "403" in said
+    assert "Could not post" not in said
     assert [note["id"] for note in notes] == [1, 2]
 
 
