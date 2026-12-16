@@ -242,13 +242,10 @@ def _rows(value: Any) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
-def _cyclonedx(
-    doc: dict, advisories: dict[str, list[Advisory]] | None = None
-) -> list[PackageMention]:
-    """The components, each taking (and removing) its ``bom-ref``'s entry in *advisories*."""
+def _cyclonedx(doc: dict) -> list[tuple[str | None, PackageMention]]:
+    """Each component with its ``bom-ref``."""
     transitive = cyclonedx_transitive(doc)
-    advisories = {} if advisories is None else advisories
-    out: list[PackageMention] = []
+    out: list[tuple[str | None, PackageMention]] = []
     stack = deque(doc.get("components") or [])
     while stack:
         comp = stack.popleft()
@@ -257,10 +254,9 @@ def _cyclonedx(
         stack.extend(comp.get("components") or [])
         if (m := _mention(comp.get("name"), comp.get("version"), comp.get("purl"))) is not None:
             ref = comp.get("bom-ref")
-            if isinstance(ref, str):
-                direct = not transitive[ref] if ref in transitive else None
-                m = replace(m, direct=direct, advisories=tuple(advisories.pop(ref, ())))
-            out.append(m)
+            if isinstance(ref, str) and ref in transitive:
+                m = PackageMention(m.name, m.ecosystem, m.version, direct=not transitive[ref])
+            out.append((ref if isinstance(ref, str) else None, m))
     return out
 
 
@@ -338,10 +334,21 @@ def _cdx_refs(doc: dict) -> dict[str, dict]:
     return out
 
 
-def _cdx_unaffected(entry: dict, version: Any) -> bool:
-    """An ``affects[]`` entry listing the component's own version as ``unaffected``."""
+def _cdx_affects(vuln: dict) -> list[dict]:
+    """The ``affects[]`` entries naming a component, or one placeholder when none does."""
+    entries = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"]]
+    return entries or [{"ref": "(no component named)"}]
+
+
+def _cdx_clears(vuln: dict, entry: dict, version: Any) -> bool:
+    """Whether the document says the component is not affected: the vulnerability's
+    ``analysis.state``, or an ``unaffected`` status for the component's own version."""
+    analysis = vuln.get("analysis")
+    if isinstance(analysis, dict) and analysis.get("state") in _CDX_CLEARED:
+        return True
     return isinstance(version, str) and any(
-        v.get("version") == version and v.get("status") == "unaffected" for v in _rows(entry.get("versions"))
+        v.get("version") == version and v.get("status") == "unaffected"
+        for v in _rows(entry.get("versions"))
     )
 
 
@@ -355,16 +362,16 @@ def _cyclonedx_vex(doc: dict) -> SourceDocument:
     placed: dict[str, list[Advisory]] = {}
     cleared = 0
     for vuln in _rows(doc["vulnerabilities"]):
-        advisory, analysis = _cdx_advisory(vuln), vuln.get("analysis")
-        state = analysis.get("state") if isinstance(analysis, dict) else None
-        targets = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"]]
-        for entry in targets or [{"ref": "(no component named)"}]:
+        advisory = _cdx_advisory(vuln)
+        for entry in _cdx_affects(vuln):
             ref = _cdx_target(entry["ref"], doc.get("serialNumber"), components.keys())
-            if state in _CDX_CLEARED or _cdx_unaffected(entry, components.get(ref, {}).get("version")):
+            if _cdx_clears(vuln, entry, components.get(ref, {}).get("version")):
                 cleared += 1
             else:
                 placed.setdefault(ref, []).append(advisory)
-    mentions = _cyclonedx(doc, placed)
+    mentions = [
+        replace(m, advisories=tuple(placed.pop(ref, ()))) if ref else m for ref, m in _cyclonedx(doc)
+    ]
     for ref, advisories in placed.items():
         comp = components.get(ref, {})
         m = _mention(comp.get("name") or ref, comp.get("version"), comp.get("purl") or ref)
@@ -488,7 +495,7 @@ def parse_document(data: Any) -> SourceDocument:
         # Scanners write an empty list for a plain SBOM too, so only a filled one judges.
         if _rows(data.get("vulnerabilities")):
             return _cyclonedx_vex(data)
-        return SourceDocument("cyclonedx", tuple(_cyclonedx(data)))
+        return SourceDocument("cyclonedx", tuple(m for _ref, m in _cyclonedx(data)))
     if isinstance(data.get("results"), list):
         return SourceDocument("osv", tuple(_osv_scanner(data)))
     if isinstance(data.get("vulns"), list):
