@@ -22,4 +22,4 @@ pipelines:
           image: python:3.12 # or the same image from your internal registry
           script:
             - python -m pip install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
-            - REPOWISE_CHECKS="doc-drift security" bash ci/repowise-gates.sh
+            - bash ci/repowise-gates.sh

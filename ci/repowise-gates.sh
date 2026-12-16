@@ -45,9 +45,15 @@
 #   REPOWISE_BITBUCKET_TOKEN         Posts the Bitbucket pull-request comment.
 
 set -u
+set -f # nothing here wants filename globbing: Repowise expands report globs itself
 
 names=$(tr -s ', \t\r\n' ' ' <<<"${REPOWISE_CHECKS-doc-drift security}")
 policies=${REPOWISE_POLICIES:-.repowise/policies.yaml}
+if [[ -n "${REPOWISE_POLICIES:-}" && ! -f "$policies" ]]; then
+  echo "REPOWISE_POLICIES names $policies, which does not exist." >&2
+  exit 2
+fi
+rm -f test-results/repowise-check.xml # never publish an earlier build's results
 if [[ -z "${names// /}" && ! -f "$policies" ]]; then
   echo "No check selected and no $policies; set REPOWISE_CHECKS to coverage, doc-drift, security, health or risk." >&2
   exit 2
@@ -69,7 +75,7 @@ if [[ -n "$target" ]]; then
     git fetch --quiet --no-tags --unshallow origin || true
   fi
   git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target" ||
-    echo "Could not fetch origin/$target; a gate that needs it exits 2." >&2
+    echo "Could not fetch origin/$target; the gates use the copy already in the clone, if any." >&2
   base=("origin/$target...HEAD")
 fi
 
@@ -99,10 +105,8 @@ for name in $names; do
   case "$name" in
     coverage)
       args=(coverage check ${base[@]+"${base[@]}"})
-      set -f # Repowise expands the report globs itself
       for report in ${REPOWISE_COVERAGE_REPORT:-}; do args+=(--report "$report"); done
       for report in ${REPOWISE_COVERAGE_BASE_REPORT:-}; do args+=(--base-report "$report"); done
-      set +f
       [[ -n "${REPOWISE_COVERAGE_FAIL_UNDER:-}" ]] && args+=(--fail-under "$REPOWISE_COVERAGE_FAIL_UNDER")
       [[ -n "${REPOWISE_COVERAGE_MIN_COVERABLE_LINES:-}" ]] && args+=(--min-coverable-lines "$REPOWISE_COVERAGE_MIN_COVERABLE_LINES")
       [[ -n "${REPOWISE_COVERAGE_FAIL_UNDER_RISKY:-}" ]] && args+=(--fail-under-risky "$REPOWISE_COVERAGE_FAIL_UNDER_RISKY")

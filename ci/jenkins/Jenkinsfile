@@ -17,9 +17,6 @@
 
 pipeline {
   agent any
-  environment {
-    REPOWISE_CHECKS = 'doc-drift security'
-  }
   stages {
     stage('Repowise gates') {
       when { changeRequest() }

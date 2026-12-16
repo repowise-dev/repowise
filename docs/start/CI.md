@@ -223,7 +223,7 @@ Commit it with the template for your CI:
 | CI | Template | Pull-request comment | Test tab |
 |----|----------|----------------------|----------|
 | Azure Pipelines | [`ci/azure/repowise.azure-pipelines.yml`](../../ci/azure/repowise.azure-pipelines.yml) (steps template) | Thread, with `System.AccessToken` | `PublishTestResults@2` |
-| Bitbucket Pipelines | [`ci/bitbucket/bitbucket-pipelines.yml`](../../ci/bitbucket/bitbucket-pipelines.yml) | Comment, with `REPOWISE_BITBUCKET_TOKEN` | `test-results/` is read automatically |
+| Bitbucket Pipelines | [`ci/bitbucket/bitbucket-pipelines.yml`](../../ci/bitbucket/bitbucket-pipelines.yml) | Comment, with `REPOWISE_BITBUCKET_TOKEN` | `test-results/` is scanned automatically, and failed rules show on the run |
 | Jenkins | [`ci/jenkins/Jenkinsfile`](../../ci/jenkins/Jenkinsfile) | Comment on Bitbucket Data Center, with a Secret text credential | `junit` step |
 
 ```yaml
@@ -241,7 +241,8 @@ steps:
   repository variables.
 - **Test tab.** With a `.repowise/policies.yaml`, the script also runs
   `repowise check` and writes JUnit XML to `test-results/repowise-check.xml`,
-  so each policy rule shows as a test. Start from the
+  so each policy rule shows as a test. The pull-request comment lists the
+  gates `REPOWISE_CHECKS` ran, not the policy rules. Start from the
   [policy pack](#a-starter-quality-gate-policy).
 - **Agents** need bash, git and Python 3.11 or newer on Linux or macOS.
 
@@ -318,6 +319,9 @@ package:
 - **Commit the templates.** Copy `ci/repowise-gates.sh` and your CI's template
   into the repository, and on GitLab include a committed copy with `local:`
   instead of the `raw.githubusercontent.com` URL.
+- **Jenkins** runs the target-branch fetch in a plain `sh` step, so the agent's
+  git needs its own credentials for a private remote (an SSH agent or a
+  credential helper).
 - **Internal certificates.** A self-hosted Azure DevOps Server, Bitbucket
   Data Center or GitLab with an internal CA needs `SSL_CERT_FILE` pointing at
   that CA bundle for the pull-request comment.

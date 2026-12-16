@@ -32,6 +32,7 @@ steps:
     persistCredentials: true # the script fetches the target branch
   # A virtual environment: the agent's own Python may refuse a system-wide install.
   - bash: |
+      set -e
       python3 -m venv "$AGENT_TEMPDIRECTORY/repowise-venv"
       "$AGENT_TEMPDIRECTORY/repowise-venv/bin/pip" install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
       echo "##vso[task.prependpath]$AGENT_TEMPDIRECTORY/repowise-venv/bin"

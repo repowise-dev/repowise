@@ -142,6 +142,18 @@ def test_a_token_turns_on_the_pull_request_comment(tmp_path, fake_repowise, env,
     assert calls[-1] == f"ci-summary repowise-summary --gate security=0{flags}"
 
 
+def test_a_named_policy_file_that_is_missing_is_a_setup_error(tmp_path, fake_repowise) -> None:
+    code, calls = _run(tmp_path, fake_repowise, REPOWISE_POLICIES="policy.yaml")
+    assert (code, calls) == (2, [])
+
+
+def test_a_gate_list_is_never_globbed(tmp_path, fake_repowise) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "risk").write_text("", encoding="utf-8")
+    code, calls = _run(tmp_path, fake_repowise, REPOWISE_CHECKS="ris[k]")
+    assert (code, calls) == (2, [])
+
+
 def test_a_policy_file_adds_repowise_check_with_junit(tmp_path, fake_repowise) -> None:
     code, calls = _run(tmp_path, fake_repowise, policies="version: 1\nrules: []\n")
     assert code == 0
@@ -168,7 +180,7 @@ def test_the_bitbucket_template_runs_on_pull_requests_with_full_history() -> Non
     assert doc["clone"]["depth"] == "full"
     (step,) = doc["pipelines"]["pull-requests"]["**"]
     script = step["step"]["script"]
-    assert "pip install" in script[0] and script[1].endswith("bash ci/repowise-gates.sh")
+    assert "pip install" in script[0] and script[1] == "bash ci/repowise-gates.sh"
 
 
 def test_the_jenkinsfile_runs_the_script_and_keeps_the_junit_file() -> None:
