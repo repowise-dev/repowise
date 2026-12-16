@@ -2252,7 +2252,7 @@ repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write
 | `--format` | `table` or `json`. | `table` |
 
 - `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It exits 1 if a check fails or a plugin fails to load. See the [plugin reference](PLUGINS_REFERENCE.md#check-the-contracts).
-- `new` writes an installable plugin package for `issue-source`, `evidence-source` or `authorizer` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
+- `new` writes an installable plugin package for `authorizer`, `event-sink`, `evidence-source`, `issue-source`, `mcp-tool` or `report-section` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
 
 #### `repowise plugins add <id>`
 

@@ -115,6 +115,12 @@ class _NoRepoRoot:
             "repowise.core.report.model.Section(...)",
         ),
         (
+            "report-section",
+            Section("t", "s", lambda ctx: None),
+            "collect is not async",
+            "make `collect` an `async def`",
+        ),
+        (
             "report-renderer",
             lambda: "",
             "does not accept the 1 positional arguments",
@@ -170,6 +176,32 @@ def test_check_plugin_passes_a_good_plugin_and_fails_a_broken_one(make_module):
     assert check.status == "fail" and check.failures[0].rule == "deliver is not async"
     with pytest.raises(AssertionError, match="event-sink kit-sync: deliver is not async"):
         assert_plugin_passes(f"{bad}:register")
+
+
+def test_a_plugin_mcp_tool_must_be_async_and_documented(make_module, monkeypatch):
+    from repowise.core.registry import mcp_tool_registry
+
+    monkeypatch.setattr(mcp_tool_registry, "_entries", list(mcp_tool_registry._entries))
+    target = make_module(
+        """
+        from repowise.core.registry import mcp_tool_registry
+
+        async def kit_good(name: str) -> dict:
+            \"\"\"Look one name up.\"\"\"
+            return {}
+
+        def kit_sync(name: str) -> dict:
+            return {}
+
+        def register():
+            mcp_tool_registry.register(default=False)(kit_good)
+            mcp_tool_registry.register(default=False)(kit_sync)
+        """
+    )
+    good, bad = check_plugin(f"{target}:register")
+    assert (good.kind, good.name, good.status) == ("mcp-tool", "kit_good", "pass")
+    assert (bad.name, bad.status) == ("kit_sync", "fail")
+    assert [f.rule for f in bad.failures] == ["kit_sync is not async", "kit_sync has no docstring"]
 
 
 def test_check_plugin_undoes_only_what_the_plugin_registered(make_module):

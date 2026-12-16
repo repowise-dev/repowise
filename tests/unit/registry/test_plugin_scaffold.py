@@ -13,9 +13,9 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands.plugins_cmd import plugins_command
-from repowise.cli.plugin_scaffold import SEAMS, render_module
+from repowise.cli.plugin_scaffold import SEAMS, render_module, tool_name
 from repowise.core.plugin_testing import check_plugin
-from repowise.core.registry import plugins
+from repowise.core.registry import mcp_tool_registry, plugins
 from repowise.core.registry.plugins import PLUGIN_API_VERSION, seams
 from repowise.core.settings.registry import plugin_settings_set_aside
 
@@ -34,6 +34,7 @@ def isolated(monkeypatch):
     """No installed plugins; seam implementations, settings and imported plugin modules put back after."""
     monkeypatch.delenv(plugins.ENV_VAR, raising=False)
     monkeypatch.setattr(importlib.metadata, "entry_points", lambda **kw: [])
+    monkeypatch.setattr(mcp_tool_registry, "_entries", list(mcp_tool_registry._entries))
     from repowise.cli.commands.plugins_cmd import _import_builtin_seams
 
     _import_builtin_seams()
@@ -96,8 +97,9 @@ def test_every_template_passes_the_contract_checks_and_its_own_test(
     name = SEAMS[seam].default_name
     monkeypatch.syspath_prepend(str(dest / "src"))
 
+    registered = tool_name(name) if seam == "mcp-tool" else name
     [check] = [c for c in check_plugin(f"repowise_{name}:register") if c.kind == seam]
-    assert (check.name, check.status, check.failures) == (name, "pass", [])
+    assert (check.name, check.status, check.failures) == (registered, "pass", [])
     pyproject = tomllib.loads((dest / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
     assert project["keywords"] == ["repowise-plugin"]
@@ -149,6 +151,27 @@ def test_agents_md_runs_update_then_checks_the_effect_for_a_fetching_seam(seam, 
     assert check.split(" <", 1)[0] in done
 
 
+@pytest.mark.parametrize(
+    ("seam", "use"),
+    [
+        ("event-sink", "sinks: [jsonl, pg]"),
+        ("mcp-tool", 'tools: ["+pg_lookup"]'),
+        ("report-section", "repowise report assessment --sections pg --format json"),
+    ],
+)
+def test_a_seam_that_does_not_fetch_says_how_to_turn_it_on_and_check_it(seam, use, tmp_path):
+    dest = tmp_path / "pkg"
+    _new(seam, "--name", "pg", "--dir", str(dest))
+    agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+    readme = (dest / "README.md").read_text(encoding="utf-8")
+
+    assert use in readme.split("## Use", 1)[1]
+    assert use in agents.split("## Use and verify", 1)[1].split("## Done when", 1)[0]
+    assert agents.split("## Done when", 1)[1].count("\n- ") == 3
+    assert "sources sync" not in agents + readme
+    assert "$" + "{" not in agents + readme
+
+
 def test_agents_md_carries_the_installed_contract_and_links_the_installed_version(tmp_path):
     import inspect
 
@@ -179,7 +202,7 @@ def test_agents_md_carries_the_installed_contract_and_links_the_installed_versio
 
 
 def test_an_unknown_seam_is_refused_with_the_supported_list(tmp_path):
-    code, out = _new("event-sink", "--dir", str(tmp_path / "pkg"))
+    code, out = _new("team-directory", "--dir", str(tmp_path / "pkg"))
     assert code == 1
     assert out["error"] == "unknown_seam"
     assert out["supported"] == sorted(SEAMS)
