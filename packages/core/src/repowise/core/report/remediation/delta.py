@@ -15,7 +15,7 @@ Three checks come before any unit counts as progress:
 - **Scope and inputs.** A unit whose repo is missing from the re-run, or whose
   layer lost its input (a coverage report, an advisory file, see
   :data:`LAYER_INPUTS`), or that the re-run judged under another
-  ``sellable.yaml`` version, is ``not_assessed``. KPIs compare only the repos
+  ``finding_precision.yaml`` version, is ``not_assessed``. KPIs compare only the repos
   in both runs, and the block names the repos left out.
 - **A fresh look.** A resolved claim needs the unit's file analysed again in
   the re-run, asked of *file_state*. A file the re-run could not parse or did
@@ -286,7 +286,7 @@ class _Judge:
         self.lost_inputs = {
             repo: _lost(had, after_inputs.get(repo, {})) for repo, had in before_inputs.items()
         }
-        self.sellable_changed = _sellable_version(baseline) != _sellable_version(current)
+        self.finding_precision_changed = _finding_precision_version(baseline) != _finding_precision_version(current)
         self.by_target: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
         for unit in self.current_units.values():
             loc = _location(unit)
@@ -330,8 +330,8 @@ class _Judge:
         return row
 
     def _gone(self, unit: Mapping[str, Any]) -> dict[str, Any]:
-        if self.sellable_changed:
-            return {"state": "not_assessed", "evidence": ["the re-run used another sellable.yaml"]}
+        if self.finding_precision_changed:
+            return {"state": "not_assessed", "evidence": ["the re-run used another finding_precision.yaml"]}
         loc = _location(unit)
         if not loc.get("path"):
             return {"state": "unknown", "evidence": ["no longer detected, the unit names no file"]}
@@ -553,9 +553,9 @@ def compute_delta(
         "comparable_reason": why,
         "repos": repos,
         "inputs": {
-            "sellable": {
-                "baseline": _sellable_version(baseline),
-                "current": _sellable_version(current),
+            "finding_precision": {
+                "baseline": _finding_precision_version(baseline),
+                "current": _finding_precision_version(current),
             },
             "lost": {repo: sorted(lost) for repo, lost in judge.lost_inputs.items() if lost},
         },
@@ -572,8 +572,8 @@ def compute_delta(
     }
 
 
-def _sellable_version(document: Mapping[str, Any]) -> Any:
-    return (document.get("sellable") or {}).get("version")
+def _finding_precision_version(document: Mapping[str, Any]) -> Any:
+    return (document.get("finding_precision") or {}).get("version")
 
 
 def _repos_block(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> dict[str, list[str]]:

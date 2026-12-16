@@ -146,12 +146,12 @@ def test_lost_input_makes_its_layer_not_assessed() -> None:
     assert delta["inputs"]["lost"] == {"lending": ["coverage"]}
 
 
-def test_another_sellable_version_never_resolves_a_vanished_unit() -> None:
+def test_another_finding_precision_version_never_resolves_a_vanished_unit() -> None:
     current = _drop(_doc(), OLD_RATE)
-    current["sellable"]["version"] = "2027-01-10"
+    current["finding_precision"]["version"] = "2027-01-10"
     delta = compute_delta(_doc(), current, file_state=_analysed)
     assert _states(delta)[OLD_RATE] == "not_assessed"
-    assert delta["inputs"]["sellable"] == {"baseline": "2026-12-16", "current": "2027-01-10"}
+    assert delta["inputs"]["finding_precision"] == {"baseline": "2026-12-16", "current": "2027-01-10"}
 
 
 def test_split_file_relocates_rather_than_resolving() -> None:

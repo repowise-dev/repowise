@@ -212,7 +212,7 @@ analysed again, with a plan payoff of `applied`, a measure that moved the right 
 change to the file since the baseline commit),
 `resolved_removed` (its file was deleted), `open`, `withdrawn` (marked a false positive or
 acknowledged, with the reason), `not_assessed` (its repo, its layer's input or the
-`sellable.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
+`finding_precision.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
 counted as progress). A unit that moved to another file, as a Split File does, stays open
 under its new id instead of reading as resolved plus new. Two runs under different analyzer
 stamps set `comparable: false`, and nothing counts as progress.
