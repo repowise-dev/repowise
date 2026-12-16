@@ -198,20 +198,29 @@ async def record_snapshot(
     pairs: list[tuple[Any, Any]] = []
     # A gap marker's stamp never equals a real one, so a run after it is a baseline.
     if previous is not None and previous.stamp == stamp:
-        before = await run_facts(session, previous.id)
-        found = diff_snapshots(before, facts) + repo_occurrences(
-            before.get(REPO_ROW), facts.get(REPO_ROW)
-        )
-        if "health_regression" in settings.kinds:
-            found += await _band_drops(session, before.get(REPO_ROW), facts.get(REPO_ROW))
-        kinds = settings.kinds - CONTRACT_KINDS
-        pairs = [(previous, o) for o in found if o[0] in kinds]
+        pairs = await _run_pairs(session, previous, facts, settings.kinds - CONTRACT_KINDS)
     pairs += await _contract_pairs(session, run, facts, settings.kinds & CONTRACT_KINDS)
     events = await _store_events(session, repo, run, pairs, facts, taken_at)
     await compact(session, repository_id, settings, now=taken_at)
     await session.flush()
     _deliver_after_commit(session, events, settings, root)
     return events
+
+
+async def _run_pairs(
+    session: Any, previous: Any, facts: dict[str, dict[str, Any]], kinds: frozenset[str]
+) -> list[tuple[Any, Any]]:
+    """``(previous, occurrence)`` for *kinds* between *previous* and this run's *facts*."""
+    before = await run_facts(session, previous.id)
+    old, new = before.get(REPO_ROW), facts.get(REPO_ROW)
+    found = diff_snapshots(before, facts) + repo_occurrences(old, new)
+    if "health_regression" in kinds:
+        found += await _band_drops(session, old, new)
+    return [(previous, o) for o in found if o[0] in kinds]
+
+
+def _health_snapshot_id(facts: dict[str, Any] | None) -> str | None:
+    return ((facts or {}).get("health") or {}).get("snapshot_id")
 
 
 async def _band_drops(
@@ -227,8 +236,7 @@ async def _band_drops(
     from repowise.core.code_origin import origins_of
     from repowise.core.persistence.models import HealthSnapshot
 
-    old_id = ((before or {}).get("health") or {}).get("snapshot_id")
-    new_id = ((after or {}).get("health") or {}).get("snapshot_id")
+    old_id, new_id = _health_snapshot_id(before), _health_snapshot_id(after)
     if not old_id or not new_id or old_id == new_id:
         return []
     old, new = await session.get(HealthSnapshot, old_id), await session.get(HealthSnapshot, new_id)
@@ -236,8 +244,6 @@ async def _band_drops(
         return []
     was, now = json.loads(old.per_file_scores_json), json.loads(new.per_file_scores_json)
     paths = sorted(set(was) & set(now))
-    if not paths:
-        return []
     origins = origins_of(paths, await stored_origins(session, new.repository_id, paths))
     return band_drops(was, now, origins)
 
@@ -521,8 +527,6 @@ async def record_error_groups(
     from repowise.core.persistence.crud import new_error_groups
     from repowise.core.persistence.models import EvidenceRun, Repository
 
-    from .snapshot import current_stamp
-
     repo = await session.get(Repository, repository_id)
     run = await session.get(EvidenceRun, run_id)
     if repo is None or not repo.local_path or run is None:
@@ -533,30 +537,32 @@ async def record_error_groups(
         return []
     found = await new_error_groups(session, repository_id)
     groups = [g for g in (found or {}).get("groups", ()) if g["run_id"] == run_id]
-    if not groups:
-        return []
-    url = _public_url(repo.url)
-    events = [
-        EngineEvent(
-            id=event_id(
-                repository_id, "new_error_group", run.workload_name, run.environment, g["group_key"]
-            ),
-            kind="new_error_group",
-            repo_id=repository_id,
-            component=None,
-            severity=_ERROR_SEVERITY.get(g["level"], "high"),
-            occurred_at=now or datetime.now(UTC),
-            evidence=_error_evidence(g, run),
-            stamp=current_stamp(),
-            commit_sha=run.commit_sha,
-            source=url,
-            vcs={"vcs.repository.url.full": url} if url else {},
-        )
-        for g in groups
-    ]
+    at = now or datetime.now(UTC)
+    events = [_error_event(repo, run, g, at) for g in groups]
     stored = await _insert_events(session, events)
     _deliver_after_commit(session, stored, settings, root)
     return stored
+
+
+def _error_event(repo: Any, run: Any, group: dict[str, Any], at: datetime) -> EngineEvent:
+    from .snapshot import current_stamp
+
+    url = _public_url(repo.url)
+    return EngineEvent(
+        id=event_id(
+            repo.id, "new_error_group", run.workload_name, run.environment, group["group_key"]
+        ),
+        kind="new_error_group",
+        repo_id=repo.id,
+        component=None,
+        severity=_ERROR_SEVERITY.get(group["level"], "high"),
+        occurred_at=at,
+        evidence=_error_evidence(group, run),
+        stamp=current_stamp(),
+        commit_sha=run.commit_sha,
+        source=url,
+        vcs={"vcs.repository.url.full": url} if url else {},
+    )
 
 
 def _error_evidence(group: dict[str, Any], run: Any) -> dict[str, Any]:
