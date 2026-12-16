@@ -154,6 +154,18 @@ def test_exported_symbols_carry_the_file_that_exports_them(tmp_path: Path) -> No
         assert flags[node] == "", node
 
 
+def test_a_symbol_exported_only_through_a_cycle_is_flagged(tmp_path: Path) -> None:
+    files = {
+        "package.json": json.dumps({"name": "lib", "main": "./src/main.ts"}),
+        "src/main.ts": "export { z } from './r';\n",
+        "src/r.ts": "export const y = 1;\nexport * from './f';\n",
+        "src/f.ts": "export { y as z } from './g';\n",
+        "src/g.ts": "export * from './r';\n",
+    }
+    graph = build_fixture(tmp_path, files).graph()
+    assert graph.nodes["src/r.ts::y"]["public_api"] == "src/main.ts"
+
+
 def test_maven_published_module_flags_public_api(tmp_path: Path) -> None:
     files = {
         "pom.xml": (
@@ -587,6 +599,17 @@ def test_a_dashed_gem_name_reads_as_path_separators(tmp_path: Path) -> None:
     assert flags["lib/rack/protection.rb::Rack"] == "lib/rack/protection.rb"
     assert flags["lib/rack/protection.rb::Rack::Protection"] == "lib/rack/protection.rb"
     assert flags["lib/rack/protection.rb::Protection::new"] == "lib/rack/protection.rb"
+
+
+def test_a_ruby_method_named_star_is_public_api(tmp_path: Path) -> None:
+    flags = build_files(
+        tmp_path,
+        {
+            "vec.gemspec": _GEMSPEC.format(name="vec"),
+            "lib/vec.rb": "def *(a, b)\n  a\nend\n",
+        },
+    )
+    assert flags["lib/vec.rb::*"] == "lib/vec.rb"
 
 
 def test_a_lib_without_a_gemspec_stamps_nothing(tmp_path: Path) -> None:
