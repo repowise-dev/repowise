@@ -28,9 +28,9 @@ from .paths import (
     _PROSE_EXTENSIONS,
     PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
+    _is_compiled_source,
     _is_low_for_path,
     _is_low_severity_path,
-    _is_native_source,
     is_public_client_key,
 )
 from .patterns import (
@@ -54,6 +54,7 @@ from .refinements import (
     _weak_hash_is_an_id,
 )
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
+from .value_names import may_name_something
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -151,7 +152,7 @@ def scan_source(
     # search rejects has no matching line, and most files are such.
     is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
-    is_native = _is_native_source(file_path)
+    is_compiled = _is_compiled_source(file_path)
     tls_lines: list[set[int] | None] = []
     scan_lines = lines if _ANY_PATTERN.search(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
@@ -164,7 +165,7 @@ def scan_source(
                 continue
             if secrets_only and kind not in SECRET_KINDS:
                 continue
-            if (is_python or is_native) and kind in _JS_ONLY_KINDS:
+            if (is_python or is_compiled) and kind in _JS_ONLY_KINDS:
                 continue
             if kind in _MASKED_KINDS:
                 match = pattern.search(masked_line(lineno, line))
@@ -184,7 +185,7 @@ def scan_source(
                 if match and _weak_hash_is_an_id(line, mask()[1], lineno, match.start()):
                     match = None
                 # ``static Error md5(...)`` and ``constexpr Sha1()`` define the hash.
-                if match and is_native:
+                if match and is_compiled:
                     above = mask()[1][max(0, lineno - 4) : lineno - 1]
                     before = "\n".join([*above, masked_line(lineno, line)[: match.start()]])
                     if _is_native_declaration(before):
@@ -214,6 +215,8 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
+                    if kind in _KEYWORD_KINDS and may_name_something(kind, value, name):
+                        severity = "low"
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:

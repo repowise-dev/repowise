@@ -1,0 +1,173 @@
+"""Whether a keyword secret's value is the name of something, not a credential.
+
+``INVALID_PASSWORD = "invalidPasswordMessage"`` is a message key and
+``CLAIM_TOKEN_FORMAT = "urn:ietf:params:oauth:token-type:jwt"`` a format id. The
+value alone does not settle it (``correctHorseBattery`` is a password), so a
+camelCase or joined value counts as a name only beside evidence from the name it
+is assigned to: it repeats that name's words, or the name says it holds a claim,
+a header or a message.
+"""
+
+from __future__ import annotations
+
+import re
+
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_RUN = re.compile(r"[A-Za-z0-9]+")
+# Letters and the marks that join the words of a name.
+_JOINED_LETTERS = re.compile(r"[A-Za-z]+(?:[-_.:+/]?[A-Za-z]+)*")
+_WORD_MAX = 20  # a longer run of letters is as random as any key
+
+# ``logout+jwt``, ``lightweight.claim``, ``.data-api``, ``acme-panel-access-v1``.
+_JOINED_LOWER_WORDS = re.compile(
+    rf"[._-]?[a-z]{{1,{_WORD_MAX}}}(?:[-_.:+/][a-z]{{1,{_WORD_MAX}}})+(?:[-_.:/]v\d{{1,2}})?"
+)
+# ``_Display``, ``.active``: a suffix a name is built with.
+_AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
+# ``[link removed]``: what is shown where a value was.
+_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?: [a-z]+)*\]")
+# A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``) or a CSS
+# variable (``var(--accent, #61a8ff)``), read when the page is drawn.
+_MARKUP_EXPRESSION = re.compile(
+    r"@(?:Model|Context|ViewBag|ViewData|TempData|Url|Html|Request|User|T)[.(\[].*"
+    r"|@[A-Za-z]+(?:\.[A-Za-z]+){2,}|var\(--.*"
+)
+# ``smallrye.config.source.keystore.kc-default.password``: a settings path of
+# three or more parts whose last one names the setting.
+_PASSWORD_SETTING_PATH = re.compile(
+    r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\.(?:[a-z0-9]+[_-])*(?:password|passwd|pwd)"
+)
+_URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
+
+_MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
+# Keys a vendor issues to sit in client code: PostHog's project key, a
+# publishable Stripe-style key, a public Mapbox token.
+_PUBLIC_CLIENT_KEY = re.compile(r"phc_\w{30,}|pk_(?:live|test)_\w+|pk\.eyJ[\w.-]+")
+
+_CREDENTIAL_WORDS = frozenset({"key", "password", "passwd", "pwd", "secret", "token"})
+# Words of a name that say its value is an identifier or a text, not a secret.
+_ROLE_WORDS = frozenset(
+    {
+        "attr", "attribute", "claim", "column", "cookie", "err", "error", "field", "format",
+        "header", "label", "message", "msg", "param", "parameter", "placeholder", "prop",
+        "property", "type",
+    }
+)  # fmt: skip
+# Words a message has and a passphrase of random words does not.
+_GRAMMAR_WORDS = frozenset(
+    {"a", "an", "and", "be", "by", "for", "from", "in", "is", "must", "not", "of", "or", "the",
+     "to", "was", "with"}
+)  # fmt: skip
+_MESSAGE_WORDS_MIN = 6
+
+
+def words_of(name: str) -> list[str]:
+    """The lowercase words of a camelCase, snake_case, kebab-case or dotted *name*."""
+    return [word.lower() for word in _WORD.findall(name)]
+
+
+def _is_wordy(run: str) -> bool:
+    """Whether an alphanumeric *run* reads as words, a short part or a date, not a key."""
+    if len(run) <= 5 or (run.isdigit() and len(run) <= 8):
+        return True
+    run = re.sub(r"(?<=[A-Za-z]{2})\d{1,2}\Z", "", run)  # ``oauth2``
+    words = words_of(run)
+    return (
+        run.isalpha()
+        and all(2 <= len(word) <= _WORD_MAX for word in words)
+        and len(run) >= 3 * len(words)
+    )
+
+
+def _repeats(words: list[str], name_words: list[str]) -> bool:
+    """Whether *words* hold every one of *name_words* in order.
+
+    A name's word may be spelled as several (``NOTMATCH`` in ``notMatch``).
+    """
+    at = 0
+    for name_word in name_words:
+        while at < len(words):
+            end, joined = at, ""
+            while end < len(words) and len(joined) < len(name_word):
+                joined += words[end]
+                end += 1
+            at += 1
+            if joined == name_word:
+                at = end
+                break
+        else:
+            return False
+    return True
+
+
+def _is_path_to(value: str, name_words: list[str]) -> bool:
+    """Whether a dotted *value* ends in the name it is assigned to.
+
+    ``ResetPassword = "Acme.Users.ResetPassword"``
+    """
+    *path, last = value.split(".")
+    return bool(path) and all(part.isalpha() for part in path) and words_of(last) == name_words
+
+
+def _is_message(value: str) -> bool:
+    """A text of six or more words with a grammar word: an error message or a label."""
+    words = value.split()
+    return len(words) >= _MESSAGE_WORDS_MIN and not _GRAMMAR_WORDS.isdisjoint(
+        word.strip(".,;:!?").lower() for word in words
+    )
+
+
+def names_something(kind: str, value: str, name: str) -> bool:
+    """Whether *value*, assigned to *name*, is an identifier or a message."""
+    if _is_message(value) or _MARKUP_EXPRESSION.fullmatch(value):
+        return True
+    if _URI.match(value):
+        return all(map(_is_wordy, _RUN.findall(value)))
+    is_password = kind == "hardcoded_password"
+    if (_PASSWORD_SETTING_PATH if is_password else _JOINED_LOWER_WORDS).fullmatch(value):
+        return True
+    if not is_password and any(
+        shape.fullmatch(value) for shape in (_AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION)
+    ):
+        return True
+    words, name_words = words_of(value), words_of(name)
+    if len(name_words) > 1 and _is_path_to(value, name_words):
+        return True
+    if len(words) < 2 or not name_words or not _JOINED_LETTERS.fullmatch(value):
+        return False
+    # A variable (``newPassword = "newPasswordString"``) may hold the value itself.
+    is_constant = name == name.upper()
+    if is_password:
+        # ``adminPasswordMessage`` goes on past the keyword; ``myAdminPassword``
+        # may be the password (:func:`may_name_something`).
+        return (
+            is_constant
+            and len(name_words) > 1
+            and words[-1] not in _CREDENTIAL_WORDS
+            and _repeats(words, name_words)
+        )
+    if _repeats(words, name_words):
+        return is_constant or not value.isalpha()
+    return not _ROLE_WORDS.isdisjoint(name_words) and all(map(_is_wordy, _RUN.findall(value)))
+
+
+def may_name_something(kind: str, value: str, name: str) -> bool:
+    """Whether *value* reads as an identifier but could be a weak credential.
+
+    Listed, and never raised as a leak: a password that repeats its own name
+    (``DB_ADMIN_PASSWORD = "myDbAdminPassword"``), or a key made of words that
+    names a credential (``API_TOKEN = "productionAccessKey"``). A vendor's
+    public client key is listed the same way, as a Google one is.
+    """
+    if _PUBLIC_CLIENT_KEY.fullmatch(value):
+        return True
+    words, name_words = words_of(value), words_of(name)
+    if len(words) < 2 or not _JOINED_LETTERS.fullmatch(value):
+        return False
+    if not all(map(_is_wordy, _RUN.findall(value))):
+        return False
+    if kind == "hardcoded_password":
+        return (len(name_words) > 1 and _repeats(words, name_words)) or (
+            not _ROLE_WORDS.isdisjoint(name_words)
+        )
+    return not _CREDENTIAL_WORDS.isdisjoint(words)
