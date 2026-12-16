@@ -154,4 +154,12 @@ SETTINGS: tuple[Setting, ...] = (
         "GitLab access token (api scope) that posts the CI summary as a merge-request note.",
         secret=True,
     ),
+    _e(
+        "REPOWISE_AZURE_TOKEN",
+        "str",
+        None,
+        "Azure DevOps personal access token (Code, read and write) that posts the CI summary "
+        "as a pull-request thread. Unset, the pipeline's System.AccessToken is used.",
+        secret=True,
+    ),
 )
