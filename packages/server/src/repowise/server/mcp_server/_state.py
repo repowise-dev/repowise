@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -23,9 +24,10 @@ _vector_store: Any = None
 _decision_store: Any = None
 _fts: Any = None
 _repo_path: str | None = None
-# Id of the row the served checkout's own store holds for it, when that store
-# holds exactly one (set by publish_served_repo_id). Only that row's live reads follow
-# ``_repo_path`` when its stored local_path differs; see _meta.served_root.
+# Id of the served checkout's row: the only one its own store holds, or the one
+# stored at its path in a configured database (set by publish_served_repo_id).
+# Only that row's live reads follow ``_repo_path`` when its stored local_path
+# differs; see _meta.served_root.
 _served_repo_id: str | None = None
 # When set, the server skips workspace auto-detection even if the path is
 # inside a workspace root. This backs the CLI's `--no-workspace` escape hatch.
@@ -224,8 +226,9 @@ async def publish_served_repo_id(session_factory: Any) -> None:
 
     The one row a repo-local store holds, else ``None``. Same rule as the CLI's
     moved-repo lookup: identity is inferred only from the served checkout's own
-    store, and only when it holds one repository. Every caller that serves a
-    checkout calls this, so live reads resolve its root the same way.
+    store, and only when it holds one repository. A configured database can hold
+    several, so there it is the row stored at exactly this path. Every caller
+    that serves a checkout calls this, so live reads resolve its root the same way.
     """
     global _served_repo_id
     from sqlalchemy import select
@@ -235,11 +238,15 @@ async def publish_served_repo_id(session_factory: Any) -> None:
     from repowise.core.persistence.models import Repository
 
     _served_repo_id = None
-    if not _repo_path or get_configured_db_url() is not None:
+    if not _repo_path:
         return
+    query = select(Repository.id).limit(2)
+    if get_configured_db_url() is not None:
+        paths = {_repo_path, str(Path(_repo_path).resolve())}
+        query = query.where(Repository.local_path.in_(paths))
     try:
         async with session_factory() as session:
-            rows = (await session.scalars(select(Repository.id).limit(2))).all()
+            rows = (await session.scalars(query)).all()
     except SQLAlchemyError:  # an optional identity never fails a read
         return
     _served_repo_id = rows[0] if len(rows) == 1 else None
