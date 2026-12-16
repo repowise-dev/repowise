@@ -27,13 +27,14 @@ _JOINED_LOWER_WORDS = re.compile(
 )
 # ``_Display``, ``.active``: a suffix a name is built with.
 _AFFIX = re.compile(rf"[._-][A-Za-z][a-z]{{1,{_WORD_MAX}}}")
-# ``[link removed]``: what is shown where a value was.
-_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?: [a-z]+)*\]")
-# A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``) or a CSS
-# variable (``var(--accent, #61a8ff)``), read when the page is drawn.
+# ``[link removed]``, ``[GTM_ID]``: what stands where a value was or will be.
+_BRACKETED_TEXT = re.compile(r"\[[A-Za-z]+(?:[ _][A-Za-z]+)*\]")
+# A Razor expression (``@Model.Script.ClientToken``, ``@Url.Action(``), a
+# translation lookup (``$t('accessKey')``) or a CSS variable (``var(--accent,
+# #61a8ff)``), read when the page is drawn.
 _MARKUP_EXPRESSION = re.compile(
     r"@(?:Model|Context|ViewBag|ViewData|TempData|Url|Html|Request|User|T)[.(\[].*"
-    r"|@[A-Za-z]+(?:\.[A-Za-z]+){2,}|var\(--.*"
+    r"|@[A-Za-z]+(?:\.[A-Za-z]+){2,}|\$t\(.*|var\(--.*"
 )
 # ``smallrye.config.source.keystore.kc-default.password``: a settings path of
 # three or more parts whose last one names the setting.
@@ -43,11 +44,13 @@ _PASSWORD_SETTING_PATH = re.compile(
 _URI = re.compile(r"(?:urn:|[a-z][a-z0-9+.-]*://)[^\s@?]+\Z")
 
 _MEMBER_EXPRESSION = re.compile(r"@[a-z]+(?:[A-Z][a-z]+)*\.[A-Za-z]+")
+# The code after a string that ends in the keyword (``'?token=' + token``).
+_CODE_AFTER_STRING = re.compile(r"\s*\+\s.*")
 # A leading ``--`` is a CSS custom property or a CLI flag.
 _FLAG = re.compile(r"--.*")
-_PASSWORD_NAME_SHAPES = (_MARKUP_EXPRESSION, _FLAG, _PASSWORD_SETTING_PATH)
+_PASSWORD_NAME_SHAPES = (_MARKUP_EXPRESSION, _CODE_AFTER_STRING, _FLAG, _PASSWORD_SETTING_PATH)
 _SECRET_NAME_SHAPES = (
-    _MARKUP_EXPRESSION, _FLAG, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
+    _MARKUP_EXPRESSION, _CODE_AFTER_STRING, _FLAG, _JOINED_LOWER_WORDS, _AFFIX, _BRACKETED_TEXT, _MEMBER_EXPRESSION,
 )  # fmt: skip
 # Keys a vendor issues to sit in client code: PostHog's project key, a
 # publishable Stripe-style key, a public Mapbox token.
@@ -70,7 +73,7 @@ _GRAMMAR_WORDS = frozenset(
 _MESSAGE_WORDS_MIN = 6
 # A word, a number, an error code (``PL00073``) or a format slot: a password's
 # mixed segment (``8Qv2#N4r``) is none of them.
-_MESSAGE_WORD = re.compile(r"[A-Za-z][A-Za-z_'/-]*|[A-Z]*\d*|%\(\w+|[%{]\w*[}]?")
+_MESSAGE_WORD = re.compile(r"[A-Za-z][A-Za-z_'/-]*|[A-Z]*\d*|%\(\w+\)?s?|[%{]\w*[}]?")
 
 
 def words_of(name: str) -> list[str]:
@@ -134,11 +137,14 @@ def _is_path_to(value: str, name_words: list[str]) -> bool:
 
 
 def _is_message(value: str) -> bool:
-    """A text of six or more words with a grammar word: an error message or a label."""
+    """A text of six or more words, two of them grammar words or format slots.
+
+    One alone (``correct horse and battery staple pony``) may sit in a passphrase.
+    """
     words = [word.strip(".,;:!?\"'()") for word in value.split()]
     return (
         len(words) >= _MESSAGE_WORDS_MIN
-        and not _GRAMMAR_WORDS.isdisjoint(word.lower() for word in words)
+        and sum(word.lower() in _GRAMMAR_WORDS or word[:1] in "%{" for word in words) > 1
         and all(_MESSAGE_WORD.fullmatch(word) for word in words)
     )
 

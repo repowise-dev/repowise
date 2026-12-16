@@ -2568,6 +2568,9 @@ class TestValueNamesSomething:
             '<form asp-route-token="@Context.Request.Query["token"]">\n',
             'var accentToken = "var(--accent, #61a8ff)";\n',
             "const REDACTED_LINK_TOKEN = '[link removed]';\n",
+            'private const string IdToken = "[GTM_ID]";\n',
+            "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
+            'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
             # A message and a slot a tool fills in.
             'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
             'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
@@ -2595,6 +2598,7 @@ class TestValueNamesSomething:
             'WEBHOOK_SECRET = "https://hooks.acme.dev/services/7f3a/92e1/4b6d/8c20"\n',
             'PASSWORD = "oak and river cloud amber stone 8Qv2#N4r"\n',
             'PASSWORD = "p9!{salt}!q5"\n',
+            'PASSWORD = "correct horse and battery staple pony"\n',
             'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
         ],
     )
@@ -2616,6 +2620,13 @@ class TestValueNamesSomething:
     def test_a_value_that_could_be_either_rates_low(self, source: str) -> None:
         assert [severity for _kind, severity in self._found(source)] == ["low"]
 
+
+    def test_a_password_in_a_markup_comment_is_an_example(self) -> None:
+        user = '<User name="a" password="Tr0ub4dor&amp;3x"/>\n'
+        assert self._found(f"<!-- {user}{user}-->\n", "data/users.xml") == []
+        assert self._found(f"<!-- demo -->\n{user}", "data/users.xml") == [
+            ("hardcoded_password", "high")
+        ]
 
     def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
         # A nested repeat over letters made this take seconds.
@@ -2640,7 +2651,8 @@ class TestConstantCommands:
 
     @pytest.mark.parametrize(
         "call",
-        ["require('child_process').execSync(cmd);\n", "execSync(cmd);\n", "execSync('ls ' + dir);\n", "execSync(`ls ${dir}`);\n"]
+        ["require('child_process').execSync(cmd);\n", "execSync(cmd);\n", "execSync('ls ' + dir);\n",
+         "execSync('ls $DIR');\n", "execSync(`ls ${dir}`);\n"]
     )
     def test_a_built_command_stays_high(self, call: str) -> None:
         assert self._severities(call) == ["high"]
