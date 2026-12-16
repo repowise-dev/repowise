@@ -157,7 +157,8 @@ Windows in CI.
 
 The gates (`repowise coverage check`, `doc-drift --check`, `security check`,
 `health check`, `risk`) need only git: no index, database, model or key. See
-[Repowise in CI](CI.md).
+[Repowise in CI](CI.md), and [Air-gapped CI](CI.md#air-gapped-ci) for a
+package mirror and committed templates.
 
 A job that builds an index:
 

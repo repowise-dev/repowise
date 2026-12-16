@@ -3,21 +3,106 @@
 This page helps you connect repowise to the systems your code runs in and is
 tracked in (an error tracker, the production database, an issue tracker), so
 your agent sees what the code does in production and which changes fixed real
-bugs. It also shows how to write your own. A plugin is a Python package that
-repowise imports at startup. It can also add CLI
-commands, MCP tools, pipeline hooks and model providers, or plug into a named
-seam such as an event sink, a report section or an authenticator. You never
-fork repowise to do it.
+bugs. It also shows how to build your own plugins on repowise.
 
-This page is about those Python plugins. The agent plugins for Claude Code,
+This page is about Python plugins. The agent plugins for Claude Code,
 Codex and Cursor, which add slash commands, skills and hooks to your agent,
 are in [Agent integrations](../agent/INTEGRATIONS.md) and
 [Claude Code slash commands](../agent/CLAUDE_CODE_COMMANDS.md).
 
-The [plugin reference](PLUGINS_REFERENCE.md) has the full contract for every
-seam, the failure rules, the settings and sync details, and the testing
-helpers. The evidence, issue and settings contracts hold for every 0.64.x
-release. Read [Stability](#stability) before you publish.
+## Build on Repowise
+
+A plugin is a Python package that repowise imports at startup. With one you
+add your own integrations, agent tools, report sections and access rules, and
+ship them as a package, without forking repowise. Plugins run inside the
+repowise process with its full privileges, so install only plugins you trust.
+
+### Seams
+
+A seam is a named point where repowise uses an implementation you register.
+For a "one" seam you choose the implementation with `REPOWISE_SEAM_<NAME>`.
+For an "every" seam, registering is enough. The
+[extension points catalog](PLUGINS_REFERENCE.md#extension-points-catalog) has
+each seam's registry, timing, failure rule and source file.
+
+| Seam | Use it to |
+|------|-----------|
+| `cli-command`, `mcp-tool`, `pipeline-hook`, `llm-provider`, `embedder` | Add commands, agent tools, phase callbacks and model providers ([registries](PLUGINS_REFERENCE.md#registries)) |
+| `storage-migration` | Create and change your own tables ([storage revisions](PLUGINS_REFERENCE.md#storage-revisions)) |
+| `event-sink` | Deliver events (component moves, new high security findings, health regressions, new production errors) |
+| `index-persistence` | Write your own records inside each index write's transaction |
+| `report-section`, `report-renderer` | Add a section to `repowise report`, or write it in another format |
+| `first-look-section` | Add a section to `repowise report repo` |
+| `change-outcome`, `change-metadata` | Supply outcomes and metadata for change records |
+| `profile-format` | Read a profile or benchmark file format in `repowise evidence add` |
+| `evidence-source` | Fetch runtime evidence from a service ([guide](PLUGINS_REFERENCE.md#writing-an-evidence-source)) |
+| `issue-source` | Link commits to tracker issues ([guide](PLUGINS_REFERENCE.md#writing-an-issue-source)) |
+| `suspect-signal` | Add a signal to `repowise suspects` |
+| `advisory-source` | Read an advisory file for `repowise packages import` |
+| `document-extractors` | Turn an unsupported file type into Markdown ([rules](PLUGINS_REFERENCE.md#document-extractors)) |
+| `team-directory` | Read team membership for declared owners |
+| `authenticator`, `authorizer` | Sign in callers of `repowise serve` and decide what they reach ([guide](PLUGINS_REFERENCE.md#authenticator-and-authorizer)) |
+| `chat-tools`, `chat-store`, `chat-hooks`, `chat-dataset`, `chat-view` | Change chat's tools, storage, turn hooks, datasets and views |
+
+### Start
+
+```bash
+repowise plugins new event-sink --name alerts
+pip install -e repowise-alerts
+```
+
+`repowise plugins new` writes a package for `authorizer`, `event-sink`,
+`evidence-source`, `issue-source`, `mcp-tool` or `report-section`. It has a
+working stub, a contract test, a README and an `AGENTS.md` that walks you (or
+a coding agent) through finishing it, with the seam's contract copied from the
+repowise you have installed. For another seam, start from
+[`examples/plugins/hello`](../../examples/plugins/hello/) and the
+[reference](PLUGINS_REFERENCE.md).
+
+### Test
+
+```bash
+repowise plugins check
+pytest
+```
+
+`repowise plugins check` checks every registration of every loaded plugin
+against its seam's contract without calling it, so it needs no service or
+credentials. It prints each broken rule with its fix and exits 1 on a failure.
+The generated test runs the same checks through `assert_plugin_passes`. See
+[Check the contracts](PLUGINS_REFERENCE.md#check-the-contracts) and
+[Testing a plugin](PLUGINS_REFERENCE.md#testing-a-plugin).
+
+### Ship
+
+Build a wheel and publish it to any package index, PyPI or your own private
+index. Users install it into the environment repowise runs from, and repowise
+finds it through its `repowise.plugins` entry point with no other setup.
+
+```bash
+python -m build
+python -m twine upload dist/*    # add --repository-url for a private index
+pip install --index-url https://pypi.example.com/simple repowise-alerts
+```
+
+The wheel file installs directly too. Naming and listing your plugin are in
+[Publishing](#publishing).
+
+### Stability
+
+`PLUGIN_API_VERSION` (1 in 0.64) is the version of the plugin API. Within a
+minor release, such as every 0.64.x, a seam or registry only gains things, so
+a plugin built on 0.64.0 keeps working. The evidence-source and issue-source
+seams, the `repowise-evidence-v1` document, the error export formats and
+plugin settings are guaranteed contracts for the whole minor. A breaking
+change waits for the next minor, bumps `PLUGIN_API_VERSION` and is named in
+[CHANGELOG.md](../CHANGELOG.md). Set `MIN_PLUGIN_API_VERSION` in your module
+to the oldest API your plugin works with, and run `repowise plugins check`
+after each upgrade. [The version policy](PLUGINS_REFERENCE.md#stability) says
+what counts as breaking.
+
+Need a seam that does not exist yet? See
+[Proposing a new seam](PLUGINS_REFERENCE.md#proposing-a-new-seam).
 
 ## Connect your running system
 
@@ -188,7 +273,7 @@ search GitHub for the `repowise-plugin` topic or PyPI for the
 
 ## Write your own plugin
 
-Everything below gets you from nothing to a working, published plugin.
+Ideas for a first plugin, and the smallest one written by hand.
 
 ### What a plugin can do
 
@@ -209,24 +294,6 @@ Everything below gets you from nothing to a working, published plugin.
 | Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, use [`repowise-postgres`](#postgres) |
 | Production errors | `evidence-source` | Reads an error tracker's issues on a schedule and stores them as production `error_event` runs, each placed on the function that raised it. For Sentry, use [`repowise-sentry`](#sentry) |
 | Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
-
-### Quickstart
-
-Let repowise write the package for you. It installs, loads and passes the
-contract checks before you change a line:
-
-```bash
-repowise plugins new issue-source --name mytracker
-pip install -e repowise-mytracker
-repowise plugins check
-```
-
-`repowise plugins new` takes `issue-source`, `evidence-source` or
-`authorizer`. The package has a working stub, a test, and an `AGENTS.md` that
-walks you (or a coding agent) through turning the stub into the real thing,
-with the seam's contract copied from the repowise you have installed.
-`repowise plugins check` prints any rule your implementations break and how to
-fix it. See [Check the contracts](PLUGINS_REFERENCE.md#check-the-contracts).
 
 ### A complete example
 
@@ -281,63 +348,16 @@ Register inside `register()`, not at module import time, so a test can import
 your module without side effects. To try a module without installing it, see
 [Loading a plugin](PLUGINS_REFERENCE.md#loading-a-plugin).
 
-### Seams
-
-A seam is a named point where repowise uses an implementation you register.
-For a "one" seam you can choose the implementation with `REPOWISE_SEAM_<NAME>`;
-for an "every" seam, registering is enough. The
-[extension points catalog](PLUGINS_REFERENCE.md#extension-points-catalog) has
-each seam's registry, timing, failure rule and source file.
-
-| Seam | Use it to |
-|------|-----------|
-| `cli-command`, `mcp-tool`, `pipeline-hook`, `llm-provider`, `embedder` | Add commands, agent tools, phase callbacks and model providers ([registries](PLUGINS_REFERENCE.md#registries)) |
-| `storage-migration` | Create and change your own tables ([storage revisions](PLUGINS_REFERENCE.md#storage-revisions)) |
-| `event-sink` | Deliver events (component moves, new high security findings, health regressions, new production errors) |
-| `index-persistence` | Write your own records inside each index write's transaction |
-| `report-section`, `report-renderer` | Add a section to `repowise report`, or write it in another format |
-| `first-look-section` | Add a section to `repowise report repo` |
-| `change-outcome`, `change-metadata` | Supply outcomes and metadata for change records |
-| `profile-format` | Read a profile or benchmark file format in `repowise evidence add` |
-| `evidence-source` | Fetch runtime evidence from a service ([guide](PLUGINS_REFERENCE.md#writing-an-evidence-source)) |
-| `issue-source` | Link commits to tracker issues ([guide](PLUGINS_REFERENCE.md#writing-an-issue-source)) |
-| `suspect-signal` | Add a signal to `repowise suspects` |
-| `advisory-source` | Read an advisory file for `repowise packages import` |
-| `document-extractors` | Turn an unsupported file type into Markdown ([rules](PLUGINS_REFERENCE.md#document-extractors)) |
-| `team-directory` | Read team membership for declared owners |
-| `authenticator`, `authorizer` | Sign in callers of `repowise serve` and decide what they reach ([guide](PLUGINS_REFERENCE.md#authenticator-and-authorizer)) |
-| `chat-tools`, `chat-store`, `chat-hooks`, `chat-dataset`, `chat-view` | Change chat's tools, storage, turn hooks, datasets and views |
-
 ### Publishing
 
 1. Name the distribution `repowise-<thing>` (for example `repowise-backstage`)
    and the import package `repowise_<thing>`, so users find it and it does not
    collide with repowise's own `repowise` namespace.
 2. Depend on `repowise` with a lower bound on the version you tested against.
-3. Build and upload to PyPI:
-
-   ```bash
-   pip install build twine
-   python -m build
-   python -m twine upload dist/*
-   ```
-
+3. Build and upload it as in [Ship](#ship).
 4. In your README, give the install line, the seam names or commands you add,
    and any `REPOWISE_SEAM_<NAME>` value a user sets.
 5. Add the `repowise-plugin` keyword to your `pyproject.toml` and the
    `repowise-plugin` topic to your GitHub repository, so people searching for
    plugins find it. A package from `repowise plugins new` already has the
    keyword.
-
-### Stability
-
-The evidence-source and issue-source seams, the `repowise-evidence-v1`
-document, the error export formats and plugin settings do not break within
-0.64.x. A breaking change waits for a minor release, bumps
-`PLUGIN_API_VERSION` and is named in [CHANGELOG.md](../CHANGELOG.md). Set
-`MIN_PLUGIN_API_VERSION` in your module to the oldest version your plugin
-works with, and see [the version policy](PLUGINS_REFERENCE.md#stability) for
-what counts as breaking.
-
-Need a seam that does not exist yet? See
-[Proposing a new seam](PLUGINS_REFERENCE.md#proposing-a-new-seam).
