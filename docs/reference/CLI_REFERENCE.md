@@ -1518,11 +1518,14 @@ verdict (`pass`, `warn` or `fail`).
 
 ```bash
 repowise ci-summary DIR --gate NAME=EXIT_CODE... [--comment-file FILE] [--previous FILE] [--comment-key KEY]
+                      [--gitlab-note] [--azure-thread]
 ```
 
 - Each gate run with `--format github` or `--format markdown` while `REPOWISE_GATE_SUMMARY_DIR` names `DIR` leaves its result there. Each `--gate NAME=EXIT_CODE` reconciles one with its exit code. A gate that left nothing reads as could not evaluate.
 - `--comment-file` writes a pull-request comment that lists each gate's findings. `--previous` (the comment it replaces) adds how many were resolved since. `--comment-key` keeps one comment per working directory.
 - `--gitlab-note` posts that comment as one merge-request note, edited in place by later pipelines. It needs `REPOWISE_GITLAB_TOKEN`, `CI_API_V4_URL`, `CI_PROJECT_ID` and `CI_MERGE_REQUEST_IID`, and outside a merge request pipeline it posts nothing and says so on stderr.
+- `--azure-thread` posts that comment as one Azure Repos pull-request thread, edited in place by later runs. It needs `REPOWISE_AZURE_TOKEN` or `SYSTEM_ACCESSTOKEN`, and reads the pull request from `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_ID` and `SYSTEM_PULLREQUEST_PULLREQUESTID`. Outside an Azure Repos pull-request build it posts nothing and says so on stderr.
+- Posting never changes the exit code or the printed verdict. A refused token or an unreachable host is reported on stderr.
 
 ---
 

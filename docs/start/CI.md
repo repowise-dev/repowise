@@ -213,6 +213,40 @@ test:
 
 </details>
 
+## Azure DevOps
+
+Run the gates in a pipeline that a build validation branch policy queues for
+each pull request, then post one thread with every gate's result:
+
+```yaml
+steps:
+  - checkout: self
+    fetchDepth: 0
+  - script: pip install repowise
+  - script: |
+      set +e
+      export REPOWISE_GATE_SUMMARY_DIR=repowise-summary
+      repowise doc-drift --check --format markdown; drift=$?
+      repowise security check --format markdown; security=$?
+      repowise ci-summary repowise-summary --gate doc-drift=$drift --gate security=$security --azure-thread
+      [ "$drift" -eq 0 ] && [ "$security" -eq 0 ]
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+```
+
+- **Thread.** `--azure-thread` posts one pull-request thread, and later runs
+  edit it and count the findings a push resolved. It is posted closed, so a
+  comment-resolution policy never waits on it. Outside an Azure Repos
+  pull-request build it posts nothing.
+- **Token.** The pipeline's `System.AccessToken` reaches a script only when
+  mapped into `env:` as above. Its build service account needs Contribute to
+  pull requests on the repository. A personal access token with the Code (Read
+  & write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`, takes
+  its place. A run edits only a thread its own token's account posted.
+- **Azure DevOps Server** works the same way. The collection URL comes from
+  the pipeline (`System.CollectionUri`), so an on-prem path such as
+  `/tfs/DefaultCollection` needs no setting.
+
 ## Other CI systems
 
 Fetch the target branch, run the commands, and let the exit code fail the

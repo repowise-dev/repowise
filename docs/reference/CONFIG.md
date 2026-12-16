@@ -1590,10 +1590,13 @@ setup runs as usual.
 | Variable | Default | What it does |
 |----------|---------|--------------|
 | `REPOWISE_GITLAB_TOKEN` | unset | GitLab access token (api scope) that posts the CI summary as a merge-request note. |
+| `REPOWISE_AZURE_TOKEN` | unset | Azure DevOps personal access token (Code: read and write) that posts the CI summary as a pull-request thread. Unset, the pipeline's System.AccessToken is used. |
 <!-- END GENERATED settings:env-health -->
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
+`REPOWISE_AZURE_TOKEN` is read by `repowise ci-summary --azure-thread`; set it
+as a secret pipeline variable ([CI.md](../start/CI.md#azure-devops)).
 
 ### Issue links
 

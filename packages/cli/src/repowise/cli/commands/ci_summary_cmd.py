@@ -9,6 +9,8 @@ verdict (``pass``, ``warn`` or ``fail``). Rendering is
 
 In GitLab CI, ``--gitlab-note`` posts the same comment as one merge-request
 note that later pipelines edit in place (:mod:`repowise.core.forges.gitlab_api`).
+In Azure Pipelines, ``--azure-thread`` does the same with one pull-request
+thread (:mod:`repowise.core.forges.azure_api`).
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ def post_gitlab_note(
     decide the job.
     """
     from repowise.core.ci.summary import comment_marker, render_comment
-    from repowise.core.forges.gitlab_api import GitLabClient, GitLabError, find_note, upsert_note
+    from repowise.core.forges.gitlab_api import GitLabClient, find_note, upsert_note
 
     env = os.environ if env is None else env
     iid = env.get("CI_MERGE_REQUEST_IID", "")
@@ -70,21 +72,120 @@ def post_gitlab_note(
             err=True,
         )
         return
-    try:
+
+    def run():
         with GitLabClient(api_url, token, transport=transport) as client:
             existing = find_note(client, project, int(iid), comment_marker(key))
             previous = existing.get("body") if existing else None
             body = render_comment(rows, previous=previous, key=key)
             note, created = upsert_note(client, project, int(iid), body, existing=existing)
-        note_id = note["id"]
-    except GitLabError as exc:
-        click.echo(f"Could not post the merge-request note. {exc}", err=True)
+        return note["id"], created
+
+    _report("merge-request note", run)
+
+
+#: A personal access token that posts the pull-request thread; else the
+#: pipeline's ``System.AccessToken``, mapped into the step as ``SYSTEM_ACCESSTOKEN``.
+AZURE_TOKEN_ENV = "REPOWISE_AZURE_TOKEN"
+_AZURE_PULL_REQUEST = "SYSTEM_PULLREQUEST_PULLREQUESTID"
+_AZURE_PLACE = ("SYSTEM_COLLECTIONURI", "SYSTEM_TEAMPROJECT", "BUILD_REPOSITORY_ID")
+
+
+def post_azure_thread(
+    rows, key: str = "", *, env: Mapping[str, str] | None = None, transport=None
+) -> None:
+    """Post *rows* as this pipeline's pull-request thread, or edit the one an
+    earlier run posted. Says on stderr what it did; never raises, so the gates
+    alone decide the job.
+    """
+    from repowise.core.forges.azure_api import (
+        AzureDevOpsClient,
+        edit_comment,
+        post_thread,
+        summary_comments,
+        threads_path,
+    )
+
+    env = os.environ if env is None else env
+    pull_request = env.get(_AZURE_PULL_REQUEST, "")
+    # Azure Pipelines building a GitHub or Bitbucket pull request sets the same
+    # variable to that host's own id.
+    provider = env.get("BUILD_REPOSITORY_PROVIDER", "TfsGit")
+    if not pull_request.isdigit() or provider != "TfsGit":
+        click.echo(
+            "Not an Azure Repos pull-request build, so no pull-request thread is posted.",
+            err=True,
+        )
         return
-    except (LookupError, TypeError, AttributeError) as exc:
+    token = env.get(AZURE_TOKEN_ENV) or env.get("SYSTEM_ACCESSTOKEN")
+    collection, project, repository = (env.get(name, "") for name in _AZURE_PLACE)
+    if not token or not collection or not project or not repository:
+        click.echo(
+            f"No pull-request thread: set {AZURE_TOKEN_ENV} or map System.AccessToken to "
+            f"SYSTEM_ACCESSTOKEN, and {', '.join(_AZURE_PLACE)} must all be set.",
+            err=True,
+        )
+        return
+    threads = threads_path(project, repository, int(pull_request))
+
+    def run():
+        with AzureDevOpsClient(collection, token, transport=transport) as client:
+
+            def edit(found, body):
+                thread_id, comment = found
+                edit_comment(client, threads, thread_id, comment["id"], body)
+                return {"id": thread_id}
+
+            answer, created = _edit_own_or_post(
+                key,
+                summary_comments(client, threads, _reference_marker(key)),
+                rows,
+                edit=edit,
+                post=lambda body: post_thread(client, threads, body),
+                previous=lambda found: found[1].get("content"),
+            )
+        return answer["id"], created
+
+    _report("pull-request thread", run)
+
+
+def _reference_marker(key: str) -> str:
+    from repowise.core.ci.summary import comment_marker, with_reference_markers
+
+    return with_reference_markers(comment_marker(key)).rstrip("\n")
+
+
+def _edit_own_or_post(key, candidates, rows, *, edit, post, previous):
+    """The comment in reference-marker form, edited into the token's own one or posted."""
+    from repowise.core.ci.summary import (
+        from_reference_markers,
+        render_comment,
+        with_reference_markers,
+    )
+    from repowise.core.forges.rest import edit_own_or_post
+
+    def render(earlier: str | None) -> str:
+        before = from_reference_markers(earlier) if earlier is not None else None
+        return with_reference_markers(render_comment(rows, previous=before, key=key))
+
+    return edit_own_or_post(candidates, previous=previous, render=render, edit=edit, post=post)
+
+
+def _report(what: str, run) -> None:
+    """Run *run* (returning the comment id and whether it was created) and say
+    on stderr what happened. Never raises."""
+    from repowise.core.forges.rest import ForgeApiError
+
+    try:
+        comment_id, created = run()
+    except ForgeApiError as exc:
+        click.echo(f"Could not post the {what}. {exc}", err=True)
+        return
+    except (LookupError, TypeError, AttributeError, ValueError) as exc:
         # A proxy or a page that is not the API can answer in the wrong shape.
-        click.echo(f"Could not post the merge-request note: unexpected answer ({exc!r}).", err=True)
+        click.echo(f"Could not post the {what}: unexpected answer ({exc!r}).", err=True)
         return
-    click.echo(f"{'Posted' if created else 'Updated'} merge-request note {note_id}.", err=True)
+    click.echo(f"{'Posted' if created else 'Updated'} {what} {comment_id}.", err=True)
 
 
 @click.command("ci-summary")
@@ -121,6 +222,12 @@ def post_gitlab_note(
     help="In a GitLab merge-request pipeline, post the comment as one merge-request "
     f"note that later pipelines edit in place. Needs {GITLAB_TOKEN_ENV}.",
 )
+@click.option(
+    "--azure-thread",
+    is_flag=True,
+    help="In an Azure Repos pull-request build, post the comment as one pull-request "
+    f"thread that later runs edit in place. Needs {AZURE_TOKEN_ENV} or SYSTEM_ACCESSTOKEN.",
+)
 def ci_summary_command(
     summary_dir: Path,
     gates: tuple[str, ...],
@@ -128,6 +235,7 @@ def ci_summary_command(
     comment_file: Path | None,
     comment_key: str,
     gitlab_note: bool,
+    azure_thread: bool,
 ) -> None:
     """Combine the gates' results: job-summary table, PR comment, verdict on stdout."""
     from repowise.core.ci.summary import (
@@ -151,4 +259,6 @@ def ci_summary_command(
         comment_file.write_text(body, encoding="utf-8")
     if gitlab_note:
         post_gitlab_note(rows, comment_key)
+    if azure_thread:
+        post_azure_thread(rows, comment_key)
     click.echo(combined_verdict(rows))
