@@ -18,7 +18,8 @@ Each row becomes a ``statement_stats`` entry. The statement's id is
 ``queryid`` as 16 hex digits, or a digest of the text when the export left
 ``queryid`` out. Rows of one statement for several users or databases add up
 to one entry (their mean is the summed time over the summed calls). The
-text goes through the v1 reader, which keeps it short and masks every value
+row total is unknown if any contribution lacks a readable ``rows`` value.
+The text goes through the v1 reader, which keeps it short and masks every value
 (``format_v1.statement_text``); ``pg_stat_statements`` has already replaced
 constants with ``$n``. Planning time is not read: the totals are execution
 time. The window starts at the earliest ``stats_since`` and ends at
@@ -154,6 +155,7 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
             "calls": 0,
             "total_ms": None,
             "rows": None,
+            "_rows_complete": True,
             "_mean": _number(_first(row, _MEAN)),
             "_parts": 0,
             "_timed_calls": 0,
@@ -171,6 +173,8 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     rows = _number(row.get("rows"))
     if rows is not None and rows == int(rows):
         entry["rows"] = (entry["rows"] or 0) + int(rows)
+    else:
+        entry["_rows_complete"] = False
     return True
 
 
@@ -178,6 +182,8 @@ def _finished(entry: dict[str, Any]) -> dict[str, Any]:
     """*entry* with its mean: the export's own for one row, else the summed
     time over the calls it covers (rows of several users and databases)."""
     parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
+    if not entry.pop("_rows_complete"):
+        entry["rows"] = None
     if parts > 1 or mean is None:
         total = entry["total_ms"]
         mean = total / timed if total is not None and timed else None
