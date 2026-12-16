@@ -17,7 +17,7 @@ import click
 from rich.markup import escape
 from rich.table import Table
 
-from repowise.cli.helpers import console
+from repowise.cli.helpers import console, warn
 from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 from repowise.core.settings import AREAS, Resolved, Setting, Source
 from repowise.core.settings.plugins import is_plugin_secret, set_secret_command
@@ -475,7 +475,8 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
     """
     warning = _msys_rewrite_warning(value)
     if warning:
-        console.print(f"  [yellow]{escape(warning)}[/yellow]")
+        # stderr via the shared helper, so --format json stdout stays pure JSON.
+        warn(escape(warning))
     _write("set", key, value, path, fmt)
 
 
