@@ -89,10 +89,10 @@ instead.
    and the SOQL and SOSL grammars Apex reads string-literal queries with),
    the fastembed model when the `local-embed` extra is installed, the web
    UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
-   when the mirror serves packages. Run it on the target's operating system
-   with the target's Python version, since pip reads dependency markers for
-   the machine it runs on. Linux wheels need glibc 2.34 or newer (RHEL 9,
-   Debian 12, Ubuntu 22.04). `--platform` names the target's glibc, and older
+   when the mirror serves packages. Run it on a machine with the target's
+   operating system, architecture and Python version, since pip reads
+   dependency markers for the machine it runs on. On Linux x86_64 and ARM64
+   the wheels need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04). `--platform` names the target's glibc, and older
    `manylinux` wheels are picked up too.
 3. Copy the folder across and set the variables the command prints, for
    example:

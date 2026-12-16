@@ -191,14 +191,18 @@ def _pip_platforms(tag: str | None) -> list[str]:
     pip matches only the tags it is given, and the wheels repowise needs are
     built for different glibc versions, so one tag never resolves them all.
     """
-    if tag is None:
+    if not tag:
         return []
     match = re.fullmatch(r"manylinux_2_(\d+)_(\w+)", tag)
     if match is None:
         return [tag]
     newest, arch = int(match[1]), match[2]
-    # manylinux2014 is 2_17, and pip adds manylinux2010 and manylinux1 to it.
-    return [f"manylinux_2_{n}_{arch}" for n in range(newest, 4, -1)] + [f"manylinux2014_{arch}"]
+    # x86 wheels go back to glibc 2.5, every other architecture starts at 2.17.
+    oldest = 5 if arch in ("x86_64", "i686") else 17
+    tags = [tag] + [f"manylinux_2_{n}_{arch}" for n in range(newest - 1, oldest - 1, -1)]
+    if newest >= 17:
+        tags.append(f"manylinux2014_{arch}")  # pip adds manylinux2010 and manylinux1 to it
+    return tags
 
 
 def write_manifest(directory: Path) -> int:

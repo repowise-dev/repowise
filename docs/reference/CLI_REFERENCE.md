@@ -2215,8 +2215,8 @@ Stage everything an air-gapped machine needs into `DIR`: the grammars that downl
 model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
 its version in `web/VERSION`).
 `--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
-`PIP_INDEX_URL`. Run it on the target's operating system with the target's Python version, since pip reads
-dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
 writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
 any part fails.
 

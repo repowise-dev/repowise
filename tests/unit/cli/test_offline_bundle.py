@@ -157,7 +157,14 @@ def test_a_glibc_platform_also_takes_wheels_for_older_glibc(arch: str) -> None:
     assert f"manylinux_2_35_{arch}" not in tags
 
 
+def test_a_glibc_older_than_2014_never_takes_2014_wheels() -> None:
+    assert "manylinux2014_x86_64" not in offline_cmd._pip_platforms("manylinux_2_12_x86_64")
+    assert "manylinux_2_5_x86_64" in offline_cmd._pip_platforms("manylinux_2_12_x86_64")
+    assert "manylinux_2_16_aarch64" not in offline_cmd._pip_platforms("manylinux_2_34_aarch64")
+
+
 def test_other_platforms_are_passed_as_given() -> None:
+    assert offline_cmd._pip_platforms("") == []
     assert offline_cmd._pip_platforms("win_amd64") == ["win_amd64"]
     assert offline_cmd._pip_platforms(None) == []
 
