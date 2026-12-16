@@ -154,10 +154,10 @@ def _plural(n: int, word: str) -> str:
 def _title(group: Group) -> str:
     secrets_only = group.theme == "security" and all(is_live_secret(u) for u in group.units)
     verb = "Remove live secrets" if secrets_only else _VERB[group.theme]
-    if group.small:
-        return f"{verb}: small fixes ({group.repo})"
-    where = f" in {group.component}" if group.component else ""
     part = f", part {group.part}" if group.part else ""
+    if group.small:
+        return f"{verb}: small fixes ({group.repo}){part}"
+    where = f" in {group.component}" if group.component else ""
     return f"{verb}{where} ({group.repo}){part}"
 
 

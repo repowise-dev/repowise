@@ -595,6 +595,10 @@ def test_a_fold_over_the_max_splits() -> None:
         "wp-app-small-fixes-complexity-2",
     ]
     assert all(p["effort"]["size_points"] <= 3 for p in got)
+    assert sorted(p["title"] for p in got) == [
+        "Reduce complexity: small fixes (app), part 1",
+        "Reduce complexity: small fixes (app), part 2",
+    ]
 
 
 def test_an_unknown_blast_radius_is_not_a_quick_win() -> None:
