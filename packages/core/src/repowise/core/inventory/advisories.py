@@ -173,9 +173,8 @@ def _mention(name: Any, version: Any, purl: Any, eco: Any = None) -> PackageMent
     name = p_name or name
     if not isinstance(name, str) or not name.strip():
         return None
-    version = version if isinstance(version, str) and version else p_version
-    if version and _PLACEHOLDER.search(version):
-        version = None
+    stated = (v for v in (version, p_version) if isinstance(v, str) and v)
+    version = next((v for v in stated if not _PLACEHOLDER.search(v)), None)
     return PackageMention(name.strip(), p_eco or _ecosystem(eco), version)
 
 

@@ -512,6 +512,12 @@ def test_a_build_placeholder_is_no_version(version):
         assert [m.version for m in parse_document(doc).mentions] == [None]
 
 
+def test_a_placeholder_gives_way_to_the_purl_version():
+    component = {"name": "x", "version": "${v}", "purl": "pkg:maven/g/x@1.2.3"}
+    doc = parse_document({"bomFormat": "CycloneDX", "components": [component]})
+    assert doc.mentions[0].version == "1.2.3"
+
+
 async def test_an_advisory_on_a_placeholder_version_is_undecided(session, tmp_path):  # noqa: F811
     package = {"name": "requests", "version": "@requests.version@", "ecosystem": "PyPI"}
     path = tmp_path / "scan.json"
