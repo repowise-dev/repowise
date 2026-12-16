@@ -315,8 +315,13 @@ def _cdx_advisory(vuln: dict, index: int) -> Advisory:
 
 
 def _cdx_target(ref: str, doc: dict, known: Collection[str]) -> str:
-    """The ``bom-ref`` or purl *ref* names. A BOM-Link (``urn:cdx:serial/version#ref``)
-    reaches *doc*'s component only when the serial and version are its own."""
+    """The ``bom-ref`` or purl *ref* names.
+
+    A BOM-Link (``urn:cdx:serial/version#ref``) to a plain ref reaches *doc*'s
+    component only when the serial and version are its own. One to a purl names
+    the package itself, so it holds whichever document it points at: a separate
+    VEX file links to its SBOM this way.
+    """
     if ref in known or not ref.startswith("urn:cdx:"):
         return ref
     bom, _, fragment = ref.partition("#")
@@ -364,12 +369,14 @@ def _cyclonedx_vex(doc: dict) -> SourceDocument:
     or ref it gives, so it is listed rather than dropped.
     """
     components = _cdx_refs(doc)
+    by_purl = {c["purl"]: ref for ref, c in components.items() if isinstance(c.get("purl"), str)}
     placed: dict[str, list[Advisory]] = {}
     cleared = 0
     for index, vuln in enumerate(_rows(doc["vulnerabilities"]), 1):
         advisory = _cdx_advisory(vuln, index)
         for entry in _cdx_affects(vuln):
             ref = _cdx_target(entry["ref"], doc, components.keys())
+            ref = by_purl.get(ref, ref)
             if _cdx_clears(vuln, entry, components.get(ref, {}).get("version")):
                 cleared += 1
             else:

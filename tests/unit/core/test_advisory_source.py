@@ -274,6 +274,15 @@ def test_a_cyclonedx_sbom_without_vulnerabilities_is_a_package_list(empty):
     assert parse_document(_vex(empty)).format == "cyclonedx"
 
 
+def test_a_purl_ref_lands_on_the_component_with_that_purl():
+    graph = [{"ref": "app", "dependsOn": ["c2"]}, {"ref": "c2", "dependsOn": ["c1"]}]
+    parsed = parse_document(
+        _vex([{"id": "CVE-1", "affects": [{"ref": "pkg:pypi/requests@2.31.0"}]}], dependencies=graph)
+    )
+    requests, _jinja2 = parsed.mentions  # no third mention beside the component
+    assert ([a.id for a in requests.advisories], requests.direct) == (["CVE-1"], False)
+
+
 def test_cyclonedx_vulnerabilities_without_an_id_stay_apart():
     _, found = _by_package(_vex([{"affects": [{"ref": "c1"}]}, {"affects": [{"ref": "c1"}]}]))
     assert found["requests"] == ["unidentified-1", "unidentified-2"]

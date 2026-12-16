@@ -213,3 +213,14 @@ def test_a_document_clearing_every_vulnerability_reads_as_checked(repo, tmp_path
     result = _invoke(["packages", "vulns", "--path", str(repo)])
     assert result.exit_code == 0, result.output
     assert "No advisory in the imported document applies" in result.output
+
+
+@pytest.mark.parametrize("affects", [[{"ref": "gone"}], []])
+def test_a_vulnerability_naming_no_component_is_listed_by_vulns(repo, tmp_path, affects):
+    path = _cyclonedx(tmp_path, vulnerabilities=[{"id": "CVE-1", "affects": affects}])
+    _invoke(["packages", "import", str(path), "--path", str(repo)])
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    (row,) = json.loads(result.output)["advisories"]
+    assert (row["id"], row["tier"]) == ("CVE-1", "unknown")
+    gated = _invoke(["packages", "vulns", "--path", str(repo), "--fail-on", "imported"])
+    assert gated.exit_code == 1 and "CVE-1" in gated.output
