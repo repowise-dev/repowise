@@ -97,6 +97,12 @@ def _is_plain(target: str) -> bool:
     return all(part.isidentifier() for part in name.split(".")) and (arity.isdigit() or not arity)
 
 
+def _only_plain(targets: set[str]) -> str:
+    """The one plain name in *targets*, else ``""``, an alias that is not read."""
+    target = next(iter(targets)) if len(targets) == 1 else ""
+    return target.removeprefix("global::") if _is_plain(target) else ""
+
+
 def usings_of(directives: Iterable[Directive]) -> Usings:
     directives = list(directives)
     aliases: dict[str, str] = {}
@@ -140,7 +146,11 @@ def project_imports(
         csproj = index.file_to_project.get(index.repo_path / path) if shared else None
         if csproj is not None:
             directives = (read_directive(i) for i in shared)
-            written.setdefault(csproj, []).extend(d for d in directives if d is not None)
+            written.setdefault(csproj, []).extend(
+                d._replace(target=d.target.removeprefix("global::"))
+                for d in directives
+                if d is not None
+            )
     props: SharedProps = {}
     shared_usings: SharedUsings = {}
     out = {}
@@ -167,11 +177,11 @@ def _msbuild_usings(
     project: MSBuildProject, properties: dict[str, str], shared: Iterable[str]
 ) -> Usings:
     """The usings of the project's SDK, its ``<Using>`` items and those of *shared* build files."""
-    special = project.static_usings | set(project.using_aliases.values())
+    special = project.static_usings.union(*project.using_aliases.values())
     namespaces = set(shared) | (project.project_usings - special)
     namespaces |= sdk_implicit_usings(project.sdk, properties)
     return Usings(
         tuple(sorted(namespaces - project.removed_usings)),
-        {alias: target for alias, target in project.using_aliases.items() if _is_plain(target)},
+        {alias: _only_plain(targets) for alias, targets in project.using_aliases.items()},
         tuple(sorted(project.static_usings)),
     )

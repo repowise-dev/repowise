@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ...external_calls import BoundType, ExternalBinding
-from .type_catalog import TypeCatalog
+from .type_catalog import TypeCatalog, with_enclosing
 from .usings import ProjectImports, Usings
 
 _GLOBAL = "global::"
@@ -112,9 +112,7 @@ class FileScope:
         imported = {ns for u in scopes for ns in u.namespaces if ns not in repo.namespaces}
         #: Namespaces known to be outside the repo, whose types need not be.
         self._external = imported | project.packages
-        self._external_prefixes = frozenset(
-            ns.rsplit(".", depth)[0] for ns in self._external for depth in range(ns.count(".") + 1)
-        )
+        self._external_prefixes = with_enclosing(self._external)
         self._levels: dict[int, tuple[tuple[tuple[str, ...], Usings], ...]] = {}
 
     # -- Public lookups ----------------------------------------------------

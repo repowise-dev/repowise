@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from ..external_calls import BoundType
 from ..models import Import
+from ..type_names import dotted_type_segments
 from .jvm_gradle import resolve_via_jvm_gradle_index
 from .jvm_workspace import JAVA_LANG_IMPLICIT_TYPES, classify_jvm_import, get_or_build_jvm_index
 
@@ -234,7 +235,7 @@ def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
     generated one, or a package's own from another artifact) reads as the
     wildcard's. A type named in lower case reads as a package.
     """
-    head = written.partition(".")[0]
+    head = dotted_type_segments(written)[0]
     if head[:1].islower():
         package = java_package_of(written)
         return BoundType(written, package, "qualified", "") if package != written else None

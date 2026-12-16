@@ -11,6 +11,8 @@ static calls, which no extension method can answer, and no instance call.
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
 from ..external_calls import BoundType, ExternalRefKind
 from ..languages.receiver_types import external_type_name
 from ..models import CallSite, Symbol, TypeMention
@@ -99,7 +101,7 @@ class CSharpTypeVisibility(CSharpScopes):
     ) -> str | None:
         """The type name *receiver* is declared with, ``""`` for a variable whose
         type is not read, None for no variable."""
-        head = receiver.partition(".")[0]
+        head = segments(receiver)[0]
         declared, _scope, declared_in = self._receiver_type_and_scope(
             held.path, caller_id, "csharp", head, line
         )
@@ -111,7 +113,7 @@ class CSharpTypeVisibility(CSharpScopes):
             head == receiver
             and declared_in == held.path
             # Another declaration of the name in this body writes no type.
-            and not any(start <= at <= end for at in held.variables.get(head, ()))
+            and not _any_within(held.variables.get(head, []), start, end)
             and external_type_name(declared) is None  # an array
             and name.isidentifier()
             # The scan keeps the last name only, and ``A.Request r`` is no ``Request``.
@@ -178,7 +180,7 @@ class CSharpTypeVisibility(CSharpScopes):
         """``(type, its name as written, member)`` for a path reading a static
         member of a non-repo type (``HttpContext.Current``, ``HttpStatusCode.OK``)."""
         held = self._csharp_file(file_path)
-        parts = path.split(".")
+        parts = segments(path)
         if held is None or self._csharp_is_variable(held, scope_id, parts[0]):
             return None
         found = held.scope.bind_prefix(path, self._csharp_scope(held, scope_id))
@@ -229,3 +231,9 @@ class CSharpTypeVisibility(CSharpScopes):
                 for base in classes.bases
             )
         )
+
+
+def _any_within(lines: list[int], start: int, end: int) -> bool:
+    """Whether one of the sorted *lines* falls in ``start..end``."""
+    at = bisect_left(lines, start)
+    return at < len(lines) and lines[at] <= end

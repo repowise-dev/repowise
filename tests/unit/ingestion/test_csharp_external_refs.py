@@ -545,3 +545,20 @@ class C
         (9, "call", "System.Collections.Generic.IList`1", "Add"),
         (11, "call", "System.Net.Http.HttpClient", "CancelPendingRequests"),
     }
+
+
+def test_project_wide_aliases(tmp_path: Path) -> None:
+    """Two conditioned items leave an alias unread, and neither imports a namespace."""
+    items = "".join(
+        f'<Using Include="{target}" Alias="T" Condition="\'$(TargetFramework)\' == \'{tfm}\'" />'
+        for target, tfm in (("System.Threading", "net8.0"), ("System.Timers", "net9.0"))
+    )
+    builder = _build(
+        tmp_path,
+        {
+            "A/A.csproj": _csproj(items=items),
+            "A/Global.cs": "global using Link = global::System.Uri;\n",
+            "A/C.cs": "using Vendor;\nclass C { Thread thread; T.Timer timer; Link link; }\n",
+        },
+    )
+    assert _refs(builder, "A/C.cs") == {(2, "type", "System.Uri", "")}

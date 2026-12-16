@@ -14,7 +14,7 @@ from typing import NamedTuple
 from ..external_calls import BoundType
 from ..models import Symbol, TypeMention
 from ..resolvers.dotnet.index import DotNetProjectIndex
-from ..resolvers.dotnet.type_catalog import type_catalog
+from ..resolvers.dotnet.type_catalog import type_catalog, with_enclosing
 from ..resolvers.dotnet.type_scope import Block, FileScope, RepoType, RepoTypes, Scope, segments
 from ..resolvers.dotnet.usings import (
     Directive,
@@ -208,9 +208,7 @@ class CSharpScopes:
         held = getattr(self, "_csharp_repo_types_held", None)
         if held is None:
             namespaces = frozenset(self._dotnet_index.namespace_map)
-            prefixes = frozenset(
-                ns.rsplit(".", depth)[0] for ns in namespaces for depth in range(ns.count(".") + 1)
-            )
+            prefixes = with_enclosing(namespaces)
             answers: dict[str, tuple[RepoType, ...]] = {}
 
             def named(name: str) -> tuple[RepoType, ...]:
@@ -275,6 +273,8 @@ def _mentioned_names(
     for mention in mentions:
         if mention.kind == "variable":
             variables.setdefault(mention.name, []).append(mention.line)
+    for lines in variables.values():
+        lines.sort()
     return (
         frozenset(m.name for m in mentions if m.kind == "parameter"),
         variables,

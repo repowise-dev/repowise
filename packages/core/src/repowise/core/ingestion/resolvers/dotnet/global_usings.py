@@ -13,6 +13,8 @@ from pathlib import Path
 
 from repowise.core.fs_walk import iter_glob
 
+from .msbuild import runtime_id
+
 # Default ImplicitUsings set for SDK ``Microsoft.NET.Sdk`` projects.
 # Source: dotnet/sdk repo, Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.Sdk.ImplicitNamespaceImports.props
 _DEFAULT_IMPLICIT_USINGS: frozenset[str] = frozenset(
@@ -49,10 +51,6 @@ _WORKER_IMPLICIT_USINGS = frozenset(
 )
 
 
-# ``net48`` among target frameworks; .NET 5 and later write a dot.
-_FRAMEWORK_TARGET_RE = re.compile(r"(?:^|;)\s*net[1-4]\d*\s*(?:;|$)")
-
-
 def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
     """The namespaces ``ImplicitUsings`` adds to a project of *sdk*, as the SDK
     itself picks them, given the project's literal *properties* (lower-cased
@@ -66,7 +64,7 @@ def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
     name = sdk.partition("/")[0].strip().lower()
     usings = set(_DEFAULT_IMPLICIT_USINGS)
     frameworks = properties.get("targetframework") or properties.get("targetframeworks", "")
-    if _FRAMEWORK_TARGET_RE.search(frameworks.lower()):
+    if any(runtime_id(tfm) == "dotnet-framework" for tfm in frameworks.split(";")):
         usings.discard("System.Net.Http")  # the SDK leaves it out for .NET Framework
     if name.endswith((".web", ".worker")):
         usings |= _WEB_IMPLICIT_USINGS if name.endswith(".web") else _WORKER_IMPLICIT_USINGS

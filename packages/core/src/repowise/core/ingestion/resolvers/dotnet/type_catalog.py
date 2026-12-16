@@ -20,9 +20,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
+from .msbuild import runtime_id
+
 CATALOG_PATH = Path(__file__).parent / "_data" / "types.json.gz"
 
-_FRAMEWORK_TFM = re.compile(r"(?:v|net)[1-4][\d.]*$")
 _CORE_TFM = re.compile(r"net(?:coreapp)?(\d+)\.\d")
 
 #: ``certain``: in every framework the project may target. ``possible``: in some.
@@ -46,6 +47,13 @@ def _arguments(spelled: str) -> range:
     return range(int(low), int(high or low) + 1)
 
 
+def with_enclosing(namespaces: Iterable[str]) -> frozenset[str]:
+    """*namespaces* and every namespace around them (``System.Web`` adds ``System``)."""
+    return frozenset(
+        ns.rsplit(".", depth)[0] for ns in namespaces for depth in range(ns.count(".") + 1)
+    )
+
+
 class TypeCatalog:
     """Lookups over the catalog. A set of framework versions is a bit mask."""
 
@@ -55,9 +63,7 @@ class TypeCatalog:
         self._held_in: dict[str, int] = {}
         self._members: dict[tuple[str, str, int], dict[str, list[_Taken]]] = {}
         #: Every namespace holding a type, and each one around it.
-        self.namespaces: frozenset[str] = frozenset(
-            ns.rsplit(".", depth)[0] for ns in self._types for depth in range(ns.count(".") + 1)
-        )
+        self.namespaces: frozenset[str] = with_enclosing(self._types)
 
     def frames_of(self, target_frameworks: Iterable[str]) -> int:
         """The catalogued versions standing for *target_frameworks* (``net8.0``,
@@ -73,7 +79,7 @@ class TypeCatalog:
         return mask
 
     def _standing_for(self, tfm: str) -> tuple[str, ...]:
-        if _FRAMEWORK_TFM.match(tfm):
+        if runtime_id(tfm) == "dotnet-framework":
             return ("net48",)
         if tfm.startswith("netstandard"):
             return ("netstandard2.1",) if tfm == "netstandard2.1" else ("netstandard2.0",)
