@@ -80,7 +80,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `max_file_pages` | unset | >= 0 | Most per-file pages to write; 0 means every file. Unset lets the repo size decide. |  |
 | `folder_coverage` | `[]` |  | Least share of files per folder that get their own page, as "glob=0.5". |  |
 | `enable_onboarding` | `true` |  | Write the onboarding pages. |  |
-| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
+| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
 | `embedding_model` | unset |  | The embedding model id. Unset uses the embedder's default. | `REPOWISE_EMBEDDING_MODEL` (wins over the file) |
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
@@ -1320,6 +1320,7 @@ The embedder is separate from the LLM provider.
 | `openrouter` | `OPENROUTER_API_KEY` | Routed through OpenRouter |
 | `ollama` | `OLLAMA_EMBEDDING_MODEL` | Local, no API key |
 | `edenai` | `EDENAI_API_KEY` | See [Eden AI](#eden-ai-hosted-with-an-eu-endpoint) |
+| `litellm` | `LITELLM_EMBEDDING_MODEL`, plus the cloud's own credentials | Bedrock, Azure OpenAI, Vertex or a gateway. See [Embeddings from your cloud](#embeddings-from-your-cloud-bedrock-azure-vertex) |
 | `mock` | n/a | No semantic search; default when no key is found |
 
 ```bash
@@ -1329,7 +1330,7 @@ repowise reindex --embedder gemini   # switch embedder and rebuild index
 
 Resolution, first match wins: `--embedder`, `REPOWISE_EMBEDDER`, the
 `embedder` pin in `.repowise/config.yaml`, the first key present (gemini,
-openai, openrouter, ollama, edenai), `embedder` in `~/.repowise/config.yaml`,
+openai, openrouter, ollama, litellm, edenai), `embedder` in `~/.repowise/config.yaml`,
 then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 
 - The pin records what built the vector store. `search`, `serve` and MCP use
@@ -1338,6 +1339,33 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+
+### Embeddings from your cloud (Bedrock, Azure, Vertex)
+
+The `litellm` embedder sends embedding calls to your own cloud account
+through the `repowise[litellm]` extra. `LITELLM_EMBEDDING_MODEL` names the
+model in LiteLLM's `<provider>/<model>` form and selects the embedder.
+Credentials are LiteLLM's standard variables. Titan, Cohere v3, OpenAI
+`text-embedding-*` and Vertex `text-embedding-00x` models have a known width.
+For any other model or deployment name, set `REPOWISE_EMBEDDING_DIMS`.
+
+```bash
+# AWS Bedrock
+export AWS_ACCESS_KEY_ID="..." AWS_SECRET_ACCESS_KEY="..." AWS_REGION_NAME="us-east-1"
+export LITELLM_EMBEDDING_MODEL="bedrock/amazon.titan-embed-text-v2:0"   # or bedrock/cohere.embed-english-v3
+repowise reindex --embedder litellm
+
+# Azure OpenAI
+export AZURE_API_KEY="..." AZURE_API_BASE="https://<resource>.openai.azure.com" AZURE_API_VERSION="2024-10-21"
+export LITELLM_EMBEDDING_MODEL="azure/<deployment>"
+export REPOWISE_EMBEDDING_DIMS=1536   # the deployment's model width
+repowise reindex --embedder litellm
+```
+
+Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
+`VERTEXAI_LOCATION`. For a self-hosted LiteLLM gateway, set
+`LITELLM_API_BASE` and its `LITELLM_API_KEY`. The key goes only to that
+gateway, never to a cloud API.
 
 ### Gemini Embedding 2
 
@@ -1407,7 +1435,7 @@ and carries on.
 | `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
-| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
+| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
 | `REPOWISE_EMBEDDING_MODEL` | unset |  | The embedding model id. Unset uses the embedder's default. | `embedding_model` (this wins) |
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
@@ -1422,7 +1450,8 @@ and carries on.
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_`, `LITELLM_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `LITELLM_EMBEDDING_MODEL` | LiteLLM embedding model (`bedrock/...`, `azure/...`, `vertex_ai/...`); also selects the `litellm` embedder |
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 

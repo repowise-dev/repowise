@@ -45,16 +45,21 @@ logger = logging.getLogger(__name__)
 EMBEDDER_KEY_ENVS: dict[str, tuple[str, ...]] = {
     name: PROVIDER_SPECS[name].api_key_envs
     for name in _BUILTIN_EMBEDDERS
-    if name in PROVIDER_SPECS and PROVIDER_SPECS[name].api_key_envs
+    # litellm's gateway key is optional; _litellm_kwargs passes it when set.
+    if name in PROVIDER_SPECS
+    and PROVIDER_SPECS[name].api_key_envs
+    and not PROVIDER_SPECS[name].keyless
 }
 
 # Detection order when nothing names an embedder, and the env var that counts
-# as evidence for each. Ollama needs no key, so an embedding model is its signal.
+# as evidence for each. Ollama and litellm need no key of ours, so an embedding
+# model is their signal.
 _DETECT_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("gemini", EMBEDDER_KEY_ENVS["gemini"]),
     ("openai", EMBEDDER_KEY_ENVS["openai"]),
     ("openrouter", EMBEDDER_KEY_ENVS["openrouter"]),
     ("ollama", ("OLLAMA_EMBEDDING_MODEL",)),
+    ("litellm", ("LITELLM_EMBEDDING_MODEL",)),
     ("edenai", EMBEDDER_KEY_ENVS["edenai"]),
 )
 
@@ -254,8 +259,9 @@ def embedding_model_for(name: str, repo_path: Path | str | None = None) -> str |
     for this embedder backend.
     """
     getenv = repo_getenv(repo_path)
-    if name == "ollama":
-        model = getenv("OLLAMA_EMBEDDING_MODEL") or getenv("REPOWISE_EMBEDDING_MODEL")
+    if name in ("ollama", "litellm"):
+        own = f"{name.upper()}_EMBEDDING_MODEL"
+        model = getenv(own) or getenv("REPOWISE_EMBEDDING_MODEL")
     else:
         model = getenv("REPOWISE_EMBEDDING_MODEL")
     if model:
@@ -335,9 +341,9 @@ def _gemini_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     return {"output_dimensionality": dims} if dims else {}
 
 
-def _openrouter_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
+def _width_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     # The model pin is read from the repo's .env, so its width must be too:
-    # a model outside OpenRouterEmbedder._DIMS is only accepted with one.
+    # a model outside the embedder's _DIMS is only accepted with one.
     lookup = repo_getenv(repo_path)
     kwargs: dict[str, Any] = {}
     dims = _positive_int("REPOWISE_EMBEDDING_DIMS", lookup)
@@ -349,11 +355,23 @@ def _openrouter_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     return kwargs
 
 
+def _litellm_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
+    kwargs = _width_kwargs(repo_path)
+    lookup = repo_getenv(repo_path)
+    api_base = lookup("LITELLM_API_BASE") or lookup("LITELLM_BASE_URL")
+    if api_base:
+        kwargs["api_base"] = api_base
+    if api_key := lookup("LITELLM_API_KEY"):
+        kwargs["api_key"] = api_key
+    return kwargs
+
+
 #: Constructor arguments only some embedders take.
 _EXTRA_KWARGS: dict[str, Callable[[Path | str | None], dict[str, Any]]] = {
     "ollama": _ollama_kwargs,
     "gemini": _gemini_kwargs,
-    "openrouter": _openrouter_kwargs,
+    "openrouter": _width_kwargs,
+    "litellm": _litellm_kwargs,
 }
 
 

@@ -90,7 +90,10 @@ instead.
    `repowise reindex --embedder ollama`. With the `local-embed` extra
    instead, include it in the wheel download (`repowise[local-embed]`), copy
    `~/.repowise/models` from a machine that ran `reindex --embedder
-   fastembed`, and set `HF_HUB_OFFLINE=1`.
+   fastembed`, and set `HF_HUB_OFFLINE=1`. An install that reaches an
+   internal embedding endpoint (a LiteLLM gateway, or Bedrock or Azure over a
+   private link) can use the `litellm` embedder instead (see
+   [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)).
 5. For the dashboard, run `repowise serve` once on a connected machine. It
    downloads the UI to `~/.repowise/web/`; copy that folder to the same path
    on the offline machine. `repowise serve` then runs from the cached copy
