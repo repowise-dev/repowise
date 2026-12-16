@@ -167,11 +167,12 @@ def _compile_items(include: str | None) -> list[str]:
 
 
 def conditioned_ids(root: ET.Element) -> set[int]:
-    """Ids of the elements a ``Condition`` applies to, itself or an ancestor's."""
+    """Ids of the elements that apply only to some builds: under a ``Condition``
+    (their own or an ancestor's), a ``<Choose>``'s ``<Otherwise>``, or a ``<Target>``."""
     return {
         id(element)
         for scope in root.iter()
-        if scope.get("Condition") is not None
+        if scope.get("Condition") is not None or _local(scope.tag) in ("Otherwise", "Target")
         for element in scope.iter()
     }
 
@@ -185,17 +186,23 @@ def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
         project.project_references.append((project.project_dir / rel).resolve())
 
 
-def _child_text(elem: ET.Element, tag: str) -> str | None:
-    return next((child.text for child in elem if _local(child.tag) == tag and child.text), None)
+def _own_version(elem: ET.Element, conditioned: set[int]) -> str | None:
+    """An item's ``VersionOverride`` or ``Version``; None when a condition decides it."""
+    for tag in ("VersionOverride", "Version"):
+        if value := elem.get(tag):
+            return value
+        children = [c for c in elem if _local(c.tag) == tag and c.text]
+        if children:
+            return None if any(id(c) in conditioned for c in children) else children[-1].text
+    return None
 
 
-def _add_package_reference(project: MSBuildProject, elem: ET.Element, conditioned: bool) -> None:
+def _add_package_reference(
+    project: MSBuildProject, elem: ET.Element, conditioned: bool, version: str | None
+) -> None:
     include, update = elem.get("Include"), elem.get("Update")
     if pkg := include or update:
         project.package_references.add(pkg.strip())
-        version = next(
-            (v for t in ("VersionOverride", "Version") if (v := elem.get(t) or _child_text(elem, t))), None
-        )
         project.package_versions.append((pkg.strip(), version))
         # An ``Update`` only changes a reference that exists, so it never makes a
         # shared build file declare tests.
@@ -303,11 +310,12 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
         elif tag == "Compile":
             project.compile_includes.extend(_compile_items(elem.get("Include")))
         elif tag == "PackageReference":
-            _add_package_reference(project, elem, id(elem) in conditioned)
-        elif tag == "PackageVersion":
-            if pkg := elem.get("Include") or elem.get("Update"):
-                version = None if id(elem) in conditioned else elem.get("Version") or _child_text(elem, "Version")
-                project.central_versions.setdefault(pkg.strip().casefold(), set()).add(version)
+            _add_package_reference(
+                project, elem, id(elem) in conditioned, _own_version(elem, conditioned)
+            )
+        elif tag == "PackageVersion" and (pkg := elem.get("Include") or elem.get("Update")):
+            version = None if id(elem) in conditioned else _own_version(elem, conditioned)
+            project.central_versions.setdefault(pkg.strip().casefold(), set()).add(version)
         elif tag in ("Using", "Import"):
             # <Using Include="X"/> is the C# form, <Import Include="X"/> the VB
             # one; MSBuild's own <Import Project="..."/> carries no Include.
@@ -479,18 +487,21 @@ def package_versions(
     varying = {name for s in sources for name in s.conditioned_properties}
     properties = [{k: v for k, v in s.properties.items() if k not in varying} for s in sources]
     managed = _expand("$(ManagePackageVersionsCentrally)", properties) or ""
-    pins = central.central_versions if central and managed.lower() == "true" else {}
+    pins: dict[str, set[str | None]] = {}
+    # A project may restate a central version (``<PackageVersion Update>``): both
+    # are kept, so a package they disagree on stays unknown.
+    for source in (central, project) if central and managed.lower() == "true" else ():
+        for key, raws in source.central_versions.items():
+            pins.setdefault(key, set()).update(raws)
 
     names: dict[str, str] = {}
     found: dict[str, set[str | None]] = {}
     for name, own in project.package_versions:
-        if not name:
-            continue
         key = name.casefold()
         raws = {own} if own else pins.get(key, {None})
         names.setdefault(key, name)
         found.setdefault(key, set()).update(_expand(raw.strip(), properties) if raw else None for raw in raws)
-    return {names[k]: next(iter(v)) if len(v) == 1 else None for k, v in found.items()}
+    return {names[k]: next(iter(v)) if len(v) == 1 else None for k, v in found.items() if k}
 
 
 def _rel(path: Path, repo_root: Path) -> str:

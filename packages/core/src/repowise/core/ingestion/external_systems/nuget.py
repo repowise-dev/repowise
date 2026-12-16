@@ -12,6 +12,7 @@ marks a dev dependency. With central package management the versions come from
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -45,7 +46,11 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
 def parse_many(manifest_paths: list[Path], repo_root: Path) -> list[ExternalSystemRecord]:
     """Declared packages of several manifests, each shared ``.props`` file read once."""
     cache: SharedProps = {}
-    return [r for path in manifest_paths for r in _parse(path, repo_root, cache)]
+    records: list[ExternalSystemRecord] = []
+    for path in manifest_paths:
+        with suppress(Exception):  # one unreadable file must not lose the others' packages
+            records.extend(_parse(path, repo_root, cache))
+    return records
 
 
 def _parse(manifest_path: Path, repo_root: Path, cache: SharedProps) -> list[ExternalSystemRecord]:

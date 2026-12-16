@@ -209,9 +209,25 @@ def test_nuget_keeps_an_undecidable_version_unknown(tmp_path):
   <PackageReference Include="A" Version="$(Nowhere)" />
   <PackageReference Include="B" Version="1.0.0" Condition="'$(TargetFramework)' == 'net48'" />
   <PackageReference Include="B" Version="2.0.0" Condition="'$(TargetFramework)' != 'net48'" />
-</ItemGroup></Project>""",
+  <PackageReference Include="C">
+    <Version Condition="'$(TargetFramework)' == 'net8.0'">9.0.0</Version>
+    <Version Condition="'$(TargetFramework)' != 'net8.0'">1.0.0</Version>
+  </PackageReference>
+  <PackageReference Include="D" Version="$(Pin)" />
+</ItemGroup>
+<PropertyGroup><Pin>1.0.0</Pin></PropertyGroup>
+<Choose>
+  <When Condition="'$(TargetFramework)' == 'net48'" />
+  <Otherwise><PropertyGroup><Pin>9.0.0</Pin></PropertyGroup></Otherwise>
+</Choose></Project>""",
     )
-    assert _nuget_versions(tmp_path) == {"A": None, "B": None}
+    assert _nuget_versions(tmp_path) == {"A": None, "B": None, "C": None, "D": None}
+
+
+def test_one_unreadable_nuget_file_keeps_the_others(tmp_path):
+    _write(tmp_path, "old/packages.config", '<?xml version="1.0" encoding="bad"?><packages/>')
+    _write(tmp_path, "App.csproj", '<Project><PackageReference Include="A" Version="1.0.0"/></Project>')
+    assert _nuget_versions(tmp_path) == {"A": "1.0.0"}
 
 
 def test_a_central_versions_edit_refreshes_the_packages():
