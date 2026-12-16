@@ -29,7 +29,7 @@ import re
 from repowise.core.frame_resolver import ProfileFrame
 
 from ..format_v1 import EvidenceFormatError
-from .model import SNIFF_BYTES, ProfileRun, StackTally, frame_language
+from .model import MAX_SNIFF_BYTES, ProfileRun, StackTally, frame_language
 
 # ``stack count``: the count is the last field, so frame text may hold spaces.
 _LINE_RE = re.compile(r"(?P<stack>\S.*?)\s+(?P<count>\d+)\s*")
@@ -48,7 +48,7 @@ def sniff(head: bytes) -> bool:
         return False
     text = "\n".join(lines)
 
-    if "\n" not in text.rstrip() and len(head) >= SNIFF_BYTES:
+    if "\n" not in text.rstrip() and len(head) >= MAX_SNIFF_BYTES:
         # One stack longer than the sample: its count lies past the cut.
         return not text.lstrip().startswith(("{", "[")) and ";" in text
 
