@@ -88,8 +88,9 @@ the SOQL and SOSL grammars. Offline, set
 `REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
 <dir>` stages that cache on a machine with network access, and you copy `<dir>`
 to the offline machine. `repowise offline bundle <dir>` stages it together
-with the embedding model and the web UI. `repowise doctor` reports whether each grammar is
-cached.
+with the embedding model and the web UI. With `REPOWISE_OFFLINE` set, a
+grammar that is not cached fails at once with that fix and is never
+downloaded. `repowise doctor` reports whether each grammar is cached.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
@@ -107,6 +108,14 @@ build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle rea
 `go.mod`, `Cargo.toml`, `compile_commands.json`, `.csproj` / `.sln`, PSR-4,
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
 [architecture/language-support.md](../architecture/language-support.md#extensions-and-import-resolution).
+
+Each build unit also records the runtime and framework versions its build
+files declare, with file and line: the Java level from Maven and Gradle, Spring
+Boot and Spring Framework versions, .NET target frameworks (legacy
+`TargetFrameworkVersion` included) and the `global.json` SDK pin,
+`requires-python` and `engines.node`. Legacy .NET projects also get their
+`packages.config` packages. Details are in
+[architecture/build-units.md](../architecture/build-units.md#declared-versions).
 
 `.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or
 C# at the same byte offsets, so they get that language's queries and health

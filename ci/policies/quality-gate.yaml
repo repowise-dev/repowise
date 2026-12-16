@@ -1,0 +1,29 @@
+# A starter quality gate for `repowise check`: secrets, risky calls, code shape
+# and documentation, judged on what each change adds. Copy it to
+# .repowise/policies.yaml and tune the thresholds. Every rule wraps a gate that
+# runs from git alone, with no index, model or network.
+version: 1
+rules:
+  - name: no-new-secrets
+    description: The change adds no secret or risky call at high severity.
+    gate: security
+    with: {fail_on: high}
+    action: fail
+
+  - name: no-new-complexity
+    description: The change writes no complex, deeply nested, oversized or duplicated code.
+    gate: health
+    with: {fail_on: introduced, fail_at: high}
+    action: fail
+
+  - name: docs-stay-true
+    description: Documents the change edits name no missing file, link or command.
+    gate: doc_drift
+    action: warn
+
+  # Turn on once the test job writes a coverage report.
+  # - name: new-code-tested
+  #   description: Tests run at least 80% of the changed lines.
+  #   gate: coverage
+  #   with: {report: [coverage/lcov.info], fail_under: 80}
+  #   action: fail
