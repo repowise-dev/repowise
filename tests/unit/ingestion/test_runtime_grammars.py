@@ -1,4 +1,4 @@
-"""Runtime-downloaded grammars (COBOL, Apex) load lazily and fail loudly."""
+"""Runtime-downloaded grammars (COBOL, Apex, Perl, Tcl, SOQL, SOSL) load lazily and fail loudly."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from repowise.core.ingestion.parser import grammars
 def fresh_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(grammars, "_LANGUAGE_REGISTRY", {})
     monkeypatch.setattr(grammars, "_GRAMMAR_FAILURES", {})
+    monkeypatch.setattr(grammars, "_EMBEDDED_LOADED", {})
 
 
 @pytest.fixture
@@ -150,11 +151,13 @@ def test_fetch_requests_every_runtime_grammar_into_the_given_dir(
     result = grammars.fetch_runtime_grammars(str(tmp_path))
 
     assert [c.cache_dir for c in configured] == [str(tmp_path)]
-    assert sorted(requested) == ["apex", "cobol", "perl", "tcl"]
+    assert sorted(requested) == ["apex", "cobol", "perl", "soql", "sosl", "tcl"]
     assert sorted(result) == [
         ("apex", False, ""),
         ("cobol", True, ""),
         ("perl", False, ""),
+        ("soql", False, ""),
+        ("sosl", False, ""),
         ("tcl", False, ""),
     ]
 
@@ -179,6 +182,8 @@ def test_fetch_reports_a_grammar_that_fails_to_load_even_when_its_file_is_cached
         ("apex", False, "RuntimeError"),
         ("cobol", False, "bad ELF header"),
         ("perl", False, "RuntimeError"),
+        ("soql", False, "RuntimeError"),
+        ("sosl", False, "RuntimeError"),
         ("tcl", False, "RuntimeError"),
     ]
 
@@ -321,7 +326,9 @@ def test_the_fetch_command_retries_a_transient_failure(
     calls, script = flaky_pack
     script.append(_download_error("Download error: http status: 503"))
     monkeypatch.setattr(pack, "configure", lambda config: None)
-    monkeypatch.setattr(pack, "downloaded_languages", lambda: ["apex", "cobol", "perl", "tcl"])
+    monkeypatch.setattr(
+        pack, "downloaded_languages", lambda: ["apex", "cobol", "perl", "soql", "sosl", "tcl"]
+    )
 
     result = grammars.fetch_runtime_grammars(str(tmp_path))
 
@@ -329,9 +336,11 @@ def test_the_fetch_command_retries_a_transient_failure(
         ("apex", True, ""),
         ("cobol", True, ""),
         ("perl", True, ""),
+        ("soql", True, ""),
+        ("sosl", True, ""),
         ("tcl", True, ""),
     ]
-    assert len(calls) == 5
+    assert len(calls) == 7
 
 
 def test_an_update_names_a_failed_grammar_and_records_it_as_degraded(
@@ -361,3 +370,66 @@ def test_an_update_names_a_failed_grammar_and_records_it_as_degraded(
     entries = _unavailable_grammar_entries(parsed)
     assert len(entries) == 1
     assert entries[0].startswith("COBOL grammar unavailable: 1 files indexed without symbols")
+
+
+def test_inline_soql_reads_the_staged_grammar_dir(
+    fresh_registry: None, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Apex's inline queries load through the shared loader, so the staged cache applies."""
+    import tree_sitter_language_pack as pack
+    import tree_sitter_python
+
+    from repowise.core.ingestion import salesforce_soql
+
+    configured: list[object] = []
+    requested: list[str] = []
+    monkeypatch.setattr(pack, "configure", configured.append)
+    monkeypatch.setattr(
+        pack, "get_language", lambda name: requested.append(name) or tree_sitter_python.language()
+    )
+    monkeypatch.setenv(grammars.GRAMMAR_DIR_ENV, str(tmp_path))
+
+    assert salesforce_soql._parser("soql") is not None
+    assert salesforce_soql._parser("soql") is not None
+
+    assert requested == ["soql"]
+    assert configured[0].cache_dir == str(tmp_path)
+
+
+def test_an_unloadable_query_grammar_warns_once_and_is_not_retried(
+    fresh_registry: None, offline_pack: list[str]
+) -> None:
+    from structlog.testing import capture_logs
+
+    from repowise.core.ingestion import salesforce_soql
+
+    with capture_logs() as logs:
+        for _ in range(3):
+            assert salesforce_soql._parser("sosl") is None
+
+    assert offline_pack == ["sosl"]
+    warnings = [e for e in logs if e["log_level"] == "warning"]
+    assert [w["language"] for w in warnings] == ["sosl"]
+    assert "repowise grammars fetch" in warnings[0]["fix"]
+
+
+def test_doctor_reports_the_query_grammars_an_apex_repo_needs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, offline_pack: list[str]
+) -> None:
+    from repowise.cli.commands.doctor_cmd._checks import core
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "Accounts.cls").write_text("public class Accounts {}\n")
+    (tmp_path / "open.soql").write_text("SELECT Id FROM Account\n")
+    monkeypatch.setattr(grammars, "runtime_grammar_cache", lambda tag: (tag == "apex", "/cache"))
+
+    rows = core._runtime_grammar_rows(tmp_path)
+
+    assert [(r.name, r.ok) for r in rows] == [
+        ("Apex grammar", True),
+        ("SOQL grammar", False),
+        ("SOSL grammar", False),
+    ]
+    assert "the SOQL queries in 2 files would be skipped" in rows[1].detail
+    assert "the SOSL queries in 1 files would be skipped" in rows[2].detail
+    assert offline_pack == []

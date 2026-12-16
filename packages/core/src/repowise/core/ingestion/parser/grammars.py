@@ -92,6 +92,13 @@ _PASSTHROUGH_LANGUAGES: frozenset[str] = _LANG_REGISTRY.unparseable_data_languag
 _RUNTIME_DOWNLOAD_PACKAGE = "tree_sitter_language_pack"
 # A pre-staged language-pack cache, for machines with no network.
 GRAMMAR_DIR_ENV = "REPOWISE_GRAMMAR_DIR"
+# Runtime grammars with no file language of their own, mapped to the languages
+# whose files are read with them: Apex re-parses its inline SOQL and SOSL, and
+# ``.soql`` files are read with the SOQL grammar.
+EMBEDDED_RUNTIME_GRAMMARS: dict[str, tuple[str, ...]] = {
+    "soql": ("apex", "soql"),
+    "sosl": ("apex",),
+}
 
 # A transient download failure (5xx, timeout, reset) is tried this many times
 # in all, about 3s of backoff, before the language is given up for the process.
@@ -178,32 +185,52 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
     if not spec.grammar_package:
         return None
 
-    runtime = spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE:
+        return _load_runtime_grammar(tag, spec.grammar_loader, spec.grammar_loader_args, attempts)
     try:
         mod = __import__(spec.grammar_package)
-        if runtime:
-            _configure_grammar_dir(mod)
-            loaded = _download_with_retry(
-                mod, spec.grammar_loader, *spec.grammar_loader_args, attempts=attempts
-            )
-        else:
-            loaded = getattr(mod, spec.grammar_loader)(*spec.grammar_loader_args)
+        loaded = getattr(mod, spec.grammar_loader)(*spec.grammar_loader_args)
         # Standalone grammar wheels return a PyCapsule; shared grammar
         # packs may return the fully constructed Language directly.
         return loaded if isinstance(loaded, Language) else Language(loaded)
     except Exception as exc:
         _GRAMMAR_FAILURES[tag] = str(exc)
-        if runtime:
-            # Once per process: the failure is cached, so no file retries it.
-            log.warning(
-                "runtime grammar unavailable",
-                language=tag,
-                reason=str(exc),
-                fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
-            )
-        else:
-            log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
+        log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
         return None
+
+
+def _load_runtime_grammar(
+    tag: str, loader: str, args: tuple[str, ...], attempts: int
+) -> Language | None:
+    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
+    try:
+        import tree_sitter_language_pack as pack
+
+        _configure_grammar_dir(pack)
+        loaded = _download_with_retry(pack, loader, *args, attempts=attempts)
+        return loaded if isinstance(loaded, Language) else Language(loaded)
+    except Exception as exc:
+        _GRAMMAR_FAILURES[tag] = str(exc)
+        # Once per process: the failure is cached, so no file retries it.
+        log.warning(
+            "runtime grammar unavailable",
+            language=tag,
+            reason=str(exc),
+            fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
+        )
+        return None
+
+
+def get_embedded_grammar(name: str) -> Language | None:
+    """One of ``EMBEDDED_RUNTIME_GRAMMARS``, loaded once per process like any runtime grammar."""
+    if name in _EMBEDDED_LOADED:
+        return _EMBEDDED_LOADED[name]
+    if name in _GRAMMAR_FAILURES:
+        return None
+    language = _load_runtime_grammar(name, "get_language", (name,), attempts=1)
+    if language is not None:
+        _EMBEDDED_LOADED[name] = language
+    return language
 
 
 def _configure_grammar_dir(pack: object) -> None:
@@ -235,18 +262,25 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 
     # Not $REPOWISE_GRAMMAR_DIR: this stages a cache for another machine.
     pack.configure(pack.PackConfig(cache_dir=cache_dir))
+    names = [
+        (
+            spec.tag,
+            spec.grammar_loader,
+            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
+        )
+        for spec in _LANG_REGISTRY.all_specs()
+        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    ]
+    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
     results: list[tuple[str, bool, str]] = []
-    for spec in _LANG_REGISTRY.all_specs():
-        if spec.grammar_package != _RUNTIME_DOWNLOAD_PACKAGE:
-            continue
-        name = spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag
+    for tag, loader, name in names:
         try:
-            _download_with_retry(pack, spec.grammar_loader, name)
+            _download_with_retry(pack, loader, name)
         except Exception as exc:
             # A cached file that will not load is still a failed fetch.
-            results.append((spec.tag, False, str(exc) or type(exc).__name__))
+            results.append((tag, False, str(exc) or type(exc).__name__))
             continue
-        results.append((spec.tag, name in pack.downloaded_languages(), ""))
+        results.append((tag, name in pack.downloaded_languages(), ""))
     return results
 
 
@@ -254,6 +288,8 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 _LANGUAGE_REGISTRY: dict[str, Language] = {}
 # Failed tags and why; a failure is not retried per file.
 _GRAMMAR_FAILURES: dict[str, str] = {}
+# Loaded ``EMBEDDED_RUNTIME_GRAMMARS``, kept apart from the per-language registry.
+_EMBEDDED_LOADED: dict[str, Language] = {}
 
 # Languages already reported as having a config but no installed grammar:
 # one line per language per process, not one per file.
