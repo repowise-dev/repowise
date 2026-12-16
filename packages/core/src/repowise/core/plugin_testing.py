@@ -163,22 +163,20 @@ def check_record(record: Any) -> list[SeamCheck]:
         failure = ContractFailure("load", record.name, "the plugin loads", record.error or "")
         return [SeamCheck(record.name, "load", record.name, "fail", [failure])]
     registries = seams()
-    checks = []
-    for entry in record.seams:
-        kind, _, name = entry.partition(":")
-        if kind == "mcp-tool":
-            failures = _check_mcp_tool(name)
-            checks.append(
-                SeamCheck(record.name, kind, name, "fail" if failures else "pass", failures)
-            )
-            continue
+    return [_check_entry(record.name, entry, registries) for entry in record.seams]
+
+
+def _check_entry(plugin: str, entry: str, registries: dict[str, Any]) -> SeamCheck:
+    """The check for one ``kind:name`` a plugin registered."""
+    kind, _, name = entry.partition(":")
+    if kind == "mcp-tool":
+        failures = _check_mcp_tool(name)
+    else:
         registry = registries.get(kind)
         if registry is None or kind not in CONTRACTS:  # a registry kind, or a plugin's own seam
-            checks.append(SeamCheck(record.name, kind, name, "skipped"))
-            continue
+            return SeamCheck(plugin, kind, name, "skipped")
         failures = check_implementation(kind, registry._impls.get(name), name)
-        checks.append(SeamCheck(record.name, kind, name, "fail" if failures else "pass", failures))
-    return checks
+    return SeamCheck(plugin, kind, name, "fail" if failures else "pass", failures)
 
 
 def assert_plugin_passes(target: str) -> list[SeamCheck]:

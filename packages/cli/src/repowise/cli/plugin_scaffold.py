@@ -225,6 +225,8 @@ async def ${tool}(name: str) -> dict:
         return {"error": f"the catalog answered {exc.code}"}
     except OSError:
         return {"error": "the catalog did not answer"}
+    except ValueError:
+        return {"error": "the catalog did not answer with JSON"}
 
 
 def _get(url):
