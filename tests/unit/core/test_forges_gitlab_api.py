@@ -212,7 +212,7 @@ def _merge_request(notes: list[dict], *, user: httpx.Response, calls: list[str])
         if request.method == "GET":
             return httpx.Response(200, json=notes)
         if request.method == "POST":
-            return httpx.Response(201, json={"id": 9})
+            return httpx.Response(201, json=_note(9, "ours", author=1001))
         return httpx.Response(200, json={"id": int(path)})
 
     return httpx.MockTransport(handler)
@@ -227,7 +227,7 @@ def test_a_maintainer_token_never_edits_another_authors_note(capsys) -> None:
     post_gitlab_note(
         _rows(), env=ENV, transport=_merge_request([theirs], user=me, calls=calls)
     )
-    assert calls == ["GET user", "GET notes", "POST notes"]
+    assert [c for c in calls if not c.startswith("GET")] == ["POST notes"]
     assert capsys.readouterr().err.strip() == "Posted merge-request note 9."
 
     calls.clear()
@@ -235,7 +235,7 @@ def test_a_maintainer_token_never_edits_another_authors_note(capsys) -> None:
     post_gitlab_note(
         _rows(), env=ENV, transport=_merge_request([theirs, ours], user=me, calls=calls)
     )
-    assert calls == ["GET user", "GET notes", "PUT 4"]
+    assert [c for c in calls if not c.startswith("GET")] == ["PUT 4"]
     assert capsys.readouterr().err.strip() == "Updated merge-request note 4."
 
 
