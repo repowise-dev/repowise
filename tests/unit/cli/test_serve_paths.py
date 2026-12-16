@@ -487,12 +487,19 @@ def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, overri
     assert fake_download["urls"] == [("GET", url)]
 
 
-def test_a_mirror_error_page_keeps_the_cached_ui(web_cache, fake_download, monkeypatch) -> None:
+@pytest.mark.parametrize("truncated", [False, True])
+def test_a_mirror_error_page_keeps_the_cached_ui(
+    web_cache, fake_download, monkeypatch, truncated
+) -> None:
     web_cache.mkdir()
     (web_cache / "server.js").write_text("old")
     (web_cache / ".version").write_text("1.2.2")
     monkeypatch.setenv("REPOWISE_WEB_BUNDLE", "https://mirror.example/repowise/")
-    fake_download["body"] = b"<html>Sign in</html>"
+    if truncated:  # a cut-off download raises EOFError, not TarError
+        full = _tarball({"server.js": os.urandom(200_000)})
+        fake_download["body"] = full[: len(full) // 2]
+    else:
+        fake_download["body"] = b"<html>Sign in</html>"
 
     assert serve_cmd._download_web("1.2.3") is False
     assert (web_cache / "server.js").read_text() == "old"

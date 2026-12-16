@@ -85,9 +85,10 @@ instead.
    repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
    ```
 
-   It holds the grammars that download on first use, the fastembed model
-   when the `local-embed` extra is installed, the web UI, the wheels, and a
-   `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
+   It holds the grammars that download on first use (COBOL, Apex, Perl, Tcl,
+   and the SOQL and SOSL grammars Apex reads string-literal queries with),
+   the fastembed model when the `local-embed` extra is installed, the web
+   UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
    when the mirror serves packages. Run it with the target's Python
    version, since pip reads dependency markers for the Python it runs on.
 3. Copy the folder across and set the variables the command prints, for

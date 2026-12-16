@@ -222,7 +222,7 @@ def _web_tarball_error(path: Path) -> str | None:
     try:
         with tarfile.open(path, "r:gz") as tar:
             names = {posixpath.normpath(name) for name in tar.getnames()}
-    except (tarfile.TarError, OSError) as exc:
+    except (tarfile.TarError, OSError, EOFError) as exc:  # EOFError: a truncated gzip
         return f"not a web UI tarball: {exc}"
     return None if "server.js" in names else "not a web UI tarball: no server.js"
 
@@ -230,11 +230,11 @@ def _web_tarball_error(path: Path) -> str | None:
 def _copy_web_tarball(source: str, dest: Path, version: str) -> str | None:
     # The tarball carries no version, so a bundle writes one beside it.
     staged = Path(source).with_name(WEB_VERSION_FILE)
-    if staged.is_file() and (found := staged.read_text().strip()) != version:
-        return f"{source} is the web UI for {found}, not {version}"
     try:
+        if staged.is_file() and (found := staged.read_text(encoding="utf-8").strip()) != version:
+            return f"{source} is the web UI for {found}, not {version}"
         shutil.copyfile(source, dest)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return str(exc)
     return None
 
