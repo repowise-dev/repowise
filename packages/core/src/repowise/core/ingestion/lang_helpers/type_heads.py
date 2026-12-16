@@ -919,14 +919,20 @@ def _csharp_hides_a_type(node: Node, src: str) -> bool:
         holder = owner.parent
         if holder.parent is not None and holder.parent.type.endswith("field_declaration"):
             return False
-    written = holder.child_by_field_name("type")
-    if written is not None and written.type == "implicit_type":
-        built = next((c for c in owner.children if c.type == "object_creation_expression"), None)
-        written = built.child_by_field_name("type") if built is not None else None
+    written = _csharp_declared_type(owner, holder)
     if written is None:
         return True
     name = node_text(node, src)
     return name[:1].isupper() and _csharp_written_type(written, src) != name
+
+
+def _csharp_declared_type(declarator: Node, holder: Node) -> Node | None:
+    """The type *holder* writes for *declarator*, for ``var`` the one its ``new X()`` builds."""
+    written = holder.child_by_field_name("type")
+    if written is None or written.type != "implicit_type":
+        return written
+    built = next((c for c in declarator.children if c.type == "object_creation_expression"), None)
+    return built.child_by_field_name("type") if built is not None else None
 
 
 def csharp_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:

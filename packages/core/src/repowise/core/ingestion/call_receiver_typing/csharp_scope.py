@@ -183,7 +183,14 @@ class CSharpScopes:
             for fragment in (symbol.id, *(i for i in found if i is not None)):
                 ids += [fragment, *self._ancestors_of(fragment)]
         names = {s.name for i in ids if (s := self._symbols_by_id.get(i)) is not None}
-        own = {s.name for s in around}
+        bases, unknown = self._csharp_outside_bases(held, {s.name for s in around}, names)
+        return _Classes(tuple(dict.fromkeys(ids)), frozenset(names), bases, unknown)
+
+    def _csharp_outside_bases(
+        self, held: _CSharpFile, own: set[str], names: set[str]
+    ) -> tuple[tuple[str, ...], bool]:
+        """The catalogued types the file's classes *own* derive from, and whether
+        one has a base class that is neither catalogued nor among *names*."""
         bases, unknown = [], False
         for heritage in self._parsed_files[held.path].heritage:
             if heritage.child_name not in own:
@@ -193,7 +200,7 @@ class CSharpScopes:
                 bases.append(bound.fqn)
             elif heritage.kind == "extends" and heritage.parent_name not in names:
                 unknown = True
-        return _Classes(tuple(dict.fromkeys(ids)), frozenset(names), tuple(bases), unknown)
+        return tuple(bases), unknown
 
     def _csharp_types_around(self, class_id: str) -> Iterator[Symbol]:
         """The type *class_id* and each one it is nested in."""

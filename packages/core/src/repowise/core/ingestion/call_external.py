@@ -168,7 +168,22 @@ class ExternalCallsMixin:
     def _typed_call_site(
         self, binder: TypeBinder, file_path: str, call: CallSite, language: str, ecosystem: str
     ) -> ExternalCallSite | None:
-        """The call *call* makes on a non-repo type, for a language of :data:`TYPE_BINDERS`.
+        """The call *call* makes on a non-repo type, for a language of :data:`TYPE_BINDERS`."""
+        # No argument list: the site names a method without calling it (``Api::send``).
+        if call.argument_count is None:
+            return None
+        if binder.call is not None:
+            read = binder.call(self, file_path, call)
+        else:
+            read = self._named_type_call(binder, file_path, call, language)
+        if read is None:
+            return None
+        return _type_site(file_path, call.line, call.caller_symbol_id or "", ecosystem, *read)
+
+    def _named_type_call(
+        self, binder: TypeBinder, file_path: str, call: CallSite, language: str
+    ) -> tuple[BoundType, str, str, ExternalRefKind] | None:
+        """``(type, name as written, member, kind)`` of a call, for a binder with no *call*.
 
         A bare name a static import binds is a ``static_call``. A receiver
         that is a variable is typed by its declaration in this file, and the
@@ -177,34 +192,20 @@ class ExternalCallsMixin:
         ``((X) x).m()``). Ceiling: a field declared in a repo ancestor's file,
         a field path (``a.b.m()``) and a ``var`` no construction types are not read.
         """
-        # No argument list: the site names a method without calling it (``Api::send``).
-        if call.argument_count is None:
-            return None
-        caller_id = call.caller_symbol_id or ""
-        if binder.call is not None:
-            read = binder.call(self, file_path, call)
-            return read and _type_site(file_path, call.line, caller_id, ecosystem, *read)
         receiver = call.receiver_name
         if not receiver:
             static_member = binder.static_member
             member = static_member and static_member(self, file_path, call.target_name)
-            if not member:
-                return None
-            return _type_site(
-                file_path, call.line, caller_id, ecosystem, member[0], call.target_name,
-                member[1], "static_call",
-            )  # fmt: skip
+            return (member[0], call.target_name, member[1], "static_call") if member else None
         found = self._receiver_written_type(file_path, call, language, receiver)
         if found is None:
             return None
         written, kind = found
-        target = binder.bind(self, file_path, caller_id, written)
+        target = binder.bind(self, file_path, call.caller_symbol_id or "", written)
         # An all-capitals name no import names is a constant far more often than a type.
         if target is None or (target.binding == "wildcard" and written.isupper()):
             return None
-        return _type_site(
-            file_path, call.line, caller_id, ecosystem, target, receiver, call.target_name, kind
-        )
+        return target, receiver, call.target_name, kind
 
     def _receiver_written_type(
         self, file_path: str, call: CallSite, language: str, receiver: str
