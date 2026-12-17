@@ -1251,7 +1251,7 @@ def _is_docs_example(
     return any(
         # A nested docs root beside its site's config, read from its parent.
         (d in _DOCS_ROOT_TOKENS and site(i, False))
-        or _is_docs_module(root, dirs, i)
+        or _is_docs_module(root, normalized, dirs, i)
         or (
             (d in _DOCS_SITE_NAMES or _DOCS_SITE_SUFFIXED_RE.match(d))
             and site(i + 1, d in _DOCS_SITE_NAMES)
@@ -1273,12 +1273,14 @@ _DOCS_PAGE_SUFFIXES = tuple(DOC_EXTENSIONS - {".txt"})
 _DOCS_PAGE_SCAN = 500
 
 
-def _is_docs_module(root: str, dirs: list[str], i: int) -> bool:
+def _is_docs_module(root: str, normalized: str, dirs: list[str], i: int) -> bool:
     d = dirs[i]
     named = d in _DOCS_MODULE_NAMES or d.endswith(_DOCS_MODULE_SUFFIXES)
     if not named or dirs[i + 1 : i + 2] != [_SOURCE_DIR]:
         return False
-    return _holds_doc_pages(os.path.join(root, *dirs[: i + 1]))
+    # The folders as spelled on disk: ``dirs`` is lower-cased, and ``PurePosixPath``
+    # splits as ``_split`` did, so the two line up.
+    return _holds_doc_pages(os.path.join(root, *PurePosixPath(normalized).parts[: i + 1]))
 
 
 @lru_cache(maxsize=1024)
