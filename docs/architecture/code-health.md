@@ -297,7 +297,11 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A C# `partial` class is measured from its
+part and cleared when the repository holds another part of the same type (the .NET index
+links them), when two parts share a file, when a source generator completes it (a `partial`
+member or an attributed field), or when it is markup code-behind (`.xaml.cs`, `.axaml.cs`,
+`.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
