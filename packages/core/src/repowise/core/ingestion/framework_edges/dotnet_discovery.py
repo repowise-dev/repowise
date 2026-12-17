@@ -260,12 +260,22 @@ def code_text(text: str) -> str:
     return _COMMENT_OR_STRING.sub(lambda m: " " + "\n" * m.group().count("\n"), text)
 
 
+#: A call whose name other libraries use too, and the word its file must also
+#: hold: an ABP module is ``[DependsOn(...)] class XModule : AbpModule``.
+_CALL_NEEDS = {"DependsOn": "AbpModule", "DependsOnAttribute": "AbpModule"}
+
+
 def _calls_made(text: str | None) -> set[str]:
     """Registration calls written in *text*'s code, comments and strings excluded."""
     if not text or not _CALL_RE.search(text):
         return set()
     code = code_text(text)
-    return {match.group(1) for match in _CALL_RE.finditer(code) if _is_call(code, match.start())}
+    calls = {match.group(1) for match in _CALL_RE.finditer(code) if _is_call(code, match.start())}
+    return {
+        call
+        for call in calls
+        if call not in _CALL_NEEDS or re.search(rf"\b{_CALL_NEEDS[call]}\b", code)
+    }
 
 
 def _is_call(code: str, start: int) -> bool:

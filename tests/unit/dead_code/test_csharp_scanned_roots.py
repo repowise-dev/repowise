@@ -345,7 +345,12 @@ def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_
     )
     assert _is_type_finder("Find", generic)
     assert not _is_type_finder("FindPlugin", fixed)
+    field = (
+        "public IEnumerable<Type> Get() {\n"
+        "    return asm.GetTypes().Where(t => _pluginType.IsAssignableFrom(t));\n}"
+    )
     assert _is_type_finder("Sub", handed)
+    assert not _is_type_finder("Get", field)
 
 
 def test_a_method_handing_its_type_parameter_to_a_type_finder_is_one(tmp_path: Path) -> None:
@@ -567,6 +572,16 @@ def test_abp_module_registers_its_conventional_classes(tmp_path: Path) -> None:
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     # A module itself is used only when another module or the host names it.
     assert flagged == {"Leftover.cs", "AppModule.cs"}
+
+
+def test_a_depends_on_outside_an_abp_module_registers_nothing(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Step.cs": "namespace App;\n[DependsOn(typeof(Build))]\npublic class Step : Task {}\n",
+        "Service.cs": "namespace App;\npublic class Service : ITransientDependency {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Service.cs" in flagged
 
 
 def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:

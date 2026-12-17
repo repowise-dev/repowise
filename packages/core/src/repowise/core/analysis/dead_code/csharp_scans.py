@@ -106,7 +106,7 @@ _TYPE_REGISTRATION = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses)\b")
 #: and ``RegisterMany<Foo>()`` register one class, so they are not this.
 _AS_INTERFACES = re.compile(r"\bAsImplementedInterfaces\s*\(")
 _ASSEMBLY_TYPES = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses|FromAssembl\w*)\s*\(")
-_REGISTER_MANY_ASSEMBLIES = re.compile(r"\bRegisterMany\s*\([^;]*?[Aa]ssembl")
+_REGISTER_MANY_ASSEMBLIES = re.compile(r"\bRegisterMany\s*\([^;]{0,400}?[Aa]ssembl")
 _INTERFACE_HINT = re.compile(rb"AsImplementedInterfaces|RegisterMany")
 #: An instance created from a type held in a variable and cast to the contract
 #: it must meet: ``(IPlugin)Activator.CreateInstance(type)`` or ``... as
@@ -115,7 +115,7 @@ _INTERFACE_HINT = re.compile(rb"AsImplementedInterfaces|RegisterMany")
 _CREATED_AS = re.compile(
     r"\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*>)?\s*\)\s*(?:Activator|ActivatorUtilities)\s*\.\s*"
     r"CreateInstance\s*\((?!\s*typeof\b)"
-    r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)[^;]*?\)\s+as\s+"
+    r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)[^;]{0,400}?\)\s+as\s+"
     r"([A-Za-z_][\w.]*)"
 )
 #: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
@@ -124,7 +124,7 @@ _TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: ASP.NET Core assemblies hold only their own, and a directive naming one
 #: class is an ordinary use of its name.
 _TAG_HELPER_SCAN = re.compile(
-    rb"^[ \t]*@addTagHelper[ \t]+[^\n,*]*\*[^\n,]*,[ \t]*(?!Microsoft\.AspNetCore\.)\w",
+    rb"^[ \t]*@addTagHelper[ \t]+(?:[^\s,*][^\n,*]*)?\*[^\n,]*,[ \t]*(?!Microsoft\.AspNetCore\.)\w",
     re.MULTILINE,
 )
 #: Origins whose code never runs in the product: a test that scans an assembly
@@ -395,14 +395,24 @@ def _type_finders(sources: list[_Source]) -> _Finders:
 
 
 def _is_type_finder(name: str, body: str) -> bool:
-    """Whether the method *name* enumerates types and tests them against one it was handed."""
+    """Whether the method *name* enumerates types and tests them against one it was handed.
+
+    A test against a variable counts only when the method is handed a type, as a
+    type parameter or a ``Type`` parameter: a finder is matched by name alone.
+    """
     if not _TYPE_ENUMERATION.search(body):
         return False
     type_params = _type_parameters(name, body)
+    handed = bool(type_params) or _takes_type(name, body)
     return any(
-        not (spelled := match.group(1) or match.group(2)) or spelled in type_params
+        spelled in type_params if (spelled := match.group(1) or match.group(2)) else handed
         for match in _PARAMETRIC_TEST.finditer(body)
     )
+
+
+def _takes_type(name: str, body: str) -> bool:
+    """Whether *name* is declared with a ``Type`` parameter: ``Find(Type baseType)``."""
+    return re.search(rf"\b{re.escape(name)}\s*\([^()]*\bType\s+\w+", body) is not None
 
 
 def _type_parameters(name: str, body: str) -> frozenset[str]:
