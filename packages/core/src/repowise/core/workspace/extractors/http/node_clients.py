@@ -42,6 +42,7 @@ from ..strings import (
     call_arguments,
     js_class_fields,
     js_local_value,
+    match_paren,
     select_argument,
 )
 from .angular import ANGULAR_HTTP, http_client_receivers, imported_environment
@@ -137,6 +138,9 @@ class _Client:
     library: _Library
     base: str  # "" for none; an unreadable base is a `${...}` placeholder
     direct: bool = False  # the library itself, not an instance of it
+
+
+_NO_CLIENT = _Client(_Library(""), "")
 
 
 # `import x from 'm'`, `import x, { a, b as c } from 'm'`, `import { a } from 'm'`, `import * as x from 'm'`.
@@ -342,7 +346,40 @@ def _imported_and_global_clients(
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
+    if clients:
+        _bind_wrapped_clients(content, clients)
     return clients
+
+
+# `const superagent = superagentPromise(_superagent, Promise)`: a call handed the library.
+_WRAPPED_CLIENT_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$.]*\s*\("
+)
+
+
+def _bind_wrapped_clients(content: str, clients: dict[str, _Client]) -> None:
+    """Bind a name to the client a call returns when the call is handed the library itself.
+
+    Promise adapters and plugin wrappers (``superagentPromise(superagent,
+    Promise)``, ``setupCache(axios)``) return the client they wrap, with its
+    verbs. A call handed an instance, or anything else, binds nothing.
+    """
+    for m in _WRAPPED_CLIENT_RE.finditer(content):
+        if m.group("name") in clients:
+            continue
+        args = call_arguments(content, m.end() - 1) or []
+        wrapped = next(
+            (clients[a.strip()] for a in args if clients.get(a.strip(), _NO_CLIENT).direct), None
+        )
+        if wrapped is not None:
+            clients[m.group("name")] = wrapped
+
+
+def file_client_names(ctx: ScanContext) -> frozenset[str]:
+    """The local names *ctx* can call an HTTP client library or instance through."""
+    if not _should_scan_clients(ctx.content, ctx):
+        return frozenset()
+    return frozenset(_file_clients(ctx, _imports(ctx.content), file_strings(ctx)).callable)
 
 
 def _register_factory_client(
@@ -552,6 +589,33 @@ def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
     )
 
 
+# `base + '/'` before the name: a lone separator after a base the code holds elsewhere.
+_SEPARATOR_AFTER_BASE_RE = re.compile(r"""[A-Za-z_$)\]][\w$.]*\s*\+\s*(['"`])/\1\s*$""")
+
+
+# A parameter named for a path its callers pass, never an id in one segment.
+_PATH_PARAM_RE = re.compile(r"(?i)(?:path|url|uri|endpoint|route|resource|href)(?:name)?s?$")
+
+
+def _unparenthesised(text: str) -> str:
+    """*text* without balanced outer parentheses, as the string resolver reads it."""
+    text = text.strip()
+    while text.startswith("(") and match_paren(text, 0) == len(text) - 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def _separates_segment(before: str, name: str) -> bool:
+    """Whether the URL text *before* a trailing ``+ name`` ends in a lone ``'/'`` after a base.
+
+    ``this.entityUrl + '/' + petId`` puts an id in a segment of its own, so
+    the call is a route even though ``petId`` is the function's first
+    parameter. ``'/api/' + url`` is a wrapper's prefix, and so is
+    ``API_URL + '/' + path``: a parameter named for a path is its callers'.
+    """
+    return _SEPARATOR_AFTER_BASE_RE.search(before) is not None and not _PATH_PARAM_RE.search(name)
+
+
 def _extract_client_call_contract(
     ctx: ScanContext,
     client: _Client,
@@ -571,9 +635,14 @@ def _extract_client_call_contract(
     method, url = request
     if not is_rooted_url(url):
         return None  # relative to a base this cannot see
-    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", args[0])
-    if glued and js_first_parameter_scope(ctx.content, glued.group(1), offset):
-        return None
+    url_text = _unparenthesised(args[0])
+    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", url_text)
+    if (
+        glued
+        and not _separates_segment(url_text[: glued.start()], glued.group(1))
+        and js_first_parameter_scope(ctx.content, glued.group(1), offset)
+    ):
+        return None  # the wrapper's own request: its callers name the path
     return build_consumer_contract(
         ctx,
         method=method,
@@ -617,4 +686,4 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     return out, frozenset(names)
 
 
-__all__ = ["FieldScope", "client_calls", "client_mounts"]
+__all__ = ["FieldScope", "client_calls", "client_mounts", "file_client_names"]

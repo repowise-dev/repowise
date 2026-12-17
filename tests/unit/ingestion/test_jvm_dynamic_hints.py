@@ -99,3 +99,13 @@ class TestJacksonReadValue:
             e.source == "Parser.java" and e.target == "Dto.java"
             for e in edges
         )
+
+
+def test_a_bean_reaches_its_bean_info_by_name(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/Timer.java").write_text("package a;\npublic class Timer {}\n")
+    (tmp_path / "a/TimerBeanInfo.java").write_text("package a;\npublic class TimerBeanInfo {}\n")
+    (tmp_path / "a/BeanInfo.java").write_text("package a;\npublic class BeanInfo {}\n")
+    pairs = _edges_to_pairs(JvmDynamicHints().extract(tmp_path))
+    assert ("a/Timer.java", "a/TimerBeanInfo.java", "beaninfo") in pairs
+    assert not any(t == "a/BeanInfo.java" for _, t, _ in pairs)

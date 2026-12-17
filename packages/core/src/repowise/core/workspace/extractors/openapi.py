@@ -14,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -35,6 +35,7 @@ from .http.paths import normalize_http_path
 OPENAPI_SCHEMA_SOURCE = "openapi"
 OPENAPI_COMPARISON_KEY = "openapi-wire-v1"
 OPENAPI_EXTRACTION_LAYER = "openapi"
+_SPEC_PATH_KEY = "openapi_path"
 
 _EXTENSIONS = frozenset({".json", ".yaml", ".yml"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
@@ -43,6 +44,7 @@ _SUPPORTED_TYPES = frozenset({"object", "array", "string", "integer", "number", 
 _VERSION_RE = re.compile(r"^3\.(0|1|2)\.\d+(?:[-+].*)?$")
 _SUCCESS_STATUS_RE = re.compile(r"^2\d\d$")
 _MAX_SCHEMA_DEPTH = 32
+_SERVER_VARIABLE_RE = re.compile(r"\{([^{}]+)\}")
 
 _COMPOSITION_KEYS = frozenset({"allOf", "oneOf", "anyOf", "not"})
 _UNSUPPORTED_SCHEMA_KEYS = frozenset(
@@ -645,6 +647,8 @@ def _operation_contract(
             "openapi_version": version,
             "schema_source_file": rel_path,
             "schema_operation_pointer": operation_pointer,
+            # The path as ``paths`` spells it, kept when a base path prefixes it.
+            **({_SPEC_PATH_KEY: raw_path} if effective_path != raw_path else {}),
         },
         schema=ContractSchema(
             source=OPENAPI_SCHEMA_SOURCE,
@@ -661,6 +665,51 @@ def _operation_contract(
             issues=request_issues + response_issues,
         ),
     )
+
+
+def _server_url(url: str, variables: Any) -> str | None:
+    """*url* with each ``{variable}`` set to its default, ``None`` when one has none."""
+    for name in _SERVER_VARIABLE_RE.findall(url):
+        spec = variables.get(name) if isinstance(variables, Mapping) else None
+        default = spec.get("default") if isinstance(spec, Mapping) else None
+        if isinstance(default, bool) or not isinstance(default, (str, int, float)):
+            return None  # YAML reads `default: 9966` as a number
+        url = url.replace("{" + name + "}", str(default))
+    return url
+
+
+def _server_path(server: Any) -> str | None:
+    """The path of one ``servers`` entry's URL, its variables set to their defaults.
+
+    ``http://localhost:9966/petclinic/api`` serves ``/petclinic/api``; a URL
+    with no path, or a relative one, serves from the root (``""``). ``None``
+    when the entry has no URL or a variable without a default.
+    """
+    if not isinstance(server, Mapping) or not isinstance(server.get("url"), str):
+        return None
+    url = _server_url(server["url"], server.get("variables"))
+    if url is None:
+        return None
+    path = urlsplit(url).path if "://" in url or url.startswith("//") else url
+    return "/" + path.strip("/") if path.startswith("/") and path.strip("/") else ""
+
+
+def _servers_base_path(servers: Any, stats: dict[str, int] | None) -> str:
+    """The path every document-level server serves under, ``""`` for the root.
+
+    OpenAPI 3 puts the base path in ``servers[].url``, where Swagger 2 had
+    ``basePath``; each path in ``paths`` is relative to it. Servers that
+    disagree (``/v1`` in one, ``/v2`` in another) leave the paths at the root
+    and count a reason, rather than pick one. Ceiling: a ``servers`` list on
+    a path item or operation is not read.
+    """
+    if not isinstance(servers, list) or not servers:
+        return ""
+    paths = {_server_path(server) for server in servers}
+    if len(paths) != 1 or None in paths:
+        _record_reason(stats, "openapi_servers_base_ambiguous")
+        return ""
+    return paths.pop() or ""
 
 
 class OpenApiExtractor:
@@ -721,11 +770,15 @@ class OpenApiExtractor:
                 continue
 
             _increment(stats, "openapi_documents_parsed")
-            base_path = ""
             if is_swagger_2:
                 raw_base = document.get("basePath")
-                if isinstance(raw_base, str) and raw_base.strip("/"):
-                    base_path = "/" + raw_base.strip("/")
+                base_path = (
+                    "/" + raw_base.strip("/")
+                    if isinstance(raw_base, str) and raw_base.strip("/")
+                    else ""
+                )
+            else:
+                base_path = _servers_base_path(document.get("servers"), stats)
 
             for raw_path, raw_path_item in paths.items():
                 if not isinstance(raw_path, str) or not raw_path.startswith("/"):
@@ -763,6 +816,34 @@ class OpenApiExtractor:
                     _increment(stats, "openapi_operations")
         _increment(stats, "openapi_providers", len(contracts))
         return contracts
+
+
+def _code_routes(
+    providers: Mapping[tuple[str, str], list[Any]],
+    repo: str,
+    normalized_id: str,
+    spec_path: str | None,
+) -> list[Any]:
+    """The code routes an operation describes: by its served path, else by a shorter tail of it.
+
+    A code route may be declared without part of the server's base path,
+    which a framework setting adds at run time: under ``/petclinic/api`` the
+    controller says ``/api/owners`` and the servlet context path adds
+    ``/petclinic``. Each tail down to the path ``paths`` spells is tried,
+    longest first.
+    """
+    targets = providers.get((repo, normalized_id), [])
+    if targets or not spec_path:
+        return targets
+    _, method, served = normalized_id.split("::", 2)
+    segments = [s for s in served.split("/") if s]
+    shortest = len([s for s in normalize_http_path(spec_path).split("/") if s])
+    for keep in range(len(segments) - 1, shortest - 1, -1):
+        tail = segments[len(segments) - keep :]  # `keep` 0 is the root, `/`
+        targets = providers.get((repo, f"http::{method}::/" + "/".join(tail)), [])
+        if targets:
+            return targets
+    return []
 
 
 def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list[Any]:
@@ -813,7 +894,7 @@ def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list
                 _record_reason(stats, "openapi_duplicate_operation_conflict")
 
         repo, service, normalized_id = group_key
-        targets = providers.get((repo, normalized_id), [])
+        targets = _code_routes(providers, repo, normalized_id, selected.meta.get(_SPEC_PATH_KEY))
         if service is not None:
             targets = [target for target in targets if target.service == service]
         if not targets:

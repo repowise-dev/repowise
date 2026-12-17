@@ -13,7 +13,7 @@ supports:
 
 ``package_called``
     A function production code reaches makes a proven call into the package,
-    at a call site shown. Python only (:data:`CALL_SITE_ECOSYSTEMS`).
+    at a call site shown. Python and Java (:data:`CALL_SITE_ECOSYSTEMS`).
 ``imported``
     Shipping code imports the package; no call is claimed.
 ``unknown``
@@ -55,8 +55,11 @@ from repowise.core.inventory.vuln_reach import (
 #: call sites are stored but not claimed, because a call on a module a
 #: ``jest.mock``/``vi.mock`` replaced is recorded as a call into the package;
 #: add ``"npm"`` once the call-site writer refuses those bindings and a fresh
-#: precision sample passes. Go has no call sites.
-CALL_SITE_ECOSYSTEMS = frozenset({"pypi"})
+#: precision sample passes. Go has no call sites, and a C# row rarely
+#: names a package the catalog does not hold. A Maven call counts through
+#: the import that bound its type, so only a call on a type a single-type
+#: import names reaches a declared artifact (``jvm_packages``).
+CALL_SITE_ECOSYSTEMS = frozenset({"pypi", "maven"})
 
 #: The tiers the surfaces show, strongest first. Ceiling: no symbol-level
 #: claim is made (OSV names no PyPI or npm symbols, and Go import-path

@@ -25,6 +25,11 @@ from repowise.core.ingestion.source_view import DiskSource, SourceView
 _log = logging.getLogger("repowise.workspace.registry")
 
 
+def _member_keys(entries: Any) -> set[tuple[str, str]]:
+    """``(alias, path)`` of each workspace member entry."""
+    return {(entry.alias, entry.path) for entry in entries}
+
+
 # ---------------------------------------------------------------------------
 # RepoContext — per-repo resource bundle
 # ---------------------------------------------------------------------------
@@ -462,6 +467,13 @@ class RepoRegistry:
         entry = self._ws_config.get_repo(alias)
         if entry is None:
             return None
+        found = self._indexed_repo_id(entry)
+        if found is not None:
+            self._repo_ids[alias] = found
+        return found
+
+    def _indexed_repo_id(self, entry: Any) -> str | None:
+        """The id of the one row *entry*'s own index holds, else None."""
         db_path = repo_db_path((self._workspace_root / entry.path).resolve())
         if not db_path.exists():
             return None
@@ -472,10 +484,30 @@ class RepoRegistry:
                 rows = conn.execute("SELECT id FROM repositories LIMIT 2").fetchall()
         except sqlite3.Error:
             return None
-        if len(rows) != 1:
-            return None
-        self._repo_ids[alias] = rows[0][0]
-        return rows[0][0]
+        return rows[0][0] if len(rows) == 1 else None
+
+    def unloaded_members(self) -> list[tuple[str | None, str]]:
+        """``(repository id, alias)`` of members the workspace file lists and this
+        registry does not: added, or moved to another path, since it was built.
+
+        Reads the file on every call. Raises when it cannot be read.
+        """
+        loaded = _member_keys(self._ws_config.repos)
+        return [
+            (self._indexed_repo_id(entry), entry.alias)
+            for entry in self._members_on_disk()
+            if (entry.alias, entry.path) not in loaded
+        ]
+
+    def lists_loaded_members(self) -> bool:
+        """Whether the workspace file lists exactly the members this registry
+        loaded, each at the same path. Reads the file. Raises when it cannot be read."""
+        return _member_keys(self._members_on_disk()) == _member_keys(self._ws_config.repos)
+
+    def _members_on_disk(self) -> list[Any]:
+        from repowise.core.workspace.config import WorkspaceConfig
+
+        return WorkspaceConfig.load(self._workspace_root).repos
 
     async def get(self, alias: str) -> RepoContext:
         """Get the ``RepoContext`` for *alias*, loading lazily if needed."""

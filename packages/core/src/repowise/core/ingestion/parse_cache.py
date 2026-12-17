@@ -101,6 +101,12 @@ def parser_fingerprint() -> str:
         _models_schema_fingerprint(h)
     except Exception:
         h.update(b"models-schema:unreadable")
+    try:
+        from .parser.grammars import parser_dependency_versions
+
+        h.update(f"grammars:{parser_dependency_versions()}".encode())
+    except Exception:
+        h.update(b"grammars:unreadable")
     queries_dir = Path(__file__).parent / "queries"
     try:
         for scm in sorted(queries_dir.glob("*.scm")):

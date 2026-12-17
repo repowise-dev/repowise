@@ -57,6 +57,7 @@ from ..parser_helpers import (
     _objc_container_parent,
     _qualified_cpp_parent,
     _qualified_pascal_parent,
+    _ruby_definition_scope,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -629,6 +630,13 @@ def _resolve_parent_name(
     if language == "cpp":
         export_parents = export_type_parents if no_export_type else None
         return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
+
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
 
     parent_name = _find_parent(def_node, config, receiver_nodes, src)
     if parent_name is not None:

@@ -129,7 +129,9 @@ extraction, multi-project workspace resolvers, framework-aware edges, per-langua
 dynamic-hint extractors, and code-health markers. A further **13 at Good tier** (C,
 Swift, PHP, Dart, Object Pascal/Delphi, COBOL, GDScript, VB.NET, Elixir, F#,
 Objective-C, Perl, Tcl) get most of that without the full health suite. COBOL resolves
-literal `CALL` and local `PERFORM` targets but not copybooks or dynamic calls;
+literal `CALL` and local `PERFORM` targets, and `COPY` and
+`EXEC SQL INCLUDE` members resolve to copybooks and DB2 DCLGEN members, but a
+`CALL` through a data item does not;
 GDScript and F# also lack framework edges and named bindings. **2 sit at Partial
 tier** (Luau and Razor/Blazor). SQL/dbt, shell, HTML, and the config formats are
 handled by dedicated extractors on top of that.

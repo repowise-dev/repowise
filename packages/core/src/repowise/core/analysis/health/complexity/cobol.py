@@ -137,6 +137,10 @@ def _label(node: Node) -> tuple[str, str]:
     return (parts[0], parts[-1] if len(parts) > 1 else "") if parts else ("", "")
 
 
+def _is_exit(name: str) -> bool:
+    return name == "EXIT" or name.endswith("-EXIT")
+
+
 def _performs(division: Node) -> list[Node]:
     """Every ``perform_procedure`` (the ``X [THRU Y]`` of a PERFORM) under *division*."""
     found: list[Node] = []
@@ -161,15 +165,18 @@ class _Ranges:
         self.where: dict[str, list[int]] = {}
         for i, (name, _, _) in enumerate(self.order):
             self.where.setdefault(name, []).append(i)
+        # Header index -> the furthest end of a range it sits in.
+        self.bound: dict[int, int] = {}
         # Header index -> the first and last header of the ranges it sits in.
-        self.bound: dict[int, tuple[int, int]] = {}
+        self.span: dict[int, tuple[int, int]] = {}
         for perform in _performs(division):
             span = self._span(perform)
             if span is not None:
                 start, end = span
                 for i in range(start, end + 1):
-                    low, high = self.bound.get(i, span)
-                    self.bound[i] = (min(low, start), max(high, end))
+                    self.bound[i] = max(self.bound.get(i, end), end)
+                    low, high = self.span.get(i, span)
+                    self.span[i] = (min(low, start), max(high, end))
 
     def _collect_headers(self, division: Node) -> None:
         section = ""
@@ -224,11 +231,24 @@ class _Ranges:
     def leaves_range(self, header: Node, target: tuple[str, str]) -> bool:
         """Whether ``GO TO target`` from a performed *header* lands outside its range."""
         at = self.at(header)
-        span = self.bound.get(at)
+        span = self.span.get(at)
         if span is None:
             return False
         to = self.find(*target, at=at)
         return to is None or not span[0] <= to <= span[1]
+
+    def exits_to(self, header: Node, target: tuple[str, str]) -> bool:
+        """Whether ``GO TO target`` from *header* jumps forward to an exit of its range."""
+        return self.exits_at(self.at(header), target)
+
+    def exits_at(self, at: int, target: tuple[str, str]) -> bool:
+        """:meth:`exits_to` from the header at index *at*."""
+        to = self.find(*target, at=at)
+        return (
+            to is not None
+            and _is_exit(target[0])
+            and at < to <= self.bound.get(at, len(self.order) - 1)
+        )
 
 
 def _jumps(name: str, header: Node, body: list[Node], ranges: _Ranges) -> list[PerfHit]:

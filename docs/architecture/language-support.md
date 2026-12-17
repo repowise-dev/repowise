@@ -486,7 +486,7 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java / Kotlin | JVM same-package | JVM receiver same-package | typed receiver |
+| Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
 | C# / Python / Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
@@ -1201,6 +1201,17 @@ credential's own endpoint is not read.
   performed paragraph to one outside its `PERFORM THRU` range. A paragraph
   nothing in the file performs has no range to leave, so its plain `GO TO`
   is not listed.
+- **Duplication.** The COBOL grammar keeps its verbs and keywords out of the
+  tree, so the clone tokenizer reads them from the source text between a
+  node's children, and a data or procedure name is an identifier. `MOVE` and
+  `ADD` over the same names are different statements, and a prologue copied
+  into several programs is found as a clone.
+- **Refactoring.** A complex paragraph can get an Extract Paragraph plan, the
+  COBOL form of Extract Method: a span moved into a new `PERFORM`ed paragraph
+  placed where control never falls into it. Paragraphs whose decisions only
+  set fields get none, and neither does a block copied into other programs.
+  Gates:
+  [architecture/refactoring.md](refactoring.md#extract-method-gates).
 - **Dead code.** The only claim is a paragraph nothing names and nothing falls
   through into, at low confidence. A paragraph whose performer is in another
   file (a copybook's) is judged by the target's name alone.

@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from ....entry_candidacy import is_reachability_root
 from ....ingestion.models import REACHABILITY_USE_EDGE_TYPES
-from ..apex_reachability import is_apex_entry_member
 from ..constants import (
     _CONTAINER_USE_LANGUAGES,
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
+    JVM_NESTED_TYPE_REGISTRARS,
     _is_fixture_path,
 )
 from ..contract_methods import is_com_method_implementation, is_contract_method
@@ -23,7 +23,7 @@ from ..decorator_rules import (
     _is_symbol_deprecated,
 )
 from ..finding_helpers import _is_synthetic_node, _symbol_span
-from ..jvm_reachability import defines_main
+from ..jvm_reachability import annotation_names, defines_main, is_framework_handler
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
@@ -101,6 +101,8 @@ class UnusedExportPass:
                 if sym.get("visibility") != "public":
                     continue
                 if not self._is_export_candidate(file_ctx, sym, dynamic_patterns):
+                    continue
+                if self._framework_holds(file_ctx, sym_id, sym):
                     continue
                 rescued, unsatisfied_guard = self._export_use_evidence(file_ctx, sym_id, sym)
                 if rescued:
@@ -334,8 +336,9 @@ class UnusedExportPass:
         meta = self.ctx._framework_meta_annotations(sym.get("file_path", ""))
         if _is_framework_registered(decorators, meta):
             return True
-        # A ``global`` nested Apex class is reached by subscribers and ``Type.forName``.
-        if is_apex_entry_member(sym):
+        # A ``global`` nested Apex class is reached by subscribers and
+        # ``Type.forName``, an Apex interface method through its interface.
+        if self.ctx._apex().reached_by_runtime(sym):
             return True
         if _declared_deliberately_unused(decorators):
             return True
@@ -355,6 +358,21 @@ class UnusedExportPass:
         # as values, annotations, decorators), see ``ingestion/python_local_refs.py``.
         local_refs = node_data.get("local_refs")
         return bool(local_refs and sym_name in local_refs)
+
+    def _framework_holds(self, file_ctx: _ExportFile, sym_id: str, sym: dict) -> bool:
+        """Whether a framework holds this type: it declares a method the framework
+        dispatches to, or sits in a type that registers its nested types."""
+        if sym.get("kind") == "class" and any(
+            data.get("edge_type") == "has_method" and is_framework_handler(self.graph.nodes[member])
+            for _, member, data in self.graph.out_edges(sym_id, data=True)
+        ):
+            return True
+        parent = sym.get("parent_name")
+        return bool(parent) and any(
+            other.get("name") == parent
+            and not JVM_NESTED_TYPE_REGISTRARS.isdisjoint(annotation_names(other))
+            for _, other in file_ctx.symbol_pairs
+        )
 
     def _imported_packages(self, node: Any) -> frozenset[str]:
         """Top-level packages *node* imports, from its ``external:`` edges."""

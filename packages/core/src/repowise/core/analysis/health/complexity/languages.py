@@ -1205,6 +1205,10 @@ _CSHARP = LanguageNodeMap(
     continue_kinds=frozenset({"continue_statement"}),
     scoped_resource_decl_kinds=frozenset({"local_declaration_statement"}),
     scoped_resource_decl_tokens=frozenset({"using"}),
+    # ``await x``, ``await foreach`` and ``await using`` all carry the token.
+    # An ``async delegate { }`` owns its awaits as a lambda does.
+    await_kinds=frozenset({"await"}),
+    await_scope_kinds=frozenset({"anonymous_method_expression"}),
 )
 
 
