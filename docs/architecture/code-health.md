@@ -297,7 +297,10 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
+of TCC: it assigns every field it is handed, so a class built by constructor
+injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
+the same reason). It stays with the class and never joins an extracted group. **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
