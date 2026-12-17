@@ -121,13 +121,15 @@ export default async function WorkspaceDashboardPage() {
   const docs = workspaceDocFreshness(repos);
   const docFreshness = docs.pct;
 
+  const byNeed = repos.slice().sort(byAttention).map(toRow);
+  // Named from the attention order, so a tie never follows the display sort.
+  const lowest = lowestRepoHealth(byNeed);
   const rows = orderRepositories(
-    repos.slice().sort(byAttention).map(toRow),
+    byNeed,
     await getRepoOrder(),
     (repo) => repo.name,
     await getLocale(),
   );
-  const lowest = lowestRepoHealth(rows);
   // The file pair that shared the most work sessions: its count is a floor on
   // how often the two repositories changed together (summing pairs would count
   // one session once per file pair). init's cross-repo finding reads the same.
