@@ -233,6 +233,10 @@ def test_the_legacy_id_ignores_shape_keys_version_1_never_stored() -> None:
         details={"ccn": 12, "nloc": 90, "max_nesting": 2, "cognitive": 15},
     )
     assert legacy_finding_public_id(large) == legacy_finding_public_id(large_v1)
+    for marker in ("brain_method", "repeated_nesting"):
+        before = _row(biomarker_type=marker, details={"ccn": 12, "max_nesting": 4})
+        after = _row(biomarker_type=marker, details={"ccn": 12, "max_nesting": 4, "cognitive": 15})
+        assert legacy_finding_public_id(after) == legacy_finding_public_id(before)
     # A nesting finding always stored its nesting: it stays in that id.
     nested = _row(biomarker_type="nested_complexity", details={"max_nesting": 5})
     deeper = _row(biomarker_type="nested_complexity", details={"max_nesting": 6})

@@ -94,9 +94,10 @@ _V1_ABSENT_SHAPE_KEYS: dict[str, frozenset[str]] = {
     "complex_method": frozenset({"max_nesting"}),
     "large_method": frozenset({"max_nesting", "cognitive"}),
     "brain_method": frozenset({"cognitive"}),
+    "repeated_nesting": frozenset({"cognitive"}),
 }
-"""Shape keys ``biomarkers.base.shape_details`` stores on a marker whose rows
-version 1 never carried; left out so a re-detection keeps its version 1 id."""
+"""Shape keys ``biomarkers.base.shape_details`` (or ``repeated_nesting``) stores
+on a marker whose rows version 1 never carried; left out so a re-detection keeps its version 1 id."""
 
 
 def _digest(kernel: dict[str, Any]) -> str:
