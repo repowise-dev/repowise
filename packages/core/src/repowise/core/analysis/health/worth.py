@@ -198,6 +198,36 @@ def measured_nloc(shape: Mapping[str, int]) -> int:
     return nloc
 
 
+#: The share of a function's code lines a finished split or flattening changes,
+#: moves or re-indents: guards, setup and the final result stay where they are.
+#: The median of labelled fixes in Java, C# and Apex functions.
+FIX_SHARE = 0.8
+
+
+def fix_lines(finding: Any, shape: Mapping[str, int]) -> int:
+    """The code lines fixing ``finding`` touches, which ``effort.effort_bucket``
+    sizes: the one rule for a fix no plan has sized.
+
+    A size finding's fix touches :data:`FIX_SHARE` of its function's code lines
+    (:func:`measured_nloc` of ``shape``, from :func:`measure`). A complex
+    condition is stored as its first line and its operator count, so it counts
+    one line per term. 0 when nothing stored bounds the fix: an error site has
+    no extent, and other findings' fixes reach past their lines (a parameter
+    group's callers, a duplicate finding's other copies, a coverage gap's
+    tests). Splitting a function that holds a duplicate edits that function
+    alone, so it is sized.
+
+    Ceiling: lines alone. Callers and the tests to run are not counted.
+    """
+    marker = field(finding, "biomarker_type")
+    if marker in SIZE_MARKERS:
+        return round(FIX_SHARE * measured_nloc(shape))
+    if marker == "complex_conditional":
+        operators = detail_map(finding).get("operator_count")
+        return operators + 1 if operators else 0
+    return 0
+
+
 def large_function(shape: Mapping[str, int]) -> bool:
     """Big enough to lead on size alone: CCN 80 or 200 lines. Nesting does not
     count here: a deep block in a short function is a small fix."""
