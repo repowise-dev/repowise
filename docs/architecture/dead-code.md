@@ -156,8 +156,9 @@ only at `>= 0.7` with no risk factor.
   against a type it was handed, or passes its type parameter to one), the types
   a loop hands such a call by variable, the `T`
   of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
-  types, a type such a loop compares with `== typeof(T)` or hands to a call on
-  its variable (`type.HasInterface(typeof(T))`), the contract an instance
+  types, an interface or base such a loop compares with `== typeof(T)`
+  (`GetGenericTypeDefinition()`, `BaseType`, or a type of `GetInterfaces()`)
+  or hands to a call on its variable (`type.HasInterface(typeof(T))`), the contract an instance
   created from a computed type is cast to (`(IPlugin)Activator.CreateInstance(t)`), the bases a library registration in
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
   FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and

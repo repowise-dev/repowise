@@ -107,8 +107,12 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
                 "IRequestExceptionAction",
             }
         ),
-        ("AddMediatR", "RegisterServicesFromAssembly", "RegisterServicesFromAssemblies",
-         "RegisterServicesFromAssemblyContaining"),
+        (
+            "AddMediatR",
+            "RegisterServicesFromAssembly",
+            "RegisterServicesFromAssemblies",
+            "RegisterServicesFromAssemblyContaining",
+        ),
     ),
     # Mediator (source generated).
     _Discovery(
@@ -130,8 +134,12 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
     # FluentValidation assembly registration.
     _Discovery(
         frozenset({"AbstractValidator"}),
-        ("AddValidatorsFromAssembly", "AddValidatorsFromAssemblies",
-         "AddValidatorsFromAssemblyContaining", "AddFluentValidation"),
+        (
+            "AddValidatorsFromAssembly",
+            "AddValidatorsFromAssemblies",
+            "AddValidatorsFromAssemblyContaining",
+            "AddFluentValidation",
+        ),
     ),
     # MinimalApi.Endpoint.
     _Discovery(frozenset({"IEndpoint"}), ("AddEndpoints",)),
@@ -198,7 +206,6 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
                 "ITransientDependency",
                 "IScopedDependency",
                 "ISingletonDependency",
-                "AbpModule",
                 "ApplicationService",
                 "CrudAppService",
                 "ReadOnlyAppService",
@@ -219,7 +226,7 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
                 "DefaultBrandingProvider",
             }
         ),
-        ("DependsOn",),
+        ("DependsOn", "DependsOnAttribute"),
     ),
 )
 
@@ -238,7 +245,7 @@ _COMMENT_OR_STRING = re.compile(
     # A C# 11 raw string (three or more quotes) first, so its quotes are not
     # read as an empty string followed by code.
     r'(?<!")("{3,})(?!").*?\1'
-    r"""|//[^\n]*|/\*.*?\*/|@"(?:[^"]|"")*"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
+    r"""|//[^\n]*|/\*(?:.*?\*/|.*)|@"(?:[^"]|"")*"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
     re.DOTALL,
 )
 

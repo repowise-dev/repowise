@@ -50,8 +50,9 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .constants import VIEW_SUFFIXES, never_flag_match
-from .csharp_scans import TAG_HELPER_CONTRACT, read_scans, simple_type_name
+from ...ingestion.type_names import bare_type_name
+from .constants import VIEW_COMMENT, VIEW_SUFFIXES, never_flag_match
+from .csharp_scans import TAG_HELPER_CONTRACT, read_scans
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
 #: Sources a C# type can be named from. ``.vb`` because a mixed solution can
@@ -64,7 +65,7 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 #: A string literal (kept, so a ``//`` in a URL is not a comment) or a comment.
 #: Verbatim and raw strings are not lexed; a quote inside one can leave a later
 #: comment on the same line unblanked, which only costs a finding.
-_STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*.*?\*/|//[^\n]*', re.DOTALL)
+_STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*(?:.*?\*/|.*)|//[^\n]*', re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
 #: Endings a use leaves off: ``[NotNullWhen(...)]`` names
@@ -74,8 +75,11 @@ _VIEW_COMPONENT = b"ViewComponent"
 _DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", _VIEW_COMPONENT)
 #: ``<vc:category-menu>``, the tag form of a view component.
 _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
-#: ``{wpf:Text Key}``: XAML names the markup extension ``TextExtension``.
-_MARKUP_EXTENSION = re.compile(rb"\{[ \t]*[A-Za-z_]\w*:([A-Za-z_]\w*)")
+#: ``{wpf:Text Key}`` or, in the default namespace, ``{Text Key}``: XAML names
+#: the markup extension ``TextExtension``.
+_MARKUP_EXTENSION = re.compile(rb"\{[ \t]*(?:[A-Za-z_]\w*:)?([A-Za-z_]\w*)")
+#: ``Component.InvokeAsync("CategoryMenu")``, the call form of a view component.
+_VIEW_COMPONENT_CALL = re.compile(rb"\bInvokeAsync\s*\(\s*\"(\w+)\"")
 _MARKUP_SUFFIXES: tuple[str, ...] = (".xaml", ".axaml")
 #: An extension method's first parameter; a long signature wraps after ``(``.
 _THIS_PARAM = re.compile(r"\(\s*this\s")
@@ -344,6 +348,14 @@ def _short_names(name: bytes) -> list[bytes]:
     return [name[: -len(ending)] for ending in _DROPPED_ENDINGS if name.endswith(ending)]
 
 
+def _view_components(blob: bytes) -> set[bytes]:
+    """The view components a view invokes, by call or ``<vc:my-menu>`` tag, as ``MyMenu``."""
+    names = set(_VIEW_COMPONENT_CALL.findall(blob))
+    for tag in _VIEW_COMPONENT_TAG.findall(blob):
+        names.add(b"".join(part.capitalize() for part in tag.split(b"-")))
+    return names
+
+
 def _written_names(path: str, blob: bytes) -> set[bytes]:
     """Every identifier *blob* writes.
 
@@ -352,8 +364,7 @@ def _written_names(path: str, blob: bytes) -> set[bytes]:
     """
     names = set(_IDENT.findall(blob))
     if path.endswith(VIEW_SUFFIXES):
-        for tag in _VIEW_COMPONENT_TAG.findall(blob):
-            names.add(b"".join(part.capitalize() for part in tag.split(b"-")))
+        names |= _view_components(blob)
     elif path.endswith(_MARKUP_SUFFIXES):
         names.update(name + b"Extension" for name in _MARKUP_EXTENSION.findall(blob))
     return names
@@ -487,7 +498,7 @@ def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[s
     for path, parsed in parsed_files.items():
         if path.endswith(CSHARP_SUFFIX):
             for rel in getattr(parsed, "heritage", ()) or ():
-                out.setdefault((path, rel.child_name), set()).add(simple_type_name(rel.parent_name))
+                out.setdefault((path, rel.child_name), set()).add(bare_type_name(rel.parent_name))
     for child, parent, edge in graph.edges(data=True):
         if edge.get("edge_type") not in _HERITAGE_EDGE_TYPES:
             continue
@@ -672,17 +683,19 @@ class _NameIndex:
         found = self._claimable(path, project, blob)
         if found and path.endswith((".cs", ".vb")):
             found = self._claimable(path, project, _code_only(blob))
+        elif found and path.endswith((*VIEW_SUFFIXES, *_MARKUP_SUFFIXES)):
+            found = self._claimable(path, project, VIEW_COMMENT.sub(b" ", blob))
         self.named.update(found)
 
     def _claimable(self, path: str, project: str | None, blob: bytes) -> set[Any]:
         found: set[Any] = set()
-        is_view = path.endswith(VIEW_SUFFIXES)
+        invoked = _view_components(blob) if path.endswith(VIEW_SUFFIXES) else set()
         for token in _written_names(path, blob) & self.types.keys():
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
                 # MVC finds a view component in every loaded assembly, so a
                 # view names one from a module its project does not reference.
-                components = self.types.get(token + _VIEW_COMPONENT, ()) if is_view else ()
+                components = self.types.get(token + _VIEW_COMPONENT, ()) if token in invoked else ()
                 found.update(self._visible(self.types[token], path, project))
                 found.update(self._visible(list(components), path, project, anywhere=True))
         if self.extensions:

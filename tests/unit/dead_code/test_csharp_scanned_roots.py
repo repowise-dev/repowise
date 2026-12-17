@@ -16,12 +16,9 @@ from pathlib import Path
 import networkx as nx
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.csharp_scans import (
-    _is_type_finder,
-    read_scans,
-    simple_type_name,
-)
+from repowise.core.analysis.dead_code.csharp_scans import _is_type_finder, read_scans
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.type_names import bare_type_name
 
 _FILES = {
     "Model/IScheduledTask.cs": "namespace Model;\npublic interface IScheduledTask { void Run(); }\n",
@@ -179,7 +176,7 @@ def test_classes_no_production_scan_reaches_are_still_flagged(tmp_path: Path) ->
 def test_generic_arguments_and_namespaces_are_dropped_from_a_base_name() -> None:
     blob = b"var p = host.GetExports<Model.IRemoteMetadataProvider<Episode, EpisodeInfo>>();\n"
     assert read_scans(nx.DiGraph(), {"Host.cs": blob}).types == {"IRemoteMetadataProvider"}
-    assert simple_type_name("Model.IFoo<A, B>") == "IFoo"
+    assert bare_type_name("Model.IFoo<A, B>") == "IFoo"
 
 
 def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
@@ -425,9 +422,23 @@ def test_a_loop_comparing_or_handing_a_spelled_type_scans_for_it() -> None:
     assert _scans(handed) == {"ICommandHandler"}
     # One type in hand, or a call on something other than the loop variable.
     assert _scans("M bool Is(Type t) => t.GetGenericTypeDefinition() == typeof(IFoo<>);") == set()
+    assert (
+        _scans("M void Reg() { foreach (var t in a.GetTypes()) services.Add(typeof(IBar), t); }")
+        == set()
+    )
+    # Plain equality picks one type, not its subclasses.
+    assert _scans("M void F(Assembly a) { a.GetTypes().Where(t => t == typeof(Base)); }") == set()
+    assert (
+        _scans("M void F(Type s) { var all = a.GetTypes(); if (s == typeof(IUnused)) {} }") == set()
+    )
+    over_interfaces = (
+        "M void F(Assembly a) { a.GetTypes().Where(x => x.GetInterfaces()"
+        ".Any(y => y == typeof(IPublisher))); }"
+    )
+    assert _scans(over_interfaces) == {"IPublisher"}
     assert _scans(
-        "M void Reg() { foreach (var t in a.GetTypes()) services.Add(typeof(IBar), t); }"
-    ) == set()
+        "M void F(Assembly a) { a.GetTypes().Where(x => x.BaseType == typeof(Entity)); }"
+    ) == {"Entity"}
 
 
 def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> None:
@@ -552,7 +563,8 @@ def test_abp_module_registers_its_conventional_classes(tmp_path: Path) -> None:
         "Leftover.cs": "namespace App;\npublic class Leftover {}\n",
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
-    assert flagged == {"Leftover.cs"}
+    # A module itself is used only when another module or the host names it.
+    assert flagged == {"Leftover.cs", "AppModule.cs"}
 
 
 def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:
@@ -563,3 +575,30 @@ def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Service.cs"}
 
+
+def test_comments_name_nothing_in_views_and_xaml(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Views/Home.cshtml": "@* <vc:old-menu /> *@\n<p>hi</p>\n",
+        "Page.xaml": '<Page><!-- {local:Gone} --><TextBlock Text="{Text Key=Title}" /></Page>\n',
+        "OldMenuViewComponent.cs": "namespace App;\npublic class OldMenuViewComponent {}\n",
+        "GoneExtension.cs": "namespace App;\npublic class GoneExtension {}\n",
+        "TextExtension.cs": "namespace App;\npublic class TextExtension {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"OldMenuViewComponent.cs", "GoneExtension.cs"}
+
+
+def test_a_suffix_filter_in_a_comment_registers_nothing() -> None:
+    graph = nx.DiGraph()
+    source = 'class R { void M(Assembly a) { a.GetTypes(); // t.Name.EndsWith("Repository")\n } }'
+    graph.add_node("R.cs")
+    assert read_scans(graph, {"R.cs": source.encode()}).suffixes == ()
+
+
+def test_an_abp_dependency_in_either_attribute_spelling_registers() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    for spelling in ("DependsOn", "DependsOnAttribute"):
+        text = f"[{spelling}(typeof(CoreModule))]\npublic class AppModule : AbpModule {{}}\n"
+        assert "ITransientDependency" in registered_bases(text)

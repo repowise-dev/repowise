@@ -33,6 +33,7 @@ from typing import Any, NamedTuple
 
 from ...code_origin import path_origin
 from ...ingestion.framework_edges.dotnet_discovery import code_text, registered_bases
+from ...ingestion.type_names import bare_type_name
 from .constants import VIEW_COMMENT, VIEW_SUFFIXES
 from .file_reachability import CSHARP_SUFFIX
 
@@ -69,21 +70,30 @@ _TYPE_ENUMERATION = re.compile(
 #: A variable that runs over a set: ``t => ...`` or ``foreach (var t in ...)``.
 _LOOP_VARIABLE = re.compile(r"\b(\w+)\s*=>|\bforeach\s*\(\s*[\w.]+\s+(\w+)\s+in\b")
 _TEST_HINTS: tuple[bytes, ...] = (b"IsAssignable", b"IsSubclassOf")
-#: Two more tests of a reflection loop: a comparison with a type it spells out
-#: (``i.GetGenericTypeDefinition() == typeof(IHandler<>)``) and a call on the
-#: loop variable that is handed one (``type.HasInterface(typeof(IHandler<>))``,
-#: groups 2 and 3).
+#: Two more tests of a reflection loop. A comparison of an implemented
+#: interface or a base with a type it spells out
+#: (``i.GetGenericTypeDefinition() == typeof(IHandler<>)``, ``t.BaseType ==
+#: typeof(Entity)``, or ``i => i == typeof(IHandler)`` over ``GetInterfaces()``):
+#: plain type equality selects the one type, not its subclasses, so it is no
+#: scan. And a call on the loop variable that is handed one
+#: (``type.HasInterface(typeof(IHandler<>))``).
 _TYPE_COMPARISON = re.compile(
-    r"==\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
-    r"|\b(\w+)\s*\.\s*\w+\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+    r"(?:GetGenericTypeDefinition\s*\(\s*\)|\bBaseType|(?P<param>\b\w+\s*=>\s*\w+))"
+    r"\s*==\s*typeof\s*\(\s*(?P<type>[A-Za-z_][\w.]*)"
 )
+_HANDED_TYPE = re.compile(r"\b(\w+)\s*\.\s*\w+\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)")
 #: ``typeof(IFoo<>)`` as an argument. ``typeof(Host).Assembly`` says where to
 #: look, not what for.
-_TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?!\s*\.)")
+_TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?\)(?!\s*\.)")
 #: ``typeof(IFoo<>)`` as an element of a collection: the types a loop hands a
 #: finder by variable (``foreach (var t in openTypes) ...AsClosedTypesOf(t)``).
-_TYPEOF_ELEMENT = re.compile(r"(?<=[\[{,])\s*typeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?=\s*[,}\]])")
+_TYPEOF_ELEMENT = re.compile(
+    r"(?<=[\[{,])\s*typeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?\)(?=\s*[,}\]])"
+)
 _VARIABLE = re.compile(r"\s*[A-Za-z_]\w*\s*")
+#: A ``Name.EndsWith(...)`` call, read in code with strings blanked, so a filter
+#: in a comment registers nothing.
+_SUFFIX_CALL = re.compile(r"\bName\s*\.\s*EndsWith\s*\(")
 #: ``builder.RegisterAssemblyTypes(asm).Where(t => t.Name.EndsWith("Repository"))``
 #: (Autofac), ``AddClasses(c => c.Where(...))`` (Scrutor) or a loop over
 #: ``GetTypes()``.
@@ -136,11 +146,6 @@ _UNSCANNED_TYPES: frozenset[str] = frozenset(
         "ValueType",
     }
 )
-
-
-def simple_type_name(name: str) -> str:
-    """``IFoo`` for ``Ns.IFoo<A, B>``: generic arguments and namespace dropped."""
-    return name.split("<", 1)[0].strip().rsplit(".", 1)[-1]
 
 
 class _Source:
@@ -222,7 +227,7 @@ def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:
     """Simple names of the types the scans in *source* collect."""
     yield from registered_bases(source.text)
     for raw in (*_found_types(source, finders), *_looped_types(source), *_created_types(source)):
-        name = simple_type_name(raw)
+        name = bare_type_name(raw)
         if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
             yield name
 
@@ -311,6 +316,14 @@ def _found_types(source: _Source, finders: _Finders) -> Iterator[str]:
             yield from finders.types(code)
 
 
+_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*(?:.*?\*/|.*)', re.DOTALL)
+
+
+def _code_without_comments(text: str) -> str:
+    """*text* with comments blanked and string literals kept."""
+    return _COMMENT.sub(lambda m: m.group() if m.group().startswith('"') else " ", text)
+
+
 def _created_types(source: _Source) -> Iterator[str]:
     """The contracts an instance created from a computed type is cast to."""
     if b"CreateInstance" in source.blob:
@@ -323,8 +336,9 @@ def _registered_suffixes(source: _Source) -> Iterator[str]:
     if b"EndsWith" not in source.blob:
         return
     for code, text in source.regions():
-        if _TYPE_REGISTRATION.search(code) or _TYPE_ENUMERATION.search(code):
-            yield from _SUFFIX_FILTER.findall(text)
+        registers = _TYPE_REGISTRATION.search(code) or _TYPE_ENUMERATION.search(code)
+        if registers and _SUFFIX_CALL.search(code):
+            yield from _SUFFIX_FILTER.findall(_code_without_comments(text))
 
 
 def _type_finders(sources: list[_Source]) -> _Finders:
@@ -389,6 +403,10 @@ def _looped_types(source: _Source) -> Iterator[str]:
             if enumerates or (from_subject or to_subject) in loop_variables:
                 yield from_type or to_type
         if enumerates:
-            for compared, subject, handed in _TYPE_COMPARISON.findall(code):
-                if compared or subject in loop_variables:
-                    yield compared or handed
+            interfaces = "GetInterfaces" in code
+            for match in _TYPE_COMPARISON.finditer(code):
+                if interfaces or not match.group("param"):
+                    yield match.group("type")
+            for subject, handed in _HANDED_TYPE.findall(code):
+                if subject in loop_variables:
+                    yield handed
