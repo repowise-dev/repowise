@@ -470,6 +470,30 @@ def test_an_id_after_a_lone_separator_is_a_route_segment_not_a_wrapper_path(
     }
 
 
+def test_an_id_after_a_literal_path_is_a_route_segment(tmp_path: Path) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class ProfileService {\n"
+        "  constructor(private readonly http: HttpClient) {}\n"
+        "  get(username: string) {\n"
+        "    return this.http.get<{ profile: Profile }>('/profiles/' + username);\n"
+        "  }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "profile.service.ts", text) == {("GET", "/profiles/{param}")}
+
+
+@pytest.mark.parametrize("param", ["p", "object"])
+def test_a_bare_literal_prefix_before_another_parameter_is_still_a_wrapper(
+    tmp_path: Path, param: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        f"export function get({param}) {{ return axios.get('/api/' + {param}); }}\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
 def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -> None:
     text = (
         "import axios from 'axios';\n"

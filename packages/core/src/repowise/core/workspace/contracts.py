@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
-    from repowise.core.workspace.repo_index import RepoIndex, WorkspaceIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
 _log = logging.getLogger("repowise.workspace.contracts")
@@ -368,6 +368,38 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+_CALLABLE_KINDS = frozenset({"method", "function"})
+
+
+def _operation_handler(
+    index: RepoIndex, handler: str, meta: dict[str, Any], importers: dict[str, set[str]]
+) -> IndexedSymbol | None:
+    """The method an OpenAPI ``operationId`` names, else None.
+
+    Only a method or function can serve the operation. When several share the
+    name (``getOwner`` on ``Pet`` and on the controller), the one in a file
+    importing the generated interface ``meta`` names (``OwnersApi``) is it.
+    *importers* caches ``{interface: files importing it}`` across one binding pass.
+
+    Ceiling: only imports of a name outside the repo are read, which is where
+    the generators write the interface (``target/``, ``build/``). An interface
+    checked into the repo is imported over an internal edge the index does not
+    load here; the upgrade is to load internal ``imports`` edges by name too.
+    """
+    found = [s for s in index.symbols_named(handler) if s.kind in _CALLABLE_KINDS]
+    interface = meta.get("handler_interface")
+    if len(found) > 1 and interface:
+        if interface not in importers:
+            importers[interface] = {
+                edge.source_file
+                for edge in index.external_import_edges()
+                if interface in edge.imported_names
+                or edge.external_name.rsplit(".", 1)[-1] == interface
+            }
+        found = [s for s in found if s.file_path in importers[interface]]
+    return found[0] if len(found) == 1 else None
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -389,13 +421,18 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
+    importers: dict[str, set[str]] = {}
     for contract in contracts:
         meta = contract.meta or {}
         handler = meta.get("handler") if contract.role == "provider" else None
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = index.symbol_named(handler)
+            symbol = (
+                _operation_handler(index, handler, meta, importers)
+                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
+                else index.symbol_named(handler)
+            )
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:
