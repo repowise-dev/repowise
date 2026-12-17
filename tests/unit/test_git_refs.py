@@ -255,6 +255,14 @@ class TestCommitFileSets:
     def test_a_non_repository_yields_nothing(self, tmp_path: Path) -> None:
         assert commit_file_sets(str(tmp_path / "nowhere_at_all"), "main..feat") == []
 
+    def test_non_ascii_and_spaced_paths_are_unquoted(self, repo: Path) -> None:
+        _commit(repo, "café.py", "1\n", "non-ascii")
+        _commit(repo, "file with spaces.py", "2\n", "spaces")
+        assert commit_file_sets(str(repo), "HEAD~2..HEAD") == [
+            frozenset({"café.py"}),
+            frozenset({"file with spaces.py"}),
+        ]
+
 
 class TestBranchWithPath:
     def test_names_the_other_branch_that_has_the_path(self, repo: Path) -> None:
