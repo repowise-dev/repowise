@@ -60,6 +60,14 @@ def test_a_holder_elsewhere_with_this_processes_pid_keeps_its_lock(tmp_path: Pat
     assert path.exists()
 
 
+def test_advice_on_a_stuck_holder_elsewhere_names_no_local_process() -> None:
+    old = time.time() - ul.UPDATE_LOCK_SUSPECT_AFTER_SECONDS - 60
+    line = ul.describe_stuck_lock({"pid": 7, "holder": OTHER, "started_at": old})
+    assert line is not None and "pid 7 in another container or on another machine" in line
+    mine = ul.describe_stuck_lock({"pid": 7, "holder": ul.holder_id(), "started_at": old})
+    assert mine is not None and "pid 7 is stuck" in mine
+
+
 def test_a_holder_elsewhere_that_stopped_touching_its_lock_is_gone(tmp_path: Path) -> None:
     _write(tmp_path, holder=OTHER, pid=os.getpid(), touched_ago=ul.FOREIGN_LOCK_EXPIRY_SECONDS + 5)
     assert ul.read_update_lock(tmp_path) is None

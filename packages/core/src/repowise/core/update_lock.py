@@ -367,11 +367,18 @@ def lock_is_suspect(age: float | None) -> bool:
     return age is not None and age > UPDATE_LOCK_SUSPECT_AFTER_SECONDS
 
 
-def stuck_lock_advice(pid: object, log: str = ".repowise/.update.log") -> str:
+def stuck_lock_advice(payload: dict[str, Any], log: str = ".repowise/.update.log") -> str:
     """Where to look once :func:`lock_is_suspect`; a Rich caller passes *log* marked up."""
+    pid = payload.get("pid")
+    holder = payload.get("holder")
+    if holder is not None and holder != holder_id():
+        # This pid names another container's or machine's process, not one here.
+        who = f"the update (pid {pid} in another container or on another machine)"
+    else:
+        who = f"pid {pid}"
     return (
         "That is longer than an update normally takes. If "
-        f"{log} has not been written to in that time, pid {pid} is stuck and can be "
+        f"{log} has not been written to in that time, {who} is stuck and can be "
         "stopped; this repo will update on the next run."
     )
 
@@ -388,7 +395,7 @@ def describe_stuck_lock(payload: dict[str, Any] | None) -> str | None:
     pid = payload.get("pid")
     target = (payload.get("target_commit") or "")[:8]
     owner = f"pid {pid}, target {target}" if target else f"pid {pid}"
-    return f"An update ({owner}) has held the lock {format_lock_age(age)}. {stuck_lock_advice(pid)}"
+    return f"An update ({owner}) has held the lock {format_lock_age(age)}. {stuck_lock_advice(payload)}"
 
 
 def stuck_update_line(repo_path: Path) -> str | None:
