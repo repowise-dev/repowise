@@ -122,6 +122,7 @@ async def test_a_configured_database_names_the_served_row_by_its_path(
     monkeypatch.setenv("REPOWISE_DB_URL", "sqlite+aiosqlite:///shared.db")
     monkeypatch.setattr(_state, "_registry", None)
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "second"))
+    monkeypatch.setattr(_state, "_session_factory", factory)
     monkeypatch.setattr(_state, "_served_repo_id", None)
     session.add(Repository(id="second", name="second", local_path=str(tmp_path / "second")))
     await session.commit()
