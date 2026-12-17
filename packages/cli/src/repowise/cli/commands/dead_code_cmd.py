@@ -450,7 +450,9 @@ def dead_code_command(
     if fmt == "md":
         click.echo("# Dead Code Report\n")
         click.echo(f"**Total findings:** {'not judged' if unjudged else len(findings)}")
-        click.echo(f"**Cleanup-candidate lines:** {report.deletable_lines}\n")
+        if not unjudged:
+            click.echo(f"**Cleanup-candidate lines:** {report.deletable_lines}")
+        click.echo()
         for f in findings:
             safe = " (cleanup-ready)" if f.safe_to_delete else ""
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
@@ -502,10 +504,11 @@ def dead_code_command(
         for tier in ("high", "medium", "low")
         if (count := report.confidence_summary.get(tier, 0))
     )
-    console.print(
-        f"\nCleanup-candidate lines: [bold]{report.deletable_lines:,}[/bold]"
-        + (f" · findings by confidence: {tiers}" if tiers else "")
-    )
+    if not unjudged:
+        console.print(
+            f"\nCleanup-candidate lines: [bold]{report.deletable_lines:,}[/bold]"
+            + (f" · findings by confidence: {tiers}" if tiers else "")
+        )
     if report.hidden_below_threshold:
         console.print(
             f"[dim]{report.hidden_below_threshold} finding(s) hidden below "

@@ -300,10 +300,12 @@ def test_code_no_pass_judges_reads_not_judged_not_zero(indexed_repo, monkeypatch
     md = _md(indexed_repo)
     assert "**Total findings:** not judged" in md
     assert "> Not judged for COBOL (3 files" in md
+    assert "Cleanup-candidate lines" not in md
     table = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
     assert table.exit_code == 0, table.output
     assert "Dead Code (not judged)" in table.output
     assert "0 findings" not in table.output
+    assert "Cleanup-candidate lines" not in table.output
     # One pass switched off: the line still names what no pass judges.
     one = _md(indexed_repo, "--kind", "unused_export")
     assert "> Not judged for COBOL (3 files" in one
