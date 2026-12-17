@@ -2875,9 +2875,14 @@ def run_update(
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """The single-repo update, from preparing the checkout to the outcome."""
     if _prepare_repo(run.repo_path, dry_run=opts.dry_run):
+        # The cost of a --full catch-up is planned from the copied index, which
+        # a dry run does not make, so it is named rather than priced.
+        then = (
+            "then rebuilt in full, model-written pages included" if opts.full else "then caught up"
+        )
         console.print(
-            "[yellow]Dry run: this worktree's index would be copied from its base "
-            "checkout and caught up. No changes made.[/yellow]"
+            f"[yellow]Dry run: this worktree's index would be copied from its base "
+            f"checkout and {then}. No changes made.[/yellow]"
         )
         return _emit_done(run, UpdateOutcome.DRY_RUN)
     if not opts.dry_run:
