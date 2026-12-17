@@ -119,6 +119,26 @@ def test_other_xml_is_not_junit() -> None:
     assert detect_profile_format(b'<?xml version="1.0"?><coverage line-rate="1"/>') is None
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_junit_is_detected_and_read(encoding: str) -> None:
+    xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<testsuite><testcase name="adds" time="1"/></testsuite>'
+    )
+    bom = b"\xff\xfe" if encoding == "utf-16-le" else b"\xfe\xff"
+    data = bom + xml.encode(encoding)
+
+    assert detect_profile_format(data) == "junit"
+    (entry,) = _doc(data).entries
+    assert entry["test_id"] == "adds"
+    assert entry["duration_s"] == 1.0
+    assert entry["outcome"] == "passed"
+
+
+def test_utf16_unrelated_xml_is_not_detected_as_junit() -> None:
+    assert detect_profile_format('<?xml version="1.0"?><coverage/>'.encode("utf-16")) is None
+
+
 def test_pytest_cases_keep_their_classname_until_placed() -> None:
     doc = _doc(PYTEST_XUNIT2)
 
