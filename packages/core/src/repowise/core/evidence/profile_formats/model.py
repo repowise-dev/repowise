@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 #: How much of the file a sniffer sees.
 SNIFF_BYTES = 4096
+MAX_SNIFF_BYTES = 64 * 1024
 #: A recorded time before this is no wall-clock time (a zero, a clock counting from boot).
 _EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 #: How far past now a recorded time may lie (another machine's clock skew); later is no run's.
