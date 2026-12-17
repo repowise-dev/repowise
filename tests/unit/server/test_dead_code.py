@@ -188,6 +188,32 @@ async def test_dead_code_summary_analyzed_at_zero_findings(client: AsyncClient, 
 
 
 @pytest.mark.asyncio
+async def test_dead_code_summary_names_production_code_no_pass_judges(
+    client: AsyncClient, app
+) -> None:
+    """A repository of COBOL only has no judged language, so its zero is no all-clear."""
+    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
+
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        await replace_dead_code_findings(session, repo["id"], [])
+        session.add_all(
+            GraphNode(repository_id=repo["id"], node_id=p, node_type="file", language="cobol")
+            for p in ("cbl/PAY.cbl", "cpy/REC.cpy")
+        )
+        await session.commit()
+
+    data = (await client.get(f"/api/repos/{repo['id']}/dead-code/summary")).json()
+    assert (data["total_findings"], data["judged_languages"], data["not_judged"]) == (
+        0,
+        [],
+        {"cobol": 2},
+    )
+
+
+@pytest.mark.asyncio
 async def test_completed_job_alone_is_not_analyzed(client: AsyncClient, app) -> None:
     """A finished index job does not prove the stage ran."""
     from datetime import UTC, datetime
