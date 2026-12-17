@@ -26,6 +26,8 @@ import re
 # 11 (0.65): a keyword secret whose value is an identifier, a URI or a message is
 # not reported or rates low, a JVM ``eval`` counts only where a script engine is
 # in reach, and an ``exec_call`` of a constant command or in a build file is low.
+# Java and C# gain SQL, command, deserialization and TLS rules read from the
+# syntax tree.
 SECURITY_SCANNER_VERSION = 11
 
 
@@ -303,11 +305,22 @@ _JS_ONLY_KINDS = frozenset(
 )
 
 
+# Kinds read from the syntax tree in the languages ``sink_specs`` describes
+# (Java and C#), where one call spans lines and the argument decides it. SQL,
+# commands and TLS share the kind of the same risk in other languages.
+SINK_SEVERITIES: dict[str, str] = {
+    "concat_sql": "med",
+    "exec_call": "high",
+    "tls_verify_false": "med",
+    "unsafe_deserialization": "med",
+}
+
+
 #: Every kind the registry reports, which ``security.ignore_kinds`` may name.
 #: ``security_sensitive_symbol`` is a symbol-name note, never a gate finding.
 RULE_KINDS: frozenset[str] = frozenset(
     kind for _, kind, _ in (*_PATTERNS, *_SPANNING_PATTERNS, *_CALL_PATTERNS)
-)
+) | frozenset(SINK_SEVERITIES)
 
 
 # Patterns whose matches are genuine leaked credentials (as opposed to the

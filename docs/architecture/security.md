@@ -16,12 +16,27 @@ comment or a quoted string can fire it.
 | Compiled languages | C, C++, C#, D, F#, Go, Pascal, Rust, Swift, VB.NET and Zig have no `eval` of their own, so only a free or namespace-qualified call fires there (`pybind11::eval(src)`). A member call (`coeff.eval(t)`) or a declaration (`T eval(float t)`) does not, and neither does a `weak_hash` declaration (`static Error md5(...)`), in these or a JVM language |
 | Text describing code | `pickle_loads`, `os_system`, `subprocess_shell_true` and `new_function_call` match over masked source, so a comment naming the call does not fire. The keyword secret kinds need the name to be code, so `password = "..."` in a doctest or an XML comment does not fire |
 | JVM languages | Java, Kotlin and Scala run source text only through a script engine, so `eval_call` fires there on a member call in a file that uses one (`javax.script`, GraalVM polyglot, BeanShell, Jython) or on a receiver named as one (`script.eval(bindings)`). A declaration does not fire, nor does another type's `eval` in a file with no script engine |
+| Java and C# sinks | `concat_sql`, `exec_call`, `unsafe_deserialization` and `tls_verify_false` are read from the syntax tree ([rules](#java-and-c-sinks)), so a comment or a string quoting one does not fire |
 | Vendor key shapes | Match anywhere, comments included: a real key in a comment is still a leak |
 | Prose, generated and vendored files | `.md`, `.mdx`, `.rst`, `.txt` and `.adoc` files are scanned for the secret kinds only. So are generated and vendored files (a minified or webpack bundle included) and `.d.ts` declarations, since nobody in the repository wrote their calls |
 | JavaScript kinds | `unsafe_inner_html`, `template_literal_sql`, `new_function_call`, `reject_unauthorized_false` and `public_env_secret` do not fire in Python files, where such a line can only be quoted text, or in compiled and JVM languages, where `new Function(...)` builds the project's own type |
-| Raw source kinds | `concat_sql`, `template_literal_sql` and `unsafe_inner_html` run on raw source, comments included |
+| Raw source kinds | `concat_sql` (outside Java and C#), `template_literal_sql` and `unsafe_inner_html` run on raw source, comments included |
 | Tagged templates | `template_literal_sql` skips a template literal with a tag before its backtick (``sql`...` ``, ``db.sql<Row>`...` ``, ``Prisma.sql`...` ``, ``prisma.$queryRaw`...` ``), since the tag receives the values apart from the text and an SQL tag binds them. `String.raw` joins them back into text, so it still fires, as does a keyword such as `return` before the backtick |
 | Code-start kinds | `fstring_sql` and `weak_hash` need their match to start in code, so a comment or a fixture string quoting one does not fire |
+
+### Java and C# sinks
+
+`sinks.py` holds the rules and `sink_specs.py` the syntax and library names of
+each language. A file is parsed only when its text names a sink or builds
+SQL. Built SQL is reported on the lines that put the value in, not on the call
+that sends it, so an ignore marker goes there.
+
+| Kind | Fires on | Stays silent on |
+|---|---|---|
+| `concat_sql` | A statement handed to JDBC, Spring JDBC, JPA, Hibernate, ADO.NET, Dapper or EF Core's `*Raw` methods whose text has a string value in a value's place: quoted, or after a comparison. A local grown with `+=` is followed | Constants, numbers, dates and enum values, `?` and `@name` parameters, a table or column name, a value passed through an escape function, EF Core's interpolated methods |
+| `exec_call` | `sh -c`, `cmd /c` or `powershell -Command` with text that holds a value, and Java's `Runtime.exec` with one built command line | A constant command, a program with separate arguments, a command the file does not show |
+| `unsafe_deserialization` | `new ObjectInputStream(...)`, and `Deserialize` on `BinaryFormatter`, `SoapFormatter`, `NetDataContractSerializer`, `LosFormatter` or `ObjectStateFormatter` | A type filter or binder, a subclass written in place, a method that also writes the object, a bundled resource |
+| `tls_verify_false` | A lambda, method or class that accepts every certificate or host name, or a library constant that does | A check with any condition in it, or one the file does not show |
 
 ### Placeholders
 
