@@ -316,7 +316,7 @@ _MAVEN_DEPLOYS = (
     "nexus-staging-maven-plugin",
     "maven-gpg-plugin",
 )
-#: Parents whose job is releasing to Maven Central.
+#: Parents whose job is releasing to Maven Central, and any ``*-oss-parent``.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
 _MAVEN_NO_LIBRARY_RE = re.compile(
@@ -353,7 +353,10 @@ def _pom(text: str) -> _Build:
     artifact = _POM_ARTIFACT_RE.search(own)
     declared = _POM_PACKAGING_RE.search(own)
     packaging = declared.group(1).lower() if declared else "jar"
-    release_parent = parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+    release_parent = parent_artifact is not None and (
+        parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+        or parent_artifact.group(1).endswith("-oss-parent")
+    )
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
