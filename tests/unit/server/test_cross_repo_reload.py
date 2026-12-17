@@ -117,6 +117,15 @@ async def test_contracts_naming_an_unloaded_member_keep_the_old_map(ws_root: Pat
     assert app.state.cross_repo_enricher.contracts == []
 
 
+async def test_an_artifact_of_the_wrong_shape_keeps_the_old_map(ws_root: Path) -> None:
+    app = _serve(ws_root)
+    (ws_root / WORKSPACE_DATA_DIR / "contracts.json").write_text("[]", encoding="utf-8")
+    _write_edges(ws_root, ("web", "api"), ("api", "web"))
+
+    assert await _co_change_repos(app) == [("api", "web")]
+    assert await _co_change_repos(app) == [("api", "web")]
+
+
 async def test_unchanged_files_are_not_reread(ws_root: Path, monkeypatch) -> None:
     enricher = CrossRepoEnricher.for_workspace(ws_root)
     registry = RepoRegistry(workspace_root=ws_root, ws_config=WorkspaceConfig.load(ws_root))

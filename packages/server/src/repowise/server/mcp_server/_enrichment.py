@@ -924,8 +924,15 @@ async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
     if not unchanged:
         _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
         return
-    fresh = await asyncio.to_thread(enricher.read_again)
-    unloaded = _named_repos(fresh) - set(registry.get_all_aliases()) - _named_repos(enricher)
+    signature = enricher._disk_signature()
+    try:
+        fresh = await asyncio.to_thread(enricher.read_again)
+        unloaded = _named_repos(fresh) - set(registry.get_all_aliases()) - _named_repos(enricher)
+    except Exception:  # an artifact of the wrong shape keeps the data served
+        _log.warning("cross_repo_reload_failed", exc_info=True)
+        # Not read again until the files change once more.
+        enricher._loaded_signature = signature
+        return
     if unloaded:
         _log.info(
             "Cross-repo data names repositories this server did not load (%s); "
