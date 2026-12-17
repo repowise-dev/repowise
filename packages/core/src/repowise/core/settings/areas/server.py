@@ -49,6 +49,15 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     _e("REPOWISE_NO_OPEN", "bool", False, "Do not open a browser when repowise serve starts."),
     _e(
+        "REPOWISE_WEB_BUNDLE",
+        "str",
+        None,
+        "Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz "
+        "file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE "
+        "refuses a URL.",
+        secret=True,  # a mirror URL can carry a token
+    ),
+    _e(
         "REPOWISE_DB_URL",
         "str",
         None,

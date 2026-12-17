@@ -22,6 +22,8 @@ jobs:
   publish:
     name: Build and publish
     runs-on: ubuntu-latest
+    # Holds the marketplace tokens, and runs from vscode-v* tags only.
+    environment: vscode-marketplace
     steps:
       - uses: actions/checkout@v7
 

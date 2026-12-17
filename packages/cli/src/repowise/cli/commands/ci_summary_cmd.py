@@ -9,6 +9,10 @@ verdict (``pass``, ``warn`` or ``fail``). Rendering is
 
 In GitLab CI, ``--gitlab-note`` posts the same comment as one merge-request
 note that later pipelines edit in place (:mod:`repowise.core.forges.gitlab_api`).
+In Azure Pipelines, ``--azure-thread`` does the same with one pull-request
+thread (:mod:`repowise.core.forges.azure_api`), and ``--bitbucket-comment``
+with one Bitbucket Cloud or Data Center comment
+(:mod:`repowise.core.forges.bitbucket_api`).
 """
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ def post_gitlab_note(
     decide the job.
     """
     from repowise.core.ci.summary import comment_marker, render_comment
-    from repowise.core.forges.gitlab_api import GitLabClient, GitLabError, find_note, upsert_note
+    from repowise.core.forges.gitlab_api import GitLabClient, find_note, upsert_note
 
     env = os.environ if env is None else env
     iid = env.get("CI_MERGE_REQUEST_IID", "")
@@ -70,21 +74,247 @@ def post_gitlab_note(
             err=True,
         )
         return
-    try:
+
+    def run():
         with GitLabClient(api_url, token, transport=transport) as client:
-            existing = find_note(client, project, int(iid), comment_marker(key))
+            mr_iid = int(iid)
+            marker = comment_marker(key)
+            existing = find_note(client, project, mr_iid, marker)
             previous = existing.get("body") if existing else None
             body = render_comment(rows, previous=previous, key=key)
-            note, created = upsert_note(client, project, int(iid), body, existing=existing)
-        note_id = note["id"]
-    except GitLabError as exc:
-        click.echo(f"Could not post the merge-request note. {exc}", err=True)
+            note, created = upsert_note(client, project, mr_iid, body, existing=existing)
+            if created:
+                return _reconcile_posted_note(client, project, mr_iid, marker, note)
+        return note["id"], "Updated"
+
+    _report("merge-request note", run)
+
+
+def _reconcile_posted_note(client, project: str, mr_iid: int, marker: str, note: dict):
+    from repowise.core.forges.gitlab_api import GitLabError, reconcile_created_note
+
+    note_id = note["id"]
+    try:
+        kept_id = reconcile_created_note(client, project, mr_iid, marker, note)["id"]
+    except (GitLabError, LookupError, TypeError, AttributeError) as exc:
+        click.echo(
+            f"Could not clean up duplicate notes for merge-request note {note_id}. {exc}",
+            err=True,
+        )
+        return note_id, "Posted"
+    return kept_id, "Posted" if kept_id == note_id else "Updated"
+
+
+#: A personal access token that posts the pull-request thread; else the
+#: pipeline's ``System.AccessToken``, mapped into the step as ``SYSTEM_ACCESSTOKEN``.
+AZURE_TOKEN_ENV = "REPOWISE_AZURE_TOKEN"
+_AZURE_PULL_REQUEST = "SYSTEM_PULLREQUEST_PULLREQUESTID"
+_AZURE_PLACE = ("SYSTEM_COLLECTIONURI", "SYSTEM_TEAMPROJECT", "BUILD_REPOSITORY_ID")
+
+
+def post_azure_thread(
+    rows, key: str = "", *, env: Mapping[str, str] | None = None, transport=None
+) -> None:
+    """Post *rows* as this pipeline's pull-request thread, or edit the one an
+    earlier run posted. Says on stderr what it did; never raises, so the gates
+    alone decide the job.
+    """
+    from repowise.core.forges.azure_api import (
+        NOT_OURS,
+        AzureDevOpsClient,
+        edit_comment,
+        post_thread,
+        summary_comments,
+        threads_path,
+    )
+
+    env = os.environ if env is None else env
+    pull_request = env.get(_AZURE_PULL_REQUEST, "")
+    # Azure Pipelines building a GitHub or Bitbucket pull request sets the same
+    # variable to that host's own id.
+    provider = env.get("BUILD_REPOSITORY_PROVIDER", "TfsGit")
+    if not _is_number(pull_request) or provider != "TfsGit":
+        click.echo(
+            "Not an Azure Repos pull-request build, so no pull-request thread is posted.",
+            err=True,
+        )
         return
-    except (LookupError, TypeError, AttributeError) as exc:
+    token = env.get(AZURE_TOKEN_ENV) or env.get("SYSTEM_ACCESSTOKEN")
+    collection, project, repository = (env.get(name, "") for name in _AZURE_PLACE)
+    if not token or not collection or not project or not repository:
+        click.echo(
+            f"No pull-request thread: set {AZURE_TOKEN_ENV} or map System.AccessToken to "
+            f"SYSTEM_ACCESSTOKEN, and {', '.join(_AZURE_PLACE)} must all be set.",
+            err=True,
+        )
+        return
+    _warn_plain_http(collection)
+
+    def run():
+        threads = threads_path(project, repository, int(pull_request))
+        with AzureDevOpsClient(collection, token, transport=transport) as client:
+
+            def edit(found, body):
+                thread_id, comment = found
+                edit_comment(client, threads, thread_id, comment["id"], body)
+                return {"id": thread_id}
+
+            answer, created = _post_with_reference_markers(
+                key,
+                summary_comments(client, threads, _reference_marker(key)),
+                rows,
+                edit=edit,
+                post=lambda body: post_thread(client, threads, body),
+                previous=lambda found: found[1].get("content"),
+                not_ours=NOT_OURS,
+            )
+        return answer["id"], "Posted" if created else "Updated"
+
+    _report("pull-request thread", run)
+
+
+def _is_number(value: str) -> bool:
+    """A pull request number as CI variables hold one: ASCII digits only."""
+    return value.isascii() and value.isdigit() and len(value) <= 9
+
+
+def _warn_plain_http(url: str) -> None:
+    if url.lower().startswith("http://"):
+        click.echo(
+            f"Warning: {url} is plain http, so the token crosses the network unencrypted.",
+            err=True,
+        )
+
+
+#: The token that posts the Bitbucket comment, and the account it belongs to
+#: when it is an account token sent with a user name (Basic auth).
+BITBUCKET_TOKEN_ENV = "REPOWISE_BITBUCKET_TOKEN"
+BITBUCKET_USER_ENV = "REPOWISE_BITBUCKET_USER"
+#: A pull request's web address, for a CI that is not Bitbucket Pipelines;
+#: Jenkins sets ``CHANGE_URL``.
+BITBUCKET_PR_URL_ENV = "REPOWISE_BITBUCKET_PR_URL"
+
+
+def _bitbucket_pull_request(env: Mapping[str, str]):
+    """The pull request this build is for: Bitbucket Pipelines' variables, else
+    the web address in ``REPOWISE_BITBUCKET_PR_URL`` or Jenkins' ``CHANGE_URL``."""
+    from repowise.core.forges.bitbucket_api import cloud_pull_request, pull_request_from_url
+
+    number, full_name = env.get("BITBUCKET_PR_ID", ""), env.get("BITBUCKET_REPO_FULL_NAME", "")
+    if _is_number(number) and full_name.count("/") == 1:
+        return cloud_pull_request(full_name, int(number))
+    url = env.get(BITBUCKET_PR_URL_ENV) or env.get("CHANGE_URL") or ""
+    return pull_request_from_url(url) if url else None
+
+
+def post_bitbucket_comment(
+    rows, key: str = "", *, env: Mapping[str, str] | None = None, transport=None
+) -> None:
+    """Post *rows* as this build's pull-request comment on Bitbucket Cloud or Data
+    Center, or edit the one an earlier build posted. Says on stderr what it did;
+    never raises, so the gates alone decide the job.
+    """
+    from repowise.core.forges.bitbucket_api import (
+        NOT_OURS,
+        BitbucketClient,
+        current_text,
+        edit_comment,
+        post_comment,
+        summary_comments,
+    )
+
+    env = os.environ if env is None else env
+    pr = _bitbucket_pull_request(env)
+    address = env.get(BITBUCKET_PR_URL_ENV, "")
+    if pr is None and address:
+        click.echo(
+            f"No pull-request comment: {BITBUCKET_PR_URL_ENV} is not a Bitbucket pull request "
+            "address (https://HOST/projects/KEY/repos/SLUG/pull-requests/N, or "
+            "https://bitbucket.org/WORKSPACE/REPO/pull-requests/N).",
+            err=True,
+        )
+        return
+    if pr is None:
+        click.echo(
+            "Not a Bitbucket pull-request build, so no pull-request comment is posted. "
+            f"Outside Bitbucket Pipelines, set {BITBUCKET_PR_URL_ENV} to the pull request's "
+            "address.",
+            err=True,
+        )
+        return
+    token = env.get(BITBUCKET_TOKEN_ENV)
+    if not token:
+        click.echo(f"No pull-request comment: {BITBUCKET_TOKEN_ENV} is not set.", err=True)
+        return
+
+    _warn_plain_http(pr.api_url)
+
+    def run():
+        with BitbucketClient(
+            pr.api_url, token, user=env.get(BITBUCKET_USER_ENV, ""), transport=transport
+        ) as client:
+            marker = _reference_marker(key)
+            answer, created = _post_with_reference_markers(
+                key,
+                summary_comments(client, pr, marker),
+                rows,
+                edit=lambda found, body: edit_comment(client, pr, found, body),
+                post=lambda body: post_comment(client, pr, body),
+                previous=lambda found: current_text(client, pr, found, marker),
+                not_ours=NOT_OURS,
+            )
+        return answer["id"], "Posted" if created else "Updated"
+
+    _report("pull-request comment", run)
+
+
+def _reference_marker(key: str) -> str:
+    from repowise.core.ci.summary import comment_marker, with_reference_markers
+
+    return with_reference_markers(comment_marker(key)).rstrip("\n")
+
+
+def _post_with_reference_markers(
+    key, candidates, rows, *, edit, post, previous, not_ours=None
+):
+    """The comment in reference-marker form, edited into the token's own one or posted."""
+    from repowise.core.ci.summary import (
+        from_reference_markers,
+        render_comment,
+        with_reference_markers,
+    )
+    from repowise.core.forges.rest import NOT_OURS, edit_own_or_post
+
+    def render(earlier: str | None) -> str:
+        before = from_reference_markers(earlier) if earlier is not None else None
+        return with_reference_markers(render_comment(rows, previous=before, key=key))
+
+    return edit_own_or_post(
+        candidates,
+        previous=previous,
+        render=render,
+        edit=edit,
+        post=post,
+        not_ours=not_ours or NOT_OURS,
+    )
+
+
+def _report(what: str, run) -> None:
+    """Run *run* (returning the comment id and action) and say
+    on stderr what happened. Never raises."""
+    from repowise.core.forges.rest import ForgeApiError
+
+    try:
+        comment_id, action = run()
+        comment_id = int(comment_id)  # the host's answer, printed below
+    except ForgeApiError as exc:
+        click.echo(f"Could not post the {what}. {exc}", err=True)
+        return
+    except (LookupError, TypeError, AttributeError, ValueError) as exc:
         # A proxy or a page that is not the API can answer in the wrong shape.
-        click.echo(f"Could not post the merge-request note: unexpected answer ({exc!r}).", err=True)
+        click.echo(f"Could not post the {what}: unexpected answer ({exc!r}).", err=True)
         return
-    click.echo(f"{'Posted' if created else 'Updated'} merge-request note {note_id}.", err=True)
+    click.echo(f"{action} {what} {comment_id}.", err=True)
 
 
 @click.command("ci-summary")
@@ -121,6 +351,18 @@ def post_gitlab_note(
     help="In a GitLab merge-request pipeline, post the comment as one merge-request "
     f"note that later pipelines edit in place. Needs {GITLAB_TOKEN_ENV}.",
 )
+@click.option(
+    "--azure-thread",
+    is_flag=True,
+    help="In an Azure Repos pull-request build, post the comment as one pull-request "
+    f"thread that later runs edit in place. Needs {AZURE_TOKEN_ENV} or SYSTEM_ACCESSTOKEN.",
+)
+@click.option(
+    "--bitbucket-comment",
+    is_flag=True,
+    help="On a Bitbucket Cloud or Data Center pull request, post the comment as one "
+    f"pull-request comment that later builds edit in place. Needs {BITBUCKET_TOKEN_ENV}.",
+)
 def ci_summary_command(
     summary_dir: Path,
     gates: tuple[str, ...],
@@ -128,6 +370,8 @@ def ci_summary_command(
     comment_file: Path | None,
     comment_key: str,
     gitlab_note: bool,
+    azure_thread: bool,
+    bitbucket_comment: bool,
 ) -> None:
     """Combine the gates' results: job-summary table, PR comment, verdict on stdout."""
     from repowise.core.ci.summary import (
@@ -151,4 +395,8 @@ def ci_summary_command(
         comment_file.write_text(body, encoding="utf-8")
     if gitlab_note:
         post_gitlab_note(rows, comment_key)
+    if azure_thread:
+        post_azure_thread(rows, comment_key)
+    if bitbucket_comment:
+        post_bitbucket_comment(rows, comment_key)
     click.echo(combined_verdict(rows))

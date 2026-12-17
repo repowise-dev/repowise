@@ -26,7 +26,17 @@ _INPUT_TOO_LONG_RETRIES = 4
 @click.option(
     "--embedder",
     type=click.Choice(
-        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock", "auto"]
+        [
+            "gemini",
+            "openai",
+            "openrouter",
+            "ollama",
+            "fastembed",
+            "edenai",
+            "litellm",
+            "mock",
+            "auto",
+        ]
     ),
     default="auto",
     help="Embedder to use. 'auto' keeps the repo's embedder, or detects one from env keys "
