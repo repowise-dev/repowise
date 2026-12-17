@@ -243,10 +243,9 @@ def _place_public_hosts(contracts: list[Contract]) -> None:
     """
     by_host: dict[str, list[Contract]] = defaultdict(list)
     for c in contracts:
-        if c.role == "consumer" and c.contract_type == "http" and c.meta.get("external"):
-            host = c.meta.get("host")
-            if host and not c.meta.get("base_token"):
-                by_host[str(host)].append(c)
+        host = _public_host(c)
+        if host:
+            by_host[host].append(c)
     if not by_host:
         return
     routes = _routes_by_repo(contracts)
@@ -258,6 +257,14 @@ def _place_public_hosts(contracts: list[Contract]) -> None:
             c.meta.pop("external", None)
             c.meta["target_repo"] = repo
             c.meta["target_via"] = VIA_ROUTE_OVERLAP
+
+
+def _public_host(c: Contract) -> str | None:
+    """The public host an HTTP call marked third-party names, ``None`` for any other contract."""
+    if c.role != "consumer" or c.contract_type != "http" or not c.meta.get("external"):
+        return None
+    host = c.meta.get("host")
+    return str(host) if host and not c.meta.get("base_token") else None
 
 
 def _routes_by_repo(contracts: list[Contract]) -> dict[str, list[tuple[str, list[str]]]]:
