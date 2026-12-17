@@ -119,6 +119,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.calls,
             parsed.heritage,
             parsed.type_refs,
+            parsed.type_mentions,
             parsed.references,
             parsed.registrars,
             parsed.schema_refs,
@@ -578,12 +579,16 @@ def files_calling_roots(
     the binding's local name, so an import no call spells is passed over. The
     bindings' ``external:`` sources come from the saved resolutions.
     """
+    from repowise.core.ingestion.call_external import TYPE_BINDERS
     from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
 
     found: set[str] = set()
     for path, parsed in parsed_files.items():
-        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
-        if ecosystem is None or path in skip or not parsed.calls:
+        language = parsed.file_info.language
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(language)
+        # A language of ``TYPE_BINDERS`` binds type names, never import roots: a
+        # file spelling an added or removed type is re-resolved by its name.
+        if ecosystem is None or language in TYPE_BINDERS or path in skip or not parsed.calls:
             continue
         if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
             found.add(path)

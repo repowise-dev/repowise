@@ -17,13 +17,26 @@ that calls ``jest.mock("m")`` (or ``vi.mock``, ``doMock``,
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
 
 from ..code_origin import path_origin
 from .call_inheritance import _EXTERNAL_PREFIX
-from .external_calls import EXTERNAL_CALL_ECOSYSTEMS, ExternalCallSite, package_root
+from .call_receiver_typing.java import JavaTypeVisibility
+from .external_calls import (
+    EXTERNAL_CALL_ECOSYSTEMS,
+    BoundType,
+    ExternalCallSite,
+    ExternalRefKind,
+    package_root,
+)
+from .languages.receiver_types import external_type_name
 from .models import CallSite, NamedBinding
+from .parser_helpers import _find_enclosing_symbol
 from .source_text import source_bytes
+from .symbol_identity import module_symbol_id
+from .type_names import strip_type_arguments
 
 _CONTAINER_KINDS = frozenset({"function", "method"})
 #: Specifier prefixes that are path aliases, never an npm package name.
@@ -70,6 +83,38 @@ def module_root(ecosystem: str, module: str) -> str:
     return package_root(ecosystem, module).split("/", 1)[0]
 
 
+@dataclass(frozen=True)
+class TypeBinder:
+    """How one language binds a type name to a fully qualified non-repo type.
+
+    Each callable takes the resolver first. *bind* is ``(file, scope symbol,
+    name as written) -> BoundType``, None for a repo type or one it cannot
+    prove; *static_member* is ``(file, name) -> (type, member)`` for a name a
+    static import binds; *import_rows* is ``file -> (line, local name, target,
+    member)`` per import of non-repo code.
+    """
+
+    bind: Callable[[Any, str, str, str], BoundType | None]
+    static_member: Callable[[Any, str, str], tuple[BoundType, str] | None]
+    import_rows: Callable[[Any, str], Iterable[tuple[int, str, BoundType, str]]]
+
+
+#: Languages whose references bind through type names, not import bindings:
+#: every reference to a non-repo type is recorded, with its kind. Any other
+#: language of :data:`EXTERNAL_CALL_ECOSYSTEMS` records calls through an import
+#: binding (:meth:`ExternalCallsMixin._call_binding`).
+TYPE_BINDERS: dict[str, TypeBinder] = {
+    "java": TypeBinder(
+        JavaTypeVisibility._java_external_type,
+        JavaTypeVisibility._java_static_member,
+        JavaTypeVisibility._java_import_rows,
+    ),
+}
+
+#: Receivers that name the caller's own object, never a type.
+_SELF_RECEIVERS = frozenset({"this", "super"})
+
+
 class ExternalCallsMixin:
     def _external_call_site(self, file_path: str, call: CallSite) -> ExternalCallSite | None:
         """The package call *call* makes, when its binding is proven; else None."""
@@ -81,6 +126,9 @@ class ExternalCallsMixin:
         # A chained call's receiver is a value, typed by nothing here.
         if call.receiver_call is not None or call.on_unnamed_object:
             return None
+        binder = TYPE_BINDERS.get(language)
+        if binder is not None:
+            return self._typed_call_site(binder, file_path, call, language, ecosystem)
         found = self._call_binding(file_path, call, language)
         if found is None:
             return None
@@ -88,6 +136,111 @@ class ExternalCallsMixin:
         if self._binding_refused(file_path, binding, caller_id, language, call.line):
             return None
         return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
+
+    def _typed_call_site(
+        self, binder: TypeBinder, file_path: str, call: CallSite, language: str, ecosystem: str
+    ) -> ExternalCallSite | None:
+        """The call *call* makes on a non-repo type, for a language of :data:`TYPE_BINDERS`.
+
+        A bare name a static import binds is a ``static_call``. A receiver
+        that is a variable is typed by its declaration in this file, and the
+        type bound (``call``); one that is no variable is a type name
+        (``static_call``, or ``call`` when written ``new X().m()`` or
+        ``((X) x).m()``). Ceiling: a field declared in a repo ancestor's file,
+        a field path (``a.b.m()``) and a ``var`` no construction types are not read.
+        """
+        # No argument list: the site names a method without calling it (``Api::send``).
+        if call.argument_count is None:
+            return None
+        caller_id = call.caller_symbol_id or ""
+        receiver = call.receiver_name
+        if not receiver:
+            member = binder.static_member(self, file_path, call.target_name)
+            if member is None:
+                return None
+            return _type_site(
+                file_path, call.line, caller_id, ecosystem, member[0], call.target_name,
+                member[1], "static_call",
+            )  # fmt: skip
+        found = self._receiver_written_type(file_path, call, language, receiver)
+        if found is None:
+            return None
+        written, kind = found
+        target = binder.bind(self, file_path, caller_id, written)
+        # An all-capitals name no import names is a constant far more often than a type.
+        if target is None or (target.binding == "wildcard" and written.isupper()):
+            return None
+        return _type_site(
+            file_path, call.line, caller_id, ecosystem, target, receiver, call.target_name, kind
+        )
+
+    def _receiver_written_type(
+        self, file_path: str, call: CallSite, language: str, receiver: str
+    ) -> tuple[str, ExternalRefKind] | None:
+        """The type *receiver* is written as, and the call's kind: a variable's
+        declared type (``call``), else the receiver as a type name."""
+        caller_id = call.caller_symbol_id or ""
+        head = receiver.partition(".")[0]
+        if head in _SELF_RECEIVERS or not head.isidentifier():
+            return None
+        declared, _scope, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
+            file_path, caller_id, language, head, call.line
+        )
+        if declared is not None or self._body_binds(file_path, caller_id, language, head):  # type: ignore[attr-defined]
+            # ``a.b.m()``, or a field typed in another file: not read.
+            if "." in receiver or declared_in != file_path:
+                return None
+            written = _written_type(declared)
+            return (written, "call") if written is not None else None
+        if not _type_path(receiver):
+            return None  # ``System.out``, ``Foo.CONSTANT``: a field, typed by nothing here
+        return receiver, _type_receiver_kind(self._raw_source(file_path), call.start_byte)  # type: ignore[attr-defined]
+
+    def external_refs_of_file(self, file_path: str) -> list[ExternalCallSite]:
+        """The non-call references of *file_path* to non-repo types: its imports
+        and the types it names (:attr:`ParsedFile.type_mentions`), for a
+        language of :data:`TYPE_BINDERS`. A check that raises is counted in
+        ``external_call_failures`` and the file's rows are left out."""
+        language = self._language_of(file_path) or ""  # type: ignore[attr-defined]
+        binder = TYPE_BINDERS.get(language)
+        if binder is None:
+            return []
+        try:
+            return self._type_refs_of_file(binder, file_path, EXTERNAL_CALL_ECOSYSTEMS[language])
+        except Exception:  # a derived record never fails the graph
+            self.external_call_failures += 1  # type: ignore[attr-defined]
+            return []
+
+    def _type_refs_of_file(
+        self, binder: TypeBinder, file_path: str, ecosystem: str
+    ) -> list[ExternalCallSite]:
+        module_id = module_symbol_id(file_path)
+        out = [
+            _type_site(file_path, line, module_id, ecosystem, target, local, member, "import")
+            for line, local, target, member in binder.import_rows(self, file_path)
+        ]
+        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
+        spans = self._spans_for(file_path)  # type: ignore[attr-defined]
+        ranges = sorted((start, end, sym_id) for sym_id, (start, end) in spans.items())
+        scopes: dict[int, str] = {}
+        for mention in parsed.type_mentions if parsed else ():
+            if mention.kind == "parameter":
+                continue  # a declaration, read by the binder's scope check
+            scope = scopes.get(mention.line)
+            if scope is None:
+                scope = scopes[mention.line] = (
+                    _find_enclosing_symbol(mention.line, ranges) or module_id
+                )
+            target = binder.bind(self, file_path, scope, mention.name)
+            if target is not None:
+                member = "<init>" if mention.kind == "new" else ""
+                out.append(
+                    _type_site(
+                        file_path, mention.line, scope, ecosystem, target, mention.name,
+                        member, mention.kind,
+                    )
+                )  # fmt: skip
+        return out
 
     def _call_binding(
         self, file_path: str, call: CallSite, language: str
@@ -313,3 +466,66 @@ def _site(
         symbol_path=".".join(path),
         binding=kind,  # type: ignore[arg-type]
     )
+
+
+def _type_site(
+    file_path: str,
+    line: int,
+    caller_id: str,
+    ecosystem: str,
+    target: BoundType,
+    local_name: str,
+    member: str,
+    kind: ExternalRefKind,
+) -> ExternalCallSite:
+    """The record for one reference to a non-repo type bound by name."""
+    return ExternalCallSite(
+        file_path=file_path,
+        line=line,
+        caller_symbol_id=caller_id,
+        ecosystem=ecosystem,
+        module=target.fqn,
+        package=target.package,
+        external_node=target.external_node,
+        local_name=local_name,
+        symbol_path=member,
+        binding=target.binding,
+        kind=kind,
+    )
+
+
+def _written_type(declared: str | None) -> str | None:
+    """A declared type as a dotted name, generics dropped; None for a repo type
+    id, an untyped ``var``, or an array, whose members are not its element's. A
+    builtin the scan marked (``external:Thread``) is its name."""
+    declared = external_type_name(declared) or declared
+    if declared is None or "::" in declared or declared.endswith(("]", "...")):
+        return None
+    name = strip_type_arguments(declared).strip()
+    if name == "var" or not all(part.isidentifier() for part in name.split(".")):
+        return None
+    return name
+
+
+def _type_path(written: str) -> bool:
+    """Whether a dotted receiver can only be a type: an optional package
+    (lower-case segments), then type names alone (``Map.Entry``,
+    ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``).
+    Ceiling: a field named like a type (``Config.Client``) reads as one."""
+    parts = written.split(".")
+    while len(parts) > 1 and parts[0][:1].islower():
+        parts.pop(0)
+    head, *nested = parts
+    if not head[:1].isupper():
+        return False
+    return all(part[:1].isupper() and not part.isupper() for part in nested)
+
+
+def _type_receiver_kind(data: bytes, name_start: int) -> ExternalRefKind:
+    """The kind of a call whose receiver names a type: ``call`` when the receiver
+    before the method name at *name_start* ends in a bracket (``new X().m()``,
+    ``((X) x).m()``, ``new X() { }.m()``), an instance. Ceiling: a comment before
+    the dot hides the bracket, and the call reads as static."""
+    before = data[max(0, name_start - 400) : name_start].rstrip()
+    on_value = before.endswith(b".") and before[:-1].rstrip().endswith((b")", b"}"))
+    return "call" if on_value else "static_call"

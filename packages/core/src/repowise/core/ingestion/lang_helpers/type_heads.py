@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import fsharp_type_name, node_text
 from ..language_data import get_builtin_types
+from ..models import TypeMention
 from ..type_names import is_resolvable_type_name, scoped_type_segments
 
 _PARAM_ORIGIN_BY_ANCESTOR: dict[str, str] = {
@@ -750,6 +751,108 @@ def ruby_constant_origin(type_node: Node) -> str:
         ):
             return "mixin"
     return "constant"
+
+
+# ---------------------------------------------------------------------------
+# Java type mentions (unfiltered, for ``ParsedFile.type_mentions``)
+# ---------------------------------------------------------------------------
+
+_JAVA_NAME_NODES = ("type_identifier", "identifier")
+_JAVA_SCOPED_NODES = ("scoped_type_identifier", "scoped_identifier")
+_JAVA_ANNOTATION_NODES = ("annotation", "marker_annotation")
+_JAVA_HERITAGE_LISTS = ("super_interfaces", "extends_interfaces")
+
+
+def _java_dotted(node: Node, src: str) -> str | None:
+    """``a.b.C`` for a plain dotted name, None when a segment is anything else."""
+    if node.type in _JAVA_NAME_NODES:
+        return node_text(node, src)
+    if node.type not in _JAVA_SCOPED_NODES or len(node.named_children) != 2:
+        return None
+    head, last = node.named_children
+    left = _java_dotted(head, src)
+    if left is None or last.type not in _JAVA_NAME_NODES:
+        return None
+    return f"{left}.{node_text(last, src)}"
+
+
+def _java_written_type(node: Node, src: str) -> str | None:
+    """The type a Java type expression names, as written: ``Map.Entry`` for
+    ``Map.Entry<K, V>[]``, None for a primitive or a wildcard with no bound.
+    Ceiling: a type qualified through a generic (``Outer<T>.Inner``) is None."""
+    return _walk_to_head(node, src, _java_written_step, 8)
+
+
+def _java_written_step(node: Node, src: str) -> str | Node | None:
+    """:func:`_java_head_step`, with the qualifier kept."""
+    if node.type in _JAVA_NAME_NODES or node.type in _JAVA_SCOPED_NODES:
+        return _java_dotted(node, src)
+    if node.type == "wildcard":
+        return node.named_children[-1] if node.named_children else None
+    return _java_head_step(node, src)
+
+
+def _java_mention_kind(node: Node, capture: str) -> str | None:
+    """``new``, ``extends`` or ``annotation`` from the captured node's parent, else ``type``.
+
+    ``new X() { ... }`` declares an anonymous class extending or implementing
+    ``X``, so it is ``extends``: no constructor of ``X`` is known to run. None
+    for ``outer.new X()``, whose ``X`` is a member of *outer*'s type.
+    """
+    parent = node.parent
+    if parent is None:
+        return "type"
+    if parent.type in _JAVA_ANNOTATION_NODES:
+        return "annotation"
+    if parent.type == "object_creation_expression" and capture == "param.type":
+        if parent.children[0].type != "new":
+            return None
+        return "extends" if any(c.type == "class_body" for c in parent.children) else "new"
+    return "extends" if _in_java_heritage(parent) else "type"
+
+
+def _in_java_heritage(parent: Node) -> bool:
+    """Whether a type under *parent* is a superclass or a listed interface."""
+    if parent.type == "superclass":
+        return True
+    holder = parent.parent if parent.type == "type_list" else None
+    return holder is not None and holder.type in _JAVA_HERITAGE_LISTS
+
+
+def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
+    """Every type a Java file names, from its ``@param.type`` and
+    ``@type.mention`` captures, builtins included, and each type parameter the
+    file declares (``parameter``): the binder asks the scope of a mention of
+    that name whether it declares it."""
+    seen: set[tuple[str, int, str]] = set()
+    out = [
+        TypeMention(node_text(n, src), n.start_point[0] + 1, "parameter")
+        for match in matches
+        for n in match.get("type.param", ())
+    ]
+    captured = (
+        (node, capture)
+        for match in matches
+        for capture in ("param.type", "type.mention")
+        for node in match.get(capture, ())
+    )
+    for node, capture in captured:
+        name = _java_written_type(node, src)
+        kind = _java_mention_kind(node, capture)
+        if not name or name == "var" or kind is None:
+            continue
+        key = (name, node.start_point[0] + 1, kind)
+        if key not in seen:
+            seen.add(key)
+            out.append(TypeMention(*key))  # type: ignore[arg-type]
+    return out
+
+
+#: Per-language extractor of ``ParsedFile.type_mentions``; a language absent
+#: here records none.
+TYPE_MENTION_EXTRACTORS: dict[str, Callable[[list[dict], str], list[TypeMention]]] = {
+    "java": java_type_mentions,
+}
 
 
 # Per-language head-identifier extractor for ``@param.type`` captures.
