@@ -152,7 +152,7 @@ only at `>= 0.7` with no risk factor.
   reported; packaged projects are held at `0.30` by `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
   Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
-  class carrying an attribute the repository's own generator looks up by name
+  class carrying an attribute the repository declares and its own generator looks up by name
   (`ForAttributeWithMetadataName("Ns.FooAttribute")`), an
   Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
   `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
