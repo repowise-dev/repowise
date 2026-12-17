@@ -229,8 +229,16 @@ def _release_lock_at(lock_path: Path) -> None:
         holder = json.loads(lock_path.read_text(encoding="utf-8")).get("holder")
         if holder is not None and holder != holder_id():
             return
-    with contextlib.suppress(OSError):
-        lock_path.unlink(missing_ok=True)
+    # Windows refuses to delete a file another reader (a heartbeat) has open
+    # for that moment, so try again briefly.
+    for attempt in range(3):
+        try:
+            lock_path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+        except OSError:
+            return
 
 
 def release_update_lock(repo_path: Path) -> None:
