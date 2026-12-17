@@ -49,7 +49,9 @@ def test_moved_repo_reports_dirty_files_of_the_served_checkout(
     if old_location == "gone":
         shutil.rmtree(old, ignore_errors=True)
     (new / "pricing.py").write_text("def base_price():\n    return 99173\n")
-    row = types.SimpleNamespace(id="served", updated_at=None, local_path=str(old), head_commit=None)
+    row = types.SimpleNamespace(
+        id="served", updated_at=None, local_path=str(old), head_commit=None
+    )
     served(new)
 
     out = _meta.build_meta(repository=row, targets=["pricing.py"])
@@ -66,9 +68,7 @@ def test_another_row_keeps_its_own_checkout(tmp_path: Path, served) -> None:
     other = tmp_path / "other"
     shutil.copytree(mine, other)
     (mine / "pricing.py").write_text("def base_price():\n    return 99173\n")
-    row = types.SimpleNamespace(
-        id="other", updated_at=None, local_path=str(other), head_commit=None
-    )
+    row = types.SimpleNamespace(id="other", updated_at=None, local_path=str(other), head_commit=None)
     served(mine)
 
     assert _meta.served_root(row, mine) == str(other)
