@@ -11,6 +11,10 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.health.complexity import walk_file
+from repowise.core.analysis.health.complexity.class_analysis import (
+    clear_split_partials,
+    cohesion_applies,
+)
 
 
 def _classes(language: str, source: str, path: str = "Sample") -> dict:
@@ -109,11 +113,13 @@ class Settings
 public sealed partial class MainWindow : Window
 {
     private int _a;
+    private int _a2;
     private int _b;
-    public void A1() { _a = 1; }
-    public void A2() { _a = 2; }
-    public void B1() { _b = 1; }
-    public void B2() { _b = 2; }
+    private int _b2;
+    public void A1() { _a = 1; _a2 = 1; }
+    public void A2() { _a = 2; _a2 = 2; }
+    public void B1() { _b = 1; _b2 = 1; }
+    public void B2() { _b = 2; _b2 = 2; }
     public void Loner() { }
 }
 """
@@ -125,11 +131,46 @@ def test_csharp_bare_fields_and_properties_link_methods():
     assert settings.field_count == 2  # _count and Key; the const is not state
 
 
-def test_csharp_partial_class_has_no_cohesion_signal():
-    window = _classes("csharp", CSHARP, "MainWindow.xaml.cs")["MainWindow"]
+def test_csharp_partial_class_is_scored_from_its_part_and_flagged():
+    # Many codebases mark every class ``partial`` so a customisation can add a
+    # part. One part alone is the whole class until the repository says not.
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    assert window.partial
     assert window.method_count == 5
+    assert window.lcom4 == 2
+
+
+def test_csharp_markup_code_behind_is_not_judged():
+    for path in ("MainWindow.xaml.cs", "Shell.axaml.cs", "Counter.razor.cs", "Index.cshtml.cs"):
+        assert not cohesion_applies(path, "csharp")
+    assert cohesion_applies("MainWindow.cs", "csharp")
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "    [ObservableProperty] private string _title;",
+        "    partial void OnLoaded();",
+    ],
+)
+def test_csharp_partial_completed_by_a_generator_is_not_scored(member):
+    source = CSHARP.replace("    public void Loner() { }", member + "\n    public void Loner() { }")
+    window = _classes("csharp", source, "MainWindow.cs")["MainWindow"]
     assert window.lcom4 == 1
     assert window.components == []
+
+
+def test_partial_type_with_another_part_is_cleared():
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    settings = _classes("csharp", CSHARP, "MainWindow.cs")["Settings"]
+    # The .NET index found another part in another file.
+    cleared = clear_split_partials([window, settings], frozenset({"MainWindow", "Settings"}))
+    assert (cleared[0].lcom4, cleared[0].components, cleared[0].field_count) == (1, [], 0)
+    assert cleared[1] is settings  # not partial: a shared name says nothing
+    # Two parts side by side in one file are cleared too.
+    two = clear_split_partials([window, window], frozenset())
+    assert [c.lcom4 for c in two] == [1, 1]
+    assert clear_split_partials([window], frozenset()) == [window]
 
 
 CPP = """

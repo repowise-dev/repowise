@@ -18,6 +18,7 @@ from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
+from .complexity.class_analysis import clear_split_partials
 from .complexity.languages import has_health_dialect
 from .coverage_actions import nearest_test_file
 from .dataflow import FileDataflowCache
@@ -306,6 +307,9 @@ class FileEvaluator:
     ) -> tuple[HealthFileMetricData, list[HealthFindingData], _Assessed]:
         """The file's metric and findings, and what :meth:`suggest` reads next."""
         file_path = pf.file_info.path
+        fcx.classes = clear_split_partials(
+            fcx.classes, (self.split_partial_types or {}).get(file_path, frozenset())
+        )
         clones, dup_pct = self.analyzer._without_kit_clones(
             file_path,
             self.dup_report.pairs_by_file.get(file_path, []),
