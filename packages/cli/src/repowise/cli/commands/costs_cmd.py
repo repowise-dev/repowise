@@ -110,6 +110,7 @@ def costs_command(
     since_dt = _parse_date(since)
 
     # Resolve which repo paths to query: every member with --all, else one.
+    labels: dict[Path, str]
     if target.is_workspace and show_all:
         assert target.ws_root is not None and target.ws_config is not None
         target.notice(notices, command="costs")
@@ -138,7 +139,11 @@ def costs_command(
         return
     if len(valid_paths) < len(repo_paths):
         missing = [labels.get(p, p.name) for p in repo_paths if p not in valid_paths]
-        notices.print(f"[yellow]Skipping unindexed repos: {', '.join(missing)}[/yellow]")
+        from rich.markup import escape
+
+        notices.print(
+            f"[yellow]Skipping unindexed repos: {', '.join(escape(m) for m in missing)}[/yellow]"
+        )
 
     # Aggregate cost rows across every selected repo. For single-repo this
     # is the original behavior; for --all it sums per group across repos.

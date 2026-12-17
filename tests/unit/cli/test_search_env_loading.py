@@ -35,7 +35,7 @@ def _target(*, repo_path: Path | None = None, repos: list[Path] | None = None) -
         repo_path=None if workspace else repo_path,
         ws_root=(repo_path if workspace else None),
         ws_config=(
-            SimpleNamespace(repos=[SimpleNamespace(path=name, alias=str(name)) for name in repos])
+            SimpleNamespace(repos=[SimpleNamespace(path=name, alias=f"{name}-alias") for name in repos])
             if workspace
             else None
         ),

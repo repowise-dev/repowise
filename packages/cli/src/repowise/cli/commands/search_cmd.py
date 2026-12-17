@@ -406,7 +406,7 @@ def _fan_out(
 
             failures.append(label)
             notices.print(
-                f"[yellow]search failed for {label}: {escape(str(payload['error']))}[/yellow]"
+                f"[yellow]search failed for {escape(label)}: {escape(str(payload['error']))}[/yellow]"
             )
             continue
         payload["_repo"] = label
