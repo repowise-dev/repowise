@@ -335,6 +335,138 @@ def test_a_directive_that_names_no_class_roots_nothing(tmp_path: Path) -> None:
     assert "Global.asax.cs" not in roots
 
 
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "DiagnosticAnalyzer(LanguageNames.CSharp)",
+        "ExportCodeFixProvider(LanguageNames.CSharp)",
+        "ExportCodeRefactoringProvider(LanguageNames.CSharp)",
+    ],
+    ids=["analyzer", "code-fix", "refactoring"],
+)
+def test_class_a_compiler_ide_or_runtime_loads_is_a_root(tmp_path: Path, attribute: str) -> None:
+    text = f"namespace App;\n[{attribute}]\npublic sealed class Loaded {{ }}\n"
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+TASK_CS = (
+    "using Microsoft.Build.Utilities;\nnamespace Build.Tasks;\n"
+    "public class EmojiDataTask : Task { public override bool Execute() => true; }\n"
+)
+
+
+@pytest.mark.parametrize(
+    "task_name",
+    ["EmojiDataTask", "Tasks.EmojiDataTask", "Build.Tasks.EmojiDataTask"],
+    ids=["short", "partly-qualified", "qualified"],
+)
+def test_msbuild_task_a_project_uses_is_a_root(tmp_path: Path, task_name: str) -> None:
+    project = (
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        f'  <UsingTask TaskName="{task_name}" AssemblyFile="..\\Tasks\\bin\\Tasks.dll" />\n'
+        "</Project>\n"
+    )
+    roots = _roots(tmp_path, {"App.csproj": project, "EmojiDataTask.cs": TASK_CS})
+    assert "EmojiDataTask.cs" in roots
+
+
+def test_msbuild_task_no_project_names_is_not_a_root(tmp_path: Path) -> None:
+    project = '<Project>\n  <UsingTask TaskName="Build.Tasks.OtherTask" AssemblyFile="t.dll" />\n</Project>\n'
+    roots = _roots(tmp_path, {"Directory.Build.targets": project, "EmojiDataTask.cs": TASK_CS})
+    assert "EmojiDataTask.cs" not in roots
+
+
+@pytest.mark.parametrize(
+    ("using", "attribute"),
+    [
+        ("Foundation", 'Register("SceneDelegate")'),
+        ("Android.App", "Activity(MainLauncher = true)"),
+        ("Android.App", "Application"),
+        ("Android.Content", "BroadcastReceiver(Enabled = true)"),
+    ],
+    ids=["apple-register", "android-activity", "android-application", "android-receiver"],
+)
+def test_class_a_mobile_runtime_creates_is_a_root(
+    tmp_path: Path, using: str, attribute: str
+) -> None:
+    text = f"using {using};\nnamespace App;\n[{attribute}]\npublic class Loaded {{ }}\n"
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+def test_a_common_attribute_name_without_its_platform_import_is_not_a_root(tmp_path: Path) -> None:
+    text = "namespace App;\n[Service]\npublic class Loaded { }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_an_attribute_qualified_with_another_namespace_is_not_the_platform_one(
+    tmp_path: Path,
+) -> None:
+    text = 'using Foundation;\nnamespace App;\n[Company.Register("x")]\npublic class Loaded { }\n'
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_a_using_task_with_a_quoted_condition_or_in_a_comment(tmp_path: Path) -> None:
+    project = (
+        "<Project>\n"
+        "  <UsingTask Condition=\"'$(Count)' > '0'\" TaskName=\"Build.Tasks.EmojiDataTask\" "
+        'AssemblyFile="t.dll" />\n'
+        '  <!-- <UsingTask TaskName="Old" AssemblyFile="t.dll" /> -->\n'
+        "</Project>\n"
+    )
+    old = "namespace Build.Tasks;\npublic class Old : Task { }\n"
+    roots = _roots(
+        tmp_path, {"Directory.Build.targets": project, "EmojiDataTask.cs": TASK_CS, "Old.cs": old}
+    )
+    assert "EmojiDataTask.cs" in roots and "Old.cs" not in roots
+
+
+def test_short_markup_name_does_not_root_a_class_in_another_namespace(tmp_path: Path) -> None:
+    markup = '<%@ Page Language="C#" Inherits="Home" %>\n'
+    other = "namespace Legacy;\npublic class Home { }\n"
+    roots = _roots(tmp_path, {"Default.aspx": markup, "Home.cs": other})
+    assert "Home.cs" not in roots
+
+
+def test_a_class_a_project_property_names_by_full_name_is_a_root(tmp_path: Path) -> None:
+    props = (
+        "<Project><PropertyGroup><PartFactoryTypeName>App.Parts.Factory, App"
+        "</PartFactoryTypeName><RootNamespace>App.Parts</RootNamespace></PropertyGroup></Project>\n"
+    )
+    factory = "namespace App.Parts;\npublic class Factory { }\n"
+    other = "namespace Other;\npublic class Factory { }\n"
+    roots = _roots(
+        tmp_path, {"Module.props": props, "Factory.cs": factory, "OtherFactory.cs": other}
+    )
+    assert "Factory.cs" in roots and "OtherFactory.cs" not in roots
+
+
+def test_a_project_property_not_named_for_a_type_roots_nothing(tmp_path: Path) -> None:
+    props = (
+        "<Project><PropertyGroup><RootNamespace>Contoso.Billing</RootNamespace>"
+        "<AssemblyName>Contoso.Tools</AssemblyName></PropertyGroup></Project>\n"
+    )
+    billing = "namespace Contoso;\npublic class Billing { }\n"
+    tools = "namespace Contoso;\npublic class Tools { }\n"
+    roots = _roots(tmp_path, {"App.csproj": props, "Billing.cs": billing, "Tools.cs": tools})
+    assert "Billing.cs" not in roots and "Tools.cs" not in roots
+
+
+def test_input_of_the_repositorys_own_generator_is_a_root(tmp_path: Path) -> None:
+    generator = (
+        "namespace Gen;\n[Generator]\npublic sealed class CommandGenerator : IIncrementalGenerator {\n"
+        '    void Init(C c) => c.ForAttributeWithMetadataName("App.GeneratedCommandAttribute", null, null);\n'
+        '    bool Skip(string n) => n == "System.ObsoleteAttribute";\n}\n'
+    )
+    marker = "namespace App;\npublic sealed class GeneratedCommandAttribute : Attribute { }\n"
+    action = "namespace App;\n[GeneratedCommand]\ninternal sealed class RedoAction { }\n"
+    other = "namespace App;\n[Serializable]\ninternal sealed class Leftover { }\n"
+    old = "namespace App;\n[Obsolete]\ninternal sealed class OldAction { }\n"
+    files = {"Gen.cs": generator, "Marker.cs": marker, "Redo.cs": action, "Leftover.cs": other, "Old.cs": old}
+    roots = _roots(tmp_path, files)
+    assert "Redo.cs" in roots
+    assert "Leftover.cs" not in roots and "Old.cs" not in roots
+
+
 EF_MIGRATION = (
     "using Microsoft.EntityFrameworkCore.Migrations;\n"
     "namespace App.Migrations\n{\n"
