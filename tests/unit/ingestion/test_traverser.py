@@ -1155,6 +1155,23 @@ class TestNestedGitignore:
         paths = {f.path for f in FileTraverser(tmp_path).traverse()}
         assert paths == {"pkg/src/keep.py"}
 
+    @pytest.mark.parametrize(
+        ("rules", "kept"),
+        [
+            ("src/gen/**\n!src/gen/keep.py\n", {"pkg/src/gen/keep.py"}),
+            ("src/gen/\n!src/gen/**\n", set()),
+        ],
+    )
+    def test_a_double_star_rule_names_the_contents_not_the_directory(
+        self, tmp_path: Path, rules: str, kept: set[str]
+    ) -> None:
+        gen = tmp_path / "pkg" / "src" / "gen"
+        gen.mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text(rules)
+        (gen / "keep.py").write_text("pass")
+        (gen / "drop.py").write_text("pass")
+        assert {f.path for f in FileTraverser(tmp_path).traverse()} == kept
+
     def test_nested_gitignore_negation_overrides_root_rule(self, tmp_path: Path) -> None:
         # A nested .gitignore outranks the root one in git.
         (tmp_path / ".gitignore").write_text("*.py\n")

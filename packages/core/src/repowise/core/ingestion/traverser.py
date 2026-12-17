@@ -506,6 +506,7 @@ class FileTraverser:
         self._ignored_tracked_dirs: set[str] = set()
         # Per path component, so a deep tree judges each directory once.
         self._gitignore_level_cache: dict[tuple[str, bool], str | None] = {}
+        self._gitignore_chain_cache: dict[tuple[str, ...], tuple[tuple[int, pathspec.PathSpec], ...]] = {}
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
         submodules = _parse_gitmodules(self.repo_root)
@@ -832,13 +833,25 @@ class FileTraverser:
     def _gitignore_level(self, parts: tuple[str, ...], end: int, as_dir: bool) -> str | None:
         """The level that excludes ``parts[:end]`` itself, deepest file first."""
         suffix = "/" if as_dir else ""
-        for depth in range(end - 1, 0, -1):
-            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts[:depth])).gitignore
+        for depth, spec in self._gitignore_chain(parts[: end - 1]):
             include = _own_gitignore_verdict(spec, "/".join(parts[depth:end]) + suffix)
             if include is not None:
                 return "nested" if include else None
         include = _own_gitignore_verdict(self._gitignore, "/".join(parts[:end]) + suffix)
         return "root" if include else None
+
+    def _gitignore_chain(self, parts: tuple[str, ...]) -> tuple[tuple[int, pathspec.PathSpec], ...]:
+        """The nested ``.gitignore`` files with rules from *parts* up, deepest first, with their depth."""
+        if not parts:
+            return ()
+        chain = self._gitignore_chain_cache.get(parts)
+        if chain is None:
+            chain = self._gitignore_chain(parts[:-1])
+            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts)).gitignore
+            if spec.patterns:
+                chain = ((len(parts), spec), *chain)
+            self._gitignore_chain_cache[parts] = chain
+        return chain
 
     def _should_skip_dir(
         self,
@@ -2402,6 +2415,8 @@ def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:
     reaches the files below only by excluding their directory, so a ``!`` for
     a directory never re-includes the files in it. A match that runs past the
     path (``ps_d``, the group pathspec puts on that tail) is not the path's own.
+    A ``dir/**`` rule has no such group and names what is in ``dir``, so it is
+    tried without the closing slash, which ``dir`` itself then fails.
     """
     for pattern in reversed(spec.patterns):
         if pattern.include is None or pattern.regex is None:
@@ -2409,8 +2424,10 @@ def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:
         match = pattern.regex.match(path)
         if match is None:
             continue
-        tail = match.groupdict().get("ps_d")
-        if tail is None or match.end("ps_d") == len(path):
+        if "ps_d" not in pattern.regex.groupindex:
+            if pattern.regex.match(path.removesuffix("/")):
+                return pattern.include
+        elif match.group("ps_d") is None or match.end("ps_d") == len(path):
             return pattern.include
     return None
 
