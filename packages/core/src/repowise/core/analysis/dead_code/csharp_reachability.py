@@ -131,6 +131,7 @@ _EXPORT_ATTRIBUTES: frozenset[str] = frozenset({"Export", "ExportAttribute"})
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
+_COM_VISIBLE_ATTRIBUTES: frozenset[str] = frozenset({"ComVisible", "ComVisibleAttribute"})
 _HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
@@ -458,6 +459,17 @@ def _attribute_bases(data: dict) -> set[str]:
     }
 
 
+def _has_com_visible_true(data: dict) -> bool:
+    """True when *data* carries ``[ComVisible(true)]`` (not ``false``)."""
+    for text in data.get("decorators") or ():
+        head, sep, rest = str(text).partition("(")
+        if head.strip().rsplit(".", 1)[-1] in _COM_VISIBLE_ATTRIBUTES and sep:
+            arg = rest.rsplit(")", 1)[0].strip()
+            if arg == "true":
+                return True
+    return False
+
+
 def _simple_type_name(name: str) -> str:
     """``IFoo`` for ``Ns.IFoo<A, B>``: generic arguments and namespace dropped."""
     return name.split("<", 1)[0].strip().rsplit(".", 1)[-1]
@@ -591,7 +603,11 @@ def scanned_implementations(
         if _attribute_bases(data) & inherited_export_attr_names
     }
     classes = [data for data in types if _is_concrete_class(data)]
-    out = {_class_key(d) for d in classes if _attribute_bases(d) & export_attr_names}
+    out = {
+        _class_key(d)
+        for d in classes
+        if (_attribute_bases(d) & export_attr_names) or _has_com_visible_true(d)
+    }
     if not bases:
         return frozenset(out)
     heritage = _heritage_names(graph, parsed_files or {})

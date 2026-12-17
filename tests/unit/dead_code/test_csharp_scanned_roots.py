@@ -222,3 +222,28 @@ def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
     assert "SubContextMenuEntry.cs" not in flagged
     assert "CSharpLanguage.cs" not in flagged
     assert "PlainDecorated.cs" in flagged
+
+
+def test_com_visible_true_is_held_and_false_is_flagged(tmp_path: Path) -> None:
+    sources = {
+        "Shell.csproj": b'<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "OverlayIcon.cs": (
+            b"using System.Runtime.InteropServices;\n"
+            b"[ComVisible(true)]\n"
+            b'[Guid("8A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D")]\n'
+            b"public class OverlayIcon { public int GetPriority() => 0; }\n"
+        ),
+        "QualifiedComVisible.cs": (
+            b"[System.Runtime.InteropServices.ComVisibleAttribute(true)]\n"
+            b"public class QualifiedComVisible { }\n"
+        ),
+        "HiddenHelper.cs": (
+            b"[ComVisible(false)]\n"
+            b"public class HiddenHelper { }\n"
+        ),
+    }
+
+    flagged = _flagged(_report(tmp_path, sources))
+    assert "OverlayIcon.cs" not in flagged
+    assert "QualifiedComVisible.cs" not in flagged
+    assert "HiddenHelper.cs" in flagged
