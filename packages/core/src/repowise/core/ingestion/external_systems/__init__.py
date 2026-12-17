@@ -158,9 +158,10 @@ def _drop_first_party(
     """Drop deps on the repo's own packages: they are containers, not external systems."""
     if not records:
         return records
-    own = {_dist_key(n) for n in first_party_package_names(Path(repo_root))}
-    # A gem or Composer package the repo holds is matched in its own ecosystem
-    # only, so no other ecosystem's records change.
+    own = {
+        (manifest_ecosystem(filename), _dist_key(name))
+        for filename, name in first_party_package_names(Path(repo_root))
+    }
     ecosystems = {r.ecosystem for r in records}
     own_in: dict[str, set[str]] = {}
     if gem.ecosystem in ecosystems:
@@ -170,7 +171,8 @@ def _drop_first_party(
     return [
         r
         for r in records
-        if _dist_key(r.name) not in own and r.name.lower() not in own_in.get(r.ecosystem, ())
+        if (r.ecosystem, _dist_key(r.name)) not in own
+        and r.name.lower() not in own_in.get(r.ecosystem, ())
     ]
 
 
