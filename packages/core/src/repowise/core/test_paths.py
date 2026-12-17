@@ -117,7 +117,8 @@ _CAMEL_TESTS_HEAD_RE = re.compile(r"[A-Za-z0-9]Tests$")
 # (``packages/qa/cli/src/main.ts``) or a ``smoke-test/src/cli.ts`` stays
 # production. Exact names only: ``assets_smoke_test/`` is an example project.
 _TEST_PROJECT_CONTAINERS: frozenset[str] = frozenset({"qa", "smoke-test", "integration-test"})
-_JVM_SOURCE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala", "resources"})
+_JVM_CODE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala"})
+_JVM_SOURCE_ROOTS: frozenset[str] = _JVM_CODE_ROOTS | {"resources"}
 
 # GitHub's repository-metadata directory; see ``_classify``.
 _REPO_METADATA_DIR = ".github"
@@ -657,15 +658,17 @@ def _in_test_suite_module(segments: list[str]) -> bool:
 def _in_separated_test_source_set(segments: list[str]) -> bool:
     """``src/integration-test/java``: a Gradle source set whose name ends in the
     word test, spelt with a separator. The camel form (``src/integrationTest``)
-    is the registry's ``src/*Test`` wildcard. A JVM source root must sit below,
-    so a JS or Python ``src/ab-test/`` feature folder stays production. Ceiling:
-    a production Gradle source set whose name ends in ``test`` (``src/ab-test/java``)
-    reads as test, as ``src/abTest/java`` already does."""
+    is the registry's ``src/*Test`` wildcard. A JVM code root must sit below, so
+    a JS or Python ``src/ab-test/`` feature folder stays production; ``resources``
+    is not one here, because other ecosystems name folders that too, so the
+    set's resources stay production. Ceiling: a production Gradle source set
+    whose name ends in ``test`` (``src/ab-test/java``) reads as test, as
+    ``src/abTest/java`` already does."""
     return any(
         segments[i] == "src"
         and len(words := _words(segments[i + 1])) > 1
         and words[-1] in ("test", "tests")
-        and segments[i + 2] in _JVM_SOURCE_ROOTS
+        and segments[i + 2] in _JVM_CODE_ROOTS
         for i in range(len(segments) - 2)
     )
 

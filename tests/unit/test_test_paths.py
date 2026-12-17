@@ -280,11 +280,11 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("starter/spring-boot-starter-integration-test/src/main/java/x/A.java", None, ""),
     # a Gradle source set spelt with a separator, as `src/integrationTest` is
     ("config/src/integration-test/java/x/LdapConfigs.java", None, "test"),
-    ("ldap/src/integration-test/resources/test-server.ldif", None, "test"),
     ("app/src/functional-test/kotlin/x/Flow.kt", None, "test"),
     # ...only above a JVM source root, so a product folder under src stays
     ("src/ab-test/index.ts", None, ""),
     ("src/smoke-test/index.ts", None, ""),
+    ("web/src/landing-test/resources/logo.svg", None, ""),
     # ...so a word that merely contains a test token, or a compound that is
     # *about* testing, is not a test tree
     ("src/latest-release/api.py", None, ""),
