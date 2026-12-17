@@ -150,12 +150,15 @@ _DECL_LINE = re.compile(
 # A JVM-style field: annotations, then a modifier-led ``Type name;`` with no
 # initializer (``@ManyToOne(fetch = LAZY) private User creator;``). JPA entities
 # are runs of these, and a run is schema, not code a helper could replace.
-_ANNOTATION = r"@[\w.]+ \s* (?: \( (?: [^()] | \([^()]*\) )* \) )?"
-_ANNOTATION_LINE = re.compile(rf"^\s* (?: {_ANNOTATION} \s* )+ $", re.VERBOSE)
+# Arguments may nest two deep (``@Formula("(select count(*) from x)")``); a
+# trailing ``//`` comment stays on the line after comment stripping.
+_ANNOTATION = r"@[\w.]+ \s* (?: \( (?: [^()] | \( (?: [^()] | \([^()]*\) )* \) )* \) )?"
+_LINE_COMMENT = r"(?: // .* )?"
+_ANNOTATION_LINE = re.compile(rf"^\s* (?: {_ANNOTATION} \s* )+ {_LINE_COMMENT} $", re.VERBOSE)
 _JVM_FIELD = re.compile(
     rf"""^\s* (?: {_ANNOTATION} \s* )*
         (?: (?:public|private|protected|internal|static|final|transient|volatile) \s+ )+
-        (?!readonly\b) [\w.$]+ (?: <[\w.$<>,?\s\[\]]*> )? (?: \[\] )* \s+ [\w$]+ \s* ; \s*$""",
+        (?!readonly\b) [\w.$]+ (?: <[\w.$<>,?\s\[\]]*> )? (?: \[\] )* \s+ [\w$]+ \s* ; \s* {_LINE_COMMENT} $""",
     re.VERBOSE,
 )
 

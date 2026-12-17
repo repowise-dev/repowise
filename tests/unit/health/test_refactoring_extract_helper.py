@@ -716,6 +716,16 @@ def test_annotated_field_run_cut_before_its_last_field_emits_no_plan():
     assert _plans_for(body) == []
 
 
+def test_annotated_fields_with_nested_args_or_trailing_comments_are_declarations():
+    tail = _JPA_FIELD_BLOCK[3:]
+    assert _is_declaration_only(
+        ['    @Formula("(select count(*) from x)")', "    private Long total;", *tail]
+    )
+    assert _is_declaration_only(
+        ["    @ManyToOne(fetch = LAZY) // owner", "    private User creator; // owner", *tail]
+    )
+
+
 def test_annotated_fields_with_a_call_between_still_emit_a_plan():
     body = [*_JPA_FIELD_BLOCK[:2], "    audit.record(comments);", *_JPA_FIELD_BLOCK[3:]]
     assert len(_plans_for(body)) == 1
