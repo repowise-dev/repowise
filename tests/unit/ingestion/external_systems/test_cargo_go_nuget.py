@@ -138,6 +138,49 @@ serde = "1.0"
     assert by_name["serde"].is_dev_dep is False
 
 
+def test_cargo_reads_platform_specific_target_tables(tmp_path):
+    p = _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[dependencies]
+serde = "1.0"
+
+[dev-dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = "0.59"
+local = { path = "../local" }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = "0.29"
+serde = "1.0"
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+libc = "0.2"
+pq = { package = "postgres", version = "0.19" }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.0"
+""",
+    )
+    records = cargo.parse(p, tmp_path)
+    by_name = {r.name: r for r in records}
+
+    assert len(records) == len(by_name) == 6
+    assert set(by_name) == {"serde", "libc", "windows-sys", "nix", "pq", "cc"}
+    assert by_name["windows-sys"].version == "0.59"
+    assert by_name["windows-sys"].is_dev_dep is False
+    assert by_name["nix"].is_dev_dep is True
+    assert by_name["cc"].is_dev_dep is True
+    assert by_name["pq"].package == "postgres"
+    # Runtime wins: serde is runtime at the top level and dev under a target,
+    # libc is dev at the top level and runtime under a target triple.
+    assert by_name["serde"].is_dev_dep is False
+    assert by_name["libc"].is_dev_dep is False
+
+
 _REFS = """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>
   <PackageReference Include="newtonsoft.json" />
   <PackageReference Include="Serilog" VersionOverride="2.9.0" />
