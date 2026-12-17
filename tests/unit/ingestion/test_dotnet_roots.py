@@ -440,6 +440,17 @@ def test_a_class_a_project_property_names_by_full_name_is_a_root(tmp_path: Path)
     assert "Factory.cs" in roots and "OtherFactory.cs" not in roots
 
 
+def test_a_project_property_not_named_for_a_type_roots_nothing(tmp_path: Path) -> None:
+    props = (
+        "<Project><PropertyGroup><RootNamespace>Contoso.Billing</RootNamespace>"
+        "<AssemblyName>Contoso.Tools</AssemblyName></PropertyGroup></Project>\n"
+    )
+    billing = "namespace Contoso;\npublic class Billing { }\n"
+    tools = "namespace Contoso;\npublic class Tools { }\n"
+    roots = _roots(tmp_path, {"App.csproj": props, "Billing.cs": billing, "Tools.cs": tools})
+    assert "Billing.cs" not in roots and "Tools.cs" not in roots
+
+
 def test_input_of_the_repositorys_own_generator_is_a_root(tmp_path: Path) -> None:
     generator = (
         "namespace Gen;\n[Generator]\npublic sealed class CommandGenerator : IIncrementalGenerator {\n"

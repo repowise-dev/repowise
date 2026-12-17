@@ -153,8 +153,11 @@ _USING_TASK_RE = re.compile(
 )
 #: A property whose value is a type, fully qualified and optionally with its
 #: assembly: ``<ProvideApplicationPartFactoryAttributeTypeName>Ns.Factory,
-#: Asm</...>``. Only a class of exactly that full name matches.
-_PROPERTY_TYPE_RE = re.compile(r">\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*(?:,\s*[\w.]+\s*)?</")
+#: Asm</...>``. Only a class of exactly that full name matches, and only in a
+#: property named for a type or class: ``<RootNamespace>Ns.Billing</...>`` names none.
+_PROPERTY_TYPE_RE = re.compile(
+    r"<\w*(?:Type|Class)(?:Name)?\b[^>]*>\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*(?:,\s*[\w.]+\s*)?</"
+)
 _XML_COMMENT = re.compile(r"<!--(?:.*?-->|.*)", re.DOTALL)
 #: Files that name the class a host runs, the pattern reading each name, and
 #: whether a name without a namespace matches a class in any namespace

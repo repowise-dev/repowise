@@ -158,7 +158,7 @@ only at `>= 0.7` with no risk factor.
   `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
   imports the platform namespace), a PowerShell `[Cmdlet]` and an MSBuild
   task a project file's `<UsingTask TaskName>` names, and a class a project
-  property names by its full name, are never reported
+  property named for a type (`...TypeName`) names by its full name, are never reported
   when every top-level type of their file is one of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
