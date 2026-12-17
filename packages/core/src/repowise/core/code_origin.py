@@ -1649,7 +1649,8 @@ _PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
 # A .NET benchmark project named for its product (``Quartz.Benchmark/``,
 # ``Quartz.Benchmark.Competitors/``, ``Foo.Benchmarks/``) is a benchmarks
 # folder at any depth: a word after the first dot names it, never the first
-# (``benchmark.example.com/``).
+# (``benchmark.example.com/``). Ceiling: the rule reads any language's folders,
+# so a site folder named like ``www.benchmark.com/`` reads as benchmarks too.
 _BENCHMARK_PROJECT_WORDS = frozenset({"benchmark", "benchmarks"})
 
 
@@ -1661,8 +1662,9 @@ def is_benchmark_path(path: str) -> bool:
     """Whether the code file at repo-relative *path* holds benchmarks by its path.
 
     A benchmarks directory at any depth (``benches/`` is Cargo's) or .NET
-    benchmark project (``Foo.Benchmarks/``), a ``*_benchmark`` stem, ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit
-    in ordinary ``_test.go`` files: :func:`is_benchmark_function` finds those.
+    benchmark project (``Foo.Benchmarks/``), a ``*_benchmark`` stem,
+    ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit in ordinary
+    ``_test.go`` files: :func:`is_benchmark_function` finds those.
     """
     lowered = path.lower().replace("\\", "/")
     *dirs, name = lowered.split("/")
