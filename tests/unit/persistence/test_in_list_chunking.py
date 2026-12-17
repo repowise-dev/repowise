@@ -211,6 +211,10 @@ async def test_removing_many_absent_files(session, tmp_path) -> None:
     await session.commit()
     await _set_cap(session, _LIMIT)
 
+    from repowise.core.pipeline.fix_rollups import apply_fix_rollups
+
+    assert await apply_fix_rollups(session, rid) == _MANY
+
     marked = await tombstone_absent_file_pages(session, rid, tmp_path)
     assert len(marked) == _MANY
     assert (await session.execute(select(WikiSymbol))).first() is None
