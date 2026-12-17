@@ -10,8 +10,10 @@ crashed one (and the augment hook can suppress redundant stale-wiki warnings).
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
+import platform
 import threading
 import time
 from collections.abc import Iterator
@@ -49,6 +51,54 @@ UPDATE_LOCK_STALE_AFTER_SECONDS = 30 * 60
 # leaves them with nothing to act on.
 UPDATE_LOCK_SUSPECT_AFTER_SECONDS = 30 * 60
 
+# A pid means nothing to a process in another container or on another machine
+# sharing the volume, so such a holder proves it is alive by touching the lock
+# file. Its lock stands until the touches stop for the expiry. A holder that
+# shares this process's pids is still judged by its pid, at once.
+# Ceiling: the expiry compares the file's mtime with this machine's clock, so
+# machines sharing a network volume need clocks within about a minute.
+LOCK_HEARTBEAT_SECONDS = 15
+FOREIGN_LOCK_EXPIRY_SECONDS = 120
+
+
+@functools.cache
+def holder_id() -> str:
+    """Where this process's pid can be checked: its Linux boot and pid namespace,
+    else the machine's name. Containers in one pod share a host name, not a pid
+    namespace."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        return f"{boot}:{os.readlink('/proc/self/ns/pid')}"
+    except OSError:
+        return platform.node() or "unknown"
+
+
+def _is_own(payload: dict[str, Any] | None) -> bool:
+    """Whether *payload* was written by this process."""
+    return (
+        payload is not None
+        and payload.get("pid") == os.getpid()
+        and payload.get("holder", holder_id()) == holder_id()
+    )
+
+
+def _keep_alive(lock_path: Path, data: str) -> None:
+    """Touch the lock every :data:`LOCK_HEARTBEAT_SECONDS` while it holds *data*."""
+
+    def beat() -> None:
+        while True:
+            time.sleep(LOCK_HEARTBEAT_SECONDS)
+            try:
+                if lock_path.read_text(encoding="utf-8") != data:
+                    return  # released, or taken by another run
+                os.utime(lock_path)
+            except FileNotFoundError:
+                return
+            except OSError:
+                continue  # a passing error; the next beat tries again
+
+    threading.Thread(target=beat, name="repowise-lock-heartbeat", daemon=True).start()
+
 
 def update_lock_path(repo_path: Path) -> Path:
     return Path(repo_path) / ".repowise" / UPDATE_LOCK_FILENAME
@@ -82,12 +132,13 @@ def _try_acquire_lock_at(
     payload = {
         "pid": os.getpid(),
         "pid_create_token": process_create_token(os.getpid()),
+        "holder": holder_id(),
         "target_commit": target_commit,
         "started_at": time.time(),
     }
     data = json.dumps(payload)
     tmp_path = lock_path.with_name(
-        f"{UPDATE_LOCK_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
+        f"{UPDATE_LOCK_FILENAME}.{os.getpid()}.{threading.get_ident()}.{os.urandom(4).hex()}.tmp"
     )
 
     def _read_existing() -> dict[str, Any] | None:
@@ -101,6 +152,7 @@ def _try_acquire_lock_at(
             # holds a complete payload — contenders can never read a
             # half-written file.
             os.link(tmp_path, lock_path)
+            _keep_alive(lock_path, data)
         except FileExistsError:
             existing = _read_existing()
             if existing is not None:
@@ -125,6 +177,7 @@ def _try_acquire_lock_at(
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path.write_text(data, encoding="utf-8")
         os.link(tmp_path, lock_path)
+        _keep_alive(lock_path, data)
     except FileExistsError:
         return _read_existing()
     except OSError:
@@ -170,6 +223,12 @@ def update_workspace_lock(workspace_root: Path) -> dict[str, Any] | None:
 
 
 def _release_lock_at(lock_path: Path) -> None:
+    """Remove the lock, unless a holder in another container or machine has it:
+    then this run's own lock was taken over after its heartbeat stopped."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        holder = json.loads(lock_path.read_text(encoding="utf-8")).get("holder")
+        if holder is not None and holder != holder_id():
+            return
     with contextlib.suppress(OSError):
         lock_path.unlink(missing_ok=True)
 
@@ -181,8 +240,7 @@ def release_update_lock(repo_path: Path) -> None:
 
 def release_own_update_lock(repo_path: Path) -> None:
     """Remove the per-repo update lock, only when this process holds it: another run may now."""
-    payload = read_update_lock(repo_path)
-    if payload is not None and payload.get("pid") == os.getpid():
+    if _is_own(read_update_lock(repo_path)):
         release_update_lock(repo_path)
 
 
@@ -197,7 +255,7 @@ def holding_update_lock(repo_path: Path) -> Iterator[bool]:
     owner = try_acquire_update_lock(repo_path, None)
     acquired = owner is None
     try:
-        yield owner is None or owner.get("pid") == os.getpid()
+        yield owner is None or _is_own(owner)
     finally:
         if acquired:
             release_update_lock(repo_path)
@@ -227,6 +285,9 @@ def _read_lock_at(lock_path: Path) -> dict[str, Any] | None:
     age = lock_age_seconds(payload)
     if age is None:
         return None
+    holder = payload.get("holder")
+    if holder is not None and holder != holder_id():
+        return payload if _foreign_holder_alive(lock_path) else None
 
     pid = payload.get("pid")
     if isinstance(pid, int) and pid > 0:
@@ -245,6 +306,15 @@ def _read_lock_at(lock_path: Path) -> dict[str, Any] | None:
     if age > UPDATE_LOCK_STALE_AFTER_SECONDS:
         return None
     return payload
+
+
+def _foreign_holder_alive(lock_path: Path) -> bool:
+    """Whether a holder this process cannot probe touched the lock within the expiry."""
+    try:
+        touched = lock_path.stat().st_mtime
+    except OSError:
+        return False
+    return time.time() - touched <= FOREIGN_LOCK_EXPIRY_SECONDS
 
 
 def read_update_lock(repo_path: Path) -> dict[str, Any] | None:
@@ -310,10 +380,7 @@ def describe_stuck_lock(payload: dict[str, Any] | None) -> str | None:
     pid = payload.get("pid")
     target = (payload.get("target_commit") or "")[:8]
     owner = f"pid {pid}, target {target}" if target else f"pid {pid}"
-    return (
-        f"An update ({owner}) has held the lock {format_lock_age(age)}. "
-        f"{stuck_lock_advice(pid)}"
-    )
+    return f"An update ({owner}) has held the lock {format_lock_age(age)}. {stuck_lock_advice(pid)}"
 
 
 def stuck_update_line(repo_path: Path) -> str | None:
@@ -367,8 +434,7 @@ def read_init_lock(repo_path: Path) -> dict[str, Any] | None:
 
 def holds_init_lock(repo_path: Path) -> bool:
     """True when this process is the ``init`` that holds the repo's init lock."""
-    payload = read_init_lock(repo_path)
-    return payload is not None and payload.get("pid") == os.getpid()
+    return _is_own(read_init_lock(repo_path))
 
 
 def _commit_health_lock_path(repo_path: Path) -> Path:
@@ -400,6 +466,5 @@ def read_drain_queue(repo_path: Path) -> dict[str, Any] | None:
 
 def release_drain_queue(repo_path: Path) -> None:
     """Free the slot, only when this process holds it: the next waiter may already."""
-    payload = read_drain_queue(repo_path)
-    if payload is not None and payload.get("pid") == os.getpid():
+    if _is_own(read_drain_queue(repo_path)):
         _release_lock_at(_drain_queue_lock_path(repo_path))
