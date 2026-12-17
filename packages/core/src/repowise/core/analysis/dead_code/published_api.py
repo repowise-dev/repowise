@@ -35,7 +35,6 @@ _JVM_LANGUAGES = frozenset({"java", "kotlin"})
 _JVM_INTERNAL_MARK = re.compile(
     r"@(?:[\w.]+\.)?(?:Internal|Internal\w*Api|InternalAPI)\b"
     r"|@(?:[\w.]+\.)?API\s*\([^)]*\bstatus\s*=\s*(?:[\w.]+\.)?INTERNAL\b"
-    r"|@(?:[\w.]+\.)?Restricted\s*\([^)]*\b(?:NoExternalUse|DoNotUse)\b"
 )
 _STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _PARENTHESISED = re.compile(r"\((?:[^()]|\([^()]*\))*\)")
@@ -119,7 +118,7 @@ def _marked_internal(finding: DeadCodeFindingData, facts: BuildFacts) -> bool:
     # block, then the unbroken run of annotations and modifiers, so a marked
     # Kotlin ``fun`` above an unmarked class never lends it its mark.
     # Parenthesised text is blanked first, so an annotation argument holding a
-    # brace (``@Restricted(value = {NoExternalUse.class})``) cuts nothing.
+    # brace (``@API(status = INTERNAL, consumers = {"x"})``) cuts nothing.
     masked = _PARENTHESISED.sub(lambda m: " " * len(m.group(0)), code)
     start = max(masked.rfind(c, 0, declaration.start()) for c in ";{}") + 1
     prefix = _JVM_DECLARATION_PREFIX.search(code, start, declaration.start())

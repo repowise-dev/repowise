@@ -815,7 +815,8 @@ def test_a_project_script_named_for_the_project_is_its_build_file(tmp_path: Path
 
 
 def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> None:
-    """It ships in the jar, but the library tells its users not to touch it."""
+    """It ships in the jar, but the library tells its users not to touch it. Jenkins'
+    NoExternalUse marks the extensions Jenkins loads itself, so it is no such mark."""
     sources = "src/main/java/org/acme"
     _write(
         tmp_path,
@@ -828,7 +829,9 @@ def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> Non
             f"{sources}/Shipped.java": "package org.acme;\n// @Internal\n@Experimental\npublic class Shipped {}\n",
             f"{sources}/Holder.java": "package org.acme;\n@Internal\nclass Helper {}\npublic class Holder {}\n",
             f"{sources}/Kept.java": "package org.acme\nimport a.Internal\n@Internal fun helper() = 1\nclass Kept\n",
-            f"{sources}/Plugin.java": "package org.acme;\n@Restricted(value = {NoExternalUse.class})\npublic class Plugin {}\n",
+            f"{sources}/Plugin.java": (
+                'package org.acme;\n@API(status = INTERNAL, consumers = {"org.acme.spi"})\npublic class Plugin {}\n'
+            ),
             f"{sources}/Fun.java": "package org.acme\n@Internal\nfun interface Fun\n",
             f"{sources}/Quoted.java": (
                 'package org.acme;\n@SuppressWarnings("@Internal") @API(status = STABLE, since = "INTERNAL")\n'
@@ -844,5 +847,5 @@ def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> Non
     findings[-1].kind = DeadCodeKind.UNREACHABLE_FILE
     demote_published_api(findings, {f.file_path: "java" for f in findings}, BuildFacts(repo_root=tmp_path))
     assert [f.confidence == PUBLISHED_API_CONFIDENCE for f in findings] == [
-        False, False, False, False, True, True, True, False, False, True, False,
+        False, False, False, True, True, True, True, False, False, True, False,
     ]
