@@ -473,7 +473,10 @@ def _build_logic(rel_dir: str) -> bool:
 
 def _script_plugins(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> dict[str, frozenset[str]]:
     """The precompiled script plugins in *rel_dir*, each mapped to the plugins it applies."""
-    from repowise.core.ingestion.resolvers.jvm_gradle import plugins_in_script, strip_gradle_comments
+    from repowise.core.ingestion.resolvers.jvm_gradle import (
+        plugins_in_script,
+        strip_gradle_comments,
+    )
 
     out: dict[str, frozenset[str]] = {}
     for name in names:
