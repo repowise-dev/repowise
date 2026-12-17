@@ -111,8 +111,15 @@ async def get_workspace_config(request: Request):
 
 
 async def get_cross_repo_enricher(request: Request):
-    """Return CrossRepoEnricher from app state, or None."""
-    return getattr(request.app.state, "cross_repo_enricher", None)
+    """Return CrossRepoEnricher from app state, or None, reloaded first when its
+    files changed on disk and the workspace members did not."""
+    state = request.app.state
+    enricher = getattr(state, "cross_repo_enricher", None)
+    if enricher is not None:
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
+        await reload_if_changed(enricher, getattr(state, "repo_registry", None))
+    return enricher
 
 
 def workspace_alias_for(app_state, repo_id: str) -> str | None:
