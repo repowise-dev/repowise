@@ -345,6 +345,9 @@ async def may_read_workspace(principal: Principal) -> bool:
     except Exception:  # an unreadable member list covers nobody
         logger.warning("workspace_members_unreadable", exc_info=True)
         return False
+    # Ceiling: a removed member is known by the alias the loaded map names, and
+    # artifacts read from disk (the estate) are not compared. Recording each
+    # artifact's member ids when it is written is the upgrade path.
     enricher = _state._cross_repo_enricher
     if enricher is not None:
         members += [(alias,) for alias in enricher.repos - {ids[-1] for ids in members}]
