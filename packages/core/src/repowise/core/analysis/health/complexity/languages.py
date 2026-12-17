@@ -47,7 +47,6 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from ....ingestion.cpp_export_macros import misread_scope_keyword
-from ....ingestion.type_names import bare_type_name
 from ....ingestion.extractors.tcl import (
     is_tcl_switch_arm,
     is_tcl_switch_arm_body,
@@ -548,6 +547,15 @@ def _ecma_extends_class(node: Node) -> bool:
 _DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z]")
 
 
+def _csharp_type_name(node: Node) -> str:
+    """The bare name a C# type node spells: ``N.Outer<int>.IFoo`` is ``IFoo``."""
+    if node.type == "qualified_name" and node.named_children:
+        return _csharp_type_name(node.named_children[-1])
+    if node.type == "generic_name" and node.named_children:
+        return _csharp_type_name(node.named_children[0])
+    return (node.text or b"").decode("utf-8", "replace").lstrip("@")
+
+
 def _csharp_extends_class(node: Node) -> bool:
     """A record's ``: Base(x)``, or a ``base_list`` entry not named like an
     interface. A struct inherits no class."""
@@ -562,8 +570,7 @@ def _csharp_extends_class(node: Node) -> bool:
     ]
     if any(b.type == "primary_constructor_base_type" for b in bases):
         return True
-    names = [bare_type_name((b.text or b"").decode("utf-8", "replace")).lstrip("@") for b in bases]
-    return any(not _DOTNET_INTERFACE_NAME.match(name) for name in names)
+    return any(not _DOTNET_INTERFACE_NAME.match(_csharp_type_name(b)) for b in bases)
 
 
 def _kotlin_extends_class(node: Node) -> bool:
