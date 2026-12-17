@@ -40,10 +40,12 @@ def _build(tmp_path: Path, files: dict[str, str]) -> GraphBuilder:
 
 
 def _sites(builder: GraphBuilder) -> list[tuple]:
+    found = [s for sites in (builder.external_call_sites or {}).values() for s in sites]
+    # Python and JS record calls only.
+    assert {s.kind for s in found} <= {"call"}
     return sorted(
         (s.file_path, s.line, s.caller_symbol_id, s.module, s.symbol_path, s.binding)
-        for sites in (builder.external_call_sites or {}).values()
-        for s in sites
+        for s in found
     )
 
 

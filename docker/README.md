@@ -32,10 +32,10 @@ Open http://localhost:3000 for the Web UI, http://localhost:7337 for the API.
 ## Air-gapped deployments
 
 The image carries the web UI and the grammars that would otherwise download on
-first use (`REPOWISE_GRAMMAR_DIR=/app/grammars`), so a running container fetches
+first use (from the `repowise-grammars` wheel), so a running container fetches
 none of them. Build with `--build-arg OFFLINE=1` to also set `REPOWISE_OFFLINE=1`,
 which blocks telemetry, update checks, plan status, agent sign-in checks and
-decision sync. That build fails if a grammar cannot be staged:
+decision sync. That build fails if a grammar does not load:
 
 ```bash
 docker build --build-arg OFFLINE=1 -t repowise-offline -f docker/Dockerfile .
@@ -66,7 +66,7 @@ docker compose up
 | `GEMINI_API_KEY` | — | Gemini API key (for chat + embeddings) |
 | `PORT_BACKEND` | `7337` | API server port |
 | `PORT_FRONTEND` | `3000` | Web UI port |
-| `REPOWISE_GRAMMAR_DIR` | `/app/grammars` | Grammars staged at build time |
+| `REPOWISE_GRAMMAR_DIR` | unset | Folder of grammars to use in place of the image's own |
 | `REPOWISE_OFFLINE` | `0` (`1` with `--build-arg OFFLINE=1`) | Block telemetry, update checks and other calls repowise makes on its own |
 
 ## MCP server image
