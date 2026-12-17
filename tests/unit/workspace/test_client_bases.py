@@ -468,3 +468,12 @@ def test_an_id_after_a_lone_separator_is_a_route_segment_not_a_wrapper_path(
         ("GET", "/api/pets/{param}"),
         ("GET", "/api/pettypes/{param}"),
     }
+
+
+def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        "export const request = (path) => axios.get(API_URL + '/' + path);\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()

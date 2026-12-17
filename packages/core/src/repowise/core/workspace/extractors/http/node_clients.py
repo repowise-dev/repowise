@@ -556,14 +556,19 @@ def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
 _SEPARATOR_AFTER_BASE_RE = re.compile(r"""[A-Za-z_$)\]][\w$.]*\s*\+\s*(['"`])/\1\s*$""")
 
 
-def _separates_segment(before: str) -> bool:
+# A parameter named for a path its callers pass, never an id in one segment.
+_PATH_PARAM_RE = re.compile(r"(?i)(?:path|url|uri|endpoint|route|resource|href)s?$")
+
+
+def _separates_segment(before: str, name: str) -> bool:
     """Whether the URL text *before* a trailing ``+ name`` ends in a lone ``'/'`` after a base.
 
     ``this.entityUrl + '/' + petId`` puts an id in a segment of its own, so
     the call is a route even though ``petId`` is the function's first
-    parameter. ``'/api/' + url`` is a wrapper's prefix: its callers pass the path.
+    parameter. ``'/api/' + url`` is a wrapper's prefix, and so is
+    ``API_URL + '/' + path``: a parameter named for a path is its callers'.
     """
-    return _SEPARATOR_AFTER_BASE_RE.search(before) is not None
+    return _SEPARATOR_AFTER_BASE_RE.search(before) is not None and not _PATH_PARAM_RE.search(name)
 
 
 def _extract_client_call_contract(
@@ -588,7 +593,7 @@ def _extract_client_call_contract(
     glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", args[0])
     if (
         glued
-        and not _separates_segment(args[0][: glued.start()])
+        and not _separates_segment(args[0][: glued.start()], glued.group(1))
         and js_first_parameter_scope(ctx.content, glued.group(1), offset)
     ):
         return None  # the wrapper's own request: its callers name the path
