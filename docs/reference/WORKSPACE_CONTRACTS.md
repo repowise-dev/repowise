@@ -103,8 +103,11 @@ npm, composer and Python dependencies match in two ways: a local path (`file:` s
 - **composer**: every `composer.json` up to three directories deep counts, outside `vendor/`, hidden directories, tests, fixtures and examples. This covers split packages such as `src/Illuminate/Support/composer.json`.
 - **Python**: a repo publishes the distribution its root `pyproject.toml` names and those of its `[tool.uv.workspace]` members. Dependencies are read from those `pyproject.toml` files (`[project]` and optional dependencies, Poetry dependencies and groups) and the `requirements*.txt` beside them. Names compare in PEP 503 spelling (`Acme.Core` is `acme-core`). Lock files and `setup.cfg` are not read.
 - **Maven**: repowise resolves local reactor modules, parents, properties and dependency-management versions, then links an active direct compile/runtime dependency only when exactly one workspace project publishes that `groupId:artifactId`. Test, provided, system, optional, profile-only and external dependencies create no edge. When a repo has a root `pom.xml`, only that reactor can publish.
+- **CMake** reads unconditional calls in repository-owned `CMakeLists.txt` files without running CMake. For example, `add_subdirectory(../shared shared-build)` and `FetchContent_Declare(lib SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")` both produce a `cmake_path` dependency when the directory exists in a sibling workspace repo. The most specific workspace root owns a directory. Aliases tied at that root are ambiguous and produce no link.
 
 Maven matching does **not** run Maven, read user settings, download artifacts, resolve plugins, transitive dependencies or imported BOMs, or infer generated sources.
+
+CMake matching treats relative `add_subdirectory` paths as relative to the declaring file. For `FetchContent_Declare`, only a local `SOURCE_DIR` anchored at `${CMAKE_CURRENT_SOURCE_DIR}` is supported. A bare relative path, a download destination or an earlier declaration of the same name in that file makes the match uncertain. The scanner skips those cases, build trees, vendored lists and paths that need other variable expansion.
 
 ## OpenAPI comparison boundary
 
