@@ -1488,9 +1488,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     )
     # A live owner is never evicted on age; say where to look instead.
     if lock_is_suspect(age):
-        advice = stuck_lock_advice(
-            existing_lock.get("pid"), log="[bold].repowise/.update.log[/bold]"
-        )
+        advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
