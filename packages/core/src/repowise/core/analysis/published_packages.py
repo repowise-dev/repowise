@@ -146,6 +146,8 @@ _NOT_RUN = re.compile(
     r"|\b(?:echo|Write-Host|Write-Output)\b",
     re.IGNORECASE,
 )
+#: What separates two commands on one line.
+_COMMAND_SEPARATOR = re.compile(r"&&|\|\||[;|&]")
 #: A shell, PowerShell or cmd line continuation.
 _CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
 #: ``dotnet pack`` options that take the next word as their value.
@@ -182,7 +184,10 @@ def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
     for text in _build_scripts(root):
         for line in _CONTINUATION.sub(" ", text).splitlines():
             match = _DOTNET_PACK.search(line)
-            if match is None or _NOT_RUN.search(line[: match.start()]):
+            # Only the command the pack belongs to: ``echo building && dotnet pack`` packs.
+            if match is None or _NOT_RUN.search(
+                _COMMAND_SEPARATOR.split(line[: match.start()])[-1]
+            ):
                 continue
             out |= _pack_target_projects(_pack_target(match.group(1)), root)
     return frozenset(out)
@@ -236,6 +241,12 @@ def _pack_target_projects(target: str | None, root: Path) -> set[Path]:
         solutions = [p for p in _listdir(root) if p.suffix.lower() in _SOLUTION_SUFFIXES]
         return _solution_projects(solutions[0]) if len(solutions) == 1 else set()
     path = (root / target.replace("\\", "/")).resolve()
+    if path.is_dir():
+        # ``dotnet pack src/Lib`` packs the one project or solution in that folder.
+        inside = [
+            p for p in _listdir(path) if p.suffix.lower() in _PROJECT_SUFFIXES + _SOLUTION_SUFFIXES
+        ]
+        path = inside[0] if len(inside) == 1 else path
     if path.suffix.lower() in _PROJECT_SUFFIXES:
         return {path} if path.is_file() else set()
     if path.suffix.lower() in _SOLUTION_SUFFIXES:

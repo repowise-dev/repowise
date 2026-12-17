@@ -185,7 +185,9 @@ def test_a_pack_command_that_is_only_printed_or_commented_packs_nothing(tmp_path
 def test_a_workflow_step_titled_dotnet_pack_packs_nothing(tmp_path: Path) -> None:
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
-    (workflows / "ci.yml").write_text("steps:\n  - name: dotnet pack library\n    run: dotnet build\n")
+    (workflows / "ci.yml").write_text(
+        "steps:\n  - name: dotnet pack library\n    run: dotnet build\n"
+    )
     _project(tmp_path, "src/Lib/Lib.csproj")
     _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
     lib = _export("src/Lib/Retry.cs", "Retry")
@@ -195,6 +197,17 @@ def test_a_workflow_step_titled_dotnet_pack_packs_nothing(tmp_path: Path) -> Non
 
 def test_a_pack_command_with_a_windows_path_packs_that_project(tmp_path: Path) -> None:
     (tmp_path / "build.ps1").write_text("dotnet pack src\\Lib\\Lib.csproj -c Release\n")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    other = _export("src/Other/Api.cs", "Api")
+    _demote(tmp_path, lib, other)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert other.confidence == 0.6
+
+
+def test_a_pack_after_a_printed_word_or_of_a_folder_packs_its_project(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text("echo building && dotnet pack src/Lib -c Release\n")
     _project(tmp_path, "src/Lib/Lib.csproj")
     _project(tmp_path, "src/Other/Other.csproj")
     lib = _export("src/Lib/Retry.cs", "Retry")
