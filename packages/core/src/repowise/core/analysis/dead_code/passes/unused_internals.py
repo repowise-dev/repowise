@@ -185,6 +185,9 @@ class UnusedInternalPass:
         # non-callable kinds bypass the call-edge pass by design.
         if "." in sym_name:
             return False
+        # No source declares a generator's output, as in the export pass.
+        if node_data.get("is_synthesized"):
+            return False
         if node_data.get("kind") in _non_importable_kinds(node_data.get("language", "unknown")):
             return False
         # Type kinds have no call edges; the export pass still judges them.

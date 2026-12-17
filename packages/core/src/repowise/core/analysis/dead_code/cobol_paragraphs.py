@@ -78,8 +78,9 @@ _TERMINAL = re.compile(
     r"(?:\bGOBACK|\bSTOP RUN|\bGO (?:TO )?[A-Z0-9][A-Z0-9-]*"
     r"|\bEXEC CICS (?:RETURN|XCTL)\b(?:(?!END-EXEC).)*\bEND-EXEC)$"
 )
+# COBOL words: a hyphen joins a name (``CCDA-MSG-INVALID-KEY``), so ``\b`` is no boundary.
 _CONDITIONAL = re.compile(
-    r"\bNEXT SENTENCE\b|\bAT END\b|\bINVALID\b|\bSIZE ERROR\b|\bOVERFLOW\b|\bEXCEPTION\b|\bSEARCH\b"
+    r"(?<![\w-])(?:NEXT SENTENCE|AT END|INVALID|SIZE ERROR|OVERFLOW|EXCEPTION|SEARCH)(?![\w-])"
 )
 
 
