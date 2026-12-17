@@ -510,3 +510,43 @@ class TestQualifiedNames:
         edge = g["src/User.cs"]["src/Types.cs"]
         assert edge["hint_source"] == "same_namespace"
         assert sorted(edge["imported_names"]) == ["First", "Second"]
+
+    def test_a_later_block_using_does_not_reach_an_earlier_block(self) -> None:
+        texts = {
+            "src/A/Core/Widget.cs": "namespace A.Core;\npublic class Widget {}\n",
+            "src/M/Core.cs": "namespace M;\npublic class Core { public class Widget {} }\n",
+            "src/Both.cs": (
+                "namespace A.Web\n{\n  class P { Core.Widget w; }\n}\n"
+                "namespace B.Web\n{\n  using M;\n  class Q {}\n}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Both.cs", "src/A/Core/Widget.cs")
+
+    def test_a_namespace_named_static_is_still_a_using(self) -> None:
+        texts = {
+            "src/App/Tools/Widget.cs": "namespace App.Tools;\npublic class Widget {}\n",
+            "src/Data/Tools.cs": (
+                "namespace Acme.staticdata;\npublic class Tools { public class Widget {} }\n"
+            ),
+            "src/App/Client/User.cs": (
+                "namespace App.Client\n{\n  using Acme.staticdata;\n  class User { Tools.Widget w; }\n}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert not g.has_edge("src/App/Client/User.cs", "src/App/Tools/Widget.cs")
+
+    def test_a_file_reached_both_ways_is_a_qualified_dependency(self) -> None:
+        texts = {
+            "src/X.cs": (
+                "namespace N\n{\npublic class Foo {}\n}\nnamespace M\n{\npublic class Bar {}\n}\n"
+            ),
+            "src/F.cs": "namespace N;\nclass F { N.Foo a; M.Bar b; }\n",
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        edge = g["src/F.cs"]["src/X.cs"]
+        assert edge["hint_source"] == "qualified_name"
+        assert sorted(edge["imported_names"]) == ["Bar", "Foo"]

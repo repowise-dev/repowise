@@ -146,6 +146,9 @@ _QUALIFIED_HINT = "qualified_name"
 #: an alias do name a type, so they still bind.
 _DIRECTIVE_RE = re.compile(r"[ \t]*(?:namespace|(?:global[ \t]+)?using)[ \t]+[\w.]+[ \t]*[;{\r\n]")
 
+#: The ``static`` keyword of a ``using static`` directive.
+_USING_STATIC_RE = re.compile(r"\busing\s+static\s")
+
 _STRING_OR_COMMENT_RE = re.compile(STRING_OR_COMMENT_PATTERN, re.DOTALL)
 
 _QUALIFIED_RE = re.compile(r"(?<![\w.:])(global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
@@ -202,20 +205,18 @@ class _Imports(NamedTuple):
     aliases: frozenset[str] = frozenset()
 
 
-def _imports_by_level(
-    code: str, first_namespace: int, project: list[str]
-) -> tuple[_Imports, _Imports]:
-    """``(file level, namespace level)`` directives of *code*: those before its
-    first namespace declaration, the project's usings among them, and those
-    after it."""
-    sides: tuple[tuple[list[str], set[str]], ...] = (([*project], set()), ([], set()))
+def _imports_by_block(code: str, starts: list[int], project: list[str]) -> list[_Imports]:
+    """The directives of *code* per namespace declaration: index 0 holds the
+    file's own (before its first declaration) with the project's usings, index
+    ``i`` those written after the ``i``-th declaration and before the next."""
+    found: list[tuple[list[str], set[str]]] = [([*project], set())]
+    found += [([], set()) for _ in starts]
     for m in _USING_NS_RE.finditer(code):
-        if "static" not in m.group(0):
-            sides[m.start() >= first_namespace][0].append(m.group(1))
+        if not _USING_STATIC_RE.search(m.group(0)):
+            found[bisect_right(starts, m.start())][0].append(m.group(1))
     for m in _USING_ALIAS_RE.finditer(code):
-        sides[m.start() >= first_namespace][1].add(m.group(1))
-    top, inner = (_Imports(tuple(n), frozenset(a)) for n, a in sides)
-    return top, inner
+        found[bisect_right(starts, m.start())][1].add(m.group(1))
+    return [_Imports(tuple(n), frozenset(a)) for n, a in found]
 
 
 class _QualifiedNames:
@@ -294,7 +295,7 @@ def _qualified_refs(
     positions = namespace_positions(code)
     starts = [start for start, _ in positions]
     declared = {name for _, name in positions}
-    top, inner = _imports_by_level(code, starts[0] if starts else len(code), project)
+    imports = _imports_by_block(code, starts, project)
     found: dict[str, tuple[list[str], str]] = {}
     spans: list[tuple[int, int]] = []
     for match in _QUALIFIED_RE.finditer(code):
@@ -306,7 +307,8 @@ def _qualified_refs(
         if match.group(1):  # ``global::`` skips the namespaces around and the usings
             bound = names.bind(segments, [""], _Imports(), _Imports())
         else:
-            bound = names.bind(segments, enclosing_namespaces(own), top, inner)
+            inner = imports[at] if at else _Imports()
+            bound = names.bind(segments, enclosing_namespaces(own), imports[0], inner)
         if bound is None:
             continue
         namespace, name, used = bound
@@ -319,11 +321,16 @@ def _qualified_refs(
 def _record(
     found: dict[str, tuple[list[str], str]], path: str, files: list[str], name: str, hint: str
 ) -> None:
-    """Note that *path* names *name*, when one file other than *path* declares it."""
-    if len(files) == 1 and files[0] != path:
-        listed, _ = found.setdefault(files[0], ([], hint))
-        if name not in listed:
-            listed.append(name)
+    """Note that *path* names *name*, when one file other than *path* declares it.
+
+    A file reached both through its own namespace and through another one is
+    a real dependency, so the edge takes the qualified-name hint."""
+    if len(files) != 1 or files[0] == path:
+        return
+    listed, seen = found.get(files[0], ([], hint))
+    if name not in listed:
+        listed.append(name)
+    found[files[0]] = (listed, seen if seen == hint else _QUALIFIED_HINT)
 
 
 def _in_directive(code: str, at: int) -> bool:
