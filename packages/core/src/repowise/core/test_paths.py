@@ -1079,7 +1079,7 @@ _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
 # JVM and .NET tests are a PascalCase class named for the class under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
-    ".java": ("Test", "Tests"),
+    ".java": ("Test", "Tests", "IT"),
     ".cs": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
     ".scala": ("Spec", "Suite", "Test"),
@@ -1123,6 +1123,16 @@ def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
         *(("", tail) for tail in js_tails),
         *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
     ]
+
+
+def can_pair_as_test(path: str, known_tests: Collection[str] = ()) -> bool:
+    """Whether *path* can participate in a test-name lookup before dropping its directory.
+
+    Java's short IT suffix also ends production names like AUDIT. Require
+    a known test or a path the Java conventions recognize, so an acronym
+    like APIIT still pairs in a test source tree.
+    """
+    return not path.endswith("IT.java") or path in known_tests or is_test_path(path)
 
 
 def paired_test_names(rel_path: str) -> frozenset[str]:
@@ -1183,6 +1193,8 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
     one of them claims is that file's test: ``test_foo_bar.py`` is for
     ``foo_bar.py``, not ``foo.py``, and ``foo.config.test.ts`` for ``foo.config.ts``.
     """
+    if not can_pair_as_test(test_path):
+        return False
     name = PurePath(test_path).name
     if name in paired_test_names(rel_path):
         return True
