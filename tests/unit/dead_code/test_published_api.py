@@ -49,7 +49,6 @@ def _facts(root: Path) -> BuildFacts:
     return BuildFacts(repo_root=root, dotnet_index=build_index(root))
 
 
-
 def test_the_declared_package_dirs_are_used_when_they_exist(tmp_path: Path) -> None:
     """The dirs the build declares are the answer while they are in the tree."""
     _write(
@@ -74,6 +73,7 @@ def test_the_declared_package_dirs_that_are_gone_fall_back_to_the_name(tmp_path:
     data = {"tool": {"setuptools": {"packages": ["my_lib_gone"]}}}
 
     assert _python_package_dirs(_facts(tmp_path), "", data, "my-lib") == ["src/my_lib"]
+
 
 def test_a_packable_project_publishes_its_public_types(tmp_path: Path) -> None:
     _project(tmp_path, "src/Lib/Lib.csproj", "<PackageId>Acme.Lib</PackageId>")
@@ -100,6 +100,35 @@ def test_an_app_project_is_left_alone(tmp_path: Path) -> None:
     _demote(tmp_path, web, tool)
     assert web.confidence == 0.6 and tool.confidence == 0.6
     assert web.evidence == [] and tool.evidence == []
+
+
+def _workflow(root: Path, command: str) -> None:
+    path = root / ".github/workflows/release.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"jobs:\n  pack:\n    steps:\n      - run: {command}\n")
+
+
+def test_a_solution_wide_pack_publishes_every_library(tmp_path: Path) -> None:
+    _workflow(tmp_path, 'dotnet pack -c Release --no-build -o "$RUNNER_TEMP/out"')
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/App/App.csproj", "<OutputType>Exe</OutputType>")
+    _project(tmp_path, "src/Off/Off.csproj", "<IsPackable>false</IsPackable>")
+    _project(tmp_path, "test/Lib.Tests/Lib.Tests.csproj", "<IsTestProject>true</IsTestProject>")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    app = _export("src/App/Main.cs", "Main")
+    off = _export("src/Off/Thing.cs", "Thing")
+    test = _export("test/Lib.Tests/RetryTests.cs", "RetryTests")
+    _demote(tmp_path, lib, app, off, test)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert app.confidence == off.confidence == test.confidence == 0.6
+
+
+def test_packing_one_project_publishes_only_that_one(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack src/Cli/Cli.csproj -c Release -o ./nupkgs")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == 0.6
 
 
 def test_a_language_without_a_rule_is_left_alone(tmp_path: Path) -> None:
@@ -156,7 +185,11 @@ def test_a_go_program_module_is_left_alone(tmp_path: Path) -> None:
     """A module whose root is ``package main`` is an app, whatever else it holds."""
     _write(
         tmp_path,
-        {"go.mod": "module example.com/app\n", "main.go": "package main\n", "pkg/x/x.go": "package x\n"},
+        {
+            "go.mod": "module example.com/app\n",
+            "main.go": "package main\n",
+            "pkg/x/x.go": "package x\n",
+        },
     )
     assert _demoted(tmp_path, "go", "pkg/x/x.go") == [False]
 
@@ -201,7 +234,11 @@ def test_a_maven_module_publishes_only_with_deploy_evidence(tmp_path: Path) -> N
         },
     )
     assert _demoted(
-        tmp_path, "java", "lib/src/main/java/A.java", "app/src/main/java/B.java", "plain/src/main/java/C.java"
+        tmp_path,
+        "java",
+        "lib/src/main/java/A.java",
+        "app/src/main/java/B.java",
+        "plain/src/main/java/C.java",
     ) == [True, False, False]
 
 
@@ -210,7 +247,7 @@ def test_a_gradle_module_publishes_through_its_root_build(tmp_path: Path) -> Non
         tmp_path,
         {
             "build.gradle": "subprojects { apply plugin: 'maven-publish' }\n",
-            "core/build.gradle.kts": 'plugins { `java-library` }\n',
+            "core/build.gradle.kts": "plugins { `java-library` }\n",
             "sample/build.gradle.kts": "plugins { application }\n",
         },
     )
@@ -271,9 +308,9 @@ def test_a_flit_namespace_module_publishes_its_package(tmp_path: Path) -> None:
             "providers/ftp/src/acme/providers/ftp/sensors/ftp.py": "",
         },
     )
-    assert _demoted(
-        tmp_path, "python", "providers/ftp/src/acme/providers/ftp/sensors/ftp.py"
-    ) == [True]
+    assert _demoted(tmp_path, "python", "providers/ftp/src/acme/providers/ftp/sensors/ftp.py") == [
+        True
+    ]
 
 
 def test_a_flit_module_beside_the_manifest_publishes(tmp_path: Path) -> None:

@@ -287,8 +287,9 @@ The code decides. Read the named modules when a list here disagrees.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
-- **Published libraries** (held at `0.30`). A packed .NET project or one with
-  a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
+- **Published libraries** (held at `0.30`). A packed .NET project (one that
+  opts into packing, or a library a CI or root build script packs with a
+  solution-wide `dotnet pack`) or one with a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
   that builds no program (not its `main` or `internal/` packages), a Rust
   crate with a library target and no `publish = false`, a Maven or Gradle
   module that deploys (not a war, Spring Boot or `application` module), a

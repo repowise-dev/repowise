@@ -17,7 +17,9 @@ What counts as published, per ecosystem:
 
 - .NET: a project that opts into packing (``IsPackable``, ``PackageId``,
   ``GeneratePackageOnBuild``), or keeps a public-API baseline
-  (``PublicAPI.Shipped.txt``).
+  (``PublicAPI.Shipped.txt``). When CI or a root build script runs ``dotnet
+  pack`` over the whole solution, every library project that does not opt out
+  (``IsPackable`` false, a test project, an executable) ships too.
 - Go: a module whose root package is importable, or that has no ``main``
   package at all; its non-``main`` packages outside ``internal/``.
 - Rust: a crate with a library target (``[lib]`` or ``src/lib.rs``) and no
@@ -83,7 +85,9 @@ class BuildFacts:
         if self.repo_root is None:
             return None
         try:
-            with open(Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace") as f:
+            with open(
+                Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace"
+            ) as f:
                 return f.read(limit)
         except OSError:
             return None
@@ -110,16 +114,93 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
     if index is None:
         return {}
     root = Path(index.repo_path)
+    packs_all = _packs_whole_solution(facts)
     out: dict[str, str | None] = {}
     for project in index.projects.values():
         rel = _relative(project.project_dir, root)
         if rel is None:
             continue
         name = project.published_id
-        if name is None and keeps_api_baseline(project.project_dir):
+        if name is None and (
+            keeps_api_baseline(project.project_dir) or (packs_all and _packed_library(project, rel))
+        ):
             name = project.assembly_name or project.path.stem
         out[rel] = name
     return out
+
+
+#: Where a repository's release is built: CI workflows and root build scripts.
+_CI_DIRS = (".github/workflows",)
+_ROOT_BUILD_FILES = re.compile(
+    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml|build\.(?:ps1|sh|cake))$",
+    re.IGNORECASE,
+)
+_DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b([^\n&|;#]*)")
+#: ``dotnet pack`` options that take the next word as their value.
+_PACK_VALUE_OPTIONS = frozenset(
+    {
+        "-c",
+        "--configuration",
+        "-o",
+        "--output",
+        "-r",
+        "--runtime",
+        "-v",
+        "--verbosity",
+        "--version-suffix",
+        "-s",
+        "--source",
+    }
+)
+_SOLUTION_SUFFIXES = (".sln", ".slnx", ".slnf")
+#: SDKs whose projects are not packable unless they say so: a web app.
+_UNPACKED_SDKS = ("microsoft.net.sdk.web",)
+_PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj", ".proj")
+
+
+def _packs_whole_solution(facts: BuildFacts) -> bool:
+    """Whether a CI workflow or root build script runs ``dotnet pack`` over the solution.
+
+    The command packs a solution when it names one, a folder, or nothing (the
+    solution of the working folder); naming a project packs that project only.
+    """
+    tree = facts.tree
+    files = [(d, n) for d in _CI_DIRS for n in tree.get(d, ()) if n.endswith((".yml", ".yaml"))]
+    files += [("", n) for n in tree.get("", ()) if _ROOT_BUILD_FILES.match(n)]
+    for rel_dir, name in files:
+        for match in _DOTNET_PACK.finditer(facts.read(rel_dir, name) or ""):
+            target = _pack_target(match.group(1).split())
+            if target is None or not target.lower().endswith(_PROJECT_SUFFIXES):
+                return True
+    return False
+
+
+def _pack_target(words: list[str]) -> str | None:
+    """The path argument of a ``dotnet pack`` command line, or None."""
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in _PACK_VALUE_OPTIONS:
+            skip = True
+        elif not word.startswith(("-", "/")) or word.lower().endswith(
+            (*_SOLUTION_SUFFIXES, *_PROJECT_SUFFIXES)
+        ):
+            return word
+    return None
+
+
+def _packed_library(project: Any, rel: str) -> bool:
+    """Whether a solution-wide ``dotnet pack`` packs *project*: a library not opted out."""
+    from repowise.core.code_origin import path_origin
+
+    if project.is_packable is False or project.is_test_project:
+        return False
+    if project.properties.get("outputtype", "").lower() in ("exe", "winexe"):
+        return False
+    if project.sdk.lower().startswith(_UNPACKED_SDKS):
+        return False
+    return path_origin(f"{rel}/{project.path.name}" if rel else project.path.name) == "production"
 
 
 def _join(rel_dir: str, child: str) -> str:
@@ -297,7 +378,9 @@ def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
 def _cargo_bin_paths(rel_dir: str, data: dict[str, Any]) -> list[str]:
     """Binary targets beside the library: programs, not its API."""
     bins = data.get("bin")
-    declared = [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
+    declared = (
+        [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
+    )
     paths = ["src/main.rs", "src/bin", *(p for p in declared if isinstance(p, str))]
     return [_join(rel_dir, p.removeprefix("./")) for p in paths]
 
@@ -319,9 +402,7 @@ _MAVEN_DEPLOYS = (
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(
-    r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<"
-)
+_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
 _MAVEN_NON_LIBRARY_PACKAGING = frozenset({"pom", "war", "ear"})
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
 _GRADLE_APPS = frozenset({"application", "org.springframework.boot", "com.android.application"})
@@ -341,7 +422,9 @@ def _pom(text: str) -> _Build:
     own = _POM_PARENT_RE.sub("", text, count=1)
     artifact = _POM_ARTIFACT_RE.search(own)
     packaging = _POM_PACKAGING_RE.search(own)
-    release_parent = parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+    release_parent = (
+        parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+    )
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
@@ -444,7 +527,11 @@ def _python_private(facts: BuildFacts, package_dir: str) -> dict[str, None]:
         if rel_dir != package_dir and _private_name(PurePosixPath(rel_dir).name):
             out[rel_dir] = None
         out.update(
-            {_join(rel_dir, n): None for n in names if n.endswith((".py", ".pyi")) and _private_name(n)}
+            {
+                _join(rel_dir, n): None
+                for n in names
+                if n.endswith((".py", ".pyi")) and _private_name(n)
+            }
         )
     return out
 
@@ -501,11 +588,30 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
 #: Keywords that end the target list of ``install(TARGETS a b ...)``.
 _CMAKE_INSTALL_KEYWORDS = frozenset(
     {
-        "EXPORT", "RUNTIME", "LIBRARY", "ARCHIVE", "OBJECTS", "FRAMEWORK", "BUNDLE",
-        "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE", "FILE_SET", "CXX_MODULES_BMI",
-        "INCLUDES", "DESTINATION", "COMPONENT", "PERMISSIONS", "CONFIGURATIONS",
-        "OPTIONAL", "EXCLUDE_FROM_ALL", "NAMELINK_ONLY", "NAMELINK_SKIP",
-        "NAMELINK_COMPONENT", "RUNTIME_DEPENDENCIES", "RUNTIME_DEPENDENCY_SET",
+        "EXPORT",
+        "RUNTIME",
+        "LIBRARY",
+        "ARCHIVE",
+        "OBJECTS",
+        "FRAMEWORK",
+        "BUNDLE",
+        "PUBLIC_HEADER",
+        "PRIVATE_HEADER",
+        "RESOURCE",
+        "FILE_SET",
+        "CXX_MODULES_BMI",
+        "INCLUDES",
+        "DESTINATION",
+        "COMPONENT",
+        "PERMISSIONS",
+        "CONFIGURATIONS",
+        "OPTIONAL",
+        "EXCLUDE_FROM_ALL",
+        "NAMELINK_ONLY",
+        "NAMELINK_SKIP",
+        "NAMELINK_COMPONENT",
+        "RUNTIME_DEPENDENCIES",
+        "RUNTIME_DEPENDENCY_SET",
     }
 )
 
