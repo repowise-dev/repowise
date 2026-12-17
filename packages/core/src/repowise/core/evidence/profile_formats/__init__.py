@@ -56,6 +56,7 @@ from . import (
     jfr,
     junit,
     micrometer,
+    mysql_digest,
     otlp_json,
     pg_stat_statements,
     pprof,
@@ -153,6 +154,9 @@ profile_formats.register(
 profile_formats.register(
     "pg-stat-statements",
     ProfileFormat(pg_stat_statements.sniff, to_v1=pg_stat_statements.to_v1),
+)
+profile_formats.register(
+    "mysql-digest", ProfileFormat(mysql_digest.sniff, to_v1=mysql_digest.to_v1)
 )
 profile_formats.register(
     "micrometer-prometheus", ProfileFormat(micrometer.sniff, to_v1=micrometer.to_v1)

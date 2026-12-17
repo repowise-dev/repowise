@@ -3400,7 +3400,7 @@ class EvidenceStatementStats(Base):
     __tablename__ = "evidence_statement_stats"
 
     run_id: Mapped[str] = mapped_column(String(32), _evidence_run_fk(), primary_key=True)
-    statement_fp: Mapped[str] = mapped_column(String(32), primary_key=True)
+    statement_fp: Mapped[str] = mapped_column(String(64), primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     query_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)

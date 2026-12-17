@@ -128,6 +128,7 @@ MAX_SPLIT_ITEMS = 3
 
 # A statement digest, never statement text: hex only, so SQL cannot pass.
 _DIGEST_RE = re.compile(r"[0-9a-f]{8,32}")
+_STATEMENT_DIGEST_RE = re.compile(r"[0-9a-f]{8,32}|[0-9a-f]{64}")
 #: Longest name, id or path an entry may carry; longer ones are skipped.
 _LONG_TEXT = 512
 # A tool name, version or unit is one token, so it cannot carry a command line.
@@ -730,7 +731,7 @@ def statement_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
     """A ``statement_stats`` entry: one normalized statement's totals over the window."""
     fp = raw.get("statement_fp")
     fp = fp.lower() if isinstance(fp, str) else None
-    if fp is None or not _DIGEST_RE.fullmatch(fp):
+    if fp is None or not _STATEMENT_DIGEST_RE.fullmatch(fp):
         return None, "statement_not_digest"
     calls = _count(raw.get("calls"))
     if calls is None:

@@ -695,7 +695,6 @@ def test_an_unknown_http_metric_is_not_read_as_routes() -> None:
         profile_formats.get("micrometer-prometheus").to_v1(data)
 
 
-
 def _otel(name: str, labels: str, count: int, total: float, buckets: dict | None = None) -> bytes:
     out = b""
     for le, n in (buckets or {}).items():
@@ -720,7 +719,10 @@ def test_services_told_apart_by_any_label_or_timer_are_refused() -> None:
         _HEAD
         + _otel(_STABLE, f'job="api",{route}', 2, 0.1)
         + _otel(
-            "http_server_duration_milliseconds", 'job="web",http_method="GET",http_route="/a"', 2, 100
+            "http_server_duration_milliseconds",
+            'job="web",http_method="GET",http_route="/a"',
+            2,
+            100,
         )
     )
     for data in (shared_job, two_timers):
@@ -761,3 +763,68 @@ def test_series_with_different_bounds_write_no_quantile() -> None:
     (entry,) = _routes(data).entries
     assert entry["count"] == 20
     assert entry["p50_ms"] is None and entry["p95_ms"] is None
+
+
+def test_mysql_digest_tsv_folds_rows_and_joins_the_normalized_query() -> None:
+    from repowise.core.evidence.statement_join import (
+        Columns,
+        StatementSite,
+        match_statement,
+        statement_shape,
+    )
+
+    data = _fixture("mysql_digest.tsv")
+    assert detect_profile_format(data) == "mysql-digest"
+    v1 = profile_formats.get("mysql-digest").to_v1(data)
+    doc = parse_evidence(json.dumps(v1))
+    assert doc.kind == "statement_stats"
+    assert doc.tool_name == "mysql_digest"
+    assert doc.skipped == {"unreadable_row": 1}
+    assert doc.window_start is None and doc.window_end is None
+
+    (entry,) = doc.entries
+    assert entry["statement_fp"] == "a1" * 32
+    assert (entry["calls"], entry["total_ms"], entry["mean_ms"], entry["rows"]) == (6, 15, 2.5, 12)
+    shape = statement_shape(entry["shape_text"])
+    assert shape is not None and shape.schema is None
+    assert shape.name == "orders"
+    assert shape.columns == {"id", "total"}
+    assert shape.filters == {"customer_id"}
+    site = StatementSite(
+        "orders.py",
+        5,
+        "sql",
+        "table",
+        "orders",
+        "select",
+        "sql",
+        symbol_id="orders.py::find",
+        columns=Columns(frozenset({"id", "total"})),
+        filters=Columns(frozenset({"customer_id"})),
+    )
+    assert match_statement(shape, [site]).symbol_id == "orders.py::find"
+    assert (
+        match_statement(shape, [site, replace(site, symbol_id="orders.py::other")]).issuer
+        == "ambiguous"
+    )
+
+
+def test_mysql_digest_is_stored_in_full(indexed) -> None:
+    root, _head = indexed
+    result = _ingest(root, _fixture("mysql_digest.tsv"), workload="prod mysql", workload_class=None)
+    assert result["stored"]
+    assert result["input_format"] == "mysql-digest"
+
+    _runs, _routes, rows = _stored_production(root)
+    (row,) = rows
+    assert (row.statement_fp, row.calls, row.total_ms) == ("a1" * 32, 6, 15)
+
+
+def test_mysql_digest_retains_timing_when_rows_sent_is_unreadable() -> None:
+    data = _fixture("mysql_digest.tsv").replace(b"3000000000\t3", b"3000000000\tbroken")
+    v1 = profile_formats.get("mysql-digest").to_v1(data)
+    doc = parse_evidence(json.dumps(v1))
+    (entry,) = doc.entries
+    assert entry["rows"] is None
+    assert (entry["calls"], entry["total_ms"]) == (6, 15)
+    assert doc.skipped == {"unreadable_row": 1, "unreadable_rows_sent": 1}

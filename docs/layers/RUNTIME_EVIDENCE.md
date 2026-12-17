@@ -281,6 +281,18 @@ psql "$DATABASE_URL" --csv -c "select now() as captured_at, queryid, query, call
 repowise evidence add statements.csv --workload "prod db" --commit <deployed sha>
 ```
 
+MySQL's Performance Schema exports statements in tab-separated batch output.
+
+```bash
+mysql --batch --default-character-set=utf8mb4 -e "SELECT DIGEST, DIGEST_TEXT,
+  COUNT_STAR, SUM_TIMER_WAIT, SUM_ROWS_SENT FROM
+  performance_schema.events_statements_summary_by_digest" > statements.tsv
+repowise evidence add statements.tsv --workload "prod mysql"
+```
+
+The reader converts aggregate picoseconds to milliseconds and counts the row
+with a NULL digest as skipped. Supply the deployed commit when you know it.
+
 Every value in the statement text is masked before it is stored. Each statement
 joins the function that issues it, for SQLAlchemy, Django, PostgREST clients,
 Prisma, TypeORM, and literal SQL in Python, Go and Java
