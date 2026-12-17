@@ -40,7 +40,12 @@ from .copied_code import (
     in_readme_copy,
     squash,
 )
-from .support_paths import EXAMPLE_DIR_TOKENS, is_compound_example_dir, is_example_app_dir
+from .support_paths import (
+    DOC_EXTENSIONS,
+    EXAMPLE_DIR_TOKENS,
+    is_compound_example_dir,
+    is_example_app_dir,
+)
 from .test_paths import is_test_related_path
 
 __all__ = [
@@ -1257,13 +1262,14 @@ def _is_docs_example(
 
 # A build module of documentation: the code its pages include
 # (``documentation/spring-boot-docs/src/main/java``, ``framework-docs/src/main/java``).
-# The module is named for docs and holds the pages too, AsciiDoc, Markdown or
-# reStructuredText under ``src/docs/`` or an Antora ``modules/`` tree. A product
+# The module is named for docs and holds the pages too (any of ``DOC_EXTENSIONS``
+# but ``.txt``) under ``src/docs/`` or an Antora ``modules/`` tree. A product
 # module that serves API docs (``openapi-docs``) has no pages of its own.
 _DOCS_MODULE_NAMES = frozenset({"docs", "documentation"})
 _DOCS_MODULE_SUFFIXES = ("-docs", "_docs")
 _DOCS_PAGE_ROOTS = (("src", "docs"), ("modules",))
-_DOCS_PAGE_SUFFIXES = (".adoc", ".asciidoc", ".md", ".rst")
+# A plain ``.txt`` file in a source tree is as often data as a page.
+_DOCS_PAGE_SUFFIXES = tuple(DOC_EXTENSIONS - {".txt"})
 _DOCS_PAGE_SCAN = 500
 
 
