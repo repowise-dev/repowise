@@ -134,6 +134,7 @@
     "parse_errors": [],
     "content_hash": "befe439c081cb9c86a614d5994a89150937346a39a9686e4832dd2032cdc3423",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -284,6 +285,7 @@
     "parse_errors": [],
     "content_hash": "6b448e7c5c76eeb1f706e2fc7a72aaedeed0c2f352a158dd3390c7bc02b1947e",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -347,7 +349,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 6
       },
       {
         "raw_statement": ". ./helpers.sh",
@@ -362,7 +365,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "source \"${BASH_SOURCE%/*}/lib/log.sh\"",
@@ -377,7 +381,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 8
       }
     ],
     "exports": [
@@ -464,6 +469,7 @@
     "parse_errors": [],
     "content_hash": "c225e165b2145597b5fc6f907d51168ec8d1886126ca893481bc43c385551f57",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -516,6 +522,7 @@
     "parse_errors": [],
     "content_hash": "f783d82380d06790643f7bf9debfc1efe4949221e04a164f5c527fe866779734",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -596,6 +603,7 @@
     "parse_errors": [],
     "content_hash": "f02cc421a5f37bc0d8def8e44c990da3cda7fdb478b434af5c33e62951268d6a",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

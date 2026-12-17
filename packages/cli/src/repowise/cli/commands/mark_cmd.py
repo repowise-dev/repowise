@@ -73,7 +73,8 @@ def mark_command(
     item_id: str, status: str, reason: str | None, days: int | None, repo: str | None, as_json: bool
 ) -> None:
     """Mark a repo report item done, acknowledged (ack), a false positive or
-    snoozed. ID is the item's id (fl_...) from `repowise report --format json`."""
+    snoozed. ID is the item's id (fl_...) from `repowise report --format json`,
+    or a remediation unit's id (ru_...)."""
     from repowise.core.report.first_look.marks import MarkError
 
     if days is not None and status != "snooze":

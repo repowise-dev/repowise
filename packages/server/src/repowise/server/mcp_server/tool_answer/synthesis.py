@@ -75,8 +75,12 @@ def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
     normalized_question = " ".join(question.lower().strip().split())
     # JSON preserves the distinction between null and every possible scope
     # string (including a literal "<unscoped>") without a sentinel collision.
+    # A reply can quote every repository its first caller could read, so a
+    # caller who may read fewer has an identity of its own.
+    visibility = _state.caller_visibility()
+    parts = ["v2", normalized_question, normalized_scope]
     identity = _json.dumps(
-        ["v2", normalized_question, normalized_scope],
+        parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,
         separators=(",", ":"),
     )
