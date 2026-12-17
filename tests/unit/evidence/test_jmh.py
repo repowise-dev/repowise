@@ -88,9 +88,9 @@ def test_jmh_json_output_is_sniffed_from_its_content() -> None:
     assert profile_formats.get("jmh").needs_checkout
 
 
-def test_jmh_is_registered_right_after_criterion() -> None:
+def test_jmh_is_registered_right_after_benchmarkdotnet() -> None:
     names = [name for name, _ in profile_formats.all()]
-    assert names.index("jmh") == names.index("criterion") + 1
+    assert names.index("jmh") == names.index("benchmarkdotnet") + 1
 
 
 def test_a_byte_order_mark_does_not_hide_the_format() -> None:
