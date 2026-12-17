@@ -64,6 +64,7 @@ from ..resolvers.dotnet.namespace_map import (
     scan_type_declarations,
 )
 from ..resolvers.dotnet.type_catalog import with_enclosing
+from ..type_names import dotted_type_segments
 from .scope_scan import FileScope, ScopeTier, add_hint_edges, emit_scope_edges
 
 if TYPE_CHECKING:
@@ -301,7 +302,7 @@ def _qualified_refs(
     for match in _QUALIFIED_RE.finditer(code):
         if _in_directive(code, match.start()):
             continue
-        segments = match.group(2).split(".")
+        segments = dotted_type_segments(match.group(2))
         at = bisect_right(starts, match.start())
         own = positions[at - 1][1] if at else ""
         if match.group(1):  # ``global::`` skips the namespaces around and the usings
