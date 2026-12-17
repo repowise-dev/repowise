@@ -110,6 +110,15 @@ def test_repeated_runs_fail_if_any_attempt_fails(actions) -> None:
     assert test["duration_s"] == 2.0
 
 
+def test_a_skipped_attempt_does_not_count_toward_the_duration() -> None:
+    lines = [
+        {"Action": action, "Package": "example.com/r", "Test": "TestR", "Elapsed": elapsed}
+        for action, elapsed in [("skip", 0.0), ("pass", 4.0)]
+    ]
+    (test,) = _tests("\n".join(json.dumps(line) for line in lines).encode())
+    assert (test["outcome"], test["duration_s"]) == ("passed", 4.0)
+
+
 def test_repeated_runs_use_median_duration() -> None:
     lines = [
         {
