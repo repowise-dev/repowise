@@ -25,8 +25,8 @@ import structlog
 from ...code_origin import code_origin
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
-from ..published_packages import PUBLISHED_ROOTS
 from ...ingestion.traverser import TEMPLATE_REASON
+from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
