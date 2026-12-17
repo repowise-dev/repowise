@@ -458,8 +458,14 @@ def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> No
     assert _scans("M void L(Type t) { var p = (object)Activator.CreateInstance(t); }") == set()
     # A type built from one the code spells out is that type, not a scan.
     built = "var t = typeof(Converter<,>).MakeGenericType(a, b); "
-    assert _scans(f"M void L() {{ {built}var p = (JsonConverter)Activator.CreateInstance(t)!; }}") == set()
-    assert _scans(f"M void L() {{ {built}var p = Activator.CreateInstance(t) as JsonConverter; }}") == set()
+    assert (
+        _scans(f"M void L() {{ {built}var p = (JsonConverter)Activator.CreateInstance(t)!; }}")
+        == set()
+    )
+    assert (
+        _scans(f"M void L() {{ {built}var p = Activator.CreateInstance(t) as JsonConverter; }}")
+        == set()
+    )
 
 
 def test_the_types_a_finder_call_hands_over() -> None:
@@ -739,6 +745,8 @@ def test_a_view_names_a_component_class_without_the_ending(tmp_path: Path) -> No
         "Views/List.cshtml": '<vc:pager view-model="Model" />\n@await Component.InvokeAsync("Footer")\n',
     }
     for name in ("Pager", "Footer", "Banner"):
-        files[f"Components/{name}.cs"] = f"namespace App;\npublic class {name} : ViewComponent {{}}\n"
+        files[f"Components/{name}.cs"] = (
+            f"namespace App;\npublic class {name} : ViewComponent {{}}\n"
+        )
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Components/Banner.cs"}

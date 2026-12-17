@@ -379,9 +379,7 @@ def _component_names(path: str, blob: bytes) -> set[bytes]:
     that is no view component, which only hides a finding.
     """
     if path.endswith(VIEW_SUFFIXES):
-        return {
-            form for name in _view_components(blob) for form in (name, name + _VIEW_COMPONENT)
-        }
+        return {form for name in _view_components(blob) for form in (name, name + _VIEW_COMPONENT)}
     if path.endswith((".cs", ".vb")) and b'"' in blob:
         return {name + _VIEW_COMPONENT for name in _STRING_WORD.findall(blob)}
     return set()
@@ -653,20 +651,26 @@ def _used_interfaces(
     """
     names = {data.get("name") or "" for data in types if data.get("kind") == "interface"}
     names.discard("")
-    expected: dict[tuple[str, str], int] = {}
-    for data in types:
-        if data.get("name") in names:
-            key = (data.get("file_path") or "", data["name"])
-            expected[key] = expected.get(key, 0) + 1
-    for (path, _child), parents in heritage.items():
-        for parent in parents & names:
-            expected[(path, parent)] = expected.get((path, parent), 0) + 1
+    expected = _declaring_mentions(types, heritage, names)
     tokens = {name.encode("ascii", "ignore"): name for name in names}
     used: set[str] = set()
     for path, blob in source_map.items():
         if path.endswith(CSHARP_SUFFIX) and not tokens.keys().isdisjoint(_IDENT.findall(blob)):
             used.update(_mentioned_more(path, blob, tokens, expected))
     return used
+
+
+def _declaring_mentions(
+    types: list[dict], heritage: Mapping[tuple[str, str], set[str]], names: AbstractSet[str]
+) -> Counter[tuple[str, str]]:
+    """``{(file, name): count}`` of the declarations and base-list entries of *names*."""
+    expected: Counter[tuple[str, str]] = Counter(
+        (data.get("file_path") or "", data["name"]) for data in types if data.get("name") in names
+    )
+    expected.update(
+        (path, parent) for (path, _child), parents in heritage.items() for parent in parents & names
+    )
+    return expected
 
 
 def _mentioned_more(
