@@ -37,12 +37,21 @@ SIZE_MARKERS = frozenset(
 WORTH_MAGNITUDE = 2
 #: From this size (CCN 80, 400 lines or nesting 8) a function is worth doing
 #: first whatever its branching looks like: a dispatch that big has arms worth
-#: splitting out. Length with simple control flow stays lower priority.
+#: splitting out. Length with simple or flat control flow stays lower priority.
 EXTREME_MAGNITUDE = 3
 #: A function at least this branchy and this deep is worth doing first even
 #: under the size bars: tangled, not just long.
 TANGLED_CCN = 25
 TANGLED_NESTING = 5
+#: A function whose measured nesting stays under the nested_complexity bar (4)
+#: is flat: its decisions sit one after another, one check, copy or mapping per
+#: field, so its length is inherent and splitting it buys little. Two blind
+#: graders on Java, C# and Apex repos marked 11 of 13 such functions past the
+#: size bars as weak work to schedule first. Ceiling: nesting alone cannot tell a long
+#: multi-stage procedure (each stage a coherent block) from a per-field
+#: validator; both wait. Upgrade path: a stored stage count from the Extract
+#: Method plan would let the staged one lead.
+FLAT_NESTING = SIZE_NESTING[0] - 1
 
 LowPriority = Literal[
     "dispatch",
@@ -50,6 +59,7 @@ LowPriority = Literal[
     "near_bar",
     "deep_block",
     "straight",
+    "flat",
     "condition",
     "swallow",
     "broad_catch",
@@ -75,6 +85,10 @@ LOW_PRIORITY_LABEL: dict[str, str] = {
     "near_bar": "lower priority: past the bar, but under CCN 40, 200 lines and nesting 6",
     "deep_block": "lower priority: deeply nested, but under 100 lines",
     "straight": "lower priority: long, but its control flow is simple",
+    "flat": (
+        "lower priority: many branches, but none nests past 3 levels, so most are "
+        "independent checks or copies one after another, which usually read fine as written"
+    ),
     "condition": "lower priority: the fix is one condition, not the function",
     "swallow": "lower priority: a swallowed error, which is sometimes deliberate",
     "broad_catch": "lower priority: a broad catch, which may be deliberate at a boundary",
@@ -244,6 +258,12 @@ def _chained(shape: Mapping[str, int]) -> bool:
     return ccn >= SIZE_CCN[0] and shape.get("max_nesting", 0) >= CHAIN_SHARE * ccn
 
 
+def _flat(shape: Mapping[str, int]) -> bool:
+    """Nesting was measured (a store from before it was kept on every size
+    finding has none) and stays under :data:`FLAT_NESTING`."""
+    return 0 < shape.get("max_nesting", 0) < FLAT_NESTING
+
+
 def worth_size(shape: Mapping[str, int]) -> int:
     """:func:`magnitude` with nesting under 8 counted only in a function past
     the length bar: moderate depth in a short function is a small fix."""
@@ -271,7 +291,8 @@ def low_priority(
     both branchy and deep (CCN 25 and nesting 5), or when it is past
     :data:`EXTREME_MAGNITUDE` whatever its branching. An else-if or ternary
     chain is flat however deep it counts; length with CCN under 20 and nesting
-    under 5 is a table or a straight sequence, however long. Other kinds keep
+    under 5 is a table or a straight sequence, however long, and so is any
+    branching whose measured nesting stays under 4 (:data:`FLAT_NESTING`). Other kinds keep
     their own rules, so they get ``None``.
     """
     if marker in _DESIGN_MARKERS:
@@ -297,6 +318,8 @@ def _size_reason(shape: Mapping[str, int]) -> LowPriority | None:
     simple = shape.get("ccn", 0) < SIZE_CCN[0] and shape.get("max_nesting", 0) < SIZE_NESTING[0]
     if size >= WORTH_MAGNITUDE and simple:
         return "straight"
+    if size >= WORTH_MAGNITUDE and _flat(shape):
+        return "flat"
     if size >= EXTREME_MAGNITUDE:
         return None
     if dispatch_shaped(shape):
