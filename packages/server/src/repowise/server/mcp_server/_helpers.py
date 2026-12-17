@@ -176,6 +176,12 @@ async def _scoped_repo(session: AsyncSession) -> Repository | None:
     return obj
 
 
+def _reads_served_store(session: AsyncSession) -> bool:
+    """Whether *session* is on the store the server opened, not a worktree's own index."""
+    served = getattr(_state._session_factory, "kw", {}).get("bind")
+    return served is not None and session.bind is served
+
+
 async def _default_repo(session: AsyncSession) -> Repository:
     """The session's workspace repo on a shared store, else the served
     directory's row, else the only (or first) row."""
@@ -188,7 +194,7 @@ async def _default_repo(session: AsyncSession) -> Repository:
             obj = await get_repository_by_path(session, key)
             if obj:
                 return obj
-        if _state._served_repo_id is not None:
+        if _state._served_repo_id is not None and _reads_served_store(session):
             # Callers were let in for this row: gone, another one is no answer.
             obj = await session.get(Repository, _state._served_repo_id)
             if obj is None:
@@ -410,9 +416,7 @@ async def _single_repo_checkout(repo: str) -> Any:
             row = await _get_repo(session, repo)
         except LookupError:
             served = _state.served_path()
-            matched = (
-                match_checkout(repo, served) if served and Path(repo).is_absolute() else None
-            )
+            matched = match_checkout(repo, served) if served and Path(repo).is_absolute() else None
             if matched is None:
                 raise
         else:
@@ -585,7 +589,9 @@ def _origin_span(first_date: str, last_date: str, age: int, capped: bool) -> str
     the file was made, so its first commit is not called the creation.
     """
     if capped:
-        return f"History starts ~{first_date} (older commits not indexed), last modified {last_date}."
+        return (
+            f"History starts ~{first_date} (older commits not indexed), last modified {last_date}."
+        )
     return f"Created ~{first_date}, last modified {last_date} ({age} days old)."
 
 
@@ -617,7 +623,9 @@ def _origin_summary_parts(
         parts.append(f"Governed by: {', '.join(title for title, _ in narrated)}.")
         for title, ec in narrated:
             if ec is not None:
-                parts.append(f'Commit "{ec["message"]}" by {ec["author"]} is evidence for "{title}".')
+                parts.append(
+                    f'Commit "{ec["message"]}" by {ec["author"]} is evidence for "{title}".'
+                )
 
     if len(authors) > 1:
         names = [a.get("name", "") for a in authors[:3]]
@@ -826,17 +834,11 @@ def _compute_alignment(
     # person accepted and still binds, what they accepted and then withdrew,
     # and what nobody has reviewed.
     accepted = [d for d in governing if is_governing(currencies.get(d["id"], ""))]
-    deprecated = [
-        d
-        for d in governing
-        if currencies.get(d["id"]) in HISTORY_CURRENCIES
-    ]
+    deprecated = [d for d in governing if currencies.get(d["id"]) in HISTORY_CURRENCIES]
     # Repository-wide, not scoped to the matched records: the sibling
     # denominator is drawn from decisions naming *other* files in the same
     # directory, none of which appear in ``governing``.
-    accepted_ids = {
-        did for did, currency in currencies.items() if is_governing(currency)
-    }
+    accepted_ids = {did for did, currency in currencies.items() if is_governing(currency)}
     # ``needs_review`` is the derived answer to "have the files it names
     # moved", which is the same 0.5 threshold this used to apply by hand.
     stale = [d for d in accepted if currencies.get(d["id"]) == "needs_review"]
@@ -850,9 +852,7 @@ def _compute_alignment(
     dir_path = "/".join(file_path.split("/")[:-1])
     # Scoped to accepted records for the same reason the score is: a sibling
     # pattern established only by candidates is not an established pattern.
-    sibling_coverage = _sibling_coverage(
-        file_path, accepted, all_decisions, accepted_ids
-    )
+    sibling_coverage = _sibling_coverage(file_path, accepted, all_decisions, accepted_ids)
 
     score, explanation = _alignment_score(
         accepted, deprecated, stale, candidates, dir_path, sibling_coverage
@@ -912,7 +912,9 @@ NO_SOURCE_PREFIX = "no source on this server"
 NO_GIT_REASON = "no git history on this server: run it in your checkout"
 
 
-def no_source_reason(path: str | None = None, start: int | None = None, end: int | None = None) -> str:
+def no_source_reason(
+    path: str | None = None, start: int | None = None, end: int | None = None
+) -> str:
     """The one reason a field gives when its request has no source to read."""
     if not path:
         return f"{NO_SOURCE_PREFIX}: read the files from your checkout"
@@ -926,7 +928,9 @@ def serves_no_source() -> bool:
     return ctx is not None and ctx.source is None
 
 
-def no_source_field(path: str | None = None, start: int | None = None, end: int | None = None) -> dict:
+def no_source_field(
+    path: str | None = None, start: int | None = None, end: int | None = None
+) -> dict:
     """``complete: false`` and the one reason, for a field its request has no source to fill."""
     return {"complete": False, "reasons": [no_source_reason(path, start, end)]}
 
