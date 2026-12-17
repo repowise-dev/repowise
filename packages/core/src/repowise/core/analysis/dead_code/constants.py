@@ -86,6 +86,8 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*schema*",
     "*seed*",
     *(f"*{suffix}" for suffix in DECLARATION_SUFFIXES),
+    # PEP 561 type stubs: type checkers load these by path, never imported at runtime.
+    "*.pyi",
     "*setup.py",
     "*setup.cfg",
     # JS tooling loads its config by file name: ``<tool>.config.<ext>`` (and
