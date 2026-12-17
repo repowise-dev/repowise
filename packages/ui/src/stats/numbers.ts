@@ -57,18 +57,21 @@ export function momentum(
     return { value: formatNumber(recent), unit: l.commitsUnit(recent), sub: l.momentumRecentOnly };
   }
   if (recent < MOMENTUM_MIN_COMMITS || prior < MOMENTUM_MIN_COMMITS) {
-    const sub =
-      recent === prior
-        ? l.momentumSame(prior)
-        : recent > prior
-          ? l.momentumUp(prior)
-          : l.momentumDown(prior);
-    return { value: formatNumber(recent), unit: l.commitsUnit(recent), sub };
+    return {
+      value: formatNumber(recent),
+      unit: l.commitsUnit(recent),
+      sub: countTrend(recent, prior, l),
+    };
   }
   const pct = Math.round(((recent - prior) / prior) * 100);
   const sub = l.momentumCompare(recent, prior);
   if (Math.abs(pct) < 10) return { value: l.momentumSteady, sub };
   return { value: `${pct > 0 ? "+" : ""}${pct}%`, sub };
+}
+
+function countTrend(recent: number, prior: number, l: StatsNumbersLabels): string {
+  if (recent === prior) return l.momentumSame(prior);
+  return recent > prior ? l.momentumUp(prior) : l.momentumDown(prior);
 }
 
 /** A gap in hours: "Under an hour", whole hours under two days, whole days above. */

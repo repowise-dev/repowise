@@ -382,7 +382,7 @@ function makeRichPayload(): StatsHighlights {
 }
 
 describe("StatsReport full custom labels", () => {
-  it("renders every localized label in a complete report and replaces default English headings", () => {
+  it("renders localized headline, lead gauges, punch card, and tempo in a complete report", () => {
     const { container } = render(<StatsReport data={makeRichPayload()} labels={CUSTOM_LABELS} />);
     const text = container.textContent ?? "";
 
@@ -446,6 +446,11 @@ describe("StatsReport full custom labels", () => {
     ]) {
       expect(text).toContain(expected);
     }
+  });
+
+  it("renders localized records, churn ledger, language split, arrivals, and chronotypes", () => {
+    const { container } = render(<StatsReport data={makeRichPayload()} labels={CUSTOM_LABELS} />);
+    const text = container.textContent ?? "";
 
     expect(screen.getByRole("region", { name: "Palmares" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Palmares" })).toBeInTheDocument();
@@ -515,7 +520,10 @@ describe("StatsReport full custom labels", () => {
     expect(text).toContain("CN 80% nuit");
     expect(text).toContain("Matinal simple");
     expect(text).toContain("pic vers 10h");
+  });
 
+  it("replaces every default English section heading in a complete report", () => {
+    render(<StatsReport data={makeRichPayload()} labels={CUSTOM_LABELS} />);
     for (const english of [
       "When the work happens",
       "Tempo",

@@ -4,7 +4,20 @@ import {
   type RichTranslationValues,
   type TranslationValues,
 } from "next-intl";
-import type { StatsLabels } from "@repowise-dev/ui/stats/labels";
+import type {
+  ArchetypeLabels,
+  ArrivalsTimelineLabels,
+  ChronotypeListLabels,
+  ChurnLedgerLabels,
+  LanguageSplitLabels,
+  OriginBlockLabels,
+  PunchCardLabels,
+  RecordsListLabels,
+  StatsLabels,
+  StatsNumbersLabels,
+  StatsReportOwnLabels,
+  StatsTimeLabels,
+} from "@repowise-dev/ui/stats/labels";
 
 /** A translator scoped to `views.stats.ui`, from `useTranslations` or `getTranslations`. */
 export type StatsTranslator = {
@@ -12,41 +25,7 @@ export type StatsTranslator = {
   rich(key: string, values?: RichTranslationValues): ReactNode;
 };
 
-/**
- * The Stats page's copy from the catalog. `t` is scoped to `views.stats.ui`.
- */
-export function buildStatsLabels(t: StatsTranslator): StatsLabels {
-  const sizeClasses: Record<string, { name: string; blurb: string }> = {
-    Seedling: {
-      name: t("sizeClasses.seedling.name"),
-      blurb: t("sizeClasses.seedling.blurb"),
-    },
-    Hamlet: {
-      name: t("sizeClasses.hamlet.name"),
-      blurb: t("sizeClasses.hamlet.blurb"),
-    },
-    Village: {
-      name: t("sizeClasses.village.name"),
-      blurb: t("sizeClasses.village.blurb"),
-    },
-    Town: {
-      name: t("sizeClasses.town.name"),
-      blurb: t("sizeClasses.town.blurb"),
-    },
-    City: {
-      name: t("sizeClasses.city.name"),
-      blurb: t("sizeClasses.city.blurb"),
-    },
-    Metropolis: {
-      name: t("sizeClasses.metropolis.name"),
-      blurb: t("sizeClasses.metropolis.blurb"),
-    },
-    Megalopolis: {
-      name: t("sizeClasses.megalopolis.name"),
-      blurb: t("sizeClasses.megalopolis.blurb"),
-    },
-  };
-
+function timeAndNumbersLabels(t: StatsTranslator): StatsTimeLabels & StatsNumbersLabels {
   return {
     weekdays: [
       t("weekdays.mon"),
@@ -79,7 +58,6 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     yearsUnit: (count) => t("yearsUnit", { count }),
     commitsUnit: (count) => t("commitsUnit", { count }),
     sentenceSeparator: t("sentenceSeparator"),
-
     momentumRecentOnly: t("momentumRecentOnly"),
     momentumSame: (prior) => t("momentumSame", { prior }),
     momentumUp: (prior) => t("momentumUp", { prior }),
@@ -88,7 +66,11 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     momentumSteady: t("momentumSteady"),
     underAnHourValue: t("underAnHourValue"),
     underAnHourUnit: t("underAnHourUnit"),
+  };
+}
 
+function archetypeLabels(t: StatsTranslator): ArchetypeLabels {
+  return {
     archetypeWeekendProjectName: t("archetypeWeekendProjectName"),
     archetypeWeekendProjectBecause: (pct, days) =>
       t("archetypeWeekendProjectBecause", { pct, days }),
@@ -105,7 +87,6 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     archetypeAlwaysOnBecause: (hours) => t("archetypeAlwaysOnBecause", { hours }),
     archetypeSteadyStateName: t("archetypeSteadyStateName"),
     archetypeSteadyStateBecause: (day) => t("archetypeSteadyStateBecause", { day }),
-
     contributorNightOwlName: t("contributorNightOwlName"),
     contributorNightOwlBecause: (pct) => t("contributorNightOwlBecause", { pct }),
     contributorDawnPatrolName: t("contributorDawnPatrolName"),
@@ -123,7 +104,11 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
       t("contributorAfternoonRegularBecause", { hour }),
     contributorDaylightName: t("contributorDaylightName"),
     contributorDaylightBecause: (hour) => t("contributorDaylightBecause", { hour }),
+  };
+}
 
+function rhythmLabels(t: StatsTranslator): OriginBlockLabels & PunchCardLabels {
+  return {
     originRootCommit: ({ date, subject, author, quote }) => {
       if (subject && author) {
         return t.rich("originWithSubjectAndAuthor", { date, subject, author, q: quote });
@@ -136,7 +121,6 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
       }
       return t("originDateOnly", { date });
     },
-
     punchCardAriaLabel: t("punchCardAriaLabel"),
     punchCardTitle: t("punchCardTitle"),
     punchCardClockLocal: t("punchCardClockLocal"),
@@ -159,16 +143,11 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     punchCardBusiestWeekdayLabel: t("punchCardBusiestWeekdayLabel"),
     punchCardBusiestWeekday: ({ day, commits, bold }) =>
       t.rich("punchCardBusiestWeekday", { day, commits, b: bold }),
+  };
+}
 
-    ledgerAriaLabel: t("ledgerAriaLabel"),
-    ledgerTitle: t("ledgerTitle"),
-    ledgerSentence: (count, strong) => t.rich("ledgerSentence", { count, strong }),
-    ledgerBarAriaLabel: ({ standing, written, deleted }) =>
-      t("ledgerBarAriaLabel", { standing, written, deleted }),
-    ledgerStandingItem: (count) => t("ledgerStandingItem", { count }),
-    ledgerTakenBackItem: (count) => t("ledgerTakenBackItem", { count }),
-    ledgerWrittenItem: (count) => t("ledgerWrittenItem", { count }),
-
+function recordsLabels(t: StatsTranslator): RecordsListLabels {
+  return {
     recordsAriaLabel: t("recordsAriaLabel"),
     recordsTitle: t("recordsTitle"),
     recordsCountSummary: (count) => t("recordsCountSummary", { count }),
@@ -218,11 +197,24 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     unitFiles: t("unitFiles"),
     filesUnit: (count) => t("filesUnit", { count }),
     unitLinesNetRemoved: t("unitLinesNetRemoved"),
+  };
+}
 
+function sidePanelLabels(
+  t: StatsTranslator,
+): ChurnLedgerLabels & LanguageSplitLabels & ArrivalsTimelineLabels & ChronotypeListLabels {
+  return {
+    ledgerAriaLabel: t("ledgerAriaLabel"),
+    ledgerTitle: t("ledgerTitle"),
+    ledgerSentence: (count, strong) => t.rich("ledgerSentence", { count, strong }),
+    ledgerBarAriaLabel: ({ standing, written, deleted }) =>
+      t("ledgerBarAriaLabel", { standing, written, deleted }),
+    ledgerStandingItem: (count) => t("ledgerStandingItem", { count }),
+    ledgerTakenBackItem: (count) => t("ledgerTakenBackItem", { count }),
+    ledgerWrittenItem: (count) => t("ledgerWrittenItem", { count }),
     languagesAriaLabel: t("languagesAriaLabel"),
     languagesTitle: t("languagesTitle"),
     languagesByFileCount: t("languagesByFileCount"),
-
     arrivalsAriaLabel: t("arrivalsAriaLabel"),
     arrivalsTitle: t("arrivalsTitle"),
     arrivalsFirstSeenTitle: t("arrivalsFirstSeenTitle"),
@@ -230,7 +222,6 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     arrivalsChartAriaLabel: ({ count, first, last }) =>
       t("arrivalsChartAriaLabel", { count, first, last }),
     arrivalsPartialNote: (date) => t("arrivalsPartialNote", { date }),
-
     chronotypeAriaLabel: t("chronotypeAriaLabel"),
     chronotypeTitle: t("chronotypeTitle"),
     chronotypeSubtitle: (minCommits) => t("chronotypeSubtitle", { minCommits }),
@@ -240,7 +231,45 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     chronotypePlainNightOwl: t("chronotypePlainNightOwl"),
     chronotypePlainEarlyBird: t("chronotypePlainEarlyBird"),
     chronotypePlainDaylight: t("chronotypePlainDaylight"),
+  };
+}
 
+function sizeClassMap(t: StatsTranslator): Record<string, { name: string; blurb: string }> {
+  return {
+    Seedling: {
+      name: t("sizeClasses.seedling.name"),
+      blurb: t("sizeClasses.seedling.blurb"),
+    },
+    Hamlet: {
+      name: t("sizeClasses.hamlet.name"),
+      blurb: t("sizeClasses.hamlet.blurb"),
+    },
+    Village: {
+      name: t("sizeClasses.village.name"),
+      blurb: t("sizeClasses.village.blurb"),
+    },
+    Town: {
+      name: t("sizeClasses.town.name"),
+      blurb: t("sizeClasses.town.blurb"),
+    },
+    City: {
+      name: t("sizeClasses.city.name"),
+      blurb: t("sizeClasses.city.blurb"),
+    },
+    Metropolis: {
+      name: t("sizeClasses.metropolis.name"),
+      blurb: t("sizeClasses.metropolis.blurb"),
+    },
+    Megalopolis: {
+      name: t("sizeClasses.megalopolis.name"),
+      blurb: t("sizeClasses.megalopolis.blurb"),
+    },
+  };
+}
+
+function reportOwnLabels(t: StatsTranslator): StatsReportOwnLabels {
+  const sizeClasses = sizeClassMap(t);
+  return {
     thisRepo: t("thisRepo"),
     asOf: (date) => t("asOf", { date }),
     headlineArchetype: (name, archetype, strong) =>
@@ -276,6 +305,20 @@ export function buildStatsLabels(t: StatsTranslator): StatsLabels {
     paceBefore: t("paceBefore"),
     paceLast90: t("paceLast90"),
     chronotypesUnavailable: t("chronotypesUnavailable"),
+  };
+}
+
+/**
+ * The Stats page's copy from the catalog. `t` is scoped to `views.stats.ui`.
+ */
+export function buildStatsLabels(t: StatsTranslator): StatsLabels {
+  return {
+    ...timeAndNumbersLabels(t),
+    ...archetypeLabels(t),
+    ...rhythmLabels(t),
+    ...recordsLabels(t),
+    ...sidePanelLabels(t),
+    ...reportOwnLabels(t),
   };
 }
 
