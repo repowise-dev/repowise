@@ -389,6 +389,27 @@ def _binds_method(cls: Any, name: str) -> bool:
     return any(name in g.methods and (g.fields or g.calls) for g in groups)
 
 
+def _callees_by_class(
+    graph: Any, method_id: str, file_path: str
+) -> tuple[dict[str, set[str]], set[str]]:
+    """The method's reliable callees grouped by the class that owns them, and
+    the callees defined in its own file."""
+    by_class: dict[str, set[str]] = {}
+    home: set[str] = set()
+    for _u, callee, edata in graph.out_edges(method_id, data=True):
+        if (
+            not is_reliable_call_edge(edata.get("edge_type"), edata.get("resolution_origin"))
+            or callee == method_id
+        ):
+            continue
+        if (_node(graph, callee) or {}).get("file_path") == file_path:
+            home.add(callee)
+        owner = _owning_class_id(graph, callee)
+        if owner is not None:
+            by_class.setdefault(owner, set()).add(callee)
+    return by_class, home
+
+
 def _owning_class_id(graph: Any, callee_id: str) -> str | None:
     """The class node a callee belongs to: the method's parent class, or the
     class itself for a constructor call. ``None`` for free functions and
@@ -483,22 +504,7 @@ class MoveMethodDetector(RefactoringDetector):
         ):
             return None
 
-        # Group the method's class-owned callees by the class they belong to.
-        accessed_by_class: dict[str, set[str]] = {}
-        home: set[str] = set()
-        for _u, callee, edata in graph.out_edges(method_id, data=True):
-            if (
-                not is_reliable_call_edge(edata.get("edge_type"), edata.get("resolution_origin"))
-                or callee == method_id
-            ):
-                continue
-            if (_node(graph, callee) or {}).get("file_path") == ctx.file_path:
-                home.add(callee)
-            owner = _owning_class_id(graph, callee)
-            if owner is None:
-                continue
-            accessed_by_class.setdefault(owner, set()).add(callee)
-
+        accessed_by_class, home = _callees_by_class(graph, method_id, ctx.file_path)
         accessed: set[str] = set()
         for members in accessed_by_class.values():
             accessed |= members
