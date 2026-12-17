@@ -174,7 +174,9 @@ that carries one). A C# class the runtime finds by type is live too: one that
 implements or derives from a type the repository scans for, through its own
 type finder (`FindClassesOfType<IRouteProvider>()`), a reflection loop, Scrutor,
 Autofac, MEF, ABP, FluentValidation, FluentMigrator, AutoMapper, MediatR or Razor
-`@addTagHelper`. Names that follow dynamic-dispatch conventions
+`@addTagHelper`, or that carries a registration attribute (`[Export]`,
+`[RegisterSingleton<IFoo, Foo>]`). A container registering an assembly's
+classes by interface keeps a class only when code uses one of its interfaces. Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 A symbol an annotation processor, the compiler or a source generator writes
 (a Lombok builder, a MapStruct `*MapperImpl`, an AutoValue or Immutables

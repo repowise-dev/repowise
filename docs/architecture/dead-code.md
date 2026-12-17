@@ -161,21 +161,29 @@ only at `>= 0.7` with no risk factor.
   types, an interface or base such a loop compares with `== typeof(T)`
   (`GetGenericTypeDefinition()`, `BaseType`, or a type of `GetInterfaces()`)
   or hands to a call on its variable (`type.HasInterface(typeof(T))`), the contract an instance
-  created from a computed type is cast to (`(IPlugin)Activator.CreateInstance(t)`), the bases a library registration in
+  created from a computed type is cast to (`(IPlugin)Activator.CreateInstance(t)`), unless
+  the type was built from one the code spells out (`t = typeof(Converter<>).MakeGenericType(a)`),
+  the bases a library registration in
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
   FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and
   tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
   as an assembly registration asks (`t.Name.EndsWith("Repository")`). When a container
   registers an assembly's classes under the interfaces they implement
   (`RegisterMany(assemblies)`, `AsImplementedInterfaces()`), a class implementing
-  any interface of the repository is live. A view
-  names `CategoryMenuViewComponent` as `"CategoryMenu"` or
-  `<vc:category-menu>`, and code names one by a string literal
+  an interface of the repository is live when some code uses that interface
+  beyond declaring it and listing it as a base (a constructor parameter, a
+  field, a `Resolve<IFoo>()`). A view
+  names `CategoryMenuViewComponent`, or a class `CategoryMenu` deriving
+  `ViewComponent`, as `"CategoryMenu"` or `<vc:category-menu>`, and code names
+  the first by a string literal
   (`"CategoryMenu"`), from any project, since MVC finds a view component by
   name, in any case, in every loaded module, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
   loads nothing, so it keeps no class alive. Finders are matched by method
   name, so an unrelated method of the same name also counts. MEF `[Export]`
-  and ABP `[ExposeServices]` or `[Dependency]` classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is
+  ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
+  `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
+  classes are live. A type finder that creates only classes with a
+  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a

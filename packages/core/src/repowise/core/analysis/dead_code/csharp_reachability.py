@@ -45,6 +45,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from functools import cached_property
@@ -123,19 +124,28 @@ _TAG_HELPER_SUFFIX = "TagHelper"
 _TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset(
     {"HtmlTargetElement", "HtmlTargetElementAttribute"}
 )
-#: Attributes that register the class they sit on: MEF's ``[Export]``, and
-#: ABP's ``[ExposeServices]`` and ``[Dependency]``. MEF's ``[InheritedExport]``
-#: on a base type exports every type deriving from it.
+#: Attributes that register the class they sit on: MEF's ``[Export]``, ABP's
+#: ``[ExposeServices]`` and ``[Dependency]``, and the source-generated DI
+#: registrations ``[RegisterSingleton<IFoo, Foo>]``, ``[RegisterScoped]`` and
+#: ``[RegisterTransient]`` (Injectio). MEF's ``[InheritedExport]`` on a base type
+#: exports every type deriving from it.
 _EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {
-        "Export",
-        "ExportAttribute",
-        "ExposeServices",
-        "ExposeServicesAttribute",
-        "Dependency",
-        "DependencyAttribute",
+        name + ending
+        for name in (
+            "Export",
+            "ExposeServices",
+            "Dependency",
+            "RegisterSingleton",
+            "RegisterScoped",
+            "RegisterTransient",
+        )
+        for ending in ("", "Attribute")
     }
 )
+#: The attribute's own name, before its type or call arguments:
+#: ``Ns.RegisterSingleton`` of ``Ns.RegisterSingleton<IFoo, Foo>(Duplicate = ...)``.
+_ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
@@ -359,6 +369,24 @@ def _view_components(blob: bytes) -> set[bytes]:
     return names
 
 
+def _component_names(path: str, blob: bytes) -> set[bytes]:
+    """The class names a view component reference in *path* can mean.
+
+    A view's call or ``<vc:pager>`` tag names a view component, which MVC
+    finds as ``PagerViewComponent`` or as a class ``Pager`` deriving
+    ``ViewComponent``. A string literal in code may name anything, so it
+    counts only with the ending. Ceiling: a tag matches a same-named class
+    that is no view component, which only hides a finding.
+    """
+    if path.endswith(VIEW_SUFFIXES):
+        return {
+            form for name in _view_components(blob) for form in (name, name + _VIEW_COMPONENT)
+        }
+    if path.endswith((".cs", ".vb")) and b'"' in blob:
+        return {name + _VIEW_COMPONENT for name in _STRING_WORD.findall(blob)}
+    return set()
+
+
 def _written_names(path: str, blob: bytes) -> set[bytes]:
     """Every identifier *blob* writes, XAML's ``{local:Text}`` as ``TextExtension`` too.
 
@@ -481,8 +509,9 @@ def build_csharp_named_types(
 def _attribute_bases(data: dict) -> set[str]:
     """``Export`` for ``[System.ComponentModel.Composition.Export(typeof(I))]``."""
     return {
-        str(text).split("(", 1)[0].strip().rsplit(".", 1)[-1]
+        match.group(1).rsplit(".", 1)[-1]
         for text in data.get("decorators") or ()
+        if (match := _ATTRIBUTE_NAME.match(str(text)))
     }
 
 
@@ -595,7 +624,7 @@ def scanned_implementations(
     if TAG_HELPER_CONTRACT in bases:
         export_attr_names |= _TAG_HELPER_ATTRIBUTES
     if scans.by_interface:
-        bases |= {data.get("name") or "" for data in types if data.get("kind") == "interface"}
+        bases |= _used_interfaces(types, heritage, source_map)
     classes = [data for data in types if _is_concrete_class(data)]
     out = {
         _class_key(d)
@@ -608,6 +637,48 @@ def scanned_implementations(
         _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
     )
     return frozenset(out)
+
+
+def _used_interfaces(
+    types: list[dict],
+    heritage: Mapping[tuple[str, str], set[str]],
+    source_map: Mapping[str, bytes],
+) -> set[str]:
+    """The repository's interfaces some code uses, not only declares or implements.
+
+    A container registering an assembly's classes under their interfaces
+    creates one only when something resolves an interface it implements. A
+    file's mentions of a name beyond its declarations and the base lists of
+    its types are uses: a constructor parameter, a field, a ``Resolve<IFoo>()``.
+    """
+    names = {data.get("name") or "" for data in types if data.get("kind") == "interface"}
+    names.discard("")
+    expected: dict[tuple[str, str], int] = {}
+    for data in types:
+        if data.get("name") in names:
+            key = (data.get("file_path") or "", data["name"])
+            expected[key] = expected.get(key, 0) + 1
+    for (path, _child), parents in heritage.items():
+        for parent in parents & names:
+            expected[(path, parent)] = expected.get((path, parent), 0) + 1
+    tokens = {name.encode("ascii", "ignore"): name for name in names}
+    used: set[str] = set()
+    for path, blob in source_map.items():
+        if path.endswith(CSHARP_SUFFIX) and not tokens.keys().isdisjoint(_IDENT.findall(blob)):
+            used.update(_mentioned_more(path, blob, tokens, expected))
+    return used
+
+
+def _mentioned_more(
+    path: str, blob: bytes, tokens: Mapping[bytes, str], expected: Mapping[tuple[str, str], int]
+) -> Iterable[str]:
+    """The names of *tokens* written in *path* more often than its *expected* mentions."""
+    counts = Counter(t for t in _IDENT.findall(_code_only(blob)) if t in tokens)
+    return [
+        tokens[token]
+        for token, count in counts.items()
+        if count > expected.get((path, tokens[token]), 0)
+    ]
 
 
 def _parents_by_name(heritage: Mapping[tuple[str, str], set[str]]) -> dict[str, set[str]]:
@@ -707,11 +778,8 @@ class _NameIndex:
         # loaded assembly: a view invokes one from a module its project does
         # not reference, and code hands the name over as a string
         # (``InvokeAsync(widget.ViewComponentName)`` fed ``"CategoryWidget"``).
-        invoked = _view_components(blob) if path.endswith(VIEW_SUFFIXES) else set()
-        if path.endswith((".cs", ".vb")) and b'"' in blob:
-            invoked |= set(_STRING_WORD.findall(blob))
-        for name in invoked:
-            owners = self._by_lower_name.get((name + _VIEW_COMPONENT).lower(), [])
+        for name in _component_names(path, blob):
+            owners = self._by_lower_name.get(name.lower(), [])
             found.update(self._visible(owners, path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():

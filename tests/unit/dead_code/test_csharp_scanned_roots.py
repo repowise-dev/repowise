@@ -456,6 +456,10 @@ def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> No
     # A named class is a use of its name, and a cast to object loads nothing.
     assert _scans("M void L() { var p = (IPlugin)Activator.CreateInstance(typeof(Pdf)); }") == set()
     assert _scans("M void L(Type t) { var p = (object)Activator.CreateInstance(t); }") == set()
+    # A type built from one the code spells out is that type, not a scan.
+    built = "var t = typeof(Converter<,>).MakeGenericType(a, b); "
+    assert _scans(f"M void L() {{ {built}var p = (JsonConverter)Activator.CreateInstance(t)!; }}") == set()
+    assert _scans(f"M void L() {{ {built}var p = Activator.CreateInstance(t) as JsonConverter; }}") == set()
 
 
 def test_the_types_a_finder_call_hands_over() -> None:
@@ -657,10 +661,33 @@ def test_a_container_registering_by_interface_reaches_every_implementation(tmp_p
         ),
         "IJoinProxy.cs": "namespace App;\npublic interface IJoinProxy { }\n",
         "JoinProxy.cs": "namespace App;\npublic class JoinProxy : IJoinProxy { }\n",
+        "Hub.cs": "namespace App;\npublic class Hub { public Hub(IJoinProxy proxy) { } }\n",
         "Model.cs": "namespace App;\npublic class Model { }\n",
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert "JoinProxy.cs" not in flagged and "Model.cs" in flagged
+
+
+def test_a_registration_by_interface_reaches_only_implementations_of_a_used_one(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Module.cs": (
+            "namespace App;\npublic class Module {\n"
+            "    public void Load(ContainerBuilder b, Assembly a) {"
+            " b.RegisterAssemblyTypes(a).AsImplementedInterfaces(); }\n}\n"
+        ),
+        # Declared, implemented twice and extended, but never resolved.
+        "ISpin.cs": "namespace App;\npublic interface ISpin { }\npublic interface ISpinFast : ISpin { }\n",
+        "Spin.cs": "namespace App;\npublic class Spin : ISpin { }\npublic class Spin2 : ISpin { }\n",
+        "IClock.cs": "namespace App;\npublic interface IClock { }\n",
+        "Clock.cs": "namespace App;\npublic class Clock : IClock { }\n",
+        "Timer.cs": "namespace App;\npublic class Timer { public Timer(IClock clock) { } }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Spin.cs" in flagged
+    assert "Clock.cs" not in flagged
 
 
 def test_registering_one_type_by_interface_reaches_nothing_else() -> None:
@@ -687,3 +714,31 @@ def test_a_lambda_making_a_registration_call_registers() -> None:
     from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
 
     assert "Profile" in registered_bases("Action register = () => AddMaps(assembly);\n")
+
+
+def test_a_source_generated_registration_attribute_registers_its_class(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "IClock.cs": "namespace App;\npublic interface IClock { }\n",
+        "Clock.cs": "namespace App;\n[RegisterSingleton<IClock, Clock>]\npublic class Clock : IClock { }\n",
+        "Settings.cs": (
+            "namespace App;\n[RegisterSingleton<App.Settings>(Duplicate = DuplicateStrategy.Append)]\n"
+            "public class Settings { }\n"
+        ),
+        "Page.cs": "namespace App;\n[RegisterTransient]\npublic class Page { }\n",
+        "Plain.cs": "namespace App;\n[Serializable]\npublic class Plain { }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged.isdisjoint({"Clock.cs", "Settings.cs", "Page.cs"}), flagged
+    assert "Plain.cs" in flagged
+
+
+def test_a_view_names_a_component_class_without_the_ending(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Views/List.cshtml": '<vc:pager view-model="Model" />\n@await Component.InvokeAsync("Footer")\n',
+    }
+    for name in ("Pager", "Footer", "Banner"):
+        files[f"Components/{name}.cs"] = f"namespace App;\npublic class {name} : ViewComponent {{}}\n"
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Components/Banner.cs"}

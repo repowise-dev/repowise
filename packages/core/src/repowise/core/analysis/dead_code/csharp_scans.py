@@ -111,13 +111,18 @@ _INTERFACE_HINT = re.compile(rb"AsImplementedInterfaces|RegisterMany")
 #: An instance created from a type held in a variable and cast to the contract
 #: it must meet: ``(IPlugin)Activator.CreateInstance(type)`` or ``... as
 #: IPlugin``. The type is computed (``assembly.GetType(name)``), so every class
-#: meeting the contract can be the one created. ``typeof(Foo)`` names its class.
+#: meeting the contract can be the one created. ``typeof(Foo)`` names its class,
+#: also when it is built first (``var t = typeof(Foo<>).MakeGenericType(a)``).
+#: Groups: the cast and its arguments, then the arguments and the ``as`` type.
 _CREATED_AS = re.compile(
     r"\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*>)?\s*\)\s*(?:Activator|ActivatorUtilities)\s*\.\s*"
-    r"CreateInstance\s*\((?!\s*typeof\b)"
-    r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)[^;]{0,400}?\)\s+as\s+"
+    r"CreateInstance\s*\((?!\s*typeof\b)([^;()]{0,200})"
+    r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)([^;]{0,400}?)\)\s+as\s+"
     r"([A-Za-z_][\w.]*)"
 )
+#: ``t = typeof(Foo<>)...``: a variable holding a type the code spells out.
+_TYPEOF_ASSIGNED = re.compile(r"\b(\w+)\s*=\s*typeof\s*\(")
+_WORD = re.compile(r"\b\w+\b")
 #: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
 _TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: ``@addTagHelper *, Assembly`` loads every tag helper of that assembly. The
@@ -219,7 +224,8 @@ class Scans(NamedTuple):
     #: Class-name endings an assembly's types are registered by.
     suffixes: tuple[str, ...]
     #: Whether a container registers every class of an assembly under each
-    #: interface it implements, so a class implementing any is reachable.
+    #: interface it implements, so a class implementing one that code uses is
+    #: reachable.
     by_interface: bool = False
 
 
@@ -351,9 +357,15 @@ def _registers_by_interface(source: _Source) -> bool:
 
 def _created_types(source: _Source) -> Iterator[str]:
     """The contracts an instance created from a computed type is cast to."""
-    if b"CreateInstance" in source.blob:
-        for cast, as_type in _CREATED_AS.findall(source.code):
-            yield cast or as_type
+    if b"CreateInstance" not in source.blob:
+        return
+    for code, _text in source.regions():
+        if "CreateInstance" not in code:
+            continue
+        spelled = set(_TYPEOF_ASSIGNED.findall(code))
+        for cast, cast_args, as_args, as_type in _CREATED_AS.findall(code):
+            if spelled.isdisjoint(_WORD.findall(cast_args or as_args)):
+                yield cast or as_type
 
 
 def _registered_suffixes(source: _Source) -> Iterator[str]:
