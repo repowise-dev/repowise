@@ -1100,3 +1100,61 @@ def test_changed_file_without_a_target_is_a_usage_error(monkeypatch, repo):
         risk_command, ["--changed-file", "a.py", "--path", str(repo)]
     )
     assert result.exit_code == 2
+
+
+# Two workspace members can share a folder name (services/x/api, services/y/api);
+# the fan-out has to report them under their unique workspace aliases (#7510).
+
+
+def _fan_same_folder(monkeypatch, tmp_path, x_payload, y_payload, *, fmt="json", full=False):
+    from repowise.cli.commands import search_cmd
+
+    x, y = tmp_path / "x" / "api", tmp_path / "y" / "api"
+    for p in (x, y):
+        (p / ".repowise").mkdir(parents=True)
+    by_path = {x: x_payload, y: y_payload}
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: by_path[rp])
+    notices = _Notices()
+    search_cmd._fan_out(
+        [x, y], "q", 10, "fulltext", "concept", fmt, full, notices, labels={x: "api", y: "api-2"}
+    )
+    return notices
+
+
+def test_the_fan_out_labels_same_named_folders_by_alias(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+    )
+
+    rows = json.loads(capsys.readouterr().out)["results"]
+    assert sorted(r["repo"] for r in rows) == ["api", "api-2"]
+
+
+def test_the_full_fan_out_keeps_both_same_named_folders(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+        full=True,
+    )
+
+    repos = json.loads(capsys.readouterr().out)["repos"]
+    assert set(repos) == {"api", "api-2"}
+    assert repos["api"]["results"][0]["target_path"] == "app_x.py"
+    assert repos["api-2"]["results"][0]["target_path"] == "app_y.py"
+
+
+def test_a_failed_same_named_folder_is_reported_by_alias(monkeypatch, tmp_path, capsys):
+    notices = _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"error": "index unreadable"},
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["api"]
+    assert any("search failed for api-2" in said for said in notices.said)

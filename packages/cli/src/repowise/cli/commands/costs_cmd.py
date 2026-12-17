@@ -113,8 +113,10 @@ def costs_command(
     if target.is_workspace and show_all:
         assert target.ws_root is not None and target.ws_config is not None
         target.notice(notices, command="costs")
-        repo_paths = [(target.ws_root / e.path).resolve() for e in target.ws_config.repos]
+        labels = {(target.ws_root / e.path).resolve(): e.alias for e in target.ws_config.repos}
+        repo_paths = list(labels)
     else:
+        labels = {}
         repo_paths = [target.narrow(notices, command="costs")]
 
     # Filter to repos that have a .repowise/ — otherwise the cost query
@@ -135,7 +137,7 @@ def costs_command(
             )
         return
     if len(valid_paths) < len(repo_paths):
-        missing = [p.name for p in repo_paths if p not in valid_paths]
+        missing = [labels.get(p, p.name) for p in repo_paths if p not in valid_paths]
         notices.print(f"[yellow]Skipping unindexed repos: {', '.join(missing)}[/yellow]")
 
     # Aggregate cost rows across every selected repo. For single-repo this
