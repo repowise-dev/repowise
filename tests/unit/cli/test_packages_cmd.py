@@ -110,10 +110,20 @@ def test_vulns_lists_tiers_and_gates(repo):
     assert hidden.exit_code == 1
 
     sarif = _invoke(["packages", "vulns", "--path", str(repo), "--format", "sarif"])
-    log = json.loads(sarif.output)
+    log = json.loads(sarif.stdout)
     assert log["version"] == "2.1.0"
     assert [r["ruleId"] for r in log["runs"][0]["results"]] == ["advisory/imported"]
     assert log["runs"][0]["results"][0]["level"] == "note"
+    assert log["runs"][0]["properties"] == {"omittedWithoutSite": 1}
+    assert "omitted 1 advisory(ies)" in sarif.stderr
+    assert "--format json" in sarif.stderr
+
+    sarif_none_skipped = _invoke(
+        ["packages", "vulns", "--path", str(repo), "--tier", "package_called", "--format", "sarif"]
+    )
+    log_none = json.loads(sarif_none_skipped.stdout)
+    assert "properties" not in log_none["runs"][0]
+    assert sarif_none_skipped.stderr == ""
 
 
 def test_check_answers_from_the_stored_document(repo):
