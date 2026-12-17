@@ -380,6 +380,11 @@ def _operation_handler(
     name (``getOwner`` on ``Pet`` and on the controller), the one in a file
     importing the generated interface ``meta`` names (``OwnersApi``) is it.
     *importers* caches ``{interface: files importing it}`` across one binding pass.
+
+    Ceiling: only imports of a name outside the repo are read, which is where
+    the generators write the interface (``target/``, ``build/``). An interface
+    checked into the repo is imported over an internal edge the index does not
+    load here; the upgrade is to load internal ``imports`` edges by name too.
     """
     found = [s for s in index.symbols_named(handler) if s.kind in _CALLABLE_KINDS]
     interface = meta.get("handler_interface")
