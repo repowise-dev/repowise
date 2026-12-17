@@ -868,3 +868,11 @@ def test_a_reassigned_variable_forgets_its_older_literal(tmp_path: Path) -> None
     _project(tmp_path, "src/Internal/Internal.csproj")
     _project(tmp_path, "src/Single/Single.csproj")
     assert _held(tmp_path, "src/Internal/Api.cs", "src/Single/Api.cs") == [False, True]
+
+
+def test_a_separator_inside_quotes_does_not_cut_the_pack_command(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text('dotnet pack -p:DefineConstants="A;B" src/Lib/Lib.csproj\n')
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
