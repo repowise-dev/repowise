@@ -368,24 +368,30 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
-def _implementing(
-    index: RepoIndex, handler: str, meta: dict[str, Any]
-) -> IndexedSymbol | None:
-    """The one *handler* in a file importing the interface ``meta`` names, else None.
+_CALLABLE_KINDS = frozenset({"method", "function"})
 
-    An OpenAPI operation's ``operationId`` is often also a model or service
-    method name (``getOwner`` on ``Pet`` and on the controller); the
-    controller is the one importing the generated ``OwnersApi`` it implements.
+
+def _operation_handler(
+    index: RepoIndex, handler: str, meta: dict[str, Any], importers: dict[str, set[str]]
+) -> IndexedSymbol | None:
+    """The method an OpenAPI ``operationId`` names, else None.
+
+    Only a method or function can serve the operation. When several share the
+    name (``getOwner`` on ``Pet`` and on the controller), the one in a file
+    importing the generated interface ``meta`` names (``OwnersApi``) is it.
+    *importers* caches ``{interface: files importing it}`` across one binding pass.
     """
+    found = [s for s in index.symbols_named(handler) if s.kind in _CALLABLE_KINDS]
     interface = meta.get("handler_interface")
-    if not interface:
-        return None
-    files = {
-        edge.source_file
-        for edge in index.external_import_edges()
-        if interface in edge.imported_names or edge.external_name.rsplit(".", 1)[-1] == interface
-    }
-    found = [s for s in index.symbols_named(handler) if s.file_path in files]
+    if len(found) > 1 and interface:
+        if interface not in importers:
+            importers[interface] = {
+                edge.source_file
+                for edge in index.external_import_edges()
+                if interface in edge.imported_names
+                or edge.external_name.rsplit(".", 1)[-1] == interface
+            }
+        found = [s for s in found if s.file_path in importers[interface]]
     return found[0] if len(found) == 1 else None
 
 
@@ -410,13 +416,18 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
+    importers: dict[str, set[str]] = {}
     for contract in contracts:
         meta = contract.meta or {}
         handler = meta.get("handler") if contract.role == "provider" else None
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = index.symbol_named(handler) or _implementing(index, handler, meta)
+            symbol = (
+                _operation_handler(index, handler, meta, importers)
+                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
+                else index.symbol_named(handler)
+            )
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:

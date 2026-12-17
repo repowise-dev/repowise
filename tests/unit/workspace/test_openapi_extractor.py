@@ -419,12 +419,12 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
 
     from ._repo_index import make_repo_index
 
-    def method(name: str, path: str) -> Symbol:
+    def method(name: str, path: str, kind: str = "method") -> Symbol:
         return Symbol(
             id=f"{path}::OwnerRestController::{name}",
             name=name,
             qualified_name=f"OwnerRestController.{name}",
-            kind="method",
+            kind=kind,
             signature=f"ResponseEntity {name}()",
             start_line=10,
             end_line=20,
@@ -440,6 +440,8 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
         "      responses:\n        '204': {description: ok}\n"
         "    put:\n      operationId: getOwner\n      tags: [owner-v2]\n"
         "      responses:\n        '204': {description: ok}\n"
+        "    delete:\n      operationId: OwnerForm\n"
+        "      responses:\n        '204': {description: ok}\n"
     )
     rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
     index = await make_repo_index(
@@ -447,6 +449,9 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
         {
             controller: [method("listOwners", controller), method("getOwner", controller)],
             "src/main/java/Pet.java": [method("getOwner", "src/main/java/Pet.java")],
+            "src/main/java/OwnerForm.java": [
+                method("OwnerForm", "src/main/java/OwnerForm.java", kind="class")
+            ],
             "src/main/java/Other.java": [
                 method("addOwner", "src/main/java/Other.java"),
                 method("addOwner", "src/main/java/Again.java"),
@@ -464,6 +469,7 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
         "GET": f"{controller}::OwnerRestController::listOwners",
         "POST": None,  # two methods share the name and no tag says which
         "PUT": f"{controller}::OwnerRestController::getOwner",  # the OwnerV2Api importer
+        "DELETE": None,  # a class is no handler, however unique its name
     }
 
 
