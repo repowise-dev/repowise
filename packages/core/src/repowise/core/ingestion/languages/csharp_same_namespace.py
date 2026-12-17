@@ -290,7 +290,7 @@ def _qualified_refs(
     links to neither, as in the other tiers. A type of a namespace the file
     declares keeps the same-namespace hint, so the edge stays cohesion.
     """
-    code = _without_comments(text)
+    code = _code_text(text)
     positions = namespace_positions(code)
     starts = [start for start, _ in positions]
     declared = {name for _, name in positions}
@@ -343,14 +343,14 @@ def _merge_names(graph: nx.DiGraph, path: str, found: dict[str, tuple[list[str],
             listed.extend(n for n in names if n not in listed)
 
 
-def _without_comments(text: str) -> str:
-    """*text* with each comment blanked to spaces of its length; strings kept,
-    since ``Type.GetType("Ns.Type")`` is a use and a doc comment is not."""
-    if "/" not in text:
+def _code_text(text: str) -> str:
+    """*text* with each comment and string literal blanked to spaces of its
+    length. A doc comment's ``cref`` and an EF snapshot's ``"Ns.Entity"`` name
+    a type without using it in code. Ceiling: an interpolated string's holes
+    are blanked with it."""
+    if "/" not in text and '"' not in text:
         return text
-    return _STRING_OR_COMMENT_RE.sub(
-        lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)), text
-    )
+    return _STRING_OR_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
 def _blank(text: str, spans: list[tuple[int, int]]) -> str:

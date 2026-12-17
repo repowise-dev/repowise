@@ -406,19 +406,17 @@ class TestQualifiedNames:
         assert g.has_edge("src/Web/Page.cs", "src/Core/Widget.cs")
         assert g.has_edge("src/Web/Page.cs", "src/Core/Gadget.cs")
 
-    def test_comment_names_no_type_but_a_string_does(self) -> None:
+    def test_comments_and_strings_name_no_type(self) -> None:
         texts = {
             "src/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
             "src/Core/Gadget.cs": "namespace Acme.Core;\npublic class Gadget {}\n",
             "src/Web/Page.cs": (
                 "namespace Acme.Web;\n/// <see cref=\"Acme.Core.Widget\"/>\n"
-                "public class Page { object t = Type.GetType(\"Acme.Core.Gadget\"); }\n"
+                "public class Page { string t = \"Acme.Core.Gadget\"; }\n"
             ),
         }
         g = _graph_for(texts)
-        resolve_csharp_same_namespace_refs(g, None, texts, None)
-        assert not g.has_edge("src/Web/Page.cs", "src/Core/Widget.cs")
-        assert g.has_edge("src/Web/Page.cs", "src/Core/Gadget.cs")
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 0
 
     def test_member_chain_binds_nothing(self) -> None:
         texts = {
