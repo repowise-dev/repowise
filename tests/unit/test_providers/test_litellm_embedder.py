@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +11,6 @@ import pytest
 
 pytest.importorskip("litellm")
 
-from repowise.core.providers.embedding import litellm as lite
 from repowise.core.providers.embedding import resolve
 from repowise.core.providers.embedding.litellm import LiteLLMEmbedder
 
@@ -175,12 +173,6 @@ def test_litellm_mock_response_runs_through_the_real_call():
     kwargs = {"model": embedder._model, "input": ["a"], "mock_response": [0.5] * 768}
     vectors = embedder._embed_sync(kwargs, attempts=1)
     assert len(vectors) == 1 and len(vectors[0]) == 768
-
-
-def test_importing_sets_the_local_cost_map(monkeypatch):
-    monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP", raising=False)
-    lite._import_litellm()
-    assert os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
 
 
 # -- retries ---------------------------------------------------------------

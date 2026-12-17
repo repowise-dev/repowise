@@ -40,14 +40,13 @@ import os
 from typing import Any, ClassVar
 
 from repowise.core.extras import require
+from repowise.core.providers._litellm import gateway_url, import_litellm
 from repowise.core.providers.embedding.base import (
-    resolve_embed_prefix,
-    resolve_embedding_timeout,
-)
-from repowise.core.providers.embedding.openai import (
     _l2_normalize,
     _parse_dimensions_env,
     _validate_dimensions,
+    resolve_embed_prefix,
+    resolve_embedding_timeout,
 )
 
 # At import, so `repowise doctor` names the install line. Finds the module
@@ -65,15 +64,6 @@ _DOCUMENT_ATTEMPTS = 3
 _GATEWAY_PREFIX = "litellm_proxy/"
 
 
-def _import_litellm() -> Any:
-    """Import litellm with its bundled cost map, so the import makes no network call."""
-    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    import litellm
-
-    litellm.suppress_debug_info = True
-    return litellm
-
-
 def _required_model(model: str | None) -> str:
     model = (model or os.environ.get("LITELLM_EMBEDDING_MODEL") or "").strip()
     if not model:
@@ -84,11 +74,8 @@ def _required_model(model: str | None) -> str:
     return model
 
 
-def _gateway_url(model: str, explicit: str | None) -> str | None:
-    """The gateway URL, required for a ``litellm_proxy/`` model."""
-    url = (
-        explicit or os.environ.get("LITELLM_API_BASE") or os.environ.get("LITELLM_BASE_URL") or None
-    )
+def _require_gateway_url(model: str, url: str | None) -> str | None:
+    """*url*, which a ``litellm_proxy/`` model cannot do without."""
     if model.startswith(_GATEWAY_PREFIX) and not url:
         raise ValueError(
             f"{model!r} is a LiteLLM gateway route: set LITELLM_API_BASE to the gateway's URL."
@@ -154,7 +141,7 @@ class LiteLLMEmbedder:
         model = _required_model(model)
         self._model = model
         self._api_key = api_key or os.environ.get("LITELLM_API_KEY") or None
-        self._api_base = _gateway_url(model, api_base or base_url)
+        self._api_base = _require_gateway_url(model, gateway_url(api_base, base_url))
         self._timeout = resolve_embedding_timeout(
             timeout, self._DEFAULT_TIMEOUT, provider_env="LITELLM_EMBEDDING_TIMEOUT"
         )
@@ -243,7 +230,8 @@ class LiteLLMEmbedder:
             wait_exponential,
         )
 
-        litellm = _import_litellm()
+        litellm = import_litellm("The litellm embedder", bundled_price_map=True)
+        litellm.suppress_debug_info = True
         retrying = Retrying(
             stop=stop_after_attempt(attempts),
             wait=wait_exponential(multiplier=0.5, max=8),

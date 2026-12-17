@@ -19,14 +19,13 @@ Reference: https://docs.litellm.ai/docs/providers
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from tenacity import RetryError, retry
 
-from repowise.core.platform.offline import apply_offline_env
+from repowise.core.providers._litellm import gateway_url, import_litellm
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
     BaseProvider,
@@ -69,25 +68,6 @@ _NON_TEXT_MODEL_MODES = {
     "realtime",
     "vector_store",
 }
-
-
-def _import_litellm() -> Any:
-    """Import litellm, or raise naming the command that installs it here.
-
-    litellm ships as the ``repowise[litellm]`` extra, not in the default
-    install, and is imported only at call time because it is large.
-    """
-    # Before the import: litellm fetches its model price map at import time
-    # unless LITELLM_LOCAL_MODEL_COST_MAP is set, which offline mode sets.
-    apply_offline_env()
-    try:
-        import litellm  # type: ignore[import-untyped]
-    except ImportError:
-        from repowise.core.extras import require
-
-        require("litellm", "The litellm provider")
-        raise  # installed but broken: the original error says why
-    return litellm
 
 
 def _litellm_reasoning_modes_from_metadata(metadata: object) -> tuple[ReasoningMode, ...]:
@@ -219,7 +199,7 @@ def _litellm_supported_reasoning_modes_from_sources(
 
 def _litellm_supported_reasoning_modes(model: str) -> tuple[ReasoningMode, ...]:
     try:
-        litellm = _import_litellm()
+        litellm = import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}
@@ -242,7 +222,7 @@ def _litellm_reasoning_kwargs(reasoning: ReasoningMode) -> dict[str, object]:
 
 def _litellm_model_options(fallback_model: str) -> tuple[ProviderModelOption, ...]:
     try:
-        litellm = _import_litellm()
+        litellm = import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}
@@ -338,12 +318,7 @@ class LiteLLMProvider(BaseProvider):
     ) -> None:
         self._model = model
         self._api_key = api_key
-        self._api_base = (
-            api_base
-            or base_url
-            or os.environ.get("LITELLM_API_BASE")
-            or os.environ.get("LITELLM_BASE_URL")
-        )
+        self._api_base = gateway_url(api_base, base_url)
         self._rate_limiter = rate_limiter
         self._cost_tracker = cost_tracker
 
@@ -421,7 +396,7 @@ class LiteLLMProvider(BaseProvider):
         request_id: str | None,
         reasoning: ReasoningMode,
     ) -> GeneratedResponse:
-        litellm = _import_litellm()
+        litellm = import_litellm()
 
         # Suppress LiteLLM's verbose feedback/debug output
         litellm.set_verbose = False
@@ -507,7 +482,7 @@ class LiteLLMProvider(BaseProvider):
         request_id: str | None = None,
         tool_executor: Any | None = None,
     ) -> AsyncIterator[ChatStreamEvent]:
-        litellm = _import_litellm()
+        litellm = import_litellm()
 
         litellm.set_verbose = False
         litellm.suppress_debug_info = True
