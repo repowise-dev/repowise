@@ -66,8 +66,10 @@ deadness is. It starts from a base value per kind and can only be lowered.
 
 Caps then pull a finding down to the review tier (`0.40`) when there is a
 runtime loader in the same directory, a path that looks like config or
-bootstrap code, the export's name written somewhere else in the repository, or
-the name in a file Repowise could not index. An unreachable file stays at
+bootstrap code, the export's name written somewhere else in the repository,
+the name in a file Repowise could not index (a JSP, FreeMarker, ERB, Twig or
+Handlebars template, for example), or a browser script kept with server
+templates. An unreachable file stays at
 `0.50` or below when production code writes its name, or when its language
 resolves some imports to no file (see
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps)). Each cap adds an
@@ -101,15 +103,24 @@ tier unless you ask for it.
 ### `safe_to_delete`
 
 A finding is deletion-ready (the CLI's "Ready?" column) only when none of the
-blockers below applies. Each blocker that fires adds an evidence line, and
-none changes confidence or tier. In practice `safe_to_delete` means "an unused
+blockers below applies. Each blocker adds an evidence line. The path and
+template blockers also cap confidence at `0.40`, and the others leave
+confidence and tier as they are. In practice `safe_to_delete` means "an unused
 export with strong evidence".
 
 - **Kind:** unreachable files, zombie packages and unused internals are never
   deletion-ready.
 - **Confidence** below `0.7`.
 - **Runtime-load path:** config, environment, bootstrap, database, script,
-  served-asset or Salesforce Aura bundle paths.
+  served-asset or Salesforce Aura bundle paths. Served assets are files under
+  `public/`, `static/`, `_static/`, `www/`, `wwwroot/`, `WebContent/` or
+  `staticresources/`, and `.js` and `.mjs` files under `src/main/resources/` or `src/main/webapp/`.
+- **Loaded by a template:** a server template names the export, or the file is
+  a browser script in or below a folder that holds a template, as in a theme.
+  A page can load such a script by URL. A browser script is a `.js` or `.mjs`
+  file that a module imports by its full name (`./auth.js`). TypeScript, JSX
+  and scripts imported as `./auth` go through a build that reads every use, so
+  this rule leaves them alone.
 - **Docs or example code:** a docs build can include a file by path.
 - **Export only:** the symbol's own file uses it, so only the `export` is
   unneeded.

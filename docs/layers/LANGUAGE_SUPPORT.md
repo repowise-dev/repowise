@@ -395,7 +395,8 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
 ### Known gaps
 
 - Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
+  Thymeleaf) yield no import edges. Dead code still counts a name one of them
+  writes as a possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
 - Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
   unused-export pass is off for both.
 - Razor has no import edges.
