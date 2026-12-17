@@ -48,6 +48,10 @@ def test_health_module_imports_cleanly_in_fresh_interpreter(module: str) -> None
         # mapper), however large. Unmeasured nesting or cognitive (an older
         # store) is no ground to call it flat.
         ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 3, "cognitive": 27}, "flat"),
+        # The share boundary, and nesting 3 against 4, at the same share.
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 3, "cognitive": 114}, "flat"),
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 3, "cognitive": 116}, None),
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 4, "cognitive": 110}, None),
         ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2, "cognitive": 120}, "flat"),
         ("brain_method", {"ccn": 41, "nloc": 207, "max_nesting": 2, "cognitive": 43}, "flat"),
         ("complex_method", {"ccn": 114, "nloc": 595, "cognitive": 120}, None),
@@ -350,3 +354,45 @@ def test_a_critical_code_shape_marker_ranks_as_high() -> None:
     row = {"biomarker_type": "complex_method", "severity": "critical", "details": {"ccn": 12}}
     assert "severe" not in measure([row])
     assert measure([row, {**row, "biomarker_type": "brain_method"}])["severe"] == 1
+
+
+def test_flat_reads_the_nesting_and_cognitive_the_detectors_store() -> None:
+    """Nesting comes from every size finding, cognitive from complex_method:
+    measured together they make a large shallow function flat."""
+    from repowise.core.analysis.health.worth import measure
+
+    rows = [
+        {
+            "biomarker_type": "complex_method",
+            "details": {"ccn": 114, "cognitive": 120, "nloc": 595, "max_nesting": 2},
+        },
+        {"biomarker_type": "large_method", "details": {"ccn": 114, "nloc": 595, "max_nesting": 2}},
+    ]
+    assert low_priority("large_method", measure(rows)) == "flat"
+    # An older store kept nesting on no complex_method or large_method row.
+    old = [
+        {"biomarker_type": "complex_method", "details": {"ccn": 114, "cognitive": 120, "nloc": 595}}
+    ]
+    assert low_priority("complex_method", measure(old)) is None
+
+
+def test_a_flat_overload_never_makes_a_nested_one_flat() -> None:
+    """Overloads share a name, so their findings measure as one function: one
+    past the cognitive share keeps the name from flat."""
+    from repowise.core.analysis.health.worth import measure
+
+    flat = {"ccn": 101, "cognitive": 100, "nloc": 420, "max_nesting": 1}
+    nested = {"ccn": 43, "cognitive": 63, "nloc": 150, "max_nesting": 2}
+    rows = [{"biomarker_type": "complex_method", "details": d} for d in (flat, nested)]
+    assert low_priority("complex_method", measure(rows[:1])) == "flat"
+    assert low_priority("complex_method", measure(rows)) is None
+
+
+def test_a_measured_nesting_of_zero_is_flat() -> None:
+    from repowise.core.analysis.health.worth import measure
+
+    row = {
+        "biomarker_type": "complex_method",
+        "details": {"ccn": 46, "cognitive": 45, "nloc": 210, "max_nesting": 0},
+    }
+    assert low_priority("complex_method", measure([row])) == "flat"

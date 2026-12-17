@@ -52,7 +52,9 @@ TANGLED_NESTING = 5
 #: later: two blind graders called 7 weak work to schedule first and split on 1.
 #: It kept all 5 shallow functions graded worth doing, which carry nested loops
 #: or state across blocks and so sit past this share.
-#: Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
+#: Both measures charge a boolean operator one point, so a long ``&&`` chain
+#: keeps the share near 1 too: a guard of many terms is a condition, not a
+#: tangle. Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
 FLAT_COGNITIVE = 1.15
 FLAT_NESTING = SIZE_NESTING[0] - 1
 
@@ -145,7 +147,8 @@ def measure(
     ``test_code`` when any sits in Rust test-only code,
     ``dispatch_pct`` is the largest stored dispatch share in percent,
     ``terminal_pct`` the largest stored terminal share (``complexity/terminal.py``),
-    ``cognitive`` the largest stored cognitive complexity,
+    ``cognitive`` the largest stored cognitive complexity, ``not_flat`` set
+    when any finding's own cognitive is past :data:`FLAT_COGNITIVE` of its CCN,
     ``start`` / ``end`` span the function as its size findings place it, and
     ``deep_start`` / ``deep_end`` are its deepest nested block's lines.
     ``details_of`` reads a finding's details, for a caller that parsed them once.
@@ -177,8 +180,14 @@ def measure(
                 shape["end"] = max(shape.get("end", end), end)
         for k in ("ccn", "nloc", "max_nesting", "cognitive", "lcom4", "method_count"):
             v = details.get(k)
-            if isinstance(v, (int, float)) and v > shape.get(k, 0):
+            # A measured nesting of 0 is kept: it is flat, not unmeasured.
+            if isinstance(v, (int, float)) and (
+                v > shape.get(k, 0) or (k == "max_nesting" and k not in shape)
+            ):
                 shape[k] = int(v)
+        if not _flat_share(details):
+            # Overloads share a name: one past the share keeps them all from flat.
+            shape["not_flat"] = 1
     return shape
 
 
@@ -262,12 +271,26 @@ def _chained(shape: Mapping[str, int]) -> bool:
     return ccn >= SIZE_CCN[0] and shape.get("max_nesting", 0) >= CHAIN_SHARE * ccn
 
 
+def _flat_share(measured: Mapping[str, Any]) -> bool:
+    """Cognitive within :data:`FLAT_COGNITIVE` of CCN, or either unmeasured."""
+    ccn, cognitive = measured.get("ccn"), measured.get("cognitive")
+    if not isinstance(ccn, (int, float)) or not isinstance(cognitive, (int, float)):
+        return True
+    return cognitive <= FLAT_COGNITIVE * ccn
+
+
 def _flat(shape: Mapping[str, int]) -> bool:
     """Nesting and cognitive complexity were measured (a store from before
     nesting was kept on every size finding has none), nesting stays under
-    :data:`FLAT_NESTING` and cognitive within :data:`FLAT_COGNITIVE` of CCN."""
-    ccn, cognitive = shape.get("ccn", 0), shape.get("cognitive", 0)
-    return 0 < shape.get("max_nesting", 0) < FLAT_NESTING and 0 < cognitive <= FLAT_COGNITIVE * ccn
+    :data:`FLAT_NESTING`, and cognitive stays within :data:`FLAT_COGNITIVE`
+    of CCN for the function and for every finding measured on its name."""
+    return (
+        "max_nesting" in shape
+        and shape["max_nesting"] < FLAT_NESTING
+        and shape.get("cognitive", 0) > 0
+        and _flat_share(shape)
+        and not shape.get("not_flat")
+    )
 
 
 def worth_size(shape: Mapping[str, int]) -> int:

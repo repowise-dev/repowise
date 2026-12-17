@@ -219,3 +219,21 @@ def test_the_legacy_id_ignores_the_stamps() -> None:
     bare = _row(details={"ccn": 12})
     assert legacy_finding_public_id(bare) == legacy_finding_public_id(_row())
     assert legacy_finding_public_id(bare) != finding_public_id(_row())
+
+
+def test_the_legacy_id_ignores_shape_keys_version_1_never_stored() -> None:
+    """Size findings now store nesting and cognitive beside their numbers; a
+    re-detection still matches the row version 1 triaged."""
+    v1 = _row(details={"ccn": 12, "cognitive": 15, "dispatch_share": 0.0})
+    now = _row(details={"ccn": 12, "cognitive": 15, "max_nesting": 2, "dispatch_share": 0.0})
+    assert legacy_finding_public_id(now) == legacy_finding_public_id(v1)
+    large_v1 = _row(biomarker_type="large_method", details={"ccn": 12, "nloc": 90})
+    large = _row(
+        biomarker_type="large_method",
+        details={"ccn": 12, "nloc": 90, "max_nesting": 2, "cognitive": 15},
+    )
+    assert legacy_finding_public_id(large) == legacy_finding_public_id(large_v1)
+    # A nesting finding always stored its nesting: it stays in that id.
+    nested = _row(biomarker_type="nested_complexity", details={"max_nesting": 5})
+    deeper = _row(biomarker_type="nested_complexity", details={"max_nesting": 6})
+    assert legacy_finding_public_id(nested) != legacy_finding_public_id(deeper)
