@@ -497,3 +497,23 @@ impl R {
     r = _classes("rust", source, "lib.rs")["R"]
     assert r.lcom4 == 2
     assert [set(g.methods) for g in r.components] == [{"reset", "sum_a"}, {"set_b", "sum_b"}]
+
+
+@pytest.mark.parametrize(
+    ("language", "path", "source", "expected"),
+    [
+        ("java", "A.java", "class A extends B implements C { }", True),
+        ("java", "A.java", "class A implements C { }", False),
+        ("apex", "A.cls", "public class A extends B { }", True),
+        ("typescript", "a.ts", "class A extends B implements C { }", True),
+        ("typescript", "a.ts", "class A implements C { }", False),
+        ("javascript", "a.js", "class A extends LightningElement { }", True),
+        ("javascript", "a.js", "class A { }", False),
+        ("csharp", "A.cs", "class A : BasePublicController, IFoo { }", True),
+        ("csharp", "A.cs", "class A : Nop.Core.IFoo, IBar<int> { }", False),
+        ("kotlin", "A.kt", "class A : B(), C { }", True),
+        ("kotlin", "A.kt", "class A : C { }", False),
+    ],
+)
+def test_a_class_that_extends_another_is_marked(language, path, source, expected):
+    assert _classes(language, source, path)["A"].extends_class is expected

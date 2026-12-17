@@ -968,6 +968,7 @@ def _class_complexity(
         contract_impl=contract_impl,
         field_readers=_field_readers(method_fcs, refs),
         kind=class_node.type,
+        extends_class=lmap.extends_class is not None and lmap.extends_class(class_node),
     )
 
 
