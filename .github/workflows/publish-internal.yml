@@ -60,6 +60,8 @@ jobs:
   prune:
     name: Prune old internal prereleases
     runs-on: ubuntu-latest
+    # Holds the packages token, and runs from main only.
+    environment: npm-internal
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +81,7 @@ jobs:
     needs: prune
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    environment: npm-internal
 
     steps:
       - uses: actions/checkout@v7
