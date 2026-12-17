@@ -461,19 +461,23 @@ def _sink_request(
     file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
 ) -> _Request | None:
     """The request a ``fetch`` or client-verb call makes, else ``None``."""
-    if not args:
-        return None
-    method: str | None = None
-    if callee == "fetch":
-        method = _method(args[1] if len(args) > 1 else None, fn.params, local)
-    elif "." in callee:
-        receiver, verb = callee.rsplit(".", 1)
-        if receiver in file.clients and verb in _VERBS:
-            method = "DELETE" if verb == "del" else verb.upper()
+    method = _sink_method(file, fn, callee, args, local) if args else None
     url = _value(args[0], fn.params, file.strings) if method is not None else None
     if method is None or url is None:
         return None
     return method, url, _written_lead(args[0], fn.params)
+
+
+def _sink_method(
+    file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
+) -> str | None:
+    """The method of a ``fetch`` or client-verb call, ``None`` when *callee* is neither."""
+    if callee == "fetch":
+        return _method(args[1] if len(args) > 1 else None, fn.params, local)
+    receiver, _, verb = callee.rpartition(".")
+    if receiver in file.clients and verb in _VERBS:
+        return "DELETE" if verb == "del" else verb.upper()
+    return None
 
 
 def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
