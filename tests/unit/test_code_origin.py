@@ -1497,6 +1497,8 @@ def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
         ("src/Foo.Contest/Entry.cs", "production"),
         ("src/Benchmark.Core/Runner.cs", "production"),
         ("src/Foo.Core/Scheduler.cs", "production"),
+        # A lowercase dotted bundle keeps its classification.
+        ("plugins/org.foo.benchmark.model/src/Model.java", "production"),
     ],
 )
 def test_dotted_dotnet_test_and_benchmark_projects(path: str, expected: str) -> None:

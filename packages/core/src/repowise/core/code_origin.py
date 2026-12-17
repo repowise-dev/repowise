@@ -1584,7 +1584,7 @@ _SOURCE_MODULE_TOKENS = frozenset({"build", "devtools"})
 
 def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     if d not in _TOOLING_DIR_TOKENS:
-        return _is_benchmark_project_dir(d)
+        return False
     if d == _BENCHMARK_DIR:
         return i == 0
     if d == _TOOLS_DIR:
@@ -1599,6 +1599,7 @@ def _is_tooling(
 ) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
+        or _in_benchmark_project(normalized)
         or _is_pascal_tools_script(normalized, name, dirs)
         or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
         or _is_migration(name, dirs)
@@ -1651,11 +1652,17 @@ _PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
 # folder at any depth: a word after the first dot names it, never the first
 # (``benchmark.example.com/``). Ceiling: the rule reads any language's folders,
 # so a site folder named like ``www.benchmark.com/`` reads as benchmarks too.
-_BENCHMARK_PROJECT_WORDS = frozenset({"benchmark", "benchmarks"})
+# The words match in their case, as a .NET project spells them, so a lowercase
+# dotted bundle (``org.foo.benchmark.model/``) stays as it was.
+_BENCHMARK_PROJECT_WORDS = frozenset({"Benchmark", "Benchmarks"})
 
 
-def _is_benchmark_project_dir(d: str) -> bool:
-    return not _BENCHMARK_PROJECT_WORDS.isdisjoint(d.lower().split(".")[1:])
+def _in_benchmark_project(path: str) -> bool:
+    """Whether a folder of repo-relative *path*, in its own case, is a benchmark project."""
+    return any(
+        not _BENCHMARK_PROJECT_WORDS.isdisjoint(d.split(".")[1:])
+        for d in path.replace("\\", "/").split("/")[:-1]
+    )
 
 
 def is_benchmark_path(path: str) -> bool:
@@ -1672,7 +1679,7 @@ def is_benchmark_path(path: str) -> bool:
         return False
     return (
         not _BENCHMARK_DIRS.isdisjoint(dirs)
-        or any(_is_benchmark_project_dir(d) for d in dirs)
+        or _in_benchmark_project(path)
         or _is_benchmark_file(name)
         or bool(_BENCHMARK_NAME_RE.match(name))
     )
