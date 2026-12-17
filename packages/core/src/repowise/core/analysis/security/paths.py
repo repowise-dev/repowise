@@ -41,6 +41,10 @@ _LOW_SEVERITY_PATH_TOKENS: frozenset[str] = frozenset(
 _LOW_SEVERITY_ORIGINS = frozenset({"test", "docs_example"})
 
 
+# A page written for readers, wherever it sits. A ``.txt`` file may be anything.
+_DOCUMENT_EXTENSIONS = tuple(DOC_EXTENSIONS - {".txt"})
+
+
 def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
     """True when *file_path* is test, docs or sample material, or under fixture, spec, mock, or example directories.
 
@@ -54,6 +58,7 @@ def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
     return (
         any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts)
         or is_test_related_path(posix_path)
+        or posix_path.lower().endswith(_DOCUMENT_EXTENSIONS)
         or _is_named_demo_key_file(parts[-1] if parts else "")
     )
 
@@ -66,13 +71,23 @@ _KEY_FILE_SUFFIXES = (".key", ".key.pem", "-key.pem", "_key.pem")
 _DEMO_KEY_FILE_NAME = re.compile(r"(?:test|example|sample|dummy|fake|mock)(?:[-_.]|\d)")
 
 
+# The same in code: ``TEST_FAKE_RSA_KEY = "-----BEGIN...``. ``test`` alone may name
+# a staging key.
+_DEMO_KEY_NAME = re.compile(r"(?i)(?<![a-z])(?:fake|dummy|mock|example|sample)(?![a-z])")
+
+
+def _is_demo_key_line(line: str) -> bool:
+    """Whether the line a PEM key opens on names it a demo one."""
+    return _DEMO_KEY_NAME.search(line.partition("-----BEGIN")[0]) is not None
+
+
 def _is_named_demo_key_file(name: str) -> bool:
     return name.endswith(_KEY_FILE_SUFFIXES) and bool(_DEMO_KEY_FILE_NAME.match(name))
 
 
 # Code that runs at build or release time, only in docs, or that a data folder
 # holds for the product to read by path: a sink there is not a shipped one.
-_NON_SHIPPING_ORIGINS = frozenset({"tooling", "docs_example", "data"})
+_NON_SHIPPING_ORIGINS = frozenset({"tooling", "build", "docs_example", "data"})
 # A bundler's or generator's output, or a copied library: nobody here wrote its
 # calls, so only a secret it carries is news.
 _MACHINE_ORIGINS = frozenset({"generated", "vendored"})
@@ -99,7 +114,7 @@ def is_provider_key(kind: str) -> bool:
 def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
     """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
 
-    Nor do scripts, tools or a data folder's code carry a shipped sink, though
+    Nor do scripts, tools, build files or a data folder's code carry a shipped sink, though
     a secret there still leaks. A provider key format keeps its severity in
     every origin.
     """
@@ -128,11 +143,25 @@ _NATIVE_LANGUAGES = frozenset(
 )
 
 
-def _is_native_source(file_path: str) -> bool:
-    """Whether *file_path* is written in one of :data:`_NATIVE_LANGUAGES`."""
+# JVM languages have none either, but the platform's script engines run source
+# text through a method of that name (``engine.eval(script)``).
+_JVM_LANGUAGES = frozenset({"java", "kotlin", "scala"})
+
+
+def _source_language(file_path: str) -> str | None:
     suffix = PurePosixPath(file_path.replace("\\", "/")).suffix.lower()
     # ``.inc`` is as often a PHP include, which has an eval.
-    return suffix != ".inc" and EXTENSION_TO_LANGUAGE.get(suffix) in _NATIVE_LANGUAGES
+    return None if suffix == ".inc" else EXTENSION_TO_LANGUAGE.get(suffix)
+
+
+def _is_jvm_source(file_path: str) -> bool:
+    """Whether *file_path* is written in one of :data:`_JVM_LANGUAGES`."""
+    return _source_language(file_path) in _JVM_LANGUAGES
+
+
+def _is_compiled_source(file_path: str) -> bool:
+    """Whether *file_path* is written in a compiled language, native or JVM."""
+    return _source_language(file_path) in _NATIVE_LANGUAGES | _JVM_LANGUAGES
 
 
 # Prose is documentation, not executable code. Only secret kinds scan it,
