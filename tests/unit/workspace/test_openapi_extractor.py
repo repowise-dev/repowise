@@ -658,3 +658,46 @@ def test_a_root_operation_reaches_a_root_code_route() -> None:
 
     assert merge_openapi_providers([bare, spec], {}) == [bare]
     assert bare.schema == spec.schema
+
+
+def test_all_of_members_that_are_all_nullable_make_the_shape_nullable() -> None:
+    row = _owners(
+        """    Owner:
+      allOf:
+        - {type: object, nullable: true, properties: {a: {type: string}}}
+        - {type: object, nullable: true, properties: {b: {type: string}}}
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is True
+
+
+@pytest.mark.parametrize(
+    ("member", "code"),
+    [
+        ("{type: object, properties: null}", "openapi_properties_invalid"),
+        ("{type: object, required: name}", "openapi_required_invalid"),
+    ],
+)
+def test_a_malformed_all_of_member_refuses_the_side(member: str, code: str) -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + f"    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n        - {member}\n"
+    )
+
+    assert row.schema is not None
+    assert {issue.code for issue in row.schema.issues} == {code}
+
+
+def test_a_refused_property_of_an_all_of_member_points_at_that_member() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + "    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+        "        - {properties: {kind: {oneOf: [{type: string}, {type: integer}]}}}\n"
+    )
+
+    assert row.schema is not None
+    assert row.schema.issues[0].source_pointer == (
+        "#/components/schemas/Owner/allOf/1/properties/kind/oneOf"
+    )

@@ -75,6 +75,8 @@ _ANNOTATION_KEYS = frozenset(
 )
 # What the schema beside a single-member ``allOf`` adds to that member.
 _CARRIED_KEYS = frozenset({"nullable", "readOnly", "writeOnly"})
+# Where each property of a merged ``allOf`` was written, kept beside its properties.
+_POINTERS_KEY = "$pointers"
 
 
 class _Refusal(Exception):  # noqa: N818 - domain outcome, not a surfaced error
@@ -297,7 +299,9 @@ def _object_children(
     for child_name, child_schema in properties.items():
         if not isinstance(child_name, str):
             raise _Refusal("openapi_property_name_invalid", "unresolved", pointer)
-        child_pointer = _child_pointer(_child_pointer(pointer, "properties"), child_name)
+        child_pointer = schema.get(_POINTERS_KEY, {}).get(child_name) or _child_pointer(
+            _child_pointer(pointer, "properties"), child_name
+        )
         if hidden and _marked(document, child_schema, child_pointer, seen_refs, depth, hidden):
             continue
         children.append(
@@ -385,11 +389,15 @@ def _merge_all_of(
     merged: dict[str, Any] = {"type": "object"}
     properties: dict[str, Any] = {}
     required: list[str] = []
+    pointers: dict[str, str] = {}
     for member, member_pointer in members:
-        _fold_member(member, member_pointer, merged, properties, required)
+        _fold_member(member, member_pointer, merged, properties, required, pointers)
     # Every member's rules hold at once: null passes only if each member lets it.
-    if all(member.get("nullable") is True for member, _ in members):
+    # The schema beside `allOf` counts only when it says so itself.
+    stated = [m for m, _ in members[:-1]] + ([own] if "nullable" in own else [])
+    if all(member.get("nullable") is True for member in stated):
         merged["nullable"] = True
+    merged[_POINTERS_KEY] = pointers
     merged["properties"] = properties
     merged["required"] = list(dict.fromkeys(required))
     return merged
@@ -401,8 +409,12 @@ def _fold_member(
     merged: dict[str, Any],
     properties: dict[str, Any],
     required: list[Any],
+    pointers: dict[str, str],
 ) -> None:
     """Add one ``allOf`` member's properties, requirements and other keywords to *merged*.
+
+    *pointers* records where each property was written, so a refusal inside
+    one points at its member.
 
     Ceiling: a 3.1 member typed ``[object, "null"]`` is not an object here and refuses.
     """
@@ -416,18 +428,20 @@ def _fold_member(
             else "openapi_schema_keyword_unsupported"
         )
         raise _Refusal(code, "unsupported", _child_pointer(pointer, refused[0]), refused[0])
+    if not isinstance(member.get("properties", {}), Mapping):
+        raise _Refusal("openapi_properties_invalid", "unresolved", pointer)
+    names = member.get("required", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise _Refusal("openapi_required_invalid", "unresolved", pointer)
     for key, value in member.items():
-        if key == "properties" and isinstance(value, Mapping):
+        if key == "properties":
             for prop, prop_schema in value.items():
+                prop_pointer = _child_pointer(_child_pointer(pointer, "properties"), str(prop))
                 if prop in properties and properties[prop] != prop_schema:
-                    raise _Refusal(
-                        "openapi_composition_conflict",
-                        "unsupported",
-                        _child_pointer(_child_pointer(pointer, "properties"), str(prop)),
-                        str(prop),
-                    )
+                    raise _Refusal("openapi_composition_conflict", "unsupported", prop_pointer, str(prop))
                 properties[prop] = prop_schema
-        elif key == "required" and isinstance(value, list):
+                pointers.setdefault(str(prop), prop_pointer)
+        elif key == "required":
             required.extend(value)
         elif key in _HIDDEN_ON_SIDE.values() and value is True:
             merged[key] = True  # one member marking it read-only makes the whole so
