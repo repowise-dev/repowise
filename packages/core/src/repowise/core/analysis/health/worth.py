@@ -43,14 +43,17 @@ EXTREME_MAGNITUDE = 3
 #: under the size bars: tangled, not just long.
 TANGLED_CCN = 25
 TANGLED_NESTING = 5
-#: A function whose measured nesting stays under the nested_complexity bar (4)
-#: is flat: its decisions sit one after another, one check, copy or mapping per
-#: field, so its length is inherent and splitting it buys little. Two blind
-#: graders on Java, C# and Apex repos marked 11 of 13 such functions past the
-#: size bars as weak work to schedule first. Ceiling: nesting alone cannot tell a long
-#: multi-stage procedure (each stage a coherent block) from a per-field
-#: validator; both wait. Upgrade path: a stored stage count from the Extract
-#: Method plan would let the staged one lead.
+#: A flat function: its measured nesting stays under the nested_complexity bar
+#: (4) and its cognitive complexity, which charges each decision one point plus
+#: one per level it nests, is at most this share of its CCN, so nearly every
+#: decision sits at the top level. That is one check, copy or mapping per field
+#: (a validator, an update or a mapper): its length is inherent and splitting it
+#: buys little. On six Java, C#, Apex and Python repos two blind graders marked
+#: 8 of the 8 due items it catches as weak work to schedule first, and kept all 5
+#: shallow functions they agreed were worth it (those carry nested loops or
+#: state across blocks, which lifts cognitive past this share).
+#: Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
+FLAT_COGNITIVE = 1.15
 FLAT_NESTING = SIZE_NESTING[0] - 1
 
 LowPriority = Literal[
@@ -86,8 +89,8 @@ LOW_PRIORITY_LABEL: dict[str, str] = {
     "deep_block": "lower priority: deeply nested, but under 100 lines",
     "straight": "lower priority: long, but its control flow is simple",
     "flat": (
-        "lower priority: many branches, but none nests past 3 levels, so most are "
-        "independent checks or copies one after another, which usually read fine as written"
+        "lower priority: many branches, but nearly all sit at the top level, one check "
+        "or copy after another, which usually reads fine as written"
     ),
     "condition": "lower priority: the fix is one condition, not the function",
     "swallow": "lower priority: a swallowed error, which is sometimes deliberate",
@@ -142,6 +145,7 @@ def measure(
     ``test_code`` when any sits in Rust test-only code,
     ``dispatch_pct`` is the largest stored dispatch share in percent,
     ``terminal_pct`` the largest stored terminal share (``complexity/terminal.py``),
+    ``cognitive`` the largest stored cognitive complexity,
     ``start`` / ``end`` span the function as its size findings place it, and
     ``deep_start`` / ``deep_end`` are its deepest nested block's lines.
     ``details_of`` reads a finding's details, for a caller that parsed them once.
@@ -171,7 +175,7 @@ def measure(
             if start and end:
                 shape["start"] = min(shape.get("start", start), start)
                 shape["end"] = max(shape.get("end", end), end)
-        for k in ("ccn", "nloc", "max_nesting", "lcom4", "method_count"):
+        for k in ("ccn", "nloc", "max_nesting", "cognitive", "lcom4", "method_count"):
             v = details.get(k)
             if isinstance(v, (int, float)) and v > shape.get(k, 0):
                 shape[k] = int(v)
@@ -259,9 +263,11 @@ def _chained(shape: Mapping[str, int]) -> bool:
 
 
 def _flat(shape: Mapping[str, int]) -> bool:
-    """Nesting was measured (a store from before it was kept on every size
-    finding has none) and stays under :data:`FLAT_NESTING`."""
-    return 0 < shape.get("max_nesting", 0) < FLAT_NESTING
+    """Nesting and cognitive complexity were measured (a store from before
+    nesting was kept on every size finding has none), nesting stays under
+    :data:`FLAT_NESTING` and cognitive within :data:`FLAT_COGNITIVE` of CCN."""
+    ccn, cognitive = shape.get("ccn", 0), shape.get("cognitive", 0)
+    return 0 < shape.get("max_nesting", 0) < FLAT_NESTING and 0 < cognitive <= FLAT_COGNITIVE * ccn
 
 
 def worth_size(shape: Mapping[str, int]) -> int:
@@ -291,9 +297,9 @@ def low_priority(
     both branchy and deep (CCN 25 and nesting 5), or when it is past
     :data:`EXTREME_MAGNITUDE` whatever its branching. An else-if or ternary
     chain is flat however deep it counts; length with CCN under 20 and nesting
-    under 5 is a table or a straight sequence, however long, and so is any
-    branching whose measured nesting stays under 4 (:data:`FLAT_NESTING`). Other kinds keep
-    their own rules, so they get ``None``.
+    under 5 is a table or a straight sequence, however long, and so is
+    branching that is flat (:func:`_flat`: nesting under 4, cognitive near
+    CCN). Other kinds keep their own rules, so they get ``None``.
     """
     if marker in _DESIGN_MARKERS:
         return "design"

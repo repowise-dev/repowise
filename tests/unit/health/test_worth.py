@@ -32,7 +32,7 @@ def test_health_module_imports_cleanly_in_fresh_interpreter(module: str) -> None
         # Far past a bar on code shape: worth doing first.
         ("complex_method", {"ccn": 47, "nloc": 191, "max_nesting": 5}, None),
         ("nested_complexity", {"ccn": 30, "nloc": 160, "max_nesting": 9}, None),
-        ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 4}, None),
+        ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 3}, None),
         # Past the bar, not by much.
         ("complex_method", {"ccn": 13, "nloc": 56, "max_nesting": 5}, "near_bar"),
         ("nested_complexity", {"ccn": 9, "nloc": 46, "max_nesting": 4}, "near_bar"),
@@ -43,16 +43,22 @@ def test_health_module_imports_cleanly_in_fresh_interpreter(module: str) -> None
         ("nested_complexity", {"ccn": 13, "nloc": 35, "max_nesting": 6}, "deep_block"),
         # Long, with simple control flow.
         ("large_method", {"ccn": 18, "nloc": 212, "max_nesting": 3}, "straight"),
-        # Many branches that never nest past 3 levels: one check or copy per
-        # field, flat however large. Unmeasured nesting (an older store) is no
-        # ground to call it flat.
-        ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 3}, "flat"),
-        ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2}, "flat"),
-        ("brain_method", {"ccn": 41, "nloc": 207, "max_nesting": 2}, "flat"),
-        ("complex_method", {"ccn": 114, "nloc": 595}, None),
-        ("complex_method", {"ccn": 94, "nloc": 369, "max_nesting": 4}, None),
+        # Flat: nesting under 4 and cognitive within 1.15 of CCN, so nearly
+        # every decision sits at the top level (a per-field validator or
+        # mapper), however large. Unmeasured nesting or cognitive (an older
+        # store) is no ground to call it flat.
+        ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 3, "cognitive": 27}, "flat"),
+        ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2, "cognitive": 120}, "flat"),
+        ("brain_method", {"ccn": 41, "nloc": 207, "max_nesting": 2, "cognitive": 43}, "flat"),
+        ("complex_method", {"ccn": 114, "nloc": 595, "cognitive": 120}, None),
+        ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2}, None),
+        # Shallow but with loops or state across blocks: cognitive past 1.15.
+        ("complex_method", {"ccn": 41, "nloc": 77, "max_nesting": 2, "cognitive": 49}, None),
+        ("complex_method", {"ccn": 50, "nloc": 349, "max_nesting": 2, "cognitive": 67}, None),
+        # Nesting 4 is not flat, whatever the cognitive share.
+        ("complex_method", {"ccn": 94, "nloc": 369, "max_nesting": 4, "cognitive": 100}, None),
         # Under the size bars a flat function stays near the bar.
-        ("complex_method", {"ccn": 30, "nloc": 90, "max_nesting": 2}, "near_bar"),
+        ("complex_method", {"ccn": 30, "nloc": 90, "max_nesting": 2, "cognitive": 31}, "near_bar"),
         # Extreme size is worth doing whatever the branching looks like.
         ("complex_method", {"ccn": 530, "nloc": 2564, "max_nesting": 9, "dispatch_pct": 90}, None),
         # Length alone stays lower priority however long it is.

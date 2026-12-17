@@ -574,9 +574,11 @@ stored with no extent, and the other fixes reach past their lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that
-is one else-if or ternary chain; long but CCN under 20 and nesting under 5; a single
-complex condition or error site. CCN 80, 400 lines or nesting 8 is worth doing
-regardless; the hot-file bonus orders but never lifts out of `later`. Items carry up to
+is one else-if or ternary chain; long but CCN under 20 and nesting under 5; flat, with
+measured nesting under 4 at any CCN, which is how a per-field validator, update or mapping
+method reads; a single complex condition or error site. Otherwise CCN 80, 400 lines or
+nesting 8 is worth doing regardless; the hot-file bonus orders but never lifts out of
+`later`. Every size finding stores its function's `max_nesting` so the flat rule can read it. Items carry up to
 `MAX_TESTS` (5) tests. The findings list uses the same rule (`lower_priority` on the
 rest; class-design and history-only findings, and performance unless production code
 runs it over growing data).
