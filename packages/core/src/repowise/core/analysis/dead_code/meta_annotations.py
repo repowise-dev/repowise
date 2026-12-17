@@ -27,6 +27,7 @@ _JAVA_ANNOTATION_TYPE = re.compile(
     rb"((?:" + _ANNOTATION + rb"\s*)+)(?:(?:public|protected|private|abstract)\s+)*@interface\s+(\w+)"
 )
 _ANY_JAVA_ANNOTATION_TYPE = re.compile(rb"@interface\s+(\w+)")
+_JAVA_COMMENT = re.compile(rb"//[^\n]*|/\*.*?\*/", re.DOTALL)
 #: Per language: (an annotated declaration, any declaration, a marker to skip a file).
 _DECLARATIONS = {
     ".kt": (_ANNOTATION_CLASS, _ANY_ANNOTATION_CLASS, b"annotation class"),
@@ -78,6 +79,9 @@ class MetaAnnotations:
         declared = [decl for path, source in source_map.items() for decl in self._scan(path, source)]
         self._resolve(declared, registers)
 
+    def __bool__(self) -> bool:
+        return bool(self._registering)
+
     def visible_in(self, path: str) -> frozenset[str]:
         """Local and qualified names of the registering annotation classes *path* can mean."""
         names = self._visible.get(path)
@@ -91,6 +95,9 @@ class MetaAnnotations:
         if declarations is None or declarations[2] not in source:
             return []
         annotated, any_declared, _ = declarations
+        if path.endswith(".java"):
+            # A comment between the annotations (``// @Service``) is not one.
+            source = _JAVA_COMMENT.sub(lambda m: b" " * len(m.group()), source)
         # Every annotation class counts toward a name's ambiguity, annotated or not.
         self._name_count.update(name.decode("ascii") for name in any_declared.findall(source))
         package = self._scope(path).package

@@ -43,15 +43,20 @@ def test_registered_types_and_handler_holders_are_not_reported(tmp_path: Path) -
             "package org.acme.c;\npublic class CacheHeaders {\n"
             "  public void register(@Observes Filters filters) {}\n}\n"
         ),
-        f"{_SRC}/d/Log4jFactory.java": (
-            'package org.acme.d;\n@Plugin(name = "x", category = "y")\npublic class Log4jFactory {}\n'
+        f"{_SRC}/d/Audit.java": (
+            "package org.acme.d;\npublic class Audit {\n"
+            "  void on(@jakarta.enterprise.event.Observes Saved event) {}\n}\n"
+        ),
+        # A lifecycle hook alone registers nothing.
+        f"{_SRC}/f/Warmup.java": (
+            "package org.acme.f;\npublic class Warmup {\n  @PostConstruct\n  void init() {}\n}\n"
         ),
         f"{_SRC}/e/Leftover.java": (
             "package org.acme.e;\npublic class Leftover {\n  public void run() {}\n}\n"
         ),
     }
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
-    assert dead == {f"{_SRC}/e/Leftover.java"}
+    assert dead == {f"{_SRC}/e/Leftover.java", f"{_SRC}/f/Warmup.java"}
 
 
 def test_a_java_meta_annotation_registers_what_it_annotates(tmp_path: Path) -> None:
@@ -64,7 +69,9 @@ def test_a_java_meta_annotation_registers_what_it_annotates(tmp_path: Path) -> N
             "package org.acme.app.pay;\nimport org.acme.app.UseCase;\n"
             "@UseCase\npublic class SendMoney {}\n"
         ),
-        f"{_SRC}/other/Plain.java": "package org.acme.other;\npublic class Plain {}\n",
+        f"{_SRC}/other/Plain.java": "package org.acme.other;\n@Audited\npublic class Plain {}\n",
+        # A commented-out annotation does not register.
+        f"{_SRC}/other/Audited.java": "package org.acme.other;\n// @Service\npublic @interface Audited {}\n",
     }
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
     assert f"{_SRC}/app/pay/SendMoney.java" not in dead

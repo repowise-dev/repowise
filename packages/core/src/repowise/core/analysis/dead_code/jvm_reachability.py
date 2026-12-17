@@ -42,7 +42,7 @@ from ...ingestion.decorator_names import decorator_base
 from ..execution_graph import is_reliable_call_edge
 from .constants import (
     JVM_HANDLER_ANNOTATIONS,
-    JVM_OBSERVER_PARAMETER_ANNOTATIONS,
+    JVM_OBSERVER_PARAMETER_RE,
     JVM_REGISTERING_TYPE_ANNOTATIONS,
 )
 from .entry_shape import defines_main_function
@@ -169,8 +169,8 @@ def is_framework_handler(sym: dict[str, Any]) -> bool:
     if sym.get("kind") != "method":
         return False
     signature = sym.get("signature") or ""
-    return not JVM_HANDLER_ANNOTATIONS.isdisjoint(annotation_names(sym)) or any(
-        marker in signature for marker in JVM_OBSERVER_PARAMETER_ANNOTATIONS
+    return not JVM_HANDLER_ANNOTATIONS.isdisjoint(annotation_names(sym)) or bool(
+        JVM_OBSERVER_PARAMETER_RE.search(signature)
     )
 
 

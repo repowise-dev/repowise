@@ -458,3 +458,14 @@ class TestTypeDeclaredInTwoSourceRoots:
         resolve_jvm_same_package_refs(graph, index, texts)
         assert graph.has_edge("app/src/test/java/a/RepoTest.java", "app/src/main/java/a/Repo.java")
         assert not graph.has_edge("app/src/test/java/a/RepoTest.java", "lib/src/main/java/a/Repo.java")
+
+    def test_the_root_module_means_its_own_twin(self, tmp_path: Path) -> None:
+        files = {
+            "src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "lib/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "src/test/java/a/RepoTest.java": "package a;\nclass RepoTest {\n  Repo repo;\n}\n",
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        assert graph.has_edge("src/test/java/a/RepoTest.java", "src/main/java/a/Repo.java")
+        assert not graph.has_edge("src/test/java/a/RepoTest.java", "lib/src/main/java/a/Repo.java")

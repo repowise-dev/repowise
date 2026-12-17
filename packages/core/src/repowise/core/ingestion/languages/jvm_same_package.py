@@ -207,11 +207,19 @@ def _in_own_sources(declaring: tuple[str, ...], path: str) -> tuple[str, ...]:
     files = set(declaring)
     if len(files) < 2:
         return declaring
-    for scope in (path.rpartition("/")[0], path.partition("/src/")[0]):
-        own = [f for f in files if f.startswith(f"{scope}/")]
+    for scope in (path.rpartition("/")[0] + "/", _module_sources(path)):
+        own = [f for f in files if scope is not None and f.startswith(scope)]
         if own:
             return (own[0],) if len(own) == 1 else declaring
     return declaring
+
+
+def _module_sources(path: str) -> str | None:
+    """The ``src/`` folder of *path*'s module (``app/src/``, or ``src/`` at the root)."""
+    if path.startswith("src/"):
+        return "src/"
+    at = path.find("/src/")
+    return path[: at + len("/src/")] if at >= 0 else None
 
 
 def _transitive_deps_fn(

@@ -739,8 +739,10 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     "RegisterForReflection", "OpenApiFilter", "ConfigMapping", "Startup", "Unremovable",
     "MicronautApplication", "MicronautTest", "Factory", "Prototype", "EachBean",
     "EachProperty", "ServerFilter", "ClientFilter",
-    # Plugin loaders: Log4j 2, PF4J and Jenkins, Google AutoService, Quartz jobs
-    "Plugin", "Extension", "AutoService", "DisallowConcurrentExecution",
+    # Plugin loaders: Google AutoService, Quartz jobs. Log4j's ``@Plugin`` and
+    # PF4J's ``@Extension`` stay out: the export pass matches by prefix, and
+    # those names start many unrelated annotations.
+    "AutoService", "DisallowConcurrentExecution",
     "PersistJobDataAfterExecution",
     # Dagger, Hilt, Metro, Anvil, Glide; MapStruct and MyBatis
     "Module", "ContributesBinding", "ContributesTo", "ContributesIntoSet",
@@ -753,7 +755,7 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
 # Method annotations a JVM framework dispatches to. A class declaring such a
 # method is one the framework holds, so nothing names it in code.
 JVM_HANDLER_ANNOTATIONS: frozenset[str] = frozenset({
-    "PostConstruct", "EventListener", "TransactionalEventListener",
+    "EventListener", "TransactionalEventListener",
     "ApplicationModuleListener", "Scheduled", "Schedule", "JmsListener", "KafkaListener",
     "RabbitListener", "RabbitHandler", "SqsListener", "StreamListener", "PulsarListener",
     "Incoming", "ConsumeEvent", "OnOpen", "OnMessage", "RequestMapping", "GetMapping",
@@ -765,8 +767,8 @@ JVM_HANDLER_ANNOTATIONS: frozenset[str] = frozenset({
     "JobWorker", "CommandHandler", "EventSourcingHandler", "QueryHandler", "ServiceActivator",
 })
 
-# Parameter annotations that make the method an event observer (CDI ``@Observes``).
-JVM_OBSERVER_PARAMETER_ANNOTATIONS: tuple[str, ...] = ("@Observes", "@ObservesAsync")
+# A parameter annotation that makes the method an event observer (CDI ``@Observes``).
+JVM_OBSERVER_PARAMETER_RE = re.compile(r"@(?:[\w.]+\.)?Observes(?:Async)?\b")
 
 # Annotations whose bearing class registers the public types nested in it
 # (``JacksonComponentModule`` adds each nested serializer and deserializer).
