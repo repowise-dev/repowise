@@ -495,6 +495,25 @@ class TestMqtt:
         src = "client.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"
         assert _extract(tmp_path, "plain.js", src) == []
 
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "hivemq.java",
+                "import com.hivemq.client.mqtt.MqttClient;\n"
+                'subtopic("x/y"); retopic("x/y"); $topic("x/y"); client.retopicFilter("x/#");\n',
+            ),
+            (
+                "mqttnet.cs",
+                'using MQTTnet;\nclient.ReSubscribeAsync("x/#"); builder.BuildWithTopic("x/y");\n',
+            ),
+        ],
+    )
+    def test_mqtt_method_suffixes_are_not_contracts(
+        self, tmp_path: Path, rel: str, src: str
+    ) -> None:
+        assert _extract(tmp_path, rel, src) == []
+
     def test_plain_topic_is_not_a_pattern(self, tmp_path: Path) -> None:
         src = "const mqtt = require('mqtt');\nclient.subscribe('home/kitchen/temp');\n"
         sub = _one(_extract(tmp_path, "mqtt.js", src), "consumer")

@@ -15,6 +15,7 @@ from ..strings import Arg
 from .dialect import TopicCall, TopicDialect
 
 _RECEIVER = r"(?:client|mqttClient|mqtt_client|mqtt|conn)\s*\.\s*"
+_OPTIONAL_RECEIVER = r"(?<![\w$])(?:[\w$]+\s*\.\s*)?"
 
 _MQTT_JS_CLIENT = ("'mqtt'", '"mqtt"')
 _PAHO_PY_CLIENT = ("paho.mqtt", "paho")
@@ -106,7 +107,7 @@ MQTT = TopicDialect(
             requires=_HIVEMQ_CLIENT,
         ),
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?\btopicFilter\s*\("),
+            head=re.compile(_OPTIONAL_RECEIVER + r"topicFilter\s*\("),
             role="consumer",
             label="mqtt.topicFilter",
             extensions=JAVA,
@@ -116,7 +117,7 @@ MQTT = TopicDialect(
             requires=_HIVEMQ_CLIENT,
         ),
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?\btopic\s*\("),
+            head=re.compile(_OPTIONAL_RECEIVER + r"topic\s*\("),
             role="provider",
             label="mqtt.topic",
             extensions=JAVA,
@@ -126,7 +127,7 @@ MQTT = TopicDialect(
         ),
         # MQTTnet (C#)
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?SubscribeAsync\s*\("),
+            head=re.compile(_OPTIONAL_RECEIVER + r"SubscribeAsync\s*\("),
             role="consumer",
             label="mqtt.SubscribeAsync",
             extensions=CSHARP,
@@ -136,7 +137,7 @@ MQTT = TopicDialect(
             requires=_MQTTNET_CLIENT,
         ),
         TopicCall(
-            head=re.compile(r"(?:[\w$]+\s*\.\s*)?WithTopic\s*\("),
+            head=re.compile(_OPTIONAL_RECEIVER + r"WithTopic\s*\("),
             role="provider",
             label="mqtt.WithTopic",
             extensions=CSHARP,
