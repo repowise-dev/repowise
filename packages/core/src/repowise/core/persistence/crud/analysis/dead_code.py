@@ -296,9 +296,11 @@ async def get_dead_code_findings(
     q = q.order_by(DeadCodeFinding.confidence.desc())
     if limit is not None:
         q = q.limit(limit)
-    # Read in pieces when scoped: each piece is ordered and capped, so the
-    # order and the cap are applied again over all of them.
     found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
+    if file_paths is None:
+        return found
+    # A scoped read runs in pieces, each ordered and capped on its own, so the
+    # order and the cap are applied again over all of them.
     found.sort(key=lambda f: f.confidence, reverse=True)
     return found if limit is None else found[:limit]
 
