@@ -316,6 +316,11 @@ _PING = "paths:\n  /owners:\n    get:\n      responses:\n        '204': {descrip
             "/v3/owners",
         ),
         ("servers:\n  - url: https://api.example.com\n", "/owners"),
+        (
+            "servers:\n  - url: http://localhost:{port}/api\n    variables:\n"
+            "      port: {default: 9966}\n",
+            "/api/owners",
+        ),
         ("", "/owners"),
     ],
 )
@@ -454,3 +459,12 @@ async def test_workspace_orchestrator_extracts_openapi_in_its_single_repo_walk(
     assert provider.schema.source == "openapi"
     assert store.extraction_stats["api"]["walks"] == 1
     assert store.extraction_stats["api"]["openapi_documents_parsed"] == 1
+
+
+def test_a_root_operation_reaches_a_root_code_route() -> None:
+    root = "paths:\n  /:\n    get:\n      responses:\n        '204': {description: ok}\n"
+    spec = _extract_text("openapi: 3.0.3\nservers:\n  - url: /petclinic/api\n" + root)[0][0]
+    bare = _code_route("/")
+
+    assert merge_openapi_providers([bare, spec], {}) == [bare]
+    assert bare.schema == spec.schema

@@ -672,9 +672,9 @@ def _server_url(url: str, variables: Any) -> str | None:
     for name in _SERVER_VARIABLE_RE.findall(url):
         spec = variables.get(name) if isinstance(variables, Mapping) else None
         default = spec.get("default") if isinstance(spec, Mapping) else None
-        if not isinstance(default, str):
-            return None
-        url = url.replace("{" + name + "}", default)
+        if isinstance(default, bool) or not isinstance(default, (str, int, float)):
+            return None  # YAML reads `default: 9966` as a number
+        url = url.replace("{" + name + "}", str(default))
     return url
 
 
@@ -836,10 +836,11 @@ def _code_routes(
     if targets or not spec_path:
         return targets
     _, method, served = normalized_id.split("::", 2)
-    segments = served.strip("/").split("/")
-    shortest = len(normalize_http_path(spec_path).strip("/").split("/"))
+    segments = [s for s in served.split("/") if s]
+    shortest = len([s for s in normalize_http_path(spec_path).split("/") if s])
     for keep in range(len(segments) - 1, shortest - 1, -1):
-        targets = providers.get((repo, f"http::{method}::/" + "/".join(segments[-keep:])), [])
+        tail = segments[len(segments) - keep :]  # `keep` 0 is the root, `/`
+        targets = providers.get((repo, f"http::{method}::/" + "/".join(tail)), [])
         if targets:
             return targets
     return []
