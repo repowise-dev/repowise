@@ -163,7 +163,8 @@ only at `>= 0.7` with no risk factor.
   tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
   as an assembly registration asks (`t.Name.EndsWith("Repository")`). A view
   names `CategoryMenuViewComponent` as `"CategoryMenu"` or
-  `<vc:category-menu>`, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
+  `<vc:category-menu>`, from any project, since MVC finds a view component in
+  every loaded module, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
   loads nothing, so it keeps no class alive. Finders are matched by method
   name, so an unrelated method of the same name also counts. MEF `[Export]`
   and ABP `[ExposeServices]` or `[Dependency]` classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is

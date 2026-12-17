@@ -550,3 +550,4 @@ def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Service.cs"}
+

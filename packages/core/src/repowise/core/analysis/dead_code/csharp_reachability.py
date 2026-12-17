@@ -70,7 +70,8 @@ _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
 #: Endings a use leaves off: ``[NotNullWhen(...)]`` names
 #: ``NotNullWhenAttribute``, ``Component.InvokeAsync("CategoryMenu")`` names
 #: ``CategoryMenuViewComponent``.
-_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", b"ViewComponent")
+_VIEW_COMPONENT = b"ViewComponent"
+_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", _VIEW_COMPONENT)
 #: ``<vc:category-menu>``, the tag form of a view component.
 _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
 #: ``{wpf:Text Key}``: XAML names the markup extension ``TextExtension``.
@@ -675,23 +676,32 @@ class _NameIndex:
 
     def _claimable(self, path: str, project: str | None, blob: bytes) -> set[Any]:
         found: set[Any] = set()
+        is_view = path.endswith(VIEW_SUFFIXES)
         for token in _written_names(path, blob) & self.types.keys():
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
+                # MVC finds a view component in every loaded assembly, so a
+                # view names one from a module its project does not reference.
+                components = self.types.get(token + _VIEW_COMPONENT, ()) if is_view else ()
                 found.update(self._visible(self.types[token], path, project))
+                found.update(self._visible(list(components), path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():
                 found.update(self._visible(self.extensions[token], path, project))
         return found
 
     def _visible(
-        self, owners: list[tuple[str, Any]], user: str, project: str | None
+        self,
+        owners: list[tuple[str, Any]],
+        user: str,
+        project: str | None,
+        anywhere: bool = False,
     ) -> Iterable[Any]:
         for path, owner in owners:
             if owner in self.named:
                 continue
             not_users, projects = self._scope[path]
-            if user not in not_users and (projects is None or project in projects):
+            if user not in not_users and (anywhere or projects is None or project in projects):
                 yield owner
 
 

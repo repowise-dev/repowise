@@ -496,3 +496,22 @@ def test_a_project_with_a_static_main_is_a_program(tmp_path: Path) -> None:
 def test_an_instance_main_does_not_make_a_program(tmp_path: Path) -> None:
     findings = _main_findings(tmp_path, "public")
     assert ("zombie_package", "App") in findings
+
+
+def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
+    tmp_path: Path,
+) -> None:
+    """MVC finds a view component in every loaded module; other names keep the scope."""
+    repo = _two_projects(tmp_path, referenced=False)
+    repo.file(
+        "Lib/MenuViewComponent.cs",
+        "namespace Lib;\npublic class MenuViewComponent {}\n",
+        types=("MenuViewComponent",),
+    )
+    view = '@await Component.InvokeAsync("Menu")\n<p>@Widget</p>\n'
+    (tmp_path / "App/Views").mkdir(parents=True)
+    (tmp_path / "App/Views/Home.cshtml").write_text(view)
+    repo.source_map["App/Views/Home.cshtml"] = view.encode()
+    named = repo.named()
+    assert "Lib/MenuViewComponent.cs" in named
+    assert "Lib/Widget.cs" not in named
