@@ -66,7 +66,7 @@ def _matches_pattern(filename: str) -> ModuleType | None:
     lower = filename.lower()
     if lower.startswith("requirements") and lower.endswith(".txt"):
         return pypi
-    if lower.endswith(".csproj"):
+    if lower.endswith(".csproj") or lower == "packages.config":
         return nuget
     if lower.endswith(".gemspec"):
         return gem
@@ -126,9 +126,9 @@ def extract_external_systems(
     candidates = list(manifest_paths) if manifest_paths is not None else _discover(repo_root)
 
     records: list[ExternalSystemRecord] = []
-    # Maven and Gradle read all their manifests in one pass: a version can be
-    # set in another file (a parent POM, a catalog, a convention script).
-    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: []}
+    # Maven, Gradle and NuGet read all their manifests in one pass: a version can be
+    # set in another file (a parent POM, a catalog, a Directory.Packages.props).
+    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: [], nuget: []}
     for path in candidates:
         parser = _parser_for(path)
         if parser is None:

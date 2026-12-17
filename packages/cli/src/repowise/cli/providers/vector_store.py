@@ -137,18 +137,20 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
 
 
 def truncated_embed_warning(count: int) -> str | None:
-    """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``."""
+    """One-line warning when embedding inputs exceeded the per-input cap."""
     if count <= 0:
         return None
-    from repowise.core.persistence.vector_store import EMBED_TEXT_MAX_CHARS
+    from repowise.core.persistence.vector_store import embed_text_max_chars
+
+    cap = embed_text_max_chars()
 
     if count == 1:
         return (
-            f"1 page was longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+            f"1 page was longer than the {cap:,}-character "
             "embedding input and was embedded from its start. Run with -v to list it."
         )
     return (
-        f"{count:,} pages were longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+        f"{count:,} pages were longer than the {cap:,}-character "
         "embedding input and were embedded from their start. Run with -v to list them."
     )
 

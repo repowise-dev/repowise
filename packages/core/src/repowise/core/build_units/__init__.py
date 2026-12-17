@@ -5,6 +5,6 @@ the resolver indexes into a :class:`BuildUnitIndex`. The model is imported
 here on its own so a reader of stored units does not load the resolvers.
 """
 
-from repowise.core.build_units.model import BuildUnit, BuildUnitIndex
+from repowise.core.build_units.model import BuildUnit, BuildUnitIndex, UnitFacts
 
-__all__ = ["BuildUnit", "BuildUnitIndex"]
+__all__ = ["BuildUnit", "BuildUnitIndex", "UnitFacts"]

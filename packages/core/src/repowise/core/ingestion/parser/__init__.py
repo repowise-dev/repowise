@@ -103,6 +103,7 @@ from .references import (
     _REFERENCE_LANGUAGES,
     _bare_reference_names,
     _extract_references,
+    _extract_type_mentions,
     _extract_type_refs,
 )
 from .symbol_rules import (
@@ -313,6 +314,7 @@ class ASTParser:
             parse_errors=parse_errors,
             content_hash=content_hash,
             type_refs=_extract_type_refs(matches, src, lang),
+            type_mentions=_extract_type_mentions(matches, src, lang),
             local_refs=local_refs,
             registrars=registrars,
             references=references,
