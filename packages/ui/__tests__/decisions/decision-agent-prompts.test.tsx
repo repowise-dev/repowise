@@ -79,8 +79,10 @@ describe("DecisionAgentHero", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
 
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(discover.text));
-    expect(screen.getByRole("status")).toHaveTextContent("Copied. Paste it into your agent.");
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Copied. Paste it into your agent."),
+    );
+    expect(writeText).toHaveBeenCalledWith(discover.text);
   });
 
   it("says when the clipboard refused the copy", async () => {
