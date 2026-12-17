@@ -49,7 +49,6 @@ def _facts(root: Path) -> BuildFacts:
     return BuildFacts(repo_root=root, dotnet_index=build_index(root))
 
 
-
 def test_the_declared_package_dirs_are_used_when_they_exist(tmp_path: Path) -> None:
     """The dirs the build declares are the answer while they are in the tree."""
     _write(
@@ -74,6 +73,7 @@ def test_the_declared_package_dirs_that_are_gone_fall_back_to_the_name(tmp_path:
     data = {"tool": {"setuptools": {"packages": ["my_lib_gone"]}}}
 
     assert _python_package_dirs(_facts(tmp_path), "", data, "my-lib") == ["src/my_lib"]
+
 
 def test_a_packable_project_publishes_its_public_types(tmp_path: Path) -> None:
     _project(tmp_path, "src/Lib/Lib.csproj", "<PackageId>Acme.Lib</PackageId>")
@@ -100,6 +100,123 @@ def test_an_app_project_is_left_alone(tmp_path: Path) -> None:
     _demote(tmp_path, web, tool)
     assert web.confidence == 0.6 and tool.confidence == 0.6
     assert web.evidence == [] and tool.evidence == []
+
+
+def _workflow(root: Path, command: str) -> None:
+    path = root / ".github/workflows/release.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"jobs:\n  pack:\n    steps:\n      - run: {command}\n")
+
+
+def _solution(root: Path, rel: str, *projects: str) -> None:
+    lines = [
+        f'Project("{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}") = "{p}", "{p}", "{{{i}}}"\nEndProject'
+        for i, p in enumerate(projects)
+    ]
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text("\n".join(lines) + "\n")
+
+
+def test_packing_the_root_solution_publishes_its_libraries(tmp_path: Path) -> None:
+    _workflow(tmp_path, 'dotnet pack -c Release --no-build -o "$RUNNER_TEMP/out"')
+    projects = {
+        "src/Lib/Lib.csproj": "",
+        "src/App/App.csproj": "<OutputType>Exe</OutputType>",
+        "src/Off/Off.csproj": "<IsPackable>false</IsPackable>",
+        "test/Lib.Tests/Lib.Tests.csproj": "<IsTestProject>true</IsTestProject>",
+    }
+    for rel, props in projects.items():
+        _project(tmp_path, rel, props)
+    _solution(tmp_path, "All.sln", *(p.replace("/", "\\") for p in projects))
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    app = _export("src/App/Main.cs", "Main")
+    off = _export("src/Off/Thing.cs", "Thing")
+    test = _export("test/Lib.Tests/RetryTests.cs", "RetryTests")
+    _demote(tmp_path, lib, app, off, test)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert app.confidence == off.confidence == test.confidence == 0.6
+
+
+def test_packing_one_project_publishes_only_that_one(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack src/Cli/Cli.csproj -c Release -o ./nupkgs")
+    _project(tmp_path, "src/Cli/Cli.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    cli = _export("src/Cli/Options.cs", "Options")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, cli, lib)
+    assert cli.confidence == PUBLISHED_API_CONFIDENCE and lib.confidence == 0.6
+
+
+def test_packing_one_solution_leaves_the_other_alone(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack Sdk/Sdk.sln -c Release")
+    _project(tmp_path, "Sdk/Core/Core.csproj")
+    _project(tmp_path, "Desktop/Core/Core.csproj")
+    _solution(tmp_path, "Sdk/Sdk.sln", "Core\\Core.csproj")
+    sdk = _export("Sdk/Core/Api.cs", "Api")
+    desktop = _export("Desktop/Core/View.cs", "View")
+    _demote(tmp_path, sdk, desktop)
+    assert sdk.confidence == PUBLISHED_API_CONFIDENCE and desktop.confidence == 0.6
+
+
+def test_a_shared_build_file_can_opt_projects_out(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack All.sln")
+    (tmp_path / "apps").mkdir()
+    (tmp_path / "apps/Directory.Build.props").write_text(
+        "<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"
+    )
+    _project(tmp_path, "apps/Tool/Tool.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "apps\\Tool\\Tool.csproj", "src\\Lib\\Lib.csproj")
+    tool = _export("apps/Tool/Main.cs", "Main")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, tool, lib)
+    assert tool.confidence == 0.6 and lib.confidence == PUBLISHED_API_CONFIDENCE
+
+
+def test_a_pack_command_that_is_only_printed_or_commented_packs_nothing(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text(
+        "# dotnet pack src/Lib/Lib.csproj\necho dotnet pack src/Lib/Lib.csproj\n"
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == 0.6
+
+
+def test_a_workflow_step_titled_dotnet_pack_packs_nothing(tmp_path: Path) -> None:
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text(
+        "steps:\n  - name: dotnet pack src/Lib/Lib.csproj\n    run: dotnet build\n"
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == 0.6
+
+
+def test_a_pack_command_with_a_windows_path_packs_that_project(tmp_path: Path) -> None:
+    (tmp_path / "build.ps1").write_text("dotnet pack src\\Lib\\Lib.csproj -c Release\n")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    other = _export("src/Other/Api.cs", "Api")
+    _demote(tmp_path, lib, other)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert other.confidence == 0.6
+
+
+def test_a_pack_after_a_printed_word_or_of_a_folder_packs_its_project(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text("echo building && dotnet pack src/Lib -c Release\n")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    other = _export("src/Other/Api.cs", "Api")
+    _demote(tmp_path, lib, other)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert other.confidence == 0.6
 
 
 def test_a_language_without_a_rule_is_left_alone(tmp_path: Path) -> None:
@@ -156,7 +273,11 @@ def test_a_go_program_module_is_left_alone(tmp_path: Path) -> None:
     """A module whose root is ``package main`` is an app, whatever else it holds."""
     _write(
         tmp_path,
-        {"go.mod": "module example.com/app\n", "main.go": "package main\n", "pkg/x/x.go": "package x\n"},
+        {
+            "go.mod": "module example.com/app\n",
+            "main.go": "package main\n",
+            "pkg/x/x.go": "package x\n",
+        },
     )
     assert _demoted(tmp_path, "go", "pkg/x/x.go") == [False]
 
@@ -201,7 +322,11 @@ def test_a_maven_module_publishes_only_with_deploy_evidence(tmp_path: Path) -> N
         },
     )
     assert _demoted(
-        tmp_path, "java", "lib/src/main/java/A.java", "app/src/main/java/B.java", "plain/src/main/java/C.java"
+        tmp_path,
+        "java",
+        "lib/src/main/java/A.java",
+        "app/src/main/java/B.java",
+        "plain/src/main/java/C.java",
     ) == [True, False, False]
 
 
@@ -210,7 +335,7 @@ def test_a_gradle_module_publishes_through_its_root_build(tmp_path: Path) -> Non
         tmp_path,
         {
             "build.gradle": "subprojects { apply plugin: 'maven-publish' }\n",
-            "core/build.gradle.kts": 'plugins { `java-library` }\n',
+            "core/build.gradle.kts": "plugins { `java-library` }\n",
             "sample/build.gradle.kts": "plugins { application }\n",
         },
     )
@@ -385,9 +510,9 @@ def test_a_flit_namespace_module_publishes_its_package(tmp_path: Path) -> None:
             "providers/ftp/src/acme/providers/ftp/sensors/ftp.py": "",
         },
     )
-    assert _demoted(
-        tmp_path, "python", "providers/ftp/src/acme/providers/ftp/sensors/ftp.py"
-    ) == [True]
+    assert _demoted(tmp_path, "python", "providers/ftp/src/acme/providers/ftp/sensors/ftp.py") == [
+        True
+    ]
 
 
 def test_a_flit_module_beside_the_manifest_publishes(tmp_path: Path) -> None:
@@ -524,3 +649,28 @@ def test_an_installed_cmake_library_publishes_its_functions(tmp_path: Path) -> N
         "tools/ext.c",
         "hidden/core/core.c",
     ) == [True, True, False, False, False, False, False]
+
+
+def test_a_bare_pack_before_a_second_command_packs_the_root_solution(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text("dotnet pack -c Release && dotnet nuget push out/*.nupkg\n")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+
+
+def test_every_pack_on_a_line_and_its_framework_option_are_read(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text(
+        "dotnet pack -f net8.0 src/A/A.csproj && dotnet pack --property Version=1.0 src/B/B.csproj\n"
+    )
+    _project(tmp_path, "src/A/A.csproj")
+    _project(tmp_path, "src/B/B.csproj")
+    _project(tmp_path, "src/C/C.csproj")
+    a = _export("src/A/Api.cs", "Api")
+    b = _export("src/B/Api.cs", "Api")
+    c = _export("src/C/Api.cs", "Api")
+    _demote(tmp_path, a, b, c)
+    assert a.confidence == PUBLISHED_API_CONFIDENCE
+    assert b.confidence == PUBLISHED_API_CONFIDENCE
+    assert c.confidence == 0.6
