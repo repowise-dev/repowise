@@ -267,9 +267,7 @@ def _params(signature: str | None) -> list[str]:
     if not opened:
         return []
     out, depth, current = [], 0, []
-    # A function type's arrow (``(A) -> B``, ``() => void``) is no bracket.
-    rest = rest.replace("->", "\x00\x01").replace("=>", "\x00\x02")
-    for ch in rest:
+    for ch in _mask_arrows(rest):
         if ch in "(<[{":
             depth += 1
         elif ch in ")>]}":
@@ -282,10 +280,18 @@ def _params(signature: str | None) -> list[str]:
             continue
         current.append(ch)
     out.append("".join(current).strip())
-    restore = {"\x00\x01": "->", "\x00\x02": "=>"}
-    for marker, arrow in restore.items():
-        out = [p.replace(marker, arrow) for p in out]
-    return [p for p in out if p]
+    return [_mask_arrows(p, restore=True) for p in out if p]
+
+
+_ARROWS = (("->", "\x00\x01"), ("=>", "\x00\x02"))
+
+
+def _mask_arrows(text: str, *, restore: bool = False) -> str:
+    """Hide a function type's arrow (``(A) -> B``, ``() => void``) from the
+    bracket count, or put it back."""
+    for arrow, marker in _ARROWS:
+        text = text.replace(marker, arrow) if restore else text.replace(arrow, marker)
+    return text
 
 
 def _receiving_param(signature: str | None, class_name: str) -> str | None:

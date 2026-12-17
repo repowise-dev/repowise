@@ -74,9 +74,7 @@ def separable_responsibilities(cls: Any) -> tuple[float, list[Responsibility]]:
     fixed = frozenset(getattr(cls, "fixed_fields", ()) or ())
     core = _core_group(groups, uses)
     order = _source_order(cls, uses)
-    pinned = frozenset(getattr(cls, "pinned_methods", ()) or ()) | frozenset(
-        getattr(cls, "self_bound", ()) or ()
-    )
+    pinned = held_methods(cls)
     found = [
         r
         for g in groups
@@ -86,6 +84,13 @@ def separable_responsibilities(cls: Any) -> tuple[float, list[Responsibility]]:
     ]
     found.sort(key=lambda r: order[r.methods[0]])
     return modularity, found
+
+
+def held_methods(cls: Any) -> frozenset[str]:
+    """Methods that cannot leave the class: bound to it (``pinned_methods``)
+    or using it beyond its instance fields (``self_bound``)."""
+    pinned = getattr(cls, "pinned_methods", ()) or ()
+    return frozenset(pinned) | frozenset(getattr(cls, "self_bound", ()) or ())
 
 
 def _source_order(cls: Any, uses: dict[str, Any]) -> dict[str, tuple[int, str]]:
@@ -187,4 +192,4 @@ def _responsibility(
     )
 
 
-__all__ = ["MIN_MODULARITY", "Responsibility", "separable_responsibilities"]
+__all__ = ["MIN_MODULARITY", "Responsibility", "held_methods", "separable_responsibilities"]

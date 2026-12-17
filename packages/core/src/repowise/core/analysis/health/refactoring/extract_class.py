@@ -64,7 +64,7 @@ from ..gain import removal_gain
 from .models import RECOVERED_SHARE, RefactoringContext, RefactoringSuggestion
 from .naming import split_words
 from .registry import RefactoringDetector, register
-from .responsibilities import separable_responsibilities
+from .responsibilities import held_methods, separable_responsibilities
 
 # The cohesion biomarkers this detector answers. A class is only suggested
 # for splitting if one of these flagged it, so the suggestion list never
@@ -344,13 +344,7 @@ def _can_leave(cls: object, group: CohesionGroup) -> bool:
         return False
     if group.calls:
         return False
-    return not set(group.methods) & _held(cls)
-
-
-def _held(cls: object) -> set[str]:
-    """Methods that cannot leave the class: bound to it (``pinned_methods``)
-    or using it beyond its instance fields (``self_bound``)."""
-    return set(getattr(cls, "pinned_methods", ()) or ()) | set(getattr(cls, "self_bound", ()) or ())
+    return not set(group.methods) & held_methods(cls)
 
 
 def _subject_words(name: str) -> list[str]:
