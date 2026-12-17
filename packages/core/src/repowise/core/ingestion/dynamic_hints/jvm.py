@@ -71,8 +71,11 @@ _REFLECTION_INVOKE_RE = re.compile(
 # A literal classpath resource. The name starts at the classpath root, or, with
 # no leading slash, at the package of the class it is read through.
 _RESOURCE_RE = re.compile(
-    r"\b(?:getResource(?:AsStream|s)?|ClassPathResource|\w*ResourceReference)\s*\("
+    # Read through a class: a relative name starts at that class's package.
+    r"\b(?:getResource(?:AsStream)?|\w*ResourceReference)\s*\("
     r"\s*(?:[\w.]+\.class\s*,\s*)?\"([^\"\n]+)\""
+    # Read through a class loader: the name starts at the classpath root.
+    r"|\b(?:ClassPathResource|getResources)\s*\(\s*\"([^\"\n]+)\""
     r"|\"classpath\*?:([^\"\n*]+)\""
 )
 #: What a build copies onto the classpath as it is: ``src/main/resources/`` and
@@ -204,7 +207,10 @@ def _resources_read(root: Path, sources: list[tuple[Path, str, str]]) -> list[tu
     for src, text, _lang in sources:
         if "esource" in text or "classpath" in text:
             rel = src.resolve().relative_to(root).as_posix()
-            read += [(rel, m.group(1) or m.group(2)) for m in _RESOURCE_RE.finditer(text)]
+            read += [
+                (rel, m.group(1) or "/" + (m.group(2) or m.group(3)).lstrip("/"))
+                for m in _RESOURCE_RE.finditer(text)
+            ]
     return read
 
 

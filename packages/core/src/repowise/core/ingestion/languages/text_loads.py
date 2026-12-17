@@ -22,11 +22,10 @@ from dataclasses import dataclass, field
 PAGE_SUFFIXES: tuple[str, ...] = (".html", ".htm", ".xhtml", ".cshtml", ".php")
 ASCIIDOC_SUFFIXES: tuple[str, ...] = (".adoc", ".asciidoc")
 
-_COMMENT_RE = re.compile(
-    # A conditional comment (``<!--[if IE]>``) still loads its script.
-    rb"<!--(?!\[if).*?-->|<#--.*?-->|<%--.*?--%>",
-    re.DOTALL,
-)
+#: Comment openers and their closers. A conditional comment (``<!--[if IE]>``)
+#: still loads its script, so it is kept.
+_COMMENTS: tuple[tuple[bytes, bytes], ...] = ((b"<!--", b"-->"), (b"<#--", b"-->"), (b"<%--", b"--%>"))
+_PROPERTIES_COMMENT_RE = re.compile(rb"^[ \t]*[#!].*$", re.MULTILINE)
 _SCRIPT_END_RE = re.compile(rb"\.m?js(?![\w-]|\.\w)")
 _PATH_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@+~/"
 #: How far back from ``.js`` a path may start; longer than any real one.
@@ -38,7 +37,7 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 )
 
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
-_ADJUNCT_RE = re.compile(rb"""<st:adjunct\s+includes\s*=\s*["']([\w.,\s$-]+)["']""")
+_ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
 #: A fully qualified class name standing alone in a config value
 #: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
 _CLASS_NAME_RE = re.compile(
@@ -91,7 +90,7 @@ def page_loads(text: bytes) -> TextLoads:
     loads = TextLoads()
     if b"js" not in text and b"adjunct" not in text:
         return loads
-    text = _COMMENT_RE.sub(b" ", text)
+    text = strip_comments(text)
     for match in _SCRIPT_END_RE.finditer(text):
         _add_script(loads, text[max(0, match.start() - _MAX_PATH) : match.start()], match.group())
     for match in _ADJUNCT_RE.finditer(text):
@@ -114,9 +113,33 @@ def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
         (loads.urls if _is_computed(head) else loads.paths).add(written)
 
 
+def strip_comments(text: bytes) -> bytes:
+    """*text* without its markup comments, in one pass whatever their shape."""
+    out: list[bytes] = []
+    at = 0
+    while True:
+        starts = [(text.find(opening, at), opening, closing) for opening, closing in _COMMENTS]
+        found = [s for s in starts if s[0] >= 0]
+        if not found:
+            break
+        start, opening, closing = min(found)
+        if opening == b"<!--" and text.startswith(b"[if", start + 4):
+            out.append(text[at : start + 4])
+            at = start + 4
+            continue
+        end = text.find(closing, start + len(opening))
+        out.append(text[at:start])
+        if end < 0:
+            return b" ".join(out)
+        at = end + len(closing)
+    out.append(text[at:])
+    return b" ".join(out)
+
+
 def config_class_loads(text: bytes) -> TextLoads:
-    """The classes an XML or properties file names by their full name."""
+    """The classes an XML or properties file names by their full name, outside comments."""
     loads = TextLoads()
+    text = _PROPERTIES_COMMENT_RE.sub(b"", strip_comments(text))
     for match in (*_CLASS_NAME_RE.finditer(text), *_CLASS_ELEMENT_RE.finditer(text)):
         loads.classes.add(match.group(1).decode("ascii").replace(".", "/"))
     return loads
@@ -147,15 +170,15 @@ def asciidoc_loads(text: bytes) -> TextLoads:
     loads = TextLoads()
     if b"include" not in text:
         return loads
-    ids: list[str] = []
+    section = ""
     for match in _INCLUDE_RE.finditer(text):
-        section = match["anchor"] or match["id"]
-        if section:
-            # The extension turns a section id into a package directory.
-            ids.append(section.decode("ascii").replace(".", "/").replace("-", ""))
+        anchor = match["anchor"] or match["id"]
+        if anchor:
+            # The extension turns the nearest section id into a package directory.
+            section = anchor.decode("ascii").replace(".", "/").replace("-", "")
         elif match["code"]:
-            target = match["code"].decode("ascii")
-            loads.sections.append(tuple(f"{section}/{target}" for section in reversed(ids)))
+            if section:
+                loads.sections.append((f"{section}/{match['code'].decode('ascii')}",))
         else:
             # ``{attribute}/`` and Antora's ``example$`` are resolved by the build.
             path = re.split(rb"[}$:]", match["path"])[-1].strip()

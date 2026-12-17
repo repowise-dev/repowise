@@ -24,7 +24,6 @@ Documentation includes a whole class file, so all of it is used.
 from __future__ import annotations
 
 import posixpath
-import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
@@ -36,13 +35,15 @@ from ...ingestion.languages.text_loads import (
     asciidoc_loads,
     config_class_loads,
     page_loads,
+    strip_comments,
 )
 from .models import DeadCodeFindingData, DeadCodeKind
-from .name_occurrences import JS_IDENTIFIER_RE
+from .name_occurrences import JS_IDENTIFIER_RE, occurrence_files
 from .risk_factors import BROWSER_SCRIPT_SUFFIXES
 
 #: Markup no grammar reads that names the scripts an application serves.
 _UNREAD_MARKUP_SUFFIXES = (".xml", ".properties", ".tld")
+_JVM_SUFFIXES = (".java", ".kt", ".groovy", ".scala")
 _JUDGED_KINDS = (DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT)
 
 
@@ -118,7 +119,7 @@ def _pages_loading(
     pages: dict[str, list[bytes]] = {}
     for path, text in texts:
         for script in index.loaded_by(path, page_loads(text)) & scripts:
-            pages.setdefault(script, []).append(text)
+            pages.setdefault(script, []).append(strip_comments(text))
     return pages
 
 
@@ -145,7 +146,6 @@ class _PathIndex:
             if pure.stem in stems:
                 self._by_stem.setdefault(pure.stem, []).append(path)
         self._judged = judged
-        self._named: dict[str, bool] = {}
 
     def loaded_by(self, loader: str, loads: TextLoads) -> set[str]:
         """The indexed files *loads*, written in *loader*, resolve to."""
@@ -155,7 +155,7 @@ class _PathIndex:
         for written in loads.urls:
             found.update(self._at(loader, written, bare_ok=True))
         for name in loads.classes:
-            found.update(self._by_suffixless(name))
+            found.update(p for p in self._by_suffixless(name) if p.endswith(_JVM_SUFFIXES))
         for computed in loads.computed:
             found.update(self._in_folder(loader, computed))
         for candidates in loads.sections:
@@ -200,30 +200,37 @@ class _PathIndex:
         return (self._repo_root / posixpath.dirname(path) / name).is_file()
 
     def _in_folder(self, loader: str, load: ComputedLoad) -> list[str]:
-        def matches(path: str) -> bool:
+        """The files of *load*'s folder whose computed key another file writes.
+
+        The nearest folder is chosen among those files, used or not, so a used
+        copy elsewhere never stands in for a dead one here.
+        """
+
+        def key(path: str) -> str | None:
             folder, name = posixpath.split(path)
-            return (
+            if not (
                 len(name) > len(load.prefix) + len(load.suffix)
                 and name.startswith(load.prefix)
                 and name.endswith(load.suffix)
                 and _is_dir_tail(folder, load.folder)
-            )
+            ):
+                return None
+            return name[len(load.prefix) : len(name) - len(load.suffix)]
 
-        hits = [p for p in self._judged if matches(p)]
-        return [p for p in _nearest(hits, loader) if self._is_named(p, load)]
+        keyed = {p: k for p in self._source_map if (k := key(p)) is not None}
+        named = self._named_keys(keyed)
+        hits = [p for p, k in keyed.items() if k in named.get(p, ())]
+        return [p for p in _nearest(hits, loader) if p in self._judged]
 
-    def _is_named(self, path: str, load: ComputedLoad) -> bool:
-        """Whether another file writes the computed part of *path*'s name."""
-        if path not in self._named:
-            name = posixpath.basename(path)
-            key = name[len(load.prefix) : len(name) - len(load.suffix)].encode()
-            whole = re.compile(rb"(?<![\w-])" + re.escape(key) + rb"(?![\w-])")
-            self._named[path] = any(
-                key in text and whole.search(text) is not None
-                for other, text in self._source_map.items()
-                if other != path
-            )
-        return self._named[path]
+    def _named_keys(self, keyed: dict[str, str]) -> dict[str, set[str]]:
+        """For each path, its key when a file other than itself writes that key."""
+        wanted = {k.encode() for k in keyed.values() if k}
+        writers = occurrence_files(self._source_map, wanted)
+        out: dict[str, set[str]] = {}
+        for path, k in keyed.items():
+            if k and set(writers.get(k.encode(), ())) - {path}:
+                out[path] = {k}
+        return out
 
     def _by_suffixless(self, written: str) -> list[str]:
         """The files at *written*, in every language the page shows a tab for."""

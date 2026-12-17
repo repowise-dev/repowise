@@ -262,6 +262,7 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".rst",
         ".topic",
         ".xml",
+        ".tld",  # a JSP tag library names its tag classes
     }
 )
 

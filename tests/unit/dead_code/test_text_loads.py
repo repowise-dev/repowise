@@ -185,3 +185,20 @@ def test_a_descriptor_or_jsp_names_a_class_in_the_default_package(tmp_path: Path
     }
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
     assert dead == {f"{classes}/Unused.java"}
+
+
+def test_a_commented_out_bean_and_a_same_named_script_load_nothing(tmp_path: Path) -> None:
+    files = {
+        "src/main/webapp/WEB-INF/beans.xml": '<!-- <bean class="org.acme.Old"/> -->\n<bean class="org.acme.Widget"/>',
+        "src/main/java/org/acme/Old.java": "package org.acme;\npublic class Old {}\n",
+        "src/main/java/org/acme/Widget.java": "package org.acme;\npublic class Widget {}\n",
+        "web/org/acme/Widget.js": _SCRIPT,
+    }
+    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
+    assert "src/main/java/org/acme/Old.java" in dead
+    assert "web/org/acme/Widget.js" in dead
+    assert "src/main/java/org/acme/Widget.java" not in dead
+
+
+def test_an_unclosed_comment_is_read_in_linear_time() -> None:
+    assert page_loads(b"<!--js" * 200_000).paths == set()
