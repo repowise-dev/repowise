@@ -5,7 +5,8 @@ Four kinds of file have no caller in source and are used all the same:
 * a polyfill the compiler looks up by name (``IsExternalInit`` is what an
   ``init`` accessor or a ``record`` compiles against on an older framework);
 * a marker a source generator reads from the compilation (Vogen's
-  ``[EfCoreConverter<T>]`` class is the generator's input);
+  ``[EfCoreConverter<T>]`` class is the generator's input, as is a class
+  carrying an attribute the repository's own ``[Generator]`` looks up by name);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
   ``[Generator]``, ``[DiagnosticAnalyzer]`` or code fix, an MSBuild task a
   project's ``<UsingTask>`` names, a class a project property names by full
@@ -117,6 +118,9 @@ _TRIGGER_PARAMETER_RE = re.compile(r"[\[,]\s*(?:[\w.]+\.)?\w+Trigger(?:Attribute
 #: implementing a contract is rooted too, which can only hide a finding.
 _SERVICE_CONTRACT_ATTRIBUTE = "ServiceContract"
 _WCF_CLIENT_BASES = frozenset({"ClientBase", "DuplexClientBase"})
+
+#: A string naming an attribute class, as a generator looks one up.
+_ATTRIBUTE_NAME_LITERAL = re.compile(r'"((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Attribute)"')
 
 # A ``partial class Name;`` has no body, so the parser reports no symbol for
 # it and the marker has to be read from the text.
@@ -345,7 +349,10 @@ def _is_file_based_app(parsed: Any) -> bool:
 
 
 def _is_consumed_file(
-    parsed: Any, contracts: frozenset[str], markup: frozenset[str] = frozenset()
+    parsed: Any,
+    contracts: frozenset[str],
+    markup: frozenset[str] = frozenset(),
+    markers: frozenset[str] = frozenset(),
 ) -> bool:
     if _is_file_based_app(parsed):
         return True
@@ -371,7 +378,9 @@ def _is_consumed_file(
         for name in _NAMESPACE_LOADED_ATTRIBUTES.get(imp.module_path, ())
     )
     return all(
-        _is_consumed(s, modules, parsed.symbols, services, hosted, attributes) for s in types
+        _is_consumed(s, modules, parsed.symbols, services, hosted, attributes)
+        or any(_attribute_name(d) in markers for d in s.decorators)
+        for s in types
     )
 
 
@@ -382,11 +391,31 @@ def consumed_files(parsed_files: dict[str, Any], markup: frozenset[str] = frozen
     ``_hosted_classes``).
     """
     contracts = _service_contracts(parsed_files)
+    markers = _own_generator_markers(parsed_files)
     return [
         path
         for path, parsed in parsed_files.items()
-        if parsed.file_info.language == _LANGUAGE and _is_consumed_file(parsed, contracts, markup)
+        if parsed.file_info.language == _LANGUAGE
+        and _is_consumed_file(parsed, contracts, markup, markers)
     ]
+
+
+def _own_generator_markers(parsed_files: dict[str, Any]) -> frozenset[str]:
+    """Attributes the repository's own source generators look for, without the suffix.
+
+    A Roslyn generator finds its input by the attribute's full name
+    (``ForAttributeWithMetadataName("Ns.GeneratedCommandAttribute", ...)``), so a
+    class carrying it is the generator's input though no source names it.
+    """
+    names: set[str] = set()
+    for parsed in parsed_files.values():
+        if parsed.file_info.language != _LANGUAGE or not any(
+            _attribute_name(d) == "Generator" for sym in parsed.symbols for d in sym.decorators
+        ):
+            continue
+        for literal in _ATTRIBUTE_NAME_LITERAL.findall(read_text(parsed, encoding="utf-8-sig")):
+            names.add(literal.rsplit(".", 1)[-1].removesuffix("Attribute"))
+    return frozenset(names)
 
 
 def _mark_roots(

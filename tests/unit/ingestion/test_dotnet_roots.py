@@ -438,3 +438,14 @@ def test_a_class_a_project_property_names_by_full_name_is_a_root(tmp_path: Path)
         tmp_path, {"Module.props": props, "Factory.cs": factory, "OtherFactory.cs": other}
     )
     assert "Factory.cs" in roots and "OtherFactory.cs" not in roots
+
+
+def test_input_of_the_repositorys_own_generator_is_a_root(tmp_path: Path) -> None:
+    generator = (
+        "namespace Gen;\n[Generator]\npublic sealed class CommandGenerator : IIncrementalGenerator {\n"
+        '    void Init(C c) => c.ForAttributeWithMetadataName("App.GeneratedCommandAttribute", null, null);\n}\n'
+    )
+    action = "namespace App;\n[GeneratedCommand]\ninternal sealed class RedoAction { }\n"
+    other = "namespace App;\n[Serializable]\ninternal sealed class Leftover { }\n"
+    roots = _roots(tmp_path, {"Gen.cs": generator, "Redo.cs": action, "Leftover.cs": other})
+    assert "Redo.cs" in roots and "Leftover.cs" not in roots
