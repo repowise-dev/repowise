@@ -2140,3 +2140,25 @@ def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:
     assert code_origin("services/billing/buildSrc/src/main/kotlin/Deps.kt") == "tooling"
     assert code_origin("scripts-data/setup.apex") == "tooling"
     assert code_origin("force-app/main/classes/Setup.cls") == "production"
+
+
+def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
+    source = "src/main/java/org/acme/docs/Example.java"
+    root = _repo(
+        tmp_path,
+        {
+            f"documentation/acme-docs/{source}": "class E {}",
+            "documentation/acme-docs/src/docs/antora/modules/ROOT/pages/index.adoc": "= Docs",
+            f"framework-docs/{source}": "class E {}",
+            "framework-docs/antora.yml": "name: framework",
+            f"openapi-docs/{source}": "class E {}",
+            f"core/{source}": "class E {}",
+            "core/src/docs/index.adoc": "= Core",
+        },
+    )
+    assert _origin_in(root, f"documentation/acme-docs/{source}") == "docs_example"
+    assert _origin_in(root, f"framework-docs/{source}") == "docs_example"
+    # Named for docs but no pages: a product module that serves API docs.
+    assert _origin_in(root, f"openapi-docs/{source}") == "production"
+    # Pages but not named for docs: the module ships.
+    assert _origin_in(root, f"core/{source}") == "production"
