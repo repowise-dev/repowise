@@ -458,3 +458,55 @@ def test_the_worker_job_hands_its_clones_to_the_detector(monkeypatch, tmp_path) 
     job = file_evaluator.ExtractMethodJob(str(path), "cobol", "DEMO.cbl", source, [], (clone,))
     file_evaluator.run_extract_method_job(job)
     assert seen and seen[0].clones == [clone]
+
+
+def test_the_new_paragraph_never_splits_a_paragraph_from_its_exit() -> None:
+    # Nothing performs WORK-PARA THRU WORK-PARA-EXIT here, but the pair is
+    # written for one: a paragraph between them would run inside that range.
+    main = ("       MAIN-PARA.", "           PERFORM WORK-PARA", "           GOBACK.")
+    source = _program(*main, *_WORK, *_LOG)
+    assert "WORK-PARA" not in _sealed_names(source, "WORK-PARA")
+    place = xp.placement(_procedures(source)["WORK-PARA"])
+    assert place is None or place.after != "WORK-PARA"
+
+
+@pytest.mark.parametrize("exit_name", ["VALIDATE-EXIT", "9000-EXIT"])
+def test_a_paragraph_between_a_jump_and_its_exit_is_no_boundary(exit_name: str) -> None:
+    # VALIDATE jumps over VALIDATE-ERROR to the exit it shares with it, by its
+    # own name or by a numbered one.
+    source = _program(
+        *_MAIN,
+        *_WORK,
+        "       VALIDATE.",
+        "           SET WS-OK TO TRUE",
+        f"           GO TO {exit_name}.",
+        "       VALIDATE-ERROR.",
+        "           SET WS-BAD TO TRUE.",
+        f"       {exit_name}.",
+        "           EXIT.",
+        *_LOG,
+    )
+    sealed = _sealed_names(source, "WORK-PARA")
+    assert not {"VALIDATE", "VALIDATE-ERROR"} & sealed
+
+
+def test_a_paragraph_with_no_exit_partner_keeps_its_boundary() -> None:
+    # LOG-IT has no exit paragraph and MAIN-PARA ends in GOBACK: the boundary
+    # after it stays, as does the one after WORK-PARA-EXIT.
+    sealed = _sealed_names(_program(*_MAIN, *_WORK, *_LOG, *_attrs()), "WORK-PARA")
+    assert {"MAIN-PARA", "WORK-PARA-EXIT"} <= sealed
+
+
+def test_a_program_with_sections_keeps_its_boundaries() -> None:
+    # The entry section is never performed and the range returns at its exit:
+    # the new paragraph follows WORK-PARA-EXIT, inside the host's section.
+    source = _program(
+        "       MAIN-SEC SECTION.",
+        "       MAIN-PARA.",
+        "           PERFORM WORK-PARA THRU WORK-PARA-EXIT",
+        "           GOBACK.",
+        *_WORK,
+        *_LOG,
+    )
+    place = xp.placement(_procedures(source)["WORK-PARA"])
+    assert place is not None and place.after == "WORK-PARA-EXIT"
