@@ -10,12 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
-
-### Added
-
-- A Maven module that deploys provides its public Java types and members as `code` contracts in a workspace, and an import of one in another repo consumes it, so a removed method names the repos that import its type. Kotlin files and modules with a `module-info.java` publish nothing. A `pom.xml` no longer counts as an unsupported manifest.
-
 ## [0.64.1] - 2026-12-11
 
 repowise 0.64.1 makes the security scanner quieter and gives you two ways to answer a finding: turn a kind off for the repository, or dismiss one finding with a reason that is committed with the code. Stored scans rescan on the next `repowise update`.
