@@ -1137,6 +1137,132 @@ class TestNestedGitignore:
         # b/artifacts is not excluded — different directory, no .gitignore there
         assert any("keep.py" in p for p in paths)
 
+    def test_nested_gitignore_applies_below_its_own_directory(self, tmp_path: Path) -> None:
+        # Git matches a nested .gitignore against every path under its
+        # directory, relative to it, not only against its direct children.
+        pkg = tmp_path / "pkg"
+        (pkg / "src" / "gen").mkdir(parents=True)
+        (pkg / "docs" / "build").mkdir(parents=True)
+        (pkg / ".gitignore").write_text(
+            "gen/\n*.generated.ts\nsrc/local_settings.py\ndocs/build/\n"
+        )
+        (pkg / "src" / "main.py").write_text("pass")
+        (pkg / "src" / "gen" / "out.py").write_text("pass")
+        (pkg / "src" / "types.generated.ts").write_text("export type T = string;")
+        (pkg / "src" / "local_settings.py").write_text("pass")
+        (pkg / "docs" / "build" / "page.py").write_text("pass")
+        traverser = FileTraverser(tmp_path)
+        paths = {f.path for f in traverser.traverse()}
+        assert paths == {"pkg/src/main.py"}
+        assert traverser.dir_chain_skipped(Path("pkg/src/gen"))
+        assert traverser.dir_chain_skipped(Path("pkg/docs/build"))
+
+    def test_deeper_nested_gitignore_negation_wins(self, tmp_path: Path) -> None:
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("*.py\n")
+        (pkg / "src" / ".gitignore").write_text("!keep.py\n")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (pkg / "src" / "drop.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/keep.py"}
+
+    @pytest.mark.parametrize(
+        ("rules", "kept"),
+        [
+            ("src/gen/**\n!src/gen/keep.py\n", {"pkg/src/gen/keep.py"}),
+            ("src/gen/\n!src/gen/**\n", set()),
+        ],
+    )
+    def test_a_double_star_rule_names_the_contents_not_the_directory(
+        self, tmp_path: Path, rules: str, kept: set[str]
+    ) -> None:
+        gen = tmp_path / "pkg" / "src" / "gen"
+        gen.mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text(rules)
+        (gen / "keep.py").write_text("pass")
+        (gen / "drop.py").write_text("pass")
+        assert {f.path for f in FileTraverser(tmp_path).traverse()} == kept
+
+    def test_nested_gitignore_negation_overrides_root_rule(self, tmp_path: Path) -> None:
+        # A nested .gitignore outranks the root one in git.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("!keep.py\n")
+        (pkg / "keep.py").write_text("pass")
+        (pkg / "drop.py").write_text("pass")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (tmp_path / "keep.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/keep.py", "pkg/src/keep.py"}
+
+    def test_nested_dir_negation_does_not_reinclude_files_under_a_root_file_rule(
+        self, tmp_path: Path
+    ) -> None:
+        # `!src/` matches the directory only. Git still applies the root `*.py`
+        # to the files inside it, so `git status` ignores pkg/src/a.py.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        (tmp_path / "pkg" / "src").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("!src/\n")
+        (tmp_path / "pkg" / "src" / "a.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "a.md").write_text("# a")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert "pkg/src/a.py" not in paths
+        assert "pkg/src/a.md" in paths
+
+    def test_nested_negation_cannot_reach_into_a_dir_a_root_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # Git never descends into an excluded directory, so `!out.py` on the
+        # file cannot bring back pkg/src/gen/out.py, tracked sibling or not.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/main.py"}
+
+    def test_nested_negation_cannot_reach_into_a_kept_ignored_dir(self, tmp_path: Path) -> None:
+        # The same layout with a tracked file in gen/: the directory is walked
+        # for it, but git still ignores the untracked out.py beside it.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "gen" / "tracked.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
+
+    def test_deeper_negation_cannot_reach_into_a_kept_dir_a_shallower_nested_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # pkg/.gitignore excludes gen/; pkg/src/.gitignore's `!out.py` is
+        # deeper but cannot re-include a file whose directory is excluded.
+        src = tmp_path / "pkg" / "src"
+        (src / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("gen/\n")
+        (src / ".gitignore").write_text("!out.py\n")
+        (src / "gen" / "out.py").write_text("pass")
+        (src / "gen" / "tracked.py").write_text("pass")
+        (src / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
+
     def test_nested_gitignore_and_repowise_ignore_merge(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"
         pkg.mkdir()
