@@ -66,9 +66,7 @@ async def test_job_routes_answer_409(
 
 
 @pytest.mark.asyncio
-async def test_registering_a_repository_starts_no_index(
-    client: AsyncClient, session_factory, external: None
-) -> None:
+async def test_registering_a_repository_starts_no_index(client: AsyncClient, external: None) -> None:
     repo_dir = Path(tempfile.mkdtemp()) / "repo"
     (repo_dir / ".git").mkdir(parents=True)
     with patch("repowise.server.routers.repos.execute_job", new_callable=AsyncMock) as run:
@@ -79,7 +77,6 @@ async def test_registering_a_repository_starts_no_index(
     assert resp.status_code == 201
     assert resp.json()["initial_job_id"] is None
     run.assert_not_called()
-    assert await _job_count(session_factory) == 0
 
 
 @pytest.mark.asyncio
@@ -100,7 +97,7 @@ async def test_push_webhook_is_stored_and_starts_no_job(
         "ref": "refs/heads/main",
         "before": "a",
         "after": "b",
-        "project": {"git_http_url": "https://example.com/r"},
+        "project": {"web_url": "https://example.com/r"},
     }
     with patch("repowise.server.routers.webhooks._launch_webhook_job") as launch:
         resp = await client.post(

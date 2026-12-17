@@ -31,8 +31,8 @@ EXTERNAL_INDEXER_ENV = "REPOWISE_EXTERNAL_INDEXER"
 def external_indexer() -> bool:
     """Whether another process keeps the index current, so this server starts no index job.
 
-    Read on every call, so a test or an operator can change it without
-    rebuilding the app.
+    The routes read it on every request. The poll reads it once, when the
+    scheduler is set up at server start.
     """
     return flag(os.environ.get(EXTERNAL_INDEXER_ENV), False)
 
