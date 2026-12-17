@@ -216,6 +216,30 @@ def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) ->
     assert calls and calls[0]["require_ancestor"] is False
 
 
+def test_update_dry_run_in_an_unindexed_worktree_writes_nothing(
+    base_repo: Path, tmp_path: Path
+) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome, run_update
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+
+    outcome = run_update(
+        path=str(wt),
+        provider_name=None,
+        model=None,
+        since=None,
+        reasoning=None,
+        cascade_budget=None,
+        dry_run=True,
+        workspace=False,
+        no_workspace=True,
+        repo_alias=None,
+    )
+
+    assert outcome == UpdateOutcome.DRY_RUN
+    assert not (wt / ".repowise").exists()
+
+
 def test_refused_seed_does_not_promise_a_full_init(
     base_repo: Path, tmp_path: Path, monkeypatch
 ) -> None:
