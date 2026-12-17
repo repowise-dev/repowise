@@ -755,45 +755,18 @@ def _last_workers(args: Sequence[str]) -> tuple[tuple[str, ...], str] | None:
 
 def _pytest_addopts(repo_root: Path) -> tuple[str, list[str]]:
     """The repository root's pytest config pytest would use and its ``addopts`` words."""
-    import tomllib
-
     from repowise.core.pytest_roots import PYTEST_CONFIG_SECTIONS, pytest_options
 
-    found = _pytest_toml_addopts(repo_root)
-    if found is not None:
-        return found
     for config, _section in PYTEST_CONFIG_SECTIONS:
         try:
             text = (repo_root / config).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         options = pytest_options(config, text)
-        if config == "pyproject.toml" and options is None:
-            # pytest 9's native table: [tool.pytest] addopts = [...]
-            try:
-                native = tomllib.loads(text).get("tool", {}).get("pytest", {})
-            except tomllib.TOMLDecodeError:
-                native = {}
-            options = native if isinstance(native, dict) and "addopts" in native else None
         if options is None:
             continue
         return config, _words(options.get("addopts"))
     return "", []
-
-
-def _pytest_toml_addopts(repo_root: Path) -> tuple[str, list[str]] | None:
-    """pytest 9's ``pytest.toml`` or ``.pytest.toml`` (read before every other
-    config; the table is ``[pytest]``) and its ``addopts`` words, if one is there."""
-    import tomllib
-
-    for config in ("pytest.toml", ".pytest.toml"):
-        try:
-            table = tomllib.loads((repo_root / config).read_text(encoding="utf-8")).get("pytest")
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-            continue
-        if isinstance(table, dict):
-            return config, _words(table.get("addopts"))
-    return None
 
 
 def _words(addopts: object) -> list[str]:
