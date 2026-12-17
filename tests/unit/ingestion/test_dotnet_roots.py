@@ -333,3 +333,43 @@ def test_a_directive_that_names_no_class_roots_nothing(tmp_path: Path) -> None:
     markup = '<%@ Application Language="C#" %>\n'
     roots = _roots(tmp_path, {"Global.asax": markup, "Global.asax.cs": GLOBAL_ASAX_CS})
     assert "Global.asax.cs" not in roots
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "DiagnosticAnalyzer(LanguageNames.CSharp)",
+        "ExportCodeFixProvider(LanguageNames.CSharp)",
+        "ExportCodeRefactoringProvider(LanguageNames.CSharp)",
+        'Register("SceneDelegate")',
+    ],
+    ids=["analyzer", "code-fix", "refactoring", "apple-register"],
+)
+def test_class_a_compiler_ide_or_runtime_loads_is_a_root(tmp_path: Path, attribute: str) -> None:
+    text = f"namespace App;\n[{attribute}]\npublic sealed class Loaded {{ }}\n"
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+TASK_CS = (
+    "using Microsoft.Build.Utilities;\nnamespace Build.Tasks;\n"
+    "public class EmojiDataTask : Task { public override bool Execute() => true; }\n"
+)
+
+
+@pytest.mark.parametrize(
+    "task_name", ["EmojiDataTask", "Build.Tasks.EmojiDataTask"], ids=["short", "qualified"]
+)
+def test_msbuild_task_a_project_uses_is_a_root(tmp_path: Path, task_name: str) -> None:
+    project = (
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        f'  <UsingTask TaskName="{task_name}" AssemblyFile="..\\Tasks\\bin\\Tasks.dll" />\n'
+        "</Project>\n"
+    )
+    roots = _roots(tmp_path, {"App.csproj": project, "EmojiDataTask.cs": TASK_CS})
+    assert "EmojiDataTask.cs" in roots
+
+
+def test_msbuild_task_no_project_names_is_not_a_root(tmp_path: Path) -> None:
+    project = '<Project>\n  <UsingTask TaskName="Build.Tasks.OtherTask" AssemblyFile="t.dll" />\n</Project>\n'
+    roots = _roots(tmp_path, {"Directory.Build.targets": project, "EmojiDataTask.cs": TASK_CS})
+    assert "EmojiDataTask.cs" not in roots

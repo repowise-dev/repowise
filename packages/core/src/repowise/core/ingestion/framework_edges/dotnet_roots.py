@@ -7,7 +7,8 @@ Four kinds of file have no caller in source and are used all the same:
 * a marker a source generator reads from the compilation (Vogen's
   ``[EfCoreConverter<T>]`` class is the generator's input);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
-  ``[Generator]``, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
+  ``[Generator]``, ``[DiagnosticAnalyzer]`` or code fix, an MSBuild task a
+  project's ``<UsingTask>`` names, an Apple ``[Register]`` class, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
   Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
   ``.svc`` file or ``web.config`` names it, never a C# source);
@@ -65,11 +66,23 @@ _GENERATOR_MARKER_ATTRIBUTES: dict[str, frozenset[str]] = {
 }
 
 #: Attributes whose class a host finds by reflection: PowerShell creates a
-#: ``[Cmdlet]`` class when its verb-noun runs, and the compiler loads a Roslyn
-#: ``[Generator]`` (an ``ISourceGenerator`` or ``IIncrementalGenerator``).
+#: ``[Cmdlet]`` class when its verb-noun runs, the compiler loads a Roslyn
+#: ``[Generator]`` (an ``ISourceGenerator`` or ``IIncrementalGenerator``) and
+#: ``[DiagnosticAnalyzer]`` from an analyzer project, the IDE its code fixes and
+#: refactorings, and the Objective-C runtime of iOS and Mac Catalyst a
+#: ``[Register("Name")]`` class (a ``SceneDelegate`` that ``Info.plist`` names).
 #: Matched by bare name, with or without the ``Attribute`` suffix.
 _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
-    _LANGUAGE: frozenset({"Cmdlet", "Generator"})
+    _LANGUAGE: frozenset(
+        {
+            "Cmdlet",
+            "Generator",
+            "DiagnosticAnalyzer",
+            "ExportCodeFixProvider",
+            "ExportCodeRefactoringProvider",
+            "Register",
+        }
+    )
 }
 
 #: BenchmarkDotNet runs every class that has a method carrying one of these.
@@ -114,6 +127,15 @@ _DIRECTIVE_HEAD_CHARS = 512
 _MARKUP_FILES = ("*.asax", "*.aspx", "*.ascx", "*.ashx", "*.asmx", "*.master")
 _MARKUP_CLASS_RE = re.compile(
     r"""<%@\s*\w+\b[^%]*?\b(?:Inherits|Class)\s*=\s*["']([\w.]+)["']""", re.IGNORECASE
+)
+#: MSBuild files, and the ``<UsingTask TaskName="...">`` that loads a task class
+#: from a built assembly, by short or fully qualified name.
+_PROJECT_FILES = ("*.csproj", "*.vbproj", "*.props", "*.targets")
+_USING_TASK_RE = re.compile(r"""<UsingTask\b[^>]*?\bTaskName\s*=\s*["']([\w.]+)["']""")
+#: Files that name the class a host runs, and the pattern reading each name.
+_HOST_NAMING_FILES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
+    (_MARKUP_FILES, _MARKUP_CLASS_RE),
+    (_PROJECT_FILES, _USING_TASK_RE),
 )
 #: Controllers the System.Web routing discovers by name.
 _CLASSIC_CONTROLLER_NAMESPACES = ("System.Web.Mvc", "System.Web.Http")
@@ -199,22 +221,26 @@ def _wcf_services(parsed: Any, contracts: frozenset[str]) -> set[str]:
     return services.union(*(implemented[name] for name in services))
 
 
-def _markup_classes(ctx: ResolverContext) -> frozenset[str]:
-    """Fully qualified classes the repository's System.Web markup names."""
+def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
+    """Classes the repository's System.Web markup and MSBuild ``<UsingTask>`` name.
+
+    Markup names a class fully qualified; a task is named either way.
+    """
     if ctx.repo_path is None:
         return frozenset()
     names: set[str] = set()
-    for markup in glob_via(
-        getattr(ctx, "walk_snapshot", None),
-        ctx.repo_path,
-        _MARKUP_FILES,
-        prune_nested_git=ctx.prune_nested_git,
-    ):
-        try:
-            text = markup.read_text(encoding="utf-8-sig", errors="ignore")
-        except OSError:
-            continue
-        names.update(_MARKUP_CLASS_RE.findall(text))
+    for patterns, naming in _HOST_NAMING_FILES:
+        for found in glob_via(
+            getattr(ctx, "walk_snapshot", None),
+            ctx.repo_path,
+            patterns,
+            prune_nested_git=ctx.prune_nested_git,
+        ):
+            try:
+                text = found.read_text(encoding="utf-8-sig", errors="ignore")
+            except OSError:
+                continue
+            names.update(naming.findall(text))
     return frozenset(names)
 
 
@@ -235,7 +261,7 @@ def _is_consumed(
 ) -> bool:
     namespace = _namespace_of(sym, modules)
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
-    if qualified in _COMPILER_CONSUMED_TYPES[_LANGUAGE] or qualified in hosted:
+    if qualified in _COMPILER_CONSUMED_TYPES[_LANGUAGE] or {qualified, sym.name} & hosted:
         return True
     markers = _GENERATOR_MARKER_ATTRIBUTES[_LANGUAGE]
     if any(bare_type_name(d) in markers for d in sym.decorators):
@@ -293,7 +319,8 @@ def consumed_files(
 ) -> list[str]:
     """C# files the compiler or a tool uses with no reference in source.
 
-    *markup* is the classes System.Web markup names (see ``_markup_classes``).
+    *markup* is the classes System.Web markup and MSBuild tasks name (see
+    ``_hosted_classes``).
     """
     contracts = _service_contracts(parsed_files)
     return [
@@ -307,7 +334,7 @@ def consumed_files(
 def _mark_roots(
     graph: nx.DiGraph, parsed_files: dict[str, Any], path_set: set[str], ctx: ResolverContext
 ) -> None:
-    for path in consumed_files(parsed_files, _markup_classes(ctx)):
+    for path in consumed_files(parsed_files, _hosted_classes(ctx)):
         node = graph.nodes.get(path)
         if path in path_set and node is not None:
             node["is_reachability_root"] = True
