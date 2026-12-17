@@ -53,12 +53,17 @@ _GIT_FAILURES = (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSErr
 _FALLBACK_BASES = ("main", "master")
 
 
-def _read(repo_path: str, args: list[str]) -> str:
-    """One git call, stripped stdout, ``""`` when git cannot answer."""
+def _read_raw(repo_path: str, args: list[str]) -> str:
+    """One git call without stripping whitespace, ``""`` when git cannot answer."""
     try:
-        return _git(args, cwd=repo_path, check=False).strip()
+        return _git(args, cwd=repo_path, check=False)
     except _GIT_FAILURES:
         return ""
+
+
+def _read(repo_path: str, args: list[str]) -> str:
+    """One git call, stripped stdout, ``""`` when git cannot answer."""
+    return _read_raw(repo_path, args).strip()
 
 
 @dataclass(frozen=True)
@@ -309,8 +314,8 @@ def refs_merged_into(repo_path: str, rev: str) -> set[str]:
 def changed_files(repo_path: str, base: str, head: str) -> list[str]:
     """Paths ``head`` changed since it forked from ``base``, sorted and deduped."""
     # Three dots: what head did, not what base did in the meantime.
-    out = _read(repo_path, ["diff", "--name-only", f"{base}...{head}"])
-    return sorted({line.strip() for line in out.splitlines() if line.strip()})
+    out = _read_raw(repo_path, ["diff", "--name-only", "-z", f"{base}...{head}"])
+    return sorted({p for p in out.split("\0") if p})
 
 
 def _short_ref(name: str) -> str:
@@ -319,6 +324,30 @@ def _short_ref(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix) :]
     return name
+
+
+def _parse_files_by_ref(out: str) -> dict[str, frozenset[str]]:
+    """Parse ``git log -z --source --format=format:%S --name-only`` output.
+
+    Each commit starts with ``<ref>`` (never containing a newline or NUL).
+    When the commit touched files, Git appends ``\\n<path1>\\0...\\0`` followed
+    by the commit separator ``\\0``; an empty commit ends right at ``\\0``.
+    """
+    by_ref: dict[str, set[str]] = {}
+    current: set[str] | None = None
+    for token in out.split("\0"):
+        if not token:
+            current = None
+            continue
+        if current is not None:
+            current.add(token)
+            continue
+        ref, sep, first_path = token.partition("\n")
+        paths = by_ref.setdefault(_short_ref(ref.strip()), set())
+        if sep and first_path:
+            paths.add(first_path)
+            current = paths
+    return {name: frozenset(paths) for name, paths in by_ref.items()}
 
 
 def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, frozenset[str]]:
@@ -330,18 +359,11 @@ def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, fr
     """
     if not refs:
         return {}
-    out = _read(
+    out = _read_raw(
         repo_path,
-        ["log", "--source", "--format=%x00%S", "--name-only", *refs, f"^{base}"],
+        ["log", "-z", "--source", "--format=format:%S", "--name-only", *refs, f"^{base}"],
     )
-    by_ref: dict[str, set[str]] = {}
-    for block in out.split("\x00")[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        paths = by_ref.setdefault(_short_ref(lines[0].strip()), set())
-        paths.update(line.strip() for line in lines[1:] if line.strip())
-    return {name: frozenset(paths) for name, paths in by_ref.items()}
+    return _parse_files_by_ref(out)
 
 
 def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]]:

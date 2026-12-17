@@ -66,6 +66,14 @@ class MSBuildProject:
     project_references: list[Path] = field(default_factory=list)  # absolute paths to referenced .csproj
     package_references: set[str] = field(default_factory=set)  # NuGet package ids
     project_usings: set[str] = field(default_factory=set)  # <Using Include="X"/> namespaces
+    #: The project's ``Sdk`` attribute (``Microsoft.NET.Sdk.Web``).
+    sdk: str = ""
+    #: ``<Using Include="N.T" Alias="A"/>`` as ``{A: {N.T}}`` (items under different
+    #: conditions may give one alias two), the targets of ``Static="true"``
+    #: items, and what ``<Using Remove="X"/>`` takes away.
+    using_aliases: dict[str, set[str]] = field(default_factory=dict)
+    static_usings: set[str] = field(default_factory=set)
+    removed_usings: set[str] = field(default_factory=set)
     #: Explicit ``<Compile Include>`` items, ``/``-separated and unevaluated. A
     #: file linked in from outside the project directory (``..\Shared\X.cs``,
     #: ``$(CommonPath)X.cs``) belongs to this project too, which the directory
@@ -192,6 +200,21 @@ def _add_project_reference(project: MSBuildProject, elem: ET.Element) -> None:
         project.project_references.append((project.project_dir / rel).resolve())
 
 
+def _add_using(project: MSBuildProject, elem: ET.Element) -> None:
+    # <Using Include="X"/> is the C# form, <Import Include="X"/> the VB one;
+    # MSBuild's own <Import Project="..."/> carries no Include.
+    if removed := elem.get("Remove"):
+        project.removed_usings.update(ns.strip() for ns in removed.split(";"))
+    include = (elem.get("Include") or "").strip()
+    if not include:
+        return
+    project.project_usings.add(include)
+    if alias := elem.get("Alias"):
+        project.using_aliases.setdefault(alias.strip(), set()).add(include)
+    elif _bool(elem.get("Static")):
+        project.static_usings.add(include)
+
+
 #: A version a condition decides. Read as a property nothing sets, so it
 #: expands to None, and unlike None it never falls back to the central version.
 _SET_BY_CONDITION = "$(set_by_condition)"
@@ -311,8 +334,9 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
         return None
 
     project = MSBuildProject(path=csproj_path.resolve(), project_dir=csproj_path.parent.resolve())
+    project.sdk = root.get("Sdk") or ""
     project.sdk_style = _is_sdk_style(root)
-    project.is_test_project = True if "mstest.sdk" in (root.get("Sdk") or "").lower() else None
+    project.is_test_project = True if "mstest.sdk" in project.sdk.lower() else None
     conditioned = conditioned_ids(root)
     varying = _build_dependent_ids(root)
 
@@ -333,11 +357,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
             version = None if id(elem) in varying else _own_version(elem, varying)
             project.central_versions.setdefault(pkg.strip().casefold(), set()).add(version)
         elif tag in ("Using", "Import"):
-            # <Using Include="X"/> is the C# form, <Import Include="X"/> the VB
-            # one; MSBuild's own <Import Project="..."/> carries no Include.
-            ns = elem.get("Include")
-            if ns:
-                project.project_usings.add(ns.strip())
+            _add_using(project, elem)
         elif tag == "PropertyGroup":  # a conditioned group adds only its target framework
             _collect_properties(project, elem, conditioned, varying, lines)
 
@@ -478,6 +498,14 @@ def _shared_props(
     if path not in cache:
         cache[path] = parse_csproj(path)
     return cache[path]
+
+
+def effective_properties(
+    project: MSBuildProject, repo_root: Path, cache: SharedProps
+) -> dict[str, str]:
+    """*project*'s literal properties over those of the nearest ``Directory.Build.props``."""
+    shared = _shared_props(project, repo_root, cache)
+    return {**(shared.properties if shared else {}), **project.properties}
 
 
 CENTRAL_PACKAGES = "Directory.Packages.props"

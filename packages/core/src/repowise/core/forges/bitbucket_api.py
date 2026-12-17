@@ -21,12 +21,12 @@ from urllib.parse import quote
 
 import httpx
 
+from . import rest
 from .rest import ForgeApi, ForgeApiError
 
 CLOUD_API = "https://api.bitbucket.org/2.0"
-#: Answers to an edit that mean "not this comment". Data Center refuses an edit
-#: of another account's comment with 401, Cloud with 403.
-NOT_OURS = frozenset({401, 403, 404})
+#: Data Center refuses an edit of another account's comment with 401, Cloud with 403.
+NOT_OURS = rest.NOT_OURS | {401}
 PAGE_SIZE = 100
 
 # A pull request's web address on Data Center (a project's or a user's
