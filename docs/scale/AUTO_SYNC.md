@@ -250,6 +250,12 @@ One update runs at a time. A second update that finds the lock held records
 its commit and exits, and the running update rolls forward to it. A lock left
 by a crashed update is cleared.
 
+The lock also holds between containers or machines that share the index volume,
+such as a server and an indexing worker. The holder touches the lock file every
+15 seconds. A lock from another container or machine stands until the touches
+stop for two minutes. On the same machine, a crashed holder's lock is cleared at
+once.
+
 | File | Purpose |
 |------|---------|
 | `.repowise/.update.lock` | Held by the running update. A workspace update uses `.repowise-workspace/.update.lock` |

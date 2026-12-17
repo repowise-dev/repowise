@@ -16,12 +16,10 @@ class TestClassForName:
         (tmp_path / "Loader.java").write_text(
             "package com.x;\n"
             "public class Loader {\n"
-            "  void load() { Class.forName(\"com.x.Plugin\"); }\n"
+            '  void load() { Class.forName("com.x.Plugin"); }\n'
             "}\n"
         )
-        (tmp_path / "Plugin.java").write_text(
-            "package com.x;\npublic class Plugin {}\n"
-        )
+        (tmp_path / "Plugin.java").write_text("package com.x;\npublic class Plugin {}\n")
         edges = JvmDynamicHints().extract(tmp_path)
         assert ("Loader.java", "Plugin.java", "class_forname") in _edges_to_pairs(edges)
 
@@ -39,18 +37,13 @@ class TestMockito:
         )
 
     def test_mockito_resolves_in_java(self, tmp_path: Path) -> None:
-        (tmp_path / "Svc.java").write_text(
-            "package x;\npublic class Svc {}\n"
-        )
+        (tmp_path / "Svc.java").write_text("package x;\npublic class Svc {}\n")
         (tmp_path / "SvcTest.java").write_text(
             "package x;\nimport static org.mockito.Mockito.mock;\n"
             "public class SvcTest {\n  Svc s = Mockito.mock(Svc.class);\n}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "SvcTest.java" and e.target == "Svc.java"
-            for e in edges
-        )
+        assert any(e.source == "SvcTest.java" and e.target == "Svc.java" for e in edges)
 
 
 class TestSpringBootRun:
@@ -61,7 +54,8 @@ class TestSpringBootRun:
         )
         edges = JvmDynamicHints().extract(tmp_path)
         assert any(
-            e.source == "Main.kt" and e.target == "MyApp.kt"
+            e.source == "Main.kt"
+            and e.target == "MyApp.kt"
             and e.hint_source.endswith("spring_boot_run")
             for e in edges
         )
@@ -69,9 +63,7 @@ class TestSpringBootRun:
 
 class TestMapStruct:
     def test_mappers_getmapper(self, tmp_path: Path) -> None:
-        (tmp_path / "UserMapper.java").write_text(
-            "package x;\npublic interface UserMapper {}\n"
-        )
+        (tmp_path / "UserMapper.java").write_text("package x;\npublic interface UserMapper {}\n")
         (tmp_path / "Caller.java").write_text(
             "package x;\nimport org.mapstruct.factory.Mappers;\n"
             "public class Caller {\n"
@@ -79,10 +71,7 @@ class TestMapStruct:
             "}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "Caller.java" and e.target == "UserMapper.java"
-            for e in edges
-        )
+        assert any(e.source == "Caller.java" and e.target == "UserMapper.java" for e in edges)
 
 
 class TestJacksonReadValue:
@@ -95,10 +84,7 @@ class TestJacksonReadValue:
             "}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "Parser.java" and e.target == "Dto.java"
-            for e in edges
-        )
+        assert any(e.source == "Parser.java" and e.target == "Dto.java" for e in edges)
 
 
 def test_classpath_resources_link_to_the_file_the_build_copies(tmp_path: Path) -> None:
@@ -151,3 +137,13 @@ def test_a_root_module_reads_its_own_classpath_copy(tmp_path: Path) -> None:
         (tmp_path / rel).write_text(text)
     edges = JvmDynamicHints().extract(tmp_path)
     assert {e.target for e in edges} == {"src/main/resources/app.js"}
+
+
+def test_a_bean_reaches_its_bean_info_by_name(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/Timer.java").write_text("package a;\npublic class Timer {}\n")
+    (tmp_path / "a/TimerBeanInfo.java").write_text("package a;\npublic class TimerBeanInfo {}\n")
+    (tmp_path / "a/BeanInfo.java").write_text("package a;\npublic class BeanInfo {}\n")
+    pairs = _edges_to_pairs(JvmDynamicHints().extract(tmp_path))
+    assert ("a/Timer.java", "a/TimerBeanInfo.java", "beaninfo") in pairs
+    assert not any(t == "a/BeanInfo.java" for _, t, _ in pairs)

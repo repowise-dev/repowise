@@ -848,8 +848,12 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
-def _prepare_repo(repo_path: Path) -> None:
-    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts."""
+def _prepare_repo(repo_path: Path, *, dry_run: bool = False) -> bool:
+    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts.
+
+    A dry run writes nothing. It only checks the seed, and returns True when an
+    unindexed worktree would be seeded, so the caller can report that and stop.
+    """
     # A fresh linked worktree seeds from its base checkout (best-effort).
     if not (repo_path / ".repowise" / "state.json").exists():
         from repowise.cli.worktree import (
@@ -862,11 +866,19 @@ def _prepare_repo(repo_path: Path) -> None:
         if wt_base is not None and base_is_seedable(wt_base):
             console.print(
                 f"[dim]\\[worktree][/dim] Unindexed linked worktree of {wt_base}; "
-                f"seeding its index."
+                f"{'checking its index for a seed' if dry_run else 'seeding its index'}."
             )
-            seed_index_from_base(
-                root=repo_path, repo_paths=[repo_path], seed_base=wt_base, require_ancestor=False
+            seeded = seed_index_from_base(
+                root=repo_path,
+                repo_paths=[repo_path],
+                seed_base=wt_base,
+                require_ancestor=False,
+                dry_run=dry_run,
             )
+            if dry_run:
+                return seeded
+    if dry_run:
+        return False
 
     ensure_repowise_dir(repo_path)
 
@@ -874,6 +886,7 @@ def _prepare_repo(repo_path: Path) -> None:
     from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
 
     inherit_workspace_distill_verdict(repo_path)
+    return False
 
 
 def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1488,9 +1501,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     )
     # A live owner is never evicted on age; say where to look instead.
     if lock_is_suspect(age):
-        advice = stuck_lock_advice(
-            existing_lock.get("pid"), log="[bold].repowise/.update.log[/bold]"
-        )
+        advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
@@ -2861,7 +2872,19 @@ def run_update(
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """The single-repo update, from preparing the checkout to the outcome."""
-    _prepare_repo(run.repo_path)
+    if _prepare_repo(run.repo_path, dry_run=opts.dry_run):
+        # The cost of a --full catch-up is planned from the copied index, which
+        # a dry run does not make, so it is named rather than priced.
+        then = (
+            "then rebuilt in full, pages written by a model included"
+            if opts.full
+            else "then caught up"
+        )
+        console.print(
+            f"[yellow]Dry run: this worktree's index would be copied from its base "
+            f"checkout and {then}. No changes made.[/yellow]"
+        )
+        return _emit_done(run, UpdateOutcome.DRY_RUN)
     if not opts.dry_run:
         # A moved or copied checkout still names its old path; adopt the store's
         # only row before any write keys on the new one and adds a second row.

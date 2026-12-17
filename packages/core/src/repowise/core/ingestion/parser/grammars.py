@@ -26,7 +26,8 @@ QUERIES_DIR = Path(__file__).parent.parent / "queries"
 
 @cache
 def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | None, str | None]:
-    """Compile and return (Query, None) or (None, error_str).
+    """Compile and return (Query, None), (None, error_str), or (Query, what it
+    left out) when the grammar rejects some patterns.
 
     Cached process-wide so preflight and parsing workers never recompile the same query.
     """
@@ -53,12 +54,116 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
         extra_scm = QUERIES_DIR / f"{grammar_tag}.scm"
         if extra_scm.exists():
             scm_text = scm_text + "\n" + extra_scm.read_text(encoding="utf-8")
-    try:
-        from tree_sitter import Query  # type: ignore[attr-defined]
+    from tree_sitter import Query  # type: ignore[attr-defined]
 
-        return Query(language, scm_text), None
+    try:
+        return Query(language, _copy(scm_text)), None
     except Exception as exc:
-        return None, str(exc)
+        return _compile_accepted_patterns(Query, language, scm_text, str(exc))
+
+
+def _copy(text: str) -> str:
+    """A new string with *text*'s value.
+
+    ``Query`` writes NULs over the newlines of a source it fails to compile,
+    so a text that is read again afterwards is never handed to it.
+    """
+    return text.encode("utf-8").decode("utf-8")
+
+
+def _compile_accepted_patterns(
+    query_type: type, language: Language, scm_text: str, error: str
+) -> tuple[object | None, str]:
+    """The query without the patterns *language* rejects, and what was dropped.
+
+    A grammar release can rename or remove a node type (tree-sitter-c-sharp
+    0.25 removed ``tuple_pattern``), and one unknown node fails the whole
+    query, which would leave every file of the language with no symbols. Each
+    top-level pattern is compiled alone and only the rejected ones are left
+    out, so the language keeps everything else. A rejected pattern raises
+    ``QueryError``, a ``ValueError``.
+    """
+    patterns = _top_level_patterns(scm_text)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for pattern in patterns:
+        try:
+            query_type(language, _copy(pattern))
+        except ValueError:
+            dropped.append(" ".join(pattern.split())[:120])
+        else:
+            kept.append(pattern)
+    if not kept or not dropped:
+        return None, error
+    try:
+        query = query_type(language, _copy("\n".join(kept)))
+    except ValueError:
+        return None, error
+    return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
+
+
+def _is_bare_wildcard(scm_text: str, index: int) -> bool:
+    """Whether the ``_`` at *index* is a wildcard pattern, not part of a capture name."""
+    before = scm_text[index - 1] if index else " "
+    after = scm_text[index + 1 : index + 2] or " "
+    return before.isspace() and not (after.isalnum() or after in "_-.")
+
+
+@cache
+def parser_dependency_versions() -> str:
+    """Installed tree-sitter bindings, grammar wheels and sqlglot, with versions.
+
+    Their release changes what a file parses to, so caches of parse output key
+    on it. A distribution whose metadata cannot be read is skipped.
+    """
+    from importlib.metadata import distributions
+
+    rows: set[tuple[str, str]] = set()
+    for dist in distributions():
+        try:
+            name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+            version = dist.version
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if name.startswith(_PARSER_DEPENDENCY_PREFIXES):
+            rows.add((name, version))
+    return repr(sorted(rows))
+
+
+#: Distributions that decide what a file parses to.
+_PARSER_DEPENDENCY_PREFIXES: tuple[str, ...] = ("tree-sitter", "repowise-grammars", "sqlglot")
+
+
+def _top_level_patterns(scm_text: str) -> list[str]:
+    """Each top-level pattern of a query, with the captures and quantifiers after it.
+
+    A pattern opens with ``(``, ``[``, a quoted token (``"+" @operator``) or the
+    ``_`` wildcard at depth 0 and runs to the next one. Comments (``;``) are skipped and a
+    bracket inside a string does not count.
+    """
+    starts: list[int] = []
+    depth = 0
+    index = 0
+    while index < len(scm_text):
+        char = scm_text[index]
+        if char == ";":
+            end = scm_text.find("\n", index)
+            index = len(scm_text) if end < 0 else end
+            continue
+        if char == '"':
+            if depth == 0:
+                starts.append(index)
+            index += 1
+            while index < len(scm_text) and scm_text[index] != '"':
+                index += 2 if scm_text[index] == "\\" else 1
+        elif char in "([" or (char == "_" and depth == 0 and _is_bare_wildcard(scm_text, index)):
+            if depth == 0:
+                starts.append(index)
+            depth += char != "_"
+        elif char in ")]":
+            depth -= 1
+        index += 1
+    return [scm_text[a:b] for a, b in zip(starts, [*starts[1:], len(scm_text)], strict=True)]
 
 
 @cache
@@ -73,8 +178,10 @@ def _load_compiled_query(lang: str, grammar_tag: str | None = None) -> object | 
     ERROR nodes.
     """
     query, err = _compile_query(lang, grammar_tag)
-    if err is not None:
+    if err is not None and query is None:
         log.warning("Failed to compile query", language=lang, error=err)
+    elif err is not None:
+        log.warning("Compiled query without patterns the grammar rejects", language=lang, error=err)
     return query
 
 
@@ -418,7 +525,9 @@ def missing_grammar_languages(language_tags: Iterable[str]) -> list[str]:
 def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]]:
     """Of *language_tags*, those whose tree-sitter queries fail to compile.
 
-    Scoped to what traversal discovered in the repo. Only checks languages with
+    A query that compiles without some patterns its grammar rejects is not
+    listed: its symbols are still extracted, and the loader logs what it left
+    out. Scoped to what traversal discovered in the repo. Only checks languages with
     a registered LanguageConfig and query file. Best-effort and bounded.
     """
     failed: list[tuple[str, str]] = []
@@ -429,15 +538,15 @@ def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]
             continue
         seen.add(tag)
 
-        _, err = _compile_query(tag)
-        if err is not None:
+        query, err = _compile_query(tag)
+        if query is None and err is not None:
             failed.append((tag, err))
             continue
 
         # Check grammar variants if applicable (e.g. tsx for typescript)
         if tag == "typescript":
-            _, tsx_err = _compile_query("typescript", grammar_tag="tsx")
-            if tsx_err is not None:
+            tsx_query, tsx_err = _compile_query("typescript", grammar_tag="tsx")
+            if tsx_query is None and tsx_err is not None:
                 failed.append((tag, f"tsx variant: {tsx_err}"))
 
     return sorted(failed, key=lambda x: x[0])

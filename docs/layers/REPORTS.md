@@ -207,8 +207,12 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 #### How to read them
 
 Every item says how it is known: `measured`, `inferred`, `declared` or `unresolved`.
-Missing evidence is reported as unresolved, never as a low score or a pass. Assessment
-items keep the OpenSSF Scorecard check shape, so existing tooling can read them. The
+Missing evidence is reported as unresolved, never as a low score or a pass. Code a layer
+does not judge counts as missing evidence: the dead-code section names production files in
+languages no pass judges (COBOL, for example) in an `unresolved` `dead-code:not-judged`
+item, and a repository with only such code gets an `unresolved` `dead-code` item instead
+of a finding count. Assessment items keep the OpenSSF Scorecard check shape, so existing
+tooling can read them. The
 change report ends with a method appendix that states what git alone cannot attest,
 such as a review that left no trace in the history.
 

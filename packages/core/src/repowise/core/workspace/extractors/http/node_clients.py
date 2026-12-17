@@ -139,6 +139,9 @@ class _Client:
     direct: bool = False  # the library itself, not an instance of it
 
 
+_NO_CLIENT = _Client(_Library(""), "")
+
+
 # `import x from 'm'`, `import x, { a, b as c } from 'm'`, `import { a } from 'm'`, `import * as x from 'm'`.
 _IMPORT_RE = re.compile(
     r"""import(?<![\w$]import)\s+(?:type\s+)?(?:(?P<default>[A-Za-z_$][\w$]*)\s*,?\s*)?"""
@@ -342,7 +345,40 @@ def _imported_and_global_clients(
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
+    if clients:
+        _bind_wrapped_clients(content, clients)
     return clients
+
+
+# `const superagent = superagentPromise(_superagent, Promise)`: a call handed the library.
+_WRAPPED_CLIENT_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$.]*\s*\("
+)
+
+
+def _bind_wrapped_clients(content: str, clients: dict[str, _Client]) -> None:
+    """Bind a name to the client a call returns when the call is handed the library itself.
+
+    Promise adapters and plugin wrappers (``superagentPromise(superagent,
+    Promise)``, ``setupCache(axios)``) return the client they wrap, with its
+    verbs. A call handed an instance, or anything else, binds nothing.
+    """
+    for m in _WRAPPED_CLIENT_RE.finditer(content):
+        if m.group("name") in clients:
+            continue
+        args = call_arguments(content, m.end() - 1) or []
+        wrapped = next(
+            (clients[a.strip()] for a in args if clients.get(a.strip(), _NO_CLIENT).direct), None
+        )
+        if wrapped is not None:
+            clients[m.group("name")] = wrapped
+
+
+def file_client_names(ctx: ScanContext) -> frozenset[str]:
+    """The local names *ctx* can call an HTTP client library or instance through."""
+    if not _should_scan_clients(ctx.content, ctx):
+        return frozenset()
+    return frozenset(_file_clients(ctx, _imports(ctx.content), file_strings(ctx)).callable)
 
 
 def _register_factory_client(
@@ -617,4 +653,4 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     return out, frozenset(names)
 
 
-__all__ = ["FieldScope", "client_calls", "client_mounts"]
+__all__ = ["FieldScope", "client_calls", "client_mounts", "file_client_names"]

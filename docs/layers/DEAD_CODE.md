@@ -163,7 +163,8 @@ wrong tool for them. These are entry points and programs (`__main__.py`,
 path, test files, generated code, vendored trees, files a JS framework loads
 from where they sit, and symbols registered by a framework decorator or
 annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
-stereotypes and similar). Names that follow dynamic-dispatch conventions
+stereotypes, Jackson components, CDI observers and similar, including a
+repository's own annotation that carries one). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).
 
@@ -174,6 +175,20 @@ findings in production code. A docs example, a sample or an app a test boots
 reads as unused because nothing in the product imports it. Those findings are
 counted by `code_origin` (`docs_example`, `test`, `tooling` and the rest) in
 `summary.outside_production`, and the CLI prints the same count.
+
+### Languages no pass judges
+
+A language the registry marks `dead_code_exempt` (COBOL, whose programs a
+scheduler, a CICS region or a dynamic `CALL` can run) gets no file, export or
+private-symbol finding. Its production files are counted instead, never read as
+a zero. `get_dead_code` names them in its headline and in
+`summary.not_judged` (`{language: files}`), `repowise dead-code` prints the
+same line, and the assessment report gives them an `unresolved` item. A
+repository whose production code is all in such languages gets no finding count
+at all: the CLI table reads "not judged", the assessment's `dead-code` item is
+`unresolved` and the dashboard shows "Not judged" instead of the all-clear. A
+COBOL paragraph that nothing reaches is still judged from the program text, at
+`0.3`, below what the index stores.
 
 ### Empty results
 
@@ -270,8 +285,10 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   covers them.
 - Public methods and fields are not judged by any pass, except Apex methods.
   Outside TypeScript and JavaScript the same holds for public constants.
-  `get_dead_code` says so in `coverage`, and `repowise dead-code` prints the
-  same line.
+  `get_dead_code` says so in `coverage`, and `repowise dead-code` and the
+  assessment report print the same line.
+- Languages marked `dead_code_exempt` are not judged at all (see
+  [Languages no pass judges](#languages-no-pass-judges)).
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
 

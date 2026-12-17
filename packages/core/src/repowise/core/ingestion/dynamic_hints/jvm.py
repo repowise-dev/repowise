@@ -19,6 +19,8 @@ This module covers the JVM patterns that aren't Spring-bound:
   ``new ClassPathResource("db/init.sql")``, a Wicket
   ``new JavaScriptResourceReference(X.class, "x.js")`` and a ``"classpath:..."`` string
   read a file the build copied from a resource or source root.
+- **JavaBeans ``BeanInfo``** — ``java.beans.Introspector`` loads ``XBeanInfo``
+  by name for a bean ``X`` of the same package, so ``X`` reaches it.
 
 The detection gate is *any* ``.java`` or ``.kt`` file in the repo (the
 patterns are JVM-wide, not Spring-only), keeping the scan free for
@@ -81,6 +83,7 @@ _RESOURCE_RE = re.compile(
 #: What a build copies onto the classpath as it is: ``src/main/resources/`` and
 #: the files kept beside the classes.
 _CLASSPATH_ROOT_RE = re.compile(r"^(?:.*/)?src/\w+/(?:resources|java|kotlin)/")
+_BEAN_INFO = "BeanInfo"
 
 
 class JvmDynamicHints(DynamicHintExtractor):
@@ -164,6 +167,12 @@ class JvmDynamicHints(DynamicHintExtractor):
                 _emit(rel, type_to_file.get(match.group(1)), "jackson_readvalue")
 
         edges.extend(self._resource_edges(repo_root, sources))
+        for fqn, info in fqn_to_file.items():
+            if fqn.endswith(_BEAN_INFO) and len(fqn) > len(_BEAN_INFO):
+                bean = fqn_to_file.get(fqn[: -len(_BEAN_INFO)])
+                if bean:
+                    _emit(bean, info, "beaninfo")
+
         return edges
 
     def _on_classpath(self, repo_root: Path, root: Path, names: set[str]) -> dict[str, list[str]]:

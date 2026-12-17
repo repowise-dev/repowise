@@ -178,7 +178,7 @@ def test_update_emits_summary_warning_for_truncated_pages(
 ) -> None:
     warnings_seen: list[str] = []
     monkeypatch.setattr("repowise.cli._helpers.console.warn", warnings_seen.append)
-    monkeypatch.setattr(update_command_mod, "_prepare_repo", lambda _p: None)
+    monkeypatch.setattr(update_command_mod, "_prepare_repo", lambda _p, **_k: False)
     monkeypatch.setattr(update_command_mod, "refuse_user_config_root", lambda _p: None)
     monkeypatch.setattr("repowise.cli.commands.sources_cmd.sync_after_update", lambda *_a, **_k: None)
     monkeypatch.setattr(update_command_mod, "_sync_workspace_entry", lambda *_a, **_k: None)
