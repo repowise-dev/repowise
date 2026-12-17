@@ -510,3 +510,18 @@ def test_a_program_with_sections_keeps_its_boundaries() -> None:
     )
     place = xp.placement(_procedures(source)["WORK-PARA"])
     assert place is not None and place.after == "WORK-PARA-EXIT"
+
+
+def test_a_section_and_its_exit_paragraph_keep_the_boundary_between() -> None:
+    # The section is its own range: a paragraph after its GOBACK body and
+    # before MAIN-SEC-EXIT stays inside it, as before.
+    source = _program(
+        "       MAIN-SEC SECTION.",
+        "           PERFORM WORK-PARA THRU WORK-PARA-EXIT",
+        "           GOBACK.",
+        "       MAIN-SEC-EXIT.",
+        "           EXIT.",
+        *_WORK,
+        *_LOG,
+    )
+    assert "MAIN-SEC" in _sealed_names(source, "WORK-PARA")

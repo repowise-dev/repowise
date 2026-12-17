@@ -33,10 +33,11 @@ the new paragraph only when ``P`` ends in an unconditional transfer
 fall-through chain from the program's entry, a ``GO TO`` / ``ALTER`` /
 ``HANDLE`` target, or code a ``COPY`` brings in) and no ``PERFORM ... THRU``
 range runs on past it. A range the program is written for counts even where
-no ``PERFORM ... THRU`` runs it yet: ``X`` up to its ``X-EXIT`` paragraph, or
-up to a later exit paragraph ``X`` jumps to. In a program with sections the new paragraph is never
-the last of a section, which would move the section's end. The nearest such
-boundary at or after the host is preferred, else the nearest before it.
+no ``PERFORM ... THRU`` runs it yet: paragraph ``X`` up to its ``X-EXIT``
+paragraph, or up to a later exit paragraph ``X`` jumps to. In a program with
+sections the new paragraph is never the last of a section, which would move
+the section's end. The nearest such boundary at or after the host is
+preferred, else the nearest before it.
 Ceilings: a ``PERFORM`` range whose end sits in a copybook makes every boundary
 after its start unsafe; ``DECLARATIVES`` and ``ENTRY`` keep the whole program
 out.
@@ -811,13 +812,14 @@ def _range_overrun(ranges: _Ranges, division: Node) -> set[int]:
 
 def _exit_pairs(ranges: _Ranges, procedures: list[tuple[str, Node, list[Node]]]) -> set[int]:
     """Headers inside a range the program is written for even where no
-    ``PERFORM ... THRU`` runs it yet: from a procedure to its ``X-EXIT``
+    ``PERFORM ... THRU`` runs it yet: from a paragraph to its ``X-EXIT``
     partner, or to a later exit paragraph it jumps to. A paragraph placed in
-    between would run whenever that range is performed."""
+    between would run whenever that range is performed. A section's range is
+    the section itself, which ``_fits_boundary`` already reads."""
     inside: set[int] = set()
     for name, header, body in procedures:
         at = ranges.at(header)
-        if at < 0:
+        if at < 0 or ranges.order[at][1] != "paragraph_header":
             continue
         ends = {ranges.find(f"{name}-EXIT", ranges.order[at][2], at=at)}
         for node in body:

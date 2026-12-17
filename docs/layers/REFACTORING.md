@@ -227,7 +227,8 @@ Most plans answer a health finding, so per-path marker rules in
   the form: `async Task` or `async Task<T>`.
 - A COBOL plan (Extract Paragraph) moves the span into a new paragraph and
   replaces it with `PERFORM`, and names the procedure the new paragraph goes
-  after, chosen so control never falls into it. A paragraph whose decisions
+  after, chosen so control never falls into it and never between a paragraph
+  and its `-EXIT` paragraph. A paragraph whose decisions
   only set fields, such as a screen's attribute or message setup, gets no plan
   and stays out of Fix first.
 - A step Repowise cannot express mechanically is a judgment call with a reason

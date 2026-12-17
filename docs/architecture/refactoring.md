@@ -124,7 +124,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   whose last sentence is an unconditional `GOBACK`, `STOP RUN`, `GO TO` or
   `EXEC CICS RETURN` or `XCTL` without `RESP`, or one no fall-through chain,
   jump, `HANDLE` or `WHENEVER` label or `COPY` reaches and no `PERFORM ...
-  THRU` range runs past. The program's opening statements count when they end
+  THRU` range runs past. It never goes between a paragraph `X` and its
+  `X-EXIT` paragraph, or a later exit paragraph `X` jumps to, since a
+  `PERFORM X THRU` that exit would run it. The program's opening statements count when they end
   in such a transfer. A program with `DECLARATIVES`, `ENTRY` or `REPLACE`, or
   with no such place, gets no plan (`no_safe_placement`). Text a procedure
   `COPY` brings in is not read, beyond treating the header after it as an
