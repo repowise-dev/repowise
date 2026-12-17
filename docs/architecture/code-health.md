@@ -171,7 +171,7 @@ the defect weight (§6.1), "maint" the maintainability and "perf" the performanc
 | `apex_missing_sharing` | Apex | A top-level class with queries or updates and no sharing keyword | Medium; not subclasses, inner or test classes | Advisory |
 | `apex_hardcoded_id` | Apex | A record Id as a string literal | Medium; 18 chars with a valid checksum or 15 on a standard prefix; non-test Apex | Advisory |
 | `apex_see_all_data` | Apex | `@IsTest(SeeAllData=true)` | Low | Advisory |
-| `cobol_unstructured_flow` | COBOL | A paragraph or section with `ALTER`, `GO TO ... DEPENDING ON`, or a `GO TO` that is not a forward jump to an `...EXIT` paragraph of its own `PERFORM THRU` range | Low; one finding per paragraph | Advisory |
+| `cobol_unstructured_flow` | COBOL | A paragraph or section with `ALTER`, `GO TO ... DEPENDING ON`, or a `GO TO` from a performed paragraph to one outside its `PERFORM THRU` range; a paragraph nothing performs has no range to leave | Low; one finding per paragraph | Advisory |
 | `io_in_loop` | Performance | I/O per loop iteration (N+1), across functions | Medium | Listed, never scored |
 | `string_concat_in_loop` | Performance | `+=` of a provable string in a loop | Low | Listed, never scored |
 | `blocking_sync_in_async` | Performance | A sync blocking call in `async def` | Medium; Python, Rust, C#, Kotlin, Scala | perf 0.7 |

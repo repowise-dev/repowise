@@ -1197,8 +1197,10 @@ credential's own endpoint is not read.
 - **Health.** Each paragraph and section is measured as a function. `IF`,
   `WHEN` arms, `PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its
   complexity. The advisory `cobol_unstructured_flow` marker lists each
-  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
-  not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` from a
+  performed paragraph to one outside its `PERFORM THRU` range. A paragraph
+  nothing in the file performs has no range to leave, so its plain `GO TO`
+  is not listed.
 - **Dead code.** The only claim is a paragraph nothing names and nothing falls
   through into, at low confidence. A paragraph whose performer is in another
   file (a copybook's) is judged by the target's name alone.
