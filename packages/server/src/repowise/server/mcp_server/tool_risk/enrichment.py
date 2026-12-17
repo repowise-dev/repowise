@@ -332,7 +332,7 @@ async def _enrich_cross_repo(
     provider-to-consumer contract link exists. Every normalized cross-repo row
     retains both repository identities, direction, type, and evidence kind.
     """
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if enricher is None or not _is_workspace_mode():
         return
     states = (enricher.cross_repo_analysis, enricher.contract_analysis)

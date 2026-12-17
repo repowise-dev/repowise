@@ -1,0 +1,41 @@
+# ---------------------------------------------------------------------------
+# repowise-grammars: prebuilt tree-sitter grammars that repowise would
+# otherwise download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL).
+#
+# The platform wheels are written by scripts/build_grammar_wheels.py from the
+# language pack's release bundles, and published by
+# .github/workflows/publish-grammars.yml, with a py3-none-any wheel and an sdist
+# that hold no libraries: a platform with no platform wheel installs one of
+# those and repowise downloads the grammars on first use, as it does without
+# this package.
+# ---------------------------------------------------------------------------
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repowise-grammars"
+version = "0.1.0"
+description = "Prebuilt COBOL, Apex, Perl, Tcl, SOQL and SOSL tree-sitter grammars for repowise, so nothing downloads at runtime."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Source = "https://github.com/repowise-dev/repowise/tree/main/packages/grammars"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repowise_grammars"]
+# Libraries only ever come from the build script, never from a source build.
+exclude = ["src/repowise_grammars/cache"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["src/repowise_grammars/cache"]
+
+[tool.uv]
+package = true

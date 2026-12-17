@@ -461,6 +461,7 @@
     "parse_errors": [],
     "content_hash": "30f50c7712c5d3ada83872c2d4e7dd93884409e059076a24ee788d8df8b00f3e",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -773,6 +774,7 @@
     "parse_errors": [],
     "content_hash": "52d03c3025acc32ccf640fc48dc72a7c7a7278b9940ec45d9a366a5aaf2138e9",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [
@@ -941,6 +943,7 @@
     "parse_errors": [],
     "content_hash": "abbd7180e690a3f4d535f05fc5861911917f40918e121f7fef69694b33f09600",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

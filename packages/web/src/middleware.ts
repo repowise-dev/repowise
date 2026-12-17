@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { callerBearer } from './lib/api/caller-credential';
 
 export async function middleware(request: NextRequest) {
   const apiUrl = process.env.REPOWISE_API_URL || "http://localhost:7337";
@@ -30,11 +31,13 @@ async function homeRedirect(request: NextRequest): Promise<NextResponse> {
     process.env.REPOWISE_API_URL || process.env.NEXT_PUBLIC_REPOWISE_API_URL || "http://localhost:7337"
   ).replace(/\/+$/, "");
   const key = process.env.REPOWISE_API_KEY;
+  // The reader's own bearer first, as in the page's server client.
+  const credential = callerBearer(request.headers) ?? (key ? `Bearer ${key}` : null);
   const read = async <T,>(path: string): Promise<T | null> => {
     const res = await fetch(`${base}${path}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(HOME_LOOKUP_MS),
-      ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
+      ...(credential ? { headers: { Authorization: credential } } : {}),
     });
     return res.ok ? ((await res.json()) as T) : null;
   };

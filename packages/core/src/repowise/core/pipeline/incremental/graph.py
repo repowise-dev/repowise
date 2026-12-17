@@ -173,7 +173,7 @@ def _add_synthetic_edges(
         from repowise.core.ingestion.tech_stack import detect_tech_stack
 
         with timed(timings, "rebuild.framework"):
-            tech_items = detect_tech_stack(repo_path)
+            tech_items = detect_tech_stack(repo_path, graph_builder.build_units)
             fw_count = graph_builder.add_framework_edges([item.name for item in tech_items])
         if fw_count:
             log(f"Framework edges added: [cyan]{fw_count}[/cyan]")

@@ -253,6 +253,7 @@
     "parse_errors": [],
     "content_hash": "24df9be729e25423dba34f10398921ba3734e870fe126e167998008b8914eb24",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [
       "do_work"
     ],
@@ -611,6 +612,7 @@
     "parse_errors": [],
     "content_hash": "7ddfc761b6efec72fe2685d2eed2c40089226e2f2b092ad97a47368a28083f43",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -672,6 +674,7 @@
     "parse_errors": [],
     "content_hash": "80393c62b7c0ac59aeae1d1a96a96ebcd7c479c8f9754da1edd38efd5aa91940",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -785,6 +788,7 @@
     "parse_errors": [],
     "content_hash": "95e7661f0659fe55984fda87081d6fc32fdecbf4453645b79facf19cc4500af1",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -872,6 +876,7 @@
     "parse_errors": [],
     "content_hash": "b5a708d83a10810b985a5610de23a65db5c6adfed43156da68012aeac22b7cc5",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -959,6 +964,7 @@
     "parse_errors": [],
     "content_hash": "2c1c793df4efc59a9401c8c6232deb507cd726e83165d6d7799c093adf74b508",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1336,7 +1342,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": true,
-        "scopes": null
+        "scopes": null,
+        "line": 8
       },
       {
         "raw_statement": "import subprocess",
@@ -1365,7 +1372,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": true,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "import time",
@@ -1394,7 +1402,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": true,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       },
       {
         "raw_statement": "import httpx",
@@ -1423,7 +1432,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": true,
-        "scopes": null
+        "scopes": null,
+        "line": 12
       },
       {
         "raw_statement": "import requests",
@@ -1452,7 +1462,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": true,
-        "scopes": null
+        "scopes": null,
+        "line": 13
       },
       {
         "raw_statement": "from sqlalchemy import select",
@@ -1481,7 +1492,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 14
       }
     ],
     "exports": [
@@ -1826,6 +1838,7 @@
     "parse_errors": [],
     "content_hash": "dc2ec66668f67726c655ec649a182429540dda240fbe75324d33f550fcf297ec",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -2113,7 +2126,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 1
       },
       {
         "raw_statement": "from typing import overload",
@@ -2142,7 +2156,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 2
       },
       {
         "raw_statement": "import typing_extensions",
@@ -2171,7 +2186,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 4
       }
     ],
     "exports": [
@@ -2225,6 +2241,7 @@
     "parse_errors": [],
     "content_hash": "0a0238621d8bf168f1854f0e7f3fe991147766e962abb4fda86bda2d9bd85292",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

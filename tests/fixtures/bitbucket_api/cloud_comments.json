@@ -1,0 +1,39 @@
+{
+  "pagelen": 100,
+  "size": 4,
+  "page": 1,
+  "values": [
+    {
+      "id": 501,
+      "type": "pullrequest_comment",
+      "created_on": "2026-12-16T09:00:00.000000+00:00",
+      "content": {"type": "rendered", "raw": "[//]: # (repowise-ci-summary)\n### Repowise gates: pass", "markup": "markdown", "html": "<h3>Repowise gates: pass</h3>"},
+      "user": {"display_name": "repo token", "type": "user", "uuid": "{6f9b1c2a-0000-4b1e-9a51-000000000001}"},
+      "deleted": false,
+      "pending": false
+    },
+    {
+      "id": 502,
+      "type": "pullrequest_comment",
+      "content": {"type": "rendered", "raw": "[//]: # (repowise-ci-summary)\nan inline note", "markup": "markdown", "html": ""},
+      "user": {"display_name": "Dana", "uuid": "{6f9b1c2a-0000-4b1e-9a51-000000000002}"},
+      "inline": {"from": null, "to": 12, "path": "src/app.py"},
+      "deleted": false
+    },
+    {
+      "id": 503,
+      "type": "pullrequest_comment",
+      "content": {"type": "rendered", "raw": "[//]: # (repowise-ci-summary)\na reply", "markup": "markdown", "html": ""},
+      "user": {"display_name": "Dana", "uuid": "{6f9b1c2a-0000-4b1e-9a51-000000000002}"},
+      "parent": {"id": 501},
+      "deleted": false
+    },
+    {
+      "id": 504,
+      "type": "pullrequest_comment",
+      "content": {"type": "rendered", "raw": "", "markup": "markdown", "html": ""},
+      "user": {"display_name": "repo token", "uuid": "{6f9b1c2a-0000-4b1e-9a51-000000000001}"},
+      "deleted": true
+    }
+  ]
+}

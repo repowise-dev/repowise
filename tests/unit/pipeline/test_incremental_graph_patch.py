@@ -2292,3 +2292,52 @@ def test_a_file_re_resolved_for_a_top_level_name_keeps_its_co_change_edges(tmp_p
 
     assert "cli.py" in patched.patch_plan.scope
     assert patched.graph()["cli.py"]["util.py"] == co_change
+
+
+_JAVA_REFS = {
+    # Names types and nothing else: no import, call or base to resolve.
+    "src/p/Holder.java": "package p;\n\nclass Holder {\n    Object kind = String.class;\n}\n",
+    "src/p/Base.java": "package p;\n\npublic class Base {\n}\n",
+    "src/p/Child.java": (
+        "package p;\n\nimport org.lib.*;\n\nclass Child extends Base {\n    State s;\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("edit", "file", "lost"),
+    [
+        pytest.param(
+            _add("src/p/String.java", "package p;\n\npublic class String {\n}\n"),
+            "src/p/Holder.java",
+            "java.lang.String",
+            id="a-repo-type-takes-the-name",
+        ),
+        pytest.param(
+            _add("src/p/Base.java", "package p;\n\npublic class Base extends Thread {\n}\n"),
+            "src/p/Child.java",
+            "org.lib.State",
+            id="a-parent-gains-member-types",
+        ),
+    ],
+)
+def test_java_type_names_follow_an_edit_elsewhere(
+    tmp_path: Path, edit: Any, file: str, lost: str
+) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, _JAVA_REFS)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    assert lost in {s.module for s in first.external_call_sites[file]}
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    full = _full(tree, tmp_path / "full").external_call_sites
+    scope = patched.external_call_scope
+    stored = {} if scope is None else {
+        p: s for p, s in first.external_call_sites.items() if p not in scope
+    }
+    stored.update(patched.external_call_sites)
+    assert stored == full
+    assert lost not in {s.module for s in full.get(file, ())}
