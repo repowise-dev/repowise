@@ -94,3 +94,33 @@ def test_cobol_branch_words_mark_decision_lines() -> None:
     lines = decision_lines("cobol", src.encode(), "P.cbl")
     # The IF line holds the branch and its OR; the MOVE lines hold none.
     assert lines == frozenset({9})
+
+
+def test_a_file_control_select_is_no_branch() -> None:
+    from repowise.core.analysis.health.duplication.tokenizer import decision_lines
+
+    src = "\n".join(
+        [
+            "       IDENTIFICATION DIVISION.",
+            "       PROGRAM-ID. P.",
+            "       ENVIRONMENT DIVISION.",
+            "       INPUT-OUTPUT SECTION.",
+            "       FILE-CONTROL.",
+            "           SELECT ACCT-FILE ASSIGN TO ACCTDAT.",
+            "       PROCEDURE DIVISION.",
+            "       MAIN-PARA.",
+            "           GOBACK.",
+            "",
+        ]
+    )
+    assert decision_lines("cobol", src.encode(), "P.cbl") == frozenset()
+
+
+def test_a_body_digest_tells_one_verb_from_another() -> None:
+    from repowise.core.analysis.symbol_body import body_digest, body_parts, file_body_rows
+
+    def digest(verb: str) -> str:
+        src = _program("P", "       MAIN-PARA.", f"           {verb} WS-A TO WS-B.").encode()
+        return body_digest(body_parts(file_body_rows("cobol", src, "P.cbl"), src, "MAIN-PARA"))
+
+    assert digest("MOVE") != digest("ADD")

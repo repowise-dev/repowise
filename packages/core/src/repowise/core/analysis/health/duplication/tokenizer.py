@@ -136,9 +136,12 @@ def _bodiless(node: Node) -> bool:
 # cannot skip them: Ruby ``require 'x'`` is a ``call``, shell ``source x`` a
 # ``command``, PHP ``namespace A;`` shares its kind with the block form.
 #: Languages whose grammar leaves its keywords out of the tree, so the words
-#: between a node's children are its keywords. Elsewhere that text is string
-#: content, which is a literal, never a keyword.
-_HIDDEN_KEYWORD_LANGUAGES = frozenset({"cobol"})
+#: between a node's children are its keywords, with the words among them that
+#: branch. Elsewhere that text is string content, a literal, never a keyword.
+#: COBOL's ``SELECT`` names a file, so it is no branch there.
+_HIDDEN_KEYWORD_LANGUAGES: dict[str, frozenset[str]] = {
+    "cobol": frozenset({"IF", "ELSE", "WHEN", "EVALUATE", "AND", "OR", "UNTIL"}),
+}
 _HIDDEN_WORD = re.compile(rb"[A-Za-z0-9][A-Za-z0-9-]*")
 
 _HEADER_NODES: dict[str, tuple[str, HeaderTest]] = {
@@ -373,8 +376,9 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
     root, _source = parsed
     if language in _HIDDEN_KEYWORD_LANGUAGES:
         # Its branch words are text, not leaves: read them off the token rows.
+        branches = _HIDDEN_KEYWORD_LANGUAGES[language]
         rows = tree_token_rows(language, root, _source)
-        return frozenset(row[1] for row in rows if row[0].lower() in _DECISION_TOKENS)
+        return frozenset(row[1] for row in rows if row[0] in branches)
     lines: set[int] = set()
     cursor = root.walk()
     while True:
