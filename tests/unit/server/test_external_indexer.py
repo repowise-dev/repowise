@@ -122,3 +122,14 @@ async def test_reads_and_triage_writes_still_work(client: AsyncClient, app, exte
     resp = await client.patch(f"/api/dead-code/{finding_id}", json={"status": "acknowledged"})
     assert resp.status_code == 200
     assert resp.json()["status"] == "acknowledged"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("", False), ("0", False), ("yes", True), ("ture", True)]
+)
+def test_an_unreadable_value_fails_closed(monkeypatch, value: str, expected: bool) -> None:
+    """A mistyped switch starts no index jobs rather than a second writer."""
+    from repowise.server.scheduler import external_indexer
+
+    monkeypatch.setenv("REPOWISE_EXTERNAL_INDEXER", value)
+    assert external_indexer() is expected

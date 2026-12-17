@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from repowise.core.settings.model import flag
+from repowise.core.settings.model import parse_flag
 from repowise.core.update_lock import read_update_lock
 
 if TYPE_CHECKING:
@@ -34,7 +34,17 @@ def external_indexer() -> bool:
     The routes read it on every request. The poll reads it once, when the
     scheduler is set up at server start.
     """
-    return flag(os.environ.get(EXTERNAL_INDEXER_ENV), False)
+    raw = os.environ.get(EXTERNAL_INDEXER_ENV)
+    if raw is None or not raw.strip():
+        return False
+    try:
+        return parse_flag(raw)
+    except ValueError:
+        # Fail closed: a mistyped switch must not bring back a second writer.
+        logger.warning(
+            "%s=%r is not true or false; starting no index jobs", EXTERNAL_INDEXER_ENV, raw
+        )
+        return True
 
 
 def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
