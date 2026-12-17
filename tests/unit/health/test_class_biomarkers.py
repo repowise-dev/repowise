@@ -110,8 +110,7 @@ def test_low_cohesion_skips_overloaded_formatter_class():
     fc = walk_file("formatter.py", "python", source)
     assert fc.classes
     fmt = next(c for c in fc.classes if c.name == "Formatter")
-    # The overload stubs are one method, so the class stays under the floor.
-    assert fmt.method_count == 3
+    assert fmt.method_count == 3 and fmt.lcom4 == 1
     assert LowCohesionDetector().detect(_ctx([fmt])) == []
 
 

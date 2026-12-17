@@ -127,9 +127,11 @@ Consumed by `low_cohesion` and `god_class`.
   than `len(methods)`. This means an unmapped language produces **no**
   `low_cohesion` finding rather than a false-positive flood — adding a new
   language can only ever turn signal *on*, never produce noise.
-- **Constructors bridge clusters.** A constructor that initialises every
-  field links all methods that use those fields, lowering LCOM4. This is
-  inherent to LCOM4, not a bug.
+- **Constructors link through no field.** A constructor assigns every
+  field it is handed, so it would join every method of an injected class
+  into one component. It keeps its calls, links through no field and is
+  left out of TCC. When it was the only link between methods, only
+  components over two or more fields count toward LCOM4.
 - **Rust groups by `impl` block.** A type with several `impl` blocks
   yields several `ClassComplexity` rows (one per block). **Go** emits no
   classes (methods attach to a type via an external receiver, so there is

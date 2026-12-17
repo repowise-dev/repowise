@@ -193,7 +193,7 @@ class C:
 """
     c = _classes("python", source, "c.py")["C"]
     assert c.lcom4 == 1  # ``bare`` touches no field: not a group to extract
-    # The constructor links nothing, so it sits alone.
+    # The constructor links through no field, so it sits alone.
     assert [set(g.methods) for g in c.components] == [{"__init__"}, {"bare"}, {"own"}]
 
 
@@ -567,3 +567,53 @@ def test_constructor_assigning_every_field_does_not_join_the_responsibilities(la
     assert billing.lcom4 == 2
     assert [len(g.methods) for g in stateful] == [2, 3]
     assert all(len(g.fields) == 2 for g in stateful)
+
+
+def test_sibling_calls_still_link_when_the_constructor_does_not():
+    source = """
+class Report {
+    private final Rows rows;
+    private final Totals totals;
+    private final Sink sink;
+    private final Format format;
+    Report(Rows r, Totals t, Sink s, Format f) { rows = r; totals = t; sink = s; format = f; }
+    String body() { return rows.join() + totals.sum(); }
+    String footer() { return rows.count() + totals.avg(); }
+    void write() { sink.put(format.apply(body())); }
+    void flush() { sink.put(format.apply("")); }
+}
+"""
+    report = _classes("java", source, "Report.java")["Report"]
+    # ``write`` calls ``body``, which joins the output pair to the data pair.
+    assert report.lcom4 == 1
+    assert report.field_count == 4
+
+
+def test_constructor_stays_out_of_tight_class_cohesion():
+    source = """
+class C:
+    def __init__(self):
+        self.a = 1
+        self.b = 2
+    def one(self):
+        return self.a + self.b
+    def two(self):
+        return self.a - self.b
+"""
+    c = _classes("python", source, "c.py")["C"]
+    assert c.tcc == 1.0
+    assert c.field_count == 2
+    assert "__init__" in c.field_readers
+
+
+def test_a_rust_receiver_method_named_like_a_constructor_still_links():
+    source = """
+struct R { a: u32, b: u32, c: u32, d: u32 }
+impl R {
+    fn from_cache(&mut self) -> u32 { self.a + self.b + self.c + self.d }
+    fn sum_a(&self) -> u32 { self.a + self.b }
+    fn sum_c(&self) -> u32 { self.c + self.d }
+}
+"""
+    r = _classes("rust", source, "lib.rs")["R"]
+    assert r.lcom4 == 1

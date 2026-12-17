@@ -411,9 +411,7 @@ def _formatter_class_metrics(source: bytes):
 def test_python_class_cohesion_ignores_overload_stubs():
     fmt = _formatter_class_metrics(_formatter_overload_class("from typing import overload"))
     assert fmt.method_count == 3
-    # ``format`` reads ``value`` and ``reset`` writes ``other``: only
-    # ``__init__`` touches both, and a constructor links nothing.
-    assert fmt.lcom4 == 2
+    assert fmt.lcom4 == 1
     assert len(fmt.methods) == 3
 
 
@@ -425,9 +423,7 @@ def test_python_class_cohesion_ignores_typing_overload_decorator():
     )
     fmt = _formatter_class_metrics(src.encode())
     assert fmt.method_count == 3
-    # ``format`` reads ``value`` and ``reset`` writes ``other``: only
-    # ``__init__`` touches both, and a constructor links nothing.
-    assert fmt.lcom4 == 2
+    assert fmt.lcom4 == 1
 
 
 def test_python_class_cohesion_ignores_aliased_overload_decorator():
@@ -438,9 +434,7 @@ def test_python_class_cohesion_ignores_aliased_overload_decorator():
     )
     fmt = _formatter_class_metrics(src.encode())
     assert fmt.method_count == 3
-    # ``format`` reads ``value`` and ``reset`` writes ``other``: only
-    # ``__init__`` touches both, and a constructor links nothing.
-    assert fmt.lcom4 == 2
+    assert fmt.lcom4 == 1
 
 
 def test_typescript_class_cohesion():
