@@ -129,8 +129,9 @@ Consumed by `low_cohesion` and `god_class`.
   language can only ever turn signal *on*, never produce noise.
 - **Constructors link through no field.** A constructor assigns every
   field it is handed, so it would join every method of an injected class
-  into one component. It keeps its calls, links through no field and is
-  left out of TCC. When it was the only link between methods, only
+  into one component. It links nothing, not even through its calls, so it
+  stays with the class and never joins an extracted group, and it is left
+  out of TCC. When it was the only link between methods, only
   components over two or more fields count toward LCOM4.
 - **Rust groups by `impl` block.** A type with several `impl` blocks
   yields several `ClassComplexity` rows (one per block). **Go** emits no

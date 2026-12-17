@@ -617,3 +617,22 @@ impl R {
 """
     r = _classes("rust", source, "lib.rs")["R"]
     assert r.lcom4 == 1
+
+
+def test_a_constructor_that_calls_a_method_stays_out_of_its_group():
+    source = """
+class Account {
+    private long balance;
+    private long limit;
+    private String number;
+    private boolean generated;
+    Account(long b, long l) { balance = b; limit = l; assignNumber(); }
+    void deposit(long a) { balance += a; check(); }
+    void check() { if (balance > limit) throw new IllegalStateException(); }
+    void assignNumber() { number = "A"; generated = true; }
+    String label() { return generated ? number : ""; }
+}
+"""
+    account = _classes("java", source, "Account.java")["Account"]
+    assert account.lcom4 == 2
+    assert all("Account" not in g.methods for g in account.components)

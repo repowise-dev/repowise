@@ -587,15 +587,16 @@ def _linking_refs(
     """Each method's references as cohesion links, and whether a constructor
     lost a field link.
 
-    A constructor keeps its calls (``self.setup()`` still links it to ``setup``)
-    and links through no field.
+    A constructor links nothing, not even through the methods it calls: it
+    stays with the class and wires whatever a split extracts, so it never
+    belongs to an extracted group.
     """
     out: list[set[str]] = []
     dropped = False
     for i, members in enumerate(members_per_method):
         if i in constructors:
             dropped = dropped or bool(members - method_names)
-            members = members & method_names
+            members = set()
         out.append(members)
     return out, dropped
 
