@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
+import { basePathPrefix } from "@/lib/utils/page-href";
 
 interface FilePageHostProps {
   header: ReactNode;
@@ -51,7 +52,10 @@ export function FilePageHost({
       router.replace(url, { scroll: false });
       return;
     }
-    window.history.replaceState(null, "", url);
+    // `pathname` leaves out a configured basePath; the browser URL keeps
+    // it, so put the prefix back or the tab switch leaves the subpath.
+    const prefix = basePathPrefix(pathname, window.location.pathname);
+    window.history.replaceState(null, "", `${prefix}${url}`);
   };
 
   return (
