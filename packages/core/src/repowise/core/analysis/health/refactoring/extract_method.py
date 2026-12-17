@@ -125,7 +125,7 @@ from ..gain import removal_gain
 from ..models import Severity
 from ..perf.dialects import PERF_DIALECTS
 from ..scoring import severity_deduction
-from . import render
+from . import extract_paragraph, render
 from .anchors import Scope, anchor_plan, file_source, function_scope
 from .declarative import declarative_flat
 from .helper_naming import ScopeNames, placeholder_names
@@ -138,6 +138,7 @@ if TYPE_CHECKING:
     from ..dataflow import Definition, FunctionAnalysis
     from ..dataflow.dialects.base import BaseDefUseDialect, Receiver
     from ..models import Severity
+    from .extract_paragraph import CobolProcedure
 
 # The function-level structural biomarkers this detector answers. A function is
 # only offered an extraction when one of these flagged it, so the suggestion
@@ -198,6 +199,10 @@ class ExtractMethodDetector(RefactoringDetector):
         analyses: list[FunctionAnalysis] = list(getattr(ctx, "function_analyses", []) or [])
         if not analyses:
             return []
+        if ctx.language == "cobol":
+            out = [s for a in analyses for s in self._paragraph(ctx, a)]
+            out.sort(key=lambda s: (-s.impact_delta, s.target_symbol, s.line_start or 0))
+            return out
         lmap = get_language_map(ctx.language)
         if lmap is None:
             return []
@@ -288,6 +293,35 @@ class ExtractMethodDetector(RefactoringDetector):
         )
         fields = {"suggested_name": name, **async_fields, **symbol}
         _serve_anchored(out, self._single_suggestion(ctx, analysis, best, matched, fields), matched, scope)
+
+    def _paragraph(
+        self, ctx: RefactoringContext, proc: CobolProcedure
+    ) -> list[RefactoringSuggestion]:
+        """A COBOL procedure's Extract Paragraph plan (``extract_paragraph``):
+        its spans through the same offer gates, with no signature to infer."""
+        matched = self._findings_for(proc, ctx.findings)
+        if not matched:
+            return []
+        reason = extract_paragraph.refusal(proc)
+        refused: set[str] = set()
+        best = None
+        if reason is None:
+            spans = extract_paragraph.paragraph_spans(proc, refused)
+            best = _choose(proc, spans, _marker_severities(matched))
+        place = extract_paragraph.placement(proc)
+        if best is None or place is None:
+            why = reason or (extract_paragraph.REFUSED_REPEATED if refused else None)
+            if why:
+                _mark_refused(matched, why)
+            return []
+        name = extract_paragraph.claim_name(proc, placeholder_names(ctx.language))
+        fields = _paragraph_fields(proc, best, place, name)
+        suggestion = self._single_suggestion(ctx, proc, best, matched, fields)
+        # The copybooks a program includes are not read: the proof is the text's.
+        suggestion.confidence = "medium"
+        out: list[RefactoringSuggestion] = []
+        _serve_anchored(out, suggestion, matched, extract_paragraph.paragraph_scope(proc))
+        return out
 
     def _single_suggestion(
         self,
@@ -440,6 +474,48 @@ def _scope(fn_node: Any, files: dict[str, Any]) -> Scope | None:
     if "source" not in files and fn_node is not None:
         files["source"] = file_source(fn_node)
     return function_scope(fn_node, files.get("source"))
+
+
+def _paragraph_fields(
+    proc: CobolProcedure,
+    best: Extraction,
+    place: extract_paragraph.Placement,
+    name: str | None,
+) -> dict[str, Any]:
+    """An Extract Paragraph plan's fields: a header, ``PERFORM`` for a call,
+    where the paragraph goes, and no signature to infer."""
+    texts = render.render(
+        render.HelperShape(language="cobol", name=name, kind="paragraph", is_async=False)
+    )
+    call = texts.call if texts else None
+    if call and extract_paragraph.ends_sentence(proc, best):
+        call += "."
+    return {
+        "suggested_name": name,
+        "needs_async": False,
+        "new_symbol": {
+            "kind": "paragraph",
+            "async": False,
+            "receiver": None,
+            "uses_receiver": None,
+            "assigns": None,
+            "params": [],
+            "returns": [],
+            "signature_text": texts.signature if texts else None,
+            "return_text": None,
+            "place_after": {"name": place.after, "line": place.line},
+            "notes": [
+                f"Put the new paragraph after {place.after} (line {place.line}), where "
+                "control never falls into it, and end its last sentence with a period."
+            ],
+        },
+        "call_site": {
+            "replace_span": {"start": best.start_line, "end": best.end_line},
+            "new_text": call,
+        }
+        if call
+        else None,
+    }
 
 
 def _serve_anchored(

@@ -226,7 +226,10 @@ class _Ranges:
 
     def exits_to(self, header: Node, target: tuple[str, str]) -> bool:
         """Whether ``GO TO target`` from *header* jumps forward to an exit of its range."""
-        at = self.at(header)
+        return self.exits_at(self.at(header), target)
+
+    def exits_at(self, at: int, target: tuple[str, str]) -> bool:
+        """:meth:`exits_to` from the header at index *at*."""
         to = self.find(*target, at=at)
         return (
             to is not None

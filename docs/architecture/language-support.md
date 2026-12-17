@@ -1199,6 +1199,11 @@ credential's own endpoint is not read.
   complexity. The advisory `cobol_unstructured_flow` marker lists each
   paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
   not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+- **Refactoring.** A complex paragraph can get an Extract Paragraph plan, the
+  COBOL form of Extract Method: a span moved into a new `PERFORM`ed paragraph
+  placed where control never falls into it. Paragraphs whose decisions only
+  set fields get none. Gates:
+  [architecture/refactoring.md](refactoring.md#extract-method-gates).
 - **Dead code.** The only claim is a paragraph nothing names and nothing falls
   through into, at low confidence. A paragraph whose performer is in another
   file (a copybook's) is judged by the target's name alone.

@@ -153,6 +153,17 @@ class ExtractMethodJob:
     findings: list[HealthFindingData]
 
 
+def extract_method_units(dataflow: Any) -> list[Any]:
+    """What Extract Method reads for a file: the flagged functions' dataflow
+    analyses, or a COBOL file's flagged procedures, whose paragraphs share
+    WORKING-STORAGE and so need none (``refactoring.extract_paragraph``)."""
+    if dataflow.language == "cobol":
+        from .refactoring.extract_paragraph import flagged_procedures
+
+        return flagged_procedures(dataflow.abs_path, dataflow.source())
+    return dataflow.flagged_analyses()
+
+
 def run_extract_method_job(
     job: ExtractMethodJob,
 ) -> tuple[list[RefactoringSuggestion], list[dict[str, Any]]]:
@@ -165,7 +176,7 @@ def run_extract_method_job(
     from .dataflow.facts import FileDataflow
     from .refactoring.extract_method import ExtractMethodDetector
 
-    analyses = FileDataflow(job.abs_path, job.language, job.source).flagged_analyses()
+    analyses = extract_method_units(FileDataflow(job.abs_path, job.language, job.source))
     ctx = RefactoringContext(
         file_path=job.file_path,
         language=job.language,
@@ -560,7 +571,7 @@ class FileEvaluator:
             if self.dataflow_cache is not None
             else FileDataflowCache(self.analyzer.read_source)
         )
-        return cache.get(pf.file_info.abs_path, pf.file_info.language).flagged_analyses()
+        return extract_method_units(cache.get(pf.file_info.abs_path, pf.file_info.language))
 
 
 def _declares_only_types(file_path: str, pf: Any, read_source: SourceReader) -> bool:
