@@ -443,3 +443,72 @@ class TestQualifiedNames:
         resolve_csharp_same_namespace_refs(g, None, texts, None)
         assert g.has_edge("src/Both.cs", "src/A/Core/Widget.cs")
         assert g.has_edge("src/Both.cs", "src/B/Core/Widget.cs")
+
+    def test_a_using_inside_the_namespace_comes_before_outer_namespaces(self) -> None:
+        texts = {
+            "src/App/Tools/Widget.cs": "namespace App.Tools;\npublic class Widget {}\n",
+            "src/Models/Tools.cs": (
+                "namespace Models;\npublic class Tools { public class Widget {} }\n"
+            ),
+            "src/App/Client/User.cs": (
+                "namespace App.Client\n{\n  using Models;\n  class User { Tools.Widget w; }\n}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert not g.has_edge("src/App/Client/User.cs", "src/App/Tools/Widget.cs")
+
+    def test_a_global_namespace_comes_before_the_file_usings(self) -> None:
+        texts = {
+            "src/Tools/Widget.cs": "namespace Tools;\npublic class Widget {}\n",
+            "src/Models/Tools.cs": (
+                "namespace Models;\npublic class Tools { public class Widget {} }\n"
+            ),
+            "src/App/User.cs": "using Models;\nnamespace App;\nclass User { Tools.Widget w; }\n",
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/App/User.cs", "src/Tools/Widget.cs")
+
+    def test_a_nested_type_does_not_hide_a_namespace(self) -> None:
+        texts = {
+            "src/Host.cs": "namespace A;\npublic class Host { public class Models {} }\n",
+            "src/Models/Item.cs": "namespace A.Models;\npublic class Item {}\n",
+            "src/User.cs": "namespace A;\nclass User { Models.Item value; }\n",
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/User.cs", "src/Models/Item.cs")
+
+    def test_a_name_after_a_one_line_namespace_still_binds(self) -> None:
+        texts = {
+            "src/Lib/Widget.cs": "namespace Lib;\npublic class Widget {}\n",
+            "src/App/User.cs": "namespace App; class User { Lib.Widget w; }\n",
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/App/User.cs", "src/Lib/Widget.cs")
+
+    def test_a_namespace_in_a_comment_does_not_move_the_lookup(self) -> None:
+        texts = {
+            "src/A/Core/Widget.cs": "namespace A.Core;\npublic class Widget {}\n",
+            "src/Wrong/Core/Widget.cs": "namespace Wrong.Core;\npublic class Widget {}\n",
+            "src/A/User.cs": (
+                "namespace A;\nclass User {\n/*\nnamespace Wrong;\n*/\n  Core.Widget w;\n}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/A/User.cs", "src/A/Core/Widget.cs")
+        assert not g.has_edge("src/A/User.cs", "src/Wrong/Core/Widget.cs")
+
+    def test_a_target_named_both_ways_keeps_every_name(self) -> None:
+        texts = {
+            "src/Types.cs": "namespace A;\npublic class First {}\npublic class Second {}\n",
+            "src/User.cs": "namespace A;\nclass User { A.First f; Second s; }\n",
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
+        edge = g["src/User.cs"]["src/Types.cs"]
+        assert edge["hint_source"] == "same_namespace"
+        assert sorted(edge["imported_names"]) == ["First", "Second"]

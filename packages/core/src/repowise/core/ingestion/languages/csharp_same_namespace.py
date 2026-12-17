@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -154,21 +153,25 @@ _QUALIFIED_RE = re.compile(r"(?<![\w.:])(global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w
 
 def build_namespace_type_index(
     cs_texts: dict[str, str],
-) -> dict[str, dict[str, list[str]]]:
-    """Build ``namespace → {type_name: [declaring rel paths]}`` from source.
+) -> tuple[dict[str, dict[str, list[str]]], dict[str, dict[str, list[str]]]]:
+    """Build ``namespace → {type_name: [declaring rel paths]}`` from source,
+    once with every type and once with the top-level ones only.
 
     Reuses the dotnet resolver's declaration scanner so the type shapes
     (file-scoped namespaces, modifier soup, records) match the namespace
-    map used by import resolution.
+    map used by import resolution. A nested type is a member of its outer
+    type, not of the namespace, which is what a dotted name is walked by.
     """
     ns_types: dict[str, dict[str, list[str]]] = {}
+    top_level: dict[str, dict[str, list[str]]] = {}
     for path in sorted(cs_texts):
         for decl in scan_type_declarations(cs_texts[path]):
-            bucket = ns_types.setdefault(decl.namespace, {})
-            files = bucket.setdefault(decl.name, [])
-            if path not in files:
-                files.append(path)
-    return ns_types
+            indexes = (ns_types, top_level) if decl.qualified == decl.name else (ns_types,)
+            for index in indexes:
+                files = index.setdefault(decl.namespace, {}).setdefault(decl.name, [])
+                if path not in files:
+                    files.append(path)
+    return ns_types, top_level
 
 
 class _FileUsings(NamedTuple):
@@ -188,6 +191,29 @@ class _FileUsings(NamedTuple):
     aliases: frozenset[str]
 
 
+class _Imports(NamedTuple):
+    """The names one level's directives bring in: used namespaces and aliases."""
+
+    namespaces: tuple[str, ...] = ()
+    aliases: frozenset[str] = frozenset()
+
+
+def _imports_by_level(
+    code: str, first_namespace: int, project: list[str]
+) -> tuple[_Imports, _Imports]:
+    """``(file level, namespace level)`` directives of *code*: those before its
+    first namespace declaration, the project's usings among them, and those
+    after it."""
+    sides: tuple[tuple[list[str], set[str]], ...] = (([*project], set()), ([], set()))
+    for m in _USING_NS_RE.finditer(code):
+        if "static" not in m.group(0):
+            sides[m.start() >= first_namespace][0].append(m.group(1))
+    for m in _USING_ALIAS_RE.finditer(code):
+        sides[m.start() >= first_namespace][1].add(m.group(1))
+    top, inner = (_Imports(tuple(n), frozenset(a)) for n, a in sides)
+    return top, inner
+
+
 class _QualifiedNames:
     """Binds a dotted name to the repository type it names, as C# looks it up.
 
@@ -197,12 +223,13 @@ class _QualifiedNames:
     to the bare-name scan (``Order.Create()``). A namespace is walked down the
     rest of the name to the first type it reaches, so ``Proprietary.Loader.X``
     inside ``Acme.Backends`` is ``Acme.Proprietary.Loader.X`` even when
-    ``Acme.Backends`` declares an ``X`` of its own. The file's usings and
-    aliases bring names in at the global level only, after its namespaces.
-    Ceiling: a ``using`` inside a namespace block counts at file level, a
-    using of a namespace the repository does not declare is not seen, and a
-    member of the enclosing type (a ``Models`` property before
-    ``Models.Order``) is not checked before the namespaces.
+    ``Acme.Backends`` declares an ``X`` of its own. A level's own members come
+    before its directives: those inside the namespace declaration right after
+    the innermost level, those of the file after the global namespace.
+    Ceiling: a using of a namespace the repository does not declare is not
+    seen, ``Box<int>`` is not told from ``Box`` by arity, and a member of the
+    enclosing type (a ``Models`` property before ``Models.Order``) is not
+    checked before the namespaces.
     """
 
     def __init__(self, ns_types: dict[str, dict[str, list[str]]]) -> None:
@@ -213,18 +240,30 @@ class _QualifiedNames:
         return self._types.get(namespace, {}).get(name, [])
 
     def bind(
-        self, segments: list[str], levels: list[str], imported: AbstractSet[str]
+        self, segments: list[str], levels: list[str], top: _Imports, inner: _Imports
     ) -> tuple[str, str, int] | None:
         """``(namespace, type name, segments used)`` for the repo type *segments*
-        names when looked up from *levels* (innermost first), or None."""
+        names when looked up from *levels* (innermost first), or None.
+
+        *top* holds the file's directives and *inner* those of the innermost
+        namespace declaration."""
         head = segments[0]
-        for outer in levels:
-            if head in self._types.get(outer, ()) or (not outer and head in imported):
+        for depth, outer in enumerate(levels):
+            if head in self._types.get(outer, ()):
                 return None
             full = f"{outer}.{head}" if outer else head
             if full in self._namespaces:
                 return self._walk(full, segments)
+            if (depth == 0 and self._imports(inner, head)) or (
+                not outer and self._imports(top, head)
+            ):
+                return None
         return None
+
+    def _imports(self, imports: _Imports, head: str) -> bool:
+        return head in imports.aliases or any(
+            head in self._types.get(ns, ()) for ns in imports.namespaces
+        )
 
     def _walk(self, namespace: str, segments: list[str]) -> tuple[str, str, int] | None:
         for used, name in enumerate(segments[1:], start=2):
@@ -237,7 +276,7 @@ class _QualifiedNames:
 
 
 def _qualified_refs(
-    path: str, text: str, names: _QualifiedNames, imported: AbstractSet[str]
+    path: str, text: str, names: _QualifiedNames, project: list[str]
 ) -> tuple[dict[str, tuple[list[str], str]], str]:
     """The files the dotted names in *text* bind to, as ``{file: (names, hint)}``,
     and *text* with each bound name blanked.
@@ -247,20 +286,23 @@ def _qualified_refs(
     links to neither, as in the other tiers. A type of the file's own
     namespace keeps the same-namespace hint, so the edge stays cohesion.
     """
-    positions = namespace_positions(text)
+    code = _without_comments(text)
+    positions = namespace_positions(code)
     starts = [start for start, _ in positions]
+    top, inner = _imports_by_level(code, starts[0] if starts else len(code), project)
     found: dict[str, tuple[list[str], str]] = {}
     spans: list[tuple[int, int]] = []
-    for match in _QUALIFIED_RE.finditer(_without_comments(text)):
-        if _DIRECTIVE_RE.match(text, text.rfind("\n", 0, match.start()) + 1):
+    for match in _QUALIFIED_RE.finditer(code):
+        directive = _DIRECTIVE_RE.match(code, code.rfind("\n", 0, match.start()) + 1)
+        if directive is not None and match.start() < directive.end():
             continue
         segments = match.group(2).split(".")
         at = bisect_right(starts, match.start())
         own = positions[at - 1][1] if at else ""
         if match.group(1):  # ``global::`` skips the namespaces around and the usings
-            bound = names.bind(segments, [""], frozenset())
+            bound = names.bind(segments, [""], _Imports(), _Imports())
         else:
-            bound = names.bind(segments, enclosing_namespaces(own), imported)
+            bound = names.bind(segments, enclosing_namespaces(own), top, inner)
         if bound is None:
             continue
         namespace, name, used = bound
@@ -272,6 +314,17 @@ def _qualified_refs(
             if name not in listed:
                 listed.append(name)
     return found, _blank(text, spans)
+
+
+def _merge_names(graph: nx.DiGraph, path: str, found: dict[str, tuple[list[str], str]]) -> None:
+    """Add *found*'s names to the scan edges already there, and drop those
+    targets from *found*. An edge another pass made is left as it is."""
+    for target in [t for t in found if graph.has_edge(path, t)]:
+        names, _ = found.pop(target)
+        edge = graph[path][target]
+        if edge.get("hint_source"):
+            listed = edge.setdefault("imported_names", [])
+            listed.extend(n for n in names if n not in listed)
 
 
 def _without_comments(text: str) -> str:
@@ -305,11 +358,11 @@ def resolve_csharp_same_namespace_refs(
 
     *cs_texts* maps repo-relative path → source text. Dotted names
     (``Ns.Type``) are bound first, through the namespaces around them, and
-    link with ``hint_source="qualified_name"``. Returns the number of edges
-    added.
+    link with ``hint_source="qualified_name"`` unless a scan edge to the same
+    file is there. Returns the number of edges added.
     """
-    ns_types = build_namespace_type_index(cs_texts)
-    qualified = _QualifiedNames(ns_types)
+    ns_types, top_level = build_namespace_type_index(cs_texts)
+    qualified = _QualifiedNames(top_level)
 
     def _declarers(namespaces: list[str], ident: str) -> set[str]:
         declaring: set[str] = set()
@@ -383,16 +436,21 @@ def resolve_csharp_same_namespace_refs(
 
     paths = sorted(set(cs_texts) if scan_paths is None else set(cs_texts) & scan_paths)
     usings = {path: usings_of(path, cs_texts[path]) for path in paths}
-    count = 0
+    bound: dict[str, dict[str, tuple[list[str], str]]] = {}
     scan_texts: dict[str, str] = {}
     for path in paths:
-        _own, explicit, project, aliases = usings[path]
-        imported = aliases.union(*(ns_types[ns] for ns in [*explicit, *project]))
-        found, scan_texts[path] = _qualified_refs(path, cs_texts[path], qualified, imported)
-        count += add_hint_edges(graph, path, found)
-    return count + emit_scope_edges(
+        bound[path], scan_texts[path] = _qualified_refs(
+            path, cs_texts[path], qualified, usings[path].project
+        )
+    count = emit_scope_edges(
         graph,
         ((path, scan_texts[path]) for path in paths),
         plan,
         skip_names=_BCL_COMMON_TYPES,
     )
+    # After the bare-name scan, so a file naming one target both ways keeps
+    # every name on one edge, under the hint the scan gave it.
+    for path, found in bound.items():
+        _merge_names(graph, path, found)
+        count += add_hint_edges(graph, path, found)
+    return count
