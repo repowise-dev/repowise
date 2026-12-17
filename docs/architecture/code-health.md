@@ -507,9 +507,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Docs means a root `docs/` or `docs_src/` tree, or one beside a docs-site config; a
   product's `app/docs/` route is production.
 - Docs also means a build module of documentation, named `docs`, `documentation` or
-  `*-docs` or kept in a `documentation/` folder, that holds its pages in `src/docs/` or
-  beside a docs-site config (`documentation/spring-boot-docs/`, `framework-docs/`). A
-  module that serves API docs and has no pages of its own stays production.
+  `*-docs`, whose AsciiDoc, Markdown or reStructuredText pages sit in its `src/docs/` or an
+  Antora `modules/` tree (`documentation/spring-boot-docs/`, `framework-docs/`). A module
+  that serves API docs and has no pages of its own stays production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why. So is a file that opens with the comment terser

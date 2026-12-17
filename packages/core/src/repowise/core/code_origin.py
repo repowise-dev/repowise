@@ -28,7 +28,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from functools import cache, lru_cache
-from itertools import pairwise
+from itertools import islice, pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -1246,7 +1246,7 @@ def _is_docs_example(
     return any(
         # A nested docs root beside its site's config, read from its parent.
         (d in _DOCS_ROOT_TOKENS and site(i, False))
-        or _is_docs_module(root, parts, dirs, i)
+        or _is_docs_module(root, dirs, i)
         or (
             (d in _DOCS_SITE_NAMES or _DOCS_SITE_SUFFIXED_RE.match(d))
             and site(i + 1, d in _DOCS_SITE_NAMES)
@@ -1257,26 +1257,37 @@ def _is_docs_example(
 
 # A build module of documentation: the code its pages include
 # (``documentation/spring-boot-docs/src/main/java``, ``framework-docs/src/main/java``).
-# The module is named for docs or sits in a ``documentation/`` folder, and it holds
-# the pages too, in ``src/docs/`` or beside a docs-site config. A product module
-# that serves API docs (``openapi-docs``) has no pages of its own.
+# The module is named for docs and holds the pages too, AsciiDoc, Markdown or
+# reStructuredText under ``src/docs/`` or an Antora ``modules/`` tree. A product
+# module that serves API docs (``openapi-docs``) has no pages of its own.
+_DOCS_MODULE_NAMES = frozenset({"docs", "documentation"})
 _DOCS_MODULE_SUFFIXES = ("-docs", "_docs")
-_DOCS_MODULE_PARENT = "documentation"
-_DOCS_PAGES_DIR = ("src", "docs")
+_DOCS_PAGE_ROOTS = (("src", "docs"), ("modules",))
+_DOCS_PAGE_SUFFIXES = (".adoc", ".asciidoc", ".md", ".rst")
+_DOCS_PAGE_SCAN = 500
 
 
-def _is_docs_module(root: str, parts: list[str], dirs: list[str], i: int) -> bool:
+def _is_docs_module(root: str, dirs: list[str], i: int) -> bool:
     d = dirs[i]
-    named = (
-        d in _DOCS_ROOT_TOKENS
-        or d == _DOCS_MODULE_PARENT
-        or d.endswith(_DOCS_MODULE_SUFFIXES)
-        or (i > 0 and dirs[i - 1] == _DOCS_MODULE_PARENT)
-    )
+    named = d in _DOCS_MODULE_NAMES or d.endswith(_DOCS_MODULE_SUFFIXES)
     if not named or dirs[i + 1 : i + 2] != [_SOURCE_DIR]:
         return False
-    module = os.path.join(root, *parts[: i + 1])
-    return os.path.isdir(os.path.join(module, *_DOCS_PAGES_DIR)) or _is_docs_site(module, False)
+    return _holds_doc_pages(os.path.join(root, *dirs[: i + 1]))
+
+
+@lru_cache(maxsize=1024)
+def _holds_doc_pages(module: str) -> bool:
+    from .fs_walk import walk_repo
+
+    for parts in _DOCS_PAGE_ROOTS:
+        names = (
+            name
+            for _here, _subdirs, files in walk_repo(os.path.join(module, *parts))
+            for name in files
+        )
+        if any(n.lower().endswith(_DOCS_PAGE_SUFFIXES) for n in islice(names, _DOCS_PAGE_SCAN)):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------

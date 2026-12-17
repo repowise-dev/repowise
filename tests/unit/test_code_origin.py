@@ -2151,14 +2151,24 @@ def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
             "documentation/acme-docs/src/docs/antora/modules/ROOT/pages/index.adoc": "= Docs",
             f"framework-docs/{source}": "class E {}",
             "framework-docs/antora.yml": "name: framework",
+            "framework-docs/modules/ROOT/pages/index.adoc": "= Framework",
+            f"guide_docs/{source}": "class E {}",
+            "guide_docs/src/docs/index.md": "# Guide",
             f"openapi-docs/{source}": "class E {}",
+            "openapi-docs/antora.yml": "name: api",
+            "openapi-docs/src/docs/.keep": "",
+            f"documentation/sdk/{source}": "class E {}",
+            "documentation/sdk/src/docs/index.adoc": "= SDK",
             f"core/{source}": "class E {}",
             "core/src/docs/index.adoc": "= Core",
         },
     )
     assert _origin_in(root, f"documentation/acme-docs/{source}") == "docs_example"
     assert _origin_in(root, f"framework-docs/{source}") == "docs_example"
-    # Named for docs but no pages: a product module that serves API docs.
+    assert _origin_in(root, f"guide_docs/{source}") == "docs_example"
+    # A module kept in documentation/ but not named for docs is a product of its own.
+    assert _origin_in(root, f"documentation/sdk/{source}") == "production"
+    # Named for docs with a site config but no pages: a module that serves API docs.
     assert _origin_in(root, f"openapi-docs/{source}") == "production"
     # Pages but not named for docs: the module ships.
     assert _origin_in(root, f"core/{source}") == "production"
