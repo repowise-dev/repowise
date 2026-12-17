@@ -95,9 +95,7 @@ async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeR
     wanted = {kind for kind, switch in _KIND_SWITCH.items() if config[switch]}
     findings = [finding_data_from_row(r) for r in rows if r.kind in wanted]
     shown = [f for f in findings if f.confidence >= config["min_confidence"]]
-    return DeadCodeReport.from_findings(
-        shown, hidden_below_threshold=len(findings) - len(shown)
-    )
+    return DeadCodeReport.from_findings(shown, hidden_below_threshold=len(findings) - len(shown))
 
 
 async def _finding_origins(repo_path: Path, findings: list) -> dict[str, str]:
@@ -235,6 +233,7 @@ def _analyze_live(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport
         repo_root=repo_path,
         unindexed_source_files=graph_builder.traversal_stats.unindexed_source_files(),
         dotnet_index=getattr(graph_builder, "dotnet_index", None),
+        pytest_roots=getattr(graph_builder, "pytest_roots", None),
     )
     return analyzer.analyze(config)
 

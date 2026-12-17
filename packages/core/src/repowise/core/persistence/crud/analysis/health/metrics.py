@@ -164,9 +164,7 @@ async def upsert_health_metrics(
 
 async def get_scored_file_paths(session: AsyncSession, repository_id: str) -> set[str]:
     """The files health currently scores, read off the stored metric rows."""
-    q = select(HealthFileMetric.file_path).where(
-        HealthFileMetric.repository_id == repository_id
-    )
+    q = select(HealthFileMetric.file_path).where(HealthFileMetric.repository_id == repository_id)
     return {path for (path,) in (await session.execute(q)).all()}
 
 
@@ -179,18 +177,39 @@ async def backfill_is_test(session: AsyncSession, repository_id: str) -> int:
     with the whole repository. Returns the number of rows filled.
     """
     rows = (
-        await session.execute(
-            select(HealthFileMetric).where(
-                HealthFileMetric.repository_id == repository_id,
-                HealthFileMetric.is_test.is_(None),
+        (
+            await session.execute(
+                select(HealthFileMetric).where(
+                    HealthFileMetric.repository_id == repository_id,
+                    HealthFileMetric.is_test.is_(None),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if not rows:
         return 0
+    file_paths = [r.file_path for r in rows]
+    node_is_test: dict[str, bool | None] = {}
+    for start in range(0, len(file_paths), 500):
+        chunk = file_paths[start : start + 500]
+        node_rows = (
+            await session.execute(
+                select(GraphNode.node_id, GraphNode.is_test).where(
+                    GraphNode.repository_id == repository_id,
+                    GraphNode.node_type == "file",
+                    GraphNode.node_id.in_(chunk),
+                )
+            )
+        ).all()
+        node_is_test.update(node_rows)
     languages = await get_file_language_map(session, repository_id)
     for row in rows:
-        row.is_test = is_test_related_path(row.file_path, languages.get(row.file_path))
+        if row.file_path in node_is_test:
+            row.is_test = node_is_test[row.file_path]
+        else:
+            row.is_test = is_test_related_path(row.file_path, languages.get(row.file_path))
     await session.flush()
     return len(rows)
 
@@ -212,7 +231,11 @@ async def prune_unscored_health_rows(session: AsyncSession, repository_id: str) 
     removed = 0
     for model in (HealthFileMetric, HealthFinding):
         removed += await _batch_delete_in(
-            session, model, model.file_path, stale, prefilter=(model.repository_id == repository_id,)
+            session,
+            model,
+            model.file_path,
+            stale,
+            prefilter=(model.repository_id == repository_id,),
         )
     return removed
 

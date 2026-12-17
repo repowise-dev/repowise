@@ -47,8 +47,13 @@ def _finding(kind: DeadCodeKind, path: str, name: str | None = None) -> DeadCode
     )
 
 
-def _kept(findings, source, importers=()):
-    return {(f.file_path, f.symbol_name) for f in drop_named_modules(findings, source, importers)}
+def _kept(findings, source, importers=(), is_test_by_path=None, roots=None):
+    return {
+        (f.file_path, f.symbol_name)
+        for f in drop_named_modules(
+            findings, source, importers, is_test_by_path=is_test_by_path, roots=roots
+        )
+    }
 
 
 _CMD = "pkg/repowise/cli/commands/uninstall_cmd.py"
@@ -157,7 +162,9 @@ def test_a_dotted_name_the_module_does_not_define_names_nothing():
 
 
 def test_a_docstring_comment_or_test_patch_target_names_nothing():
-    doc = b'"""Mirrors "hc.accounts.backends.EmailBackend"."""\n# see "hc.accounts.backends"\nX = 1\n'
+    doc = (
+        b'"""Mirrors "hc.accounts.backends.EmailBackend"."""\n# see "hc.accounts.backends"\nX = 1\n'
+    )
     test = b'@patch("hc.accounts.backends.EmailBackend")\ndef test_login(): ...\n'
     toml = b'# tool = "hc.accounts.backends:EmailBackend"\n'
     source = {
@@ -176,7 +183,10 @@ def test_a_docstring_comment_or_test_patch_target_names_nothing():
 def test_a_test_loading_a_fixture_app_by_module_path_uses_it():
     app = "t/unit/bin/proj/app.py"
     findings = [_finding(DeadCodeKind.UNREACHABLE_FILE, app)]
-    source = {"t/unit/bin/test_control.py": b"OPTS = ['-A', 't.unit.bin.proj.app']\n", app: b"app = 1\n"}
+    source = {
+        "t/unit/bin/test_control.py": b"OPTS = ['-A', 't.unit.bin.proj.app']\n",
+        app: b"app = 1\n",
+    }
     assert _kept(findings, source) == set()
 
 
@@ -184,6 +194,33 @@ def test_python_that_does_not_decode_falls_back_to_the_whole_file():
     settings = b'# -*- coding: utf-8 -*-\nB = "hc.accounts.backends.EmailBackend"\nX = "\xff"\n'
     source = {"hc/settings.py": settings, _BACKENDS: _BACKENDS_SRC}
     assert _kept(_backend_findings(), source) == {(_BACKENDS, "helper")}
+
+
+def test_stored_flag_and_pytest_roots_in_drop_named_modules():
+    from repowise.core.pytest_roots import read_pytest_roots
+
+    app = "src/tools/helper.py"
+    findings = [_finding(DeadCodeKind.UNREACHABLE_FILE, app)]
+    # File name does not look like a test, but is_test_by_path marks it as a test
+    source = {"src/tools/suite.py": b"OPTS = ['-A', 'src.tools.helper']\n", app: b"app = 1\n"}
+    # Without test classification, suite.py is treated as production code and loads it
+    assert _kept(findings, source) == set()
+    # With is_test_by_path, suite.py is known to be a test and its load is recognized as a test load
+    assert _kept(findings, source, is_test_by_path={"src/tools/suite.py": True}) == set()
+
+    # And when a test-named file is outside pytest roots, roots keeps it production code:
+    prod_test_name = "src/tools/test_data.py"
+    prod_findings = [_finding(DeadCodeKind.UNUSED_EXPORT, _BACKENDS, "EmailBackend")]
+    # mock.patch in a test is ignored as member use; in production code it is NOT a test mock
+    patch_source = {
+        prod_test_name: b'@patch("hc.accounts.backends.EmailBackend")\ndef run(): ...\n',
+        _BACKENDS: _BACKENDS_SRC,
+    }
+    # Default without roots treats test_data.py as a test, so patch target is ignored
+    assert _kept(prod_findings, patch_source) == {(_BACKENDS, "EmailBackend")}
+    # Configured pytest roots only collecting tests/ means src/tools/test_data.py is NOT a test
+    roots = read_pytest_roots([("pytest.ini", "[pytest]\ntestpaths = tests\n")])
+    assert _kept(prod_findings, patch_source, roots=roots) == set()
 
 
 _PAIR_MODULE = "pkg/_graph_utils.py"
@@ -196,38 +233,52 @@ def __getattr__(name):
 """
 
 
-@pytest.mark.parametrize("marker", [
-    b"def __getattr__(name): ...\n",
-    b"async def __getattr__(name): ...\n",
-    b"if enabled:\n    def __getattr__(name): ...\n",
-    b"import_module(name)\n",
-])
-@pytest.mark.parametrize("pair", [
-    b'("_graph_utils", "build_ctx")',
-    b'(\n "_graph_utils", # module\n "build_ctx",\n)',
-])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        b"def __getattr__(name): ...\n",
+        b"async def __getattr__(name): ...\n",
+        b"if enabled:\n    def __getattr__(name): ...\n",
+        b"import_module(name)\n",
+    ],
+)
+@pytest.mark.parametrize(
+    "pair",
+    [
+        b'("_graph_utils", "build_ctx")',
+        b'(\n "_graph_utils", # module\n "build_ctx",\n)',
+    ],
+)
 def test_loader_pair_names_only_the_defined_member(marker, pair):
-    findings = [_finding(DeadCodeKind.UNUSED_EXPORT, _PAIR_MODULE, name)
-                for name in ("build_ctx", "helper")]
-    source = {"pkg/__init__.py": marker + b"TABLE = {\"alias\": " + pair + b"}\n",
-              _PAIR_MODULE: _PAIR_SOURCE}
+    findings = [
+        _finding(DeadCodeKind.UNUSED_EXPORT, _PAIR_MODULE, name) for name in ("build_ctx", "helper")
+    ]
+    source = {
+        "pkg/__init__.py": marker + b'TABLE = {"alias": ' + pair + b"}\n",
+        _PAIR_MODULE: _PAIR_SOURCE,
+    }
     assert _kept(findings, source) == {(_PAIR_MODULE, "helper")}
 
 
-@pytest.mark.parametrize("pair", [
-    b'("_graph_utils", "missing")',
-    b'("_graph_utils", "build_ctx", "extra")',
-    b'("_graph_utils", "build_" "ctx")',
-    b'["_graph_utils", "build_ctx"]',
-    b'call("_graph_utils", "build_ctx")',
-    b'callbacks[0]("_graph_utils", "build_ctx")',
-    b'"""("_graph_utils", "build_ctx")"""',
-    b'# ("_graph_utils", "build_ctx")',
-])
+@pytest.mark.parametrize(
+    "pair",
+    [
+        b'("_graph_utils", "missing")',
+        b'("_graph_utils", "build_ctx", "extra")',
+        b'("_graph_utils", "build_" "ctx")',
+        b'["_graph_utils", "build_ctx"]',
+        b'call("_graph_utils", "build_ctx")',
+        b'callbacks[0]("_graph_utils", "build_ctx")',
+        b'"""("_graph_utils", "build_ctx")"""',
+        b'# ("_graph_utils", "build_ctx")',
+    ],
+)
 def test_invalid_or_nonexecuting_pairs_do_not_name_an_export(pair):
     findings = [_finding(DeadCodeKind.UNUSED_EXPORT, _PAIR_MODULE, "build_ctx")]
-    source = {"pkg/__init__.py": b"def __getattr__(name): ...\n" + pair + b"\n",
-              _PAIR_MODULE: _PAIR_SOURCE}
+    source = {
+        "pkg/__init__.py": b"def __getattr__(name): ...\n" + pair + b"\n",
+        _PAIR_MODULE: _PAIR_SOURCE,
+    }
     assert _kept(findings, source) == {(_PAIR_MODULE, "build_ctx")}
 
 
@@ -240,10 +291,13 @@ def test_nonloader_or_test_pairs_do_not_name_an_export(path):
     }
 
 
-@pytest.mark.parametrize("table", [
-    b'{"_build_ctx": ("_graph_utils", "build_ctx")}',
-    b'dict([("_build_ctx", ("_graph_utils", "build_ctx"))])',
-])
+@pytest.mark.parametrize(
+    "table",
+    [
+        b'{"_build_ctx": ("_graph_utils", "build_ctx")}',
+        b'dict([("_build_ctx", ("_graph_utils", "build_ctx"))])',
+    ],
+)
 def test_renamed_lazy_reexport_with_the_real_graph_builder(tmp_path, table):
     from repowise.core.pipeline.incremental import build_repo_graph
 
@@ -253,21 +307,25 @@ def test_renamed_lazy_reexport_with_the_real_graph_builder(tmp_path, table):
         ),
         _PAIR_MODULE: _PAIR_SOURCE,
         "app/main.py": b"from pkg import _build_ctx\n\ndef run():\n    return _build_ctx(1)\n\n"
-                       b"if __name__ == '__main__':\n    run()\n",
+        b"if __name__ == '__main__':\n    run()\n",
     }
     for path, blob in source.items():
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)
-    _, sources, builder, _, _ = build_repo_graph(
-        tmp_path, [], collect_sources=True, read_only=True
-    )
+    _, sources, builder, _, _ = build_repo_graph(tmp_path, [], collect_sources=True, read_only=True)
     report = DeadCodeAnalyzer(
-        builder.graph(), {}, parsed_files=builder._parsed_files,
-        source_map=sources, repo_root=tmp_path
+        builder.graph(),
+        {},
+        parsed_files=builder._parsed_files,
+        source_map=sources,
+        repo_root=tmp_path,
     ).analyze(None)
-    unused = {(f.file_path, f.symbol_name) for f in report.findings
-              if f.kind is DeadCodeKind.UNUSED_EXPORT}
+    unused = {
+        (f.file_path, f.symbol_name)
+        for f in report.findings
+        if f.kind is DeadCodeKind.UNUSED_EXPORT
+    }
     assert (_PAIR_MODULE, "helper") in unused
     assert (_PAIR_MODULE, "build_ctx") not in unused
 
@@ -280,14 +338,17 @@ def test_pair_cannot_reach_a_bare_module_outside_the_loader_directory():
     }
 
 
-@pytest.mark.parametrize("marker", [
-    b'LABEL = "__getattr__"\n',
-    b'def import_module(name): ...\n',
-    b'class import_module(object): ...\n',
-    b'class Proxy:\n    def __getattr__(self, name): ...\n',
-    b'def factory():\n    def __getattr__(name): ...\n',
-    b'class Proxy:\n    async def __getattr__(self, name): ...\n',
-])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        b'LABEL = "__getattr__"\n',
+        b"def import_module(name): ...\n",
+        b"class import_module(object): ...\n",
+        b"class Proxy:\n    def __getattr__(self, name): ...\n",
+        b"def factory():\n    def __getattr__(name): ...\n",
+        b"class Proxy:\n    async def __getattr__(self, name): ...\n",
+    ],
+)
 def test_a_loader_marker_that_is_not_a_dynamic_load_does_not_enable_pairing(marker):
     finding = _finding(DeadCodeKind.UNUSED_EXPORT, _PAIR_MODULE, "build_ctx")
     source = {

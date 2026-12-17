@@ -247,6 +247,8 @@ def _evaluate(
 
     head_reports = _Reports(root, cfg, report_prefixes, report_format)
     resolved = _resolve_reports(head_reports, notices)
+    from repowise.core.analysis.change_health.sources import pytest_roots_at
+
     pc = patch_coverage_from_resolved(
         changed,
         resolved,
@@ -256,6 +258,7 @@ def _evaluate(
         min_coverable_lines=min_coverable_lines,
         ignore=cfg.ignore,
         gates=cfg.gates,
+        roots=pytest_roots_at(str(root), _revspec_head(label)),
     )
     return replace(pc, branch_threshold=branch_threshold), resolved, head_reports
 
@@ -542,7 +545,7 @@ def _resolve_reports(reports: _Reports, notices, keys=None, side: str = ""):
         raise CannotEvaluateError(
             "report_unmatched",
             f"{side}No report path matched a file in this repository. If the report paths "
-            "carry a build prefix, set coverage.strip_prefix in .repowise/config.yaml."
+            "carry a build prefix, set coverage.strip_prefix in .repowise/config.yaml.",
         )
     if resolved.mapping_partial:
         from repowise.core.analysis.health.coverage import prefix_hint
@@ -585,13 +588,13 @@ def _coverage_config(
         if validate and block.get(key) is not None and parsed is None:
             raise CannotEvaluateError(
                 "config_invalid",
-                f"coverage.{key} must be a number from 0 to 100, got {block[key]!r}."
+                f"coverage.{key} must be a number from 0 to 100, got {block[key]!r}.",
             )
     raw_min = block.get("min_coverable_lines")
     if validate_min_lines and raw_min is not None and cfg.min_coverable_lines is None:
         raise CannotEvaluateError(
             "config_invalid",
-            f"coverage.min_coverable_lines must be a whole number of 0 or more, got {raw_min!r}."
+            f"coverage.min_coverable_lines must be a whole number of 0 or more, got {raw_min!r}.",
         )
     if cfg.gate_errors:
         raise CannotEvaluateError("config_invalid", " ".join(cfg.gate_errors))
@@ -882,9 +885,7 @@ def _report_delta(ask: _ProjectAsk, base_commit: str | None):
     base_cov = {fc.file_path: fc for fc in base.files}
     if index_keys is not None:
         base_cov = {
-            p: fc
-            for p, fc in base_cov.items()
-            if p in index_keys or p in deleted or p in renames
+            p: fc for p, fc in base_cov.items() if p in index_keys or p in deleted or p in renames
         }
     incomparable = incomparable_reasons(base.scope, head_scope)
     rows = note = None
@@ -893,7 +894,9 @@ def _report_delta(ask: _ProjectAsk, base_commit: str | None):
         note = scan.note(base_commit)
         if scan.rows is not None:
             changed = set(diffs) | deleted | set(renames.values())
-            rows = _with_causes(ask.root, scan.rows, changed, deleted)
+            rows = _with_causes(
+                ask.root, scan.rows, changed, deleted, revision=_revspec_head(ask.label)
+            )
     return ProjectDelta(
         base=project_totals(base_cov),
         head=project_totals(head_cov),
@@ -1019,26 +1022,32 @@ def _report_against_ingest(ask: _ProjectAsk, row, keys):
     )
 
 
-def _with_causes(root: Path, rows, changed: set[str], deleted: set[str]):
+def _with_causes(
+    root: Path, rows, changed: set[str], deleted: set[str], *, revision: str | None = None
+):
     """*rows* with the changed files that explain each one's lost coverage (advice only).
 
     From the index when one opens, else from git by name; an index that fails
     the read leaves the causes unassessed.
     """
+    from repowise.core.analysis.change_health.sources import pytest_roots_at
     from repowise.core.analysis.patch_coverage import apply_causes, name_causes, needs_causes
 
+    roots = pytest_roots_at(str(root), revision)
     causes = None
     if has_db_store(root):
         try:
-            causes = run_async(_read_causes(root, rows, changed, deleted))
+            causes = run_async(_read_causes(root, rows, changed, deleted, roots=roots))
         except Exception:
             causes = None  # advice: an index that breaks the read leaves causes unassessed
     else:
-        causes = name_causes(needs_causes(rows), changed, deleted)
+        causes = name_causes(needs_causes(rows), changed, deleted, roots=roots)
     return apply_causes(rows, causes)
 
 
-async def _read_causes(root: Path, rows, changed: set[str], deleted: set[str]):
+async def _read_causes(
+    root: Path, rows, changed: set[str], deleted: set[str], *, roots: Any | None = None
+):
     from repowise.core.analysis.patch_coverage import (
         name_causes,
         needs_causes,
@@ -1047,6 +1056,6 @@ async def _read_causes(root: Path, rows, changed: set[str], deleted: set[str]):
 
     async with repo_index_session(root) as opened:
         if opened is None:
-            return name_causes(needs_causes(rows), changed, deleted)
+            return name_causes(needs_causes(rows), changed, deleted, roots=roots)
         session, repo_id = opened
-        return await read_indirect_causes(session, repo_id, rows, changed, deleted)
+        return await read_indirect_causes(session, repo_id, rows, changed, deleted, roots=roots)

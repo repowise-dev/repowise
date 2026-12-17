@@ -37,9 +37,10 @@ import io
 import keyword
 import re
 import tokenize
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import Any
 
 from ...ingestion.languages.python_modules import module_parts
 from ...ingestion.languages.python_strings import defines_top_level, is_python, live_text
@@ -78,8 +79,12 @@ def _has_module_getattr(tokens: list[tokenize.TokenInfo]) -> bool:
         else:
             if len(start) < 2:
                 start.append(token.string)
-            if (token.type == tokenize.NAME and token.string == "__getattr__"
-                    and tokens[i - 1].string == "def" and not any(scopes)):
+            if (
+                token.type == tokenize.NAME
+                and token.string == "__getattr__"
+                and tokens[i - 1].string == "def"
+                and not any(scopes)
+            ):
                 return True
     return False
 
@@ -87,8 +92,11 @@ def _has_module_getattr(tokens: list[tokenize.TokenInfo]) -> bool:
 def _loader_tokens(blob: bytes) -> list[tokenize.TokenInfo]:
     """Tokens of a Python loader, without comments or continuation newlines."""
     try:
-        tokens = [t for t in tokenize.tokenize(io.BytesIO(blob).readline)
-                  if t.type not in (tokenize.NL, tokenize.COMMENT)]
+        tokens = [
+            t
+            for t in tokenize.tokenize(io.BytesIO(blob).readline)
+            if t.type not in (tokenize.NL, tokenize.COMMENT)
+        ]
     except (tokenize.TokenError, SyntaxError, ValueError):
         return []
     if _has_module_getattr(tokens):
@@ -96,8 +104,11 @@ def _loader_tokens(blob: bytes) -> list[tokenize.TokenInfo]:
     for i, token in enumerate(tokens[:-1]):
         if token.type != tokenize.NAME:
             continue
-        if (token.string == "import_module" and tokens[i + 1].string == "("
-                and tokens[i - 1].string not in ("def", "class")):
+        if (
+            token.string == "import_module"
+            and tokens[i + 1].string == "("
+            and tokens[i - 1].string not in ("def", "class")
+        ):
             return tokens
     return []
 
@@ -108,7 +119,9 @@ def _is_tuple_start(tokens: list[tokenize.TokenInfo], i: int) -> bool:
         previous.type == tokenize.NAME and not keyword.iskeyword(previous.string)
     )
     return (
-        tokens[i].string == "(" and not call and tokens[i + 2].string == ","
+        tokens[i].string == "("
+        and not call
+        and tokens[i + 2].string == ","
         and tokens[i + 1].type == tokenize.STRING
         and tokens[i + 3].type == tokenize.STRING
     )
@@ -122,8 +135,9 @@ def _module_pairs(tokens: list[tokenize.TokenInfo]) -> Iterator[tuple[str, str]]
         end = i + 5 if tokens[i + 4].string == "," else i + 4
         if tokens[end].string != ")":
             continue
-        matches = [_MODULE_STRING_RE.fullmatch(tokens[j].string.encode("utf-8"))
-                   for j in (i + 1, i + 3)]
+        matches = [
+            _MODULE_STRING_RE.fullmatch(tokens[j].string.encode("utf-8")) for j in (i + 1, i + 3)
+        ]
         if any(m is None or m.group(2) for m in matches):
             continue
         module, attr = (m.group(1).decode("ascii") for m in matches)
@@ -162,7 +176,9 @@ def _directory(path: str) -> str:
 def drop_named_modules(
     findings: list[DeadCodeFindingData],
     source_map: dict[str, bytes],
-    runtime_importers: Iterable[str],
+    runtime_importers: Iterable[str] = (),
+    is_test_by_path: Mapping[str, bool] | None = None,
+    roots: Any | None = None,
 ) -> list[DeadCodeFindingData]:
     """Drop Python file and export findings a module-path string names.
 
@@ -173,7 +189,13 @@ def drop_named_modules(
     if not candidates or not source_map:
         return findings
     loaders = {path: _directory(path) for path in runtime_importers}
-    named, attrs = _named_by_strings(source_map, _ModuleIndex(candidates), loaders)
+    named, attrs = _named_by_strings(
+        source_map,
+        _ModuleIndex(candidates),
+        loaders,
+        is_test_by_path=is_test_by_path,
+        roots=roots,
+    )
     return [f for f in findings if not _is_named(f, named, attrs)]
 
 
@@ -182,9 +204,7 @@ def _is_candidate(finding: DeadCodeFindingData) -> bool:
     return finding.kind in kinds and is_python(finding.file_path)
 
 
-def _is_named(
-    finding: DeadCodeFindingData, named: set[str], attrs: set[tuple[str, str]]
-) -> bool:
+def _is_named(finding: DeadCodeFindingData, named: set[str], attrs: set[tuple[str, str]]) -> bool:
     if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
         return finding.file_path in named
     return (
@@ -194,7 +214,12 @@ def _is_named(
 
 
 def _named_by_strings(
-    source_map: dict[str, bytes], index: _ModuleIndex, loaders: dict[str, str]
+    source_map: dict[str, bytes],
+    index: _ModuleIndex,
+    loaders: dict[str, str],
+    *,
+    is_test_by_path: Mapping[str, bool] | None = None,
+    roots: Any | None = None,
 ) -> tuple[set[str], set[tuple[str, str]]]:
     """Modules a string names, and the ``(module, attr)`` pairs ``module:attr`` names."""
     named: set[str] = set()
@@ -202,7 +227,12 @@ def _named_by_strings(
     for path, blob in source_map.items():
         # A test that loads a fixture module by name (``"t.unit.proj.app"``)
         # uses it; a member path in a test is a ``mock.patch`` target, not a load.
-        members = None if is_test_related_path(path) else source_map
+        is_test = (
+            is_test_by_path[path]
+            if is_test_by_path is not None and path in is_test_by_path
+            else is_test_related_path(path, roots=roots)
+        )
+        members = None if is_test else source_map
         reader = _Reader(path, index, loaders.get(path), members)
         for target, attr in reader.tuple_uses(blob):
             named.add(target)

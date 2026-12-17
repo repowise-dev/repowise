@@ -179,7 +179,9 @@ def run_partial_analysis(
                 partial_health_report.performance_authoritative_paths = set(_performance_changed)
                 partial_health_report.base_commit = base_ref
                 partial_health_report.renamed_paths = {
-                    fd.old_path: fd.path for fd in file_diffs if fd.status == "renamed" and fd.old_path
+                    fd.old_path: fd.path
+                    for fd in file_diffs
+                    if fd.status == "renamed" and fd.old_path
                 }
                 partial_health_report.deleted_paths = {
                     fd.path for fd in file_diffs if fd.status == "deleted"
@@ -266,6 +268,7 @@ def run_partial_analysis(
                 _traversal_stats.unindexed_source_files() if _traversal_stats is not None else []
             ),
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            pytest_roots=getattr(graph_builder, "pytest_roots", None),
         )
         # Repo-wide, and persisted repo-wide. The detectors were always
         # repo-wide — the update path just discarded everything outside the

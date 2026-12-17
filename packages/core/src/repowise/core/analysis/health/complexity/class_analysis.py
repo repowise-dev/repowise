@@ -22,7 +22,7 @@ but is not counted as a field.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ....ingestion.python_overload import is_python_overload
 from ....test_paths import is_test_related_path
@@ -73,7 +73,13 @@ class _MemberRefs(NamedTuple):
     contracts: frozenset[int] = frozenset()
 
 
-def cohesion_applies(file_path: str, language: str) -> bool:
+def cohesion_applies(
+    file_path: str,
+    language: str,
+    *,
+    is_test: bool | None = None,
+    roots: Any | None = None,
+) -> bool:
     """Whether class cohesion findings and splits apply to *file_path*.
 
     Not in test files of implicit-receiver languages: a test class groups its
@@ -82,7 +88,10 @@ def cohesion_applies(file_path: str, language: str) -> bool:
     """
     lmap = get_language_map(language)
     implicit = lmap is not None and bool(lmap.field_decl_kinds)
-    return not (implicit and is_test_related_path(file_path, language))
+    test_flag = (
+        is_test if is_test is not None else is_test_related_path(file_path, language, roots=roots)
+    )
+    return not (implicit and test_flag)
 
 
 def _class_name(node: Node) -> str:
@@ -307,9 +316,7 @@ def _self_member_nodes(method_node: Node, lmap: LanguageNodeMap) -> Iterator[tup
         stack.extend(node.children)
 
 
-def _collect_self_members(
-    method_node: Node, lmap: LanguageNodeMap
-) -> tuple[set[str], set[str]]:
+def _collect_self_members(method_node: Node, lmap: LanguageNodeMap) -> tuple[set[str], set[str]]:
     """Instance-member names *method_node* references, and the subset it
     reads or writes rather than only calls.
 
@@ -863,7 +870,9 @@ def _pascal_class_key(fc_name: str, header: Node | None) -> str | None:
     ``None`` for a free routine. Pascal is case-insensitive, hence the lowering.
     """
     name = header.child_by_field_name("name") if header is not None else None
-    lhs = name.child_by_field_name("lhs") if name is not None and name.type == "genericDot" else None
+    lhs = (
+        name.child_by_field_name("lhs") if name is not None and name.type == "genericDot" else None
+    )
     if lhs is None or lhs.text is None:
         return None
     return lhs.text.decode("utf-8", errors="replace").split(".")[-1].strip().lower() or None
@@ -948,7 +957,9 @@ def _class_complexity(
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
-    refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
+    refs = _class_member_refs(
+        body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language)
+    )
     if "partial" in _decl_words(class_node) or contract_impl:
         lcom4, field_count, components, tcc = 1, 0, [], 1.0
     else:
@@ -1012,8 +1023,15 @@ def _collect_classes(
             matched_classes.add(key)
         classes.append(
             _class_complexity(
-                class_node, cname, entries, lmap, source, source_str,
-                fc_by_node_id, code_lines, language,
+                class_node,
+                cname,
+                entries,
+                lmap,
+                source,
+                source_str,
+                fc_by_node_id,
+                code_lines,
+                language,
             )
         )
 
