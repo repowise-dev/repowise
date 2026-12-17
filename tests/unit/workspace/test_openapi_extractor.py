@@ -397,6 +397,272 @@ def test_merge_matches_a_code_route_declared_without_the_servers_base() -> None:
     assert code.schema == spec.schema
 
 
+@pytest.mark.parametrize(("operation_id", "handler"), [("listOwners", "listOwners"), ("list-owners", None)])
+def test_an_operation_id_fit_to_be_a_method_name_is_the_handler(
+    operation_id: str, handler: str | None
+) -> None:
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners:\n    get:\n"
+        f"      operationId: {operation_id}\n"
+        "      responses:\n        '204': {description: ok}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+
+    assert rows[0].meta.get("handler") == handler
+
+
+async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_id(
+    tmp_path: Path,
+) -> None:
+    from repowise.core.ingestion.models import Symbol
+    from repowise.core.workspace.contracts import bind_symbol_ids
+
+    from ._repo_index import make_repo_index
+
+    def method(name: str, path: str, kind: str = "method") -> Symbol:
+        return Symbol(
+            id=f"{path}::OwnerRestController::{name}",
+            name=name,
+            qualified_name=f"OwnerRestController.{name}",
+            kind=kind,
+            signature=f"ResponseEntity {name}()",
+            start_line=10,
+            end_line=20,
+            docstring=None,
+            visibility="public",
+        )
+
+    controller = "src/main/java/OwnerRestController.java"
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners:\n    get:\n      operationId: listOwners\n"
+        "      responses:\n        '204': {description: ok}\n"
+        "    post:\n      operationId: addOwner\n"
+        "      responses:\n        '204': {description: ok}\n"
+        "    put:\n      operationId: getOwner\n      tags: [owner-v2]\n"
+        "      responses:\n        '204': {description: ok}\n"
+        "    delete:\n      operationId: OwnerForm\n"
+        "      responses:\n        '204': {description: ok}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+    index = await make_repo_index(
+        tmp_path,
+        {
+            controller: [method("listOwners", controller), method("getOwner", controller)],
+            "src/main/java/Pet.java": [method("getOwner", "src/main/java/Pet.java")],
+            "src/main/java/OwnerForm.java": [
+                method("OwnerForm", "src/main/java/OwnerForm.java", kind="class")
+            ],
+            "src/main/java/Other.java": [
+                method("addOwner", "src/main/java/Other.java"),
+                method("addOwner", "src/main/java/Again.java"),
+            ],
+        },
+        external_edges=[(controller, "external:org.acme.api.OwnerV2Api", ["OwnerV2Api"])],
+    )
+    try:
+        bind_symbol_ids(rows, index)
+    finally:
+        await index.close()
+
+    by_method = {row.contract_id.split("::")[1]: row.symbol_id for row in rows}
+    assert by_method == {
+        "GET": f"{controller}::OwnerRestController::listOwners",
+        "POST": None,  # two methods share the name and no tag says which
+        "PUT": f"{controller}::OwnerRestController::getOwner",  # the OwnerV2Api importer
+        "DELETE": None,  # a class is no handler, however unique its name
+    }
+
+
+def _owners(schemas: str, *, status: str = "200") -> Contract:
+    text = f"""
+openapi: 3.0.3
+paths:
+  /owners:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {{$ref: '#/components/schemas/Owner'}}
+      responses:
+        '{status}':
+          description: ok
+          content:
+            application/json:
+              schema: {{$ref: '#/components/schemas/Owner'}}
+components:
+  schemas:
+{schemas}"""
+    return OpenApiExtractor().extract(
+        Path("."), "api", files=[("openapi.yaml", ".yaml", text)], stats={}
+    )[0]
+
+
+_OWNER_FIELDS = """    OwnerFields:
+      type: object
+      properties:
+        firstName: {type: string, minLength: 1, maxLength: 30, pattern: '^[A-Z]'}
+        telephone: {type: string, format: phone}
+      required: [firstName]
+"""
+
+
+def _names(fields: list[SchemaField]) -> dict[str, bool]:
+    return {field.name: field.required for field in fields[0].children}
+
+
+def test_all_of_merges_object_members_and_hides_read_only_from_requests() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + """    Owner:
+      description: A pet owner.
+      allOf:
+        - $ref: '#/components/schemas/OwnerFields'
+        - type: object
+          properties:
+            id: {type: integer, format: int32, minimum: 0, readOnly: true}
+            pets: {type: array, items: {type: string}, maxItems: 9}
+      required: [id]
+"""
+    )
+
+    schema = row.schema
+    assert schema is not None
+    assert schema.request_state == schema.response_state == "complete"
+    assert _names(schema.request_fields) == {"firstName": True, "telephone": False, "pets": False}
+    assert _names(schema.response_fields) == {
+        "firstName": True,
+        "telephone": False,
+        "id": True,
+        "pets": False,
+    }
+
+
+def test_write_only_properties_are_left_out_of_responses() -> None:
+    row = _owners(
+        """    Owner:
+      type: object
+      properties:
+        name: {type: string}
+        password: {type: string, writeOnly: true}
+"""
+    )
+
+    assert row.schema is not None
+    assert _names(row.schema.request_fields) == {"name": False, "password": False}
+    assert _names(row.schema.response_fields) == {"name": False}
+
+
+def test_a_single_all_of_reference_is_its_member_with_the_nullable_beside_it() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + """    Owner:
+      nullable: true
+      description: wraps the reference to describe it
+      allOf:
+        - $ref: '#/components/schemas/OwnerFields'
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is True
+    assert _names(row.schema.response_fields) == {"firstName": True, "telephone": False}
+
+
+@pytest.mark.parametrize(
+    ("owner", "code"),
+    [
+        (
+            "      allOf:\n        - {type: string}\n        - {type: object}\n",
+            "openapi_composition_unsupported",
+        ),
+        (
+            "      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+            "        - properties: {firstName: {type: integer}}\n",
+            "openapi_composition_conflict",
+        ),
+        (
+            "      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+            "        - {additionalProperties: true}\n",
+            "openapi_schema_keyword_unsupported",
+        ),
+    ],
+)
+def test_all_of_refuses_what_a_field_union_cannot_hold(owner: str, code: str) -> None:
+    row = _owners(_OWNER_FIELDS + "    Owner:\n" + owner)
+
+    assert row.schema is not None
+    assert row.schema.request_state == row.schema.response_state == "unsupported"
+    assert {issue.code for issue in row.schema.issues} == {code}
+
+
+def test_read_only_reached_through_all_of_or_beside_a_reference_is_read() -> None:
+    row = _owners(
+        """    Id: {type: integer, readOnly: true}
+    Status: {type: string, enum: [new, done]}
+    Audit: {type: object, readOnly: true, properties: {at: {type: string}}}
+    Owner:
+      type: object
+      properties:
+        id: {allOf: [{$ref: '#/components/schemas/Id'}]}
+        status:
+          readOnly: true
+          allOf: [{$ref: '#/components/schemas/Status'}]
+        audit:
+          allOf:
+            - $ref: '#/components/schemas/Audit'
+            - {properties: {by: {type: string}}}
+        name: {type: string}
+"""
+    )
+
+    schema = row.schema
+    assert schema is not None
+    assert schema.request_state == schema.response_state == "complete"
+    assert _names(schema.request_fields) == {"name": False}
+    assert set(_names(schema.response_fields)) == {"id", "status", "audit", "name"}
+
+
+@pytest.mark.parametrize(("first", "second"), [("true", "false"), ("false", "true")])
+def test_all_of_is_nullable_only_when_every_member_is(first: str, second: str) -> None:
+    row = _owners(
+        f"""    Owner:
+      allOf:
+        - {{type: object, nullable: {first}, properties: {{a: {{type: string}}}}}}
+        - {{type: object, nullable: {second}, properties: {{b: {{type: string}}}}}}
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is False
+
+
+def test_a_refused_keyword_in_an_all_of_member_points_at_that_member() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + "    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+        "        - {discriminator: {propertyName: kind}}\n"
+    )
+
+    assert row.schema is not None
+    issue = row.schema.issues[0]
+    assert issue.code == "openapi_schema_keyword_unsupported"
+    assert issue.source_pointer == "#/components/schemas/Owner/allOf/1/discriminator"
+
+
+def test_a_no_content_response_is_complete_and_empty() -> None:
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners/{id}:\n    delete:\n"
+        "      parameters:\n        - {name: id, in: path, required: true, schema: {type: integer}}\n"
+        "      responses:\n        '204': {description: deleted}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+    schema = rows[0].schema
+    assert schema is not None
+    assert schema.response_state == "complete"
+    assert schema.response_fields == []
+    assert schema.response_status_code == "204"
+
+
 def test_malformed_union_and_excessive_parse_depth_become_diagnostics() -> None:
     malformed_union = """
 openapi: 3.1.0
@@ -468,3 +734,46 @@ def test_a_root_operation_reaches_a_root_code_route() -> None:
 
     assert merge_openapi_providers([bare, spec], {}) == [bare]
     assert bare.schema == spec.schema
+
+
+def test_all_of_members_that_are_all_nullable_make_the_shape_nullable() -> None:
+    row = _owners(
+        """    Owner:
+      allOf:
+        - {type: object, nullable: true, properties: {a: {type: string}}}
+        - {type: object, nullable: true, properties: {b: {type: string}}}
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is True
+
+
+@pytest.mark.parametrize(
+    ("member", "code"),
+    [
+        ("{type: object, properties: null}", "openapi_properties_invalid"),
+        ("{type: object, required: name}", "openapi_required_invalid"),
+    ],
+)
+def test_a_malformed_all_of_member_refuses_the_side(member: str, code: str) -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + f"    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n        - {member}\n"
+    )
+
+    assert row.schema is not None
+    assert {issue.code for issue in row.schema.issues} == {code}
+
+
+def test_a_refused_property_of_an_all_of_member_points_at_that_member() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + "    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+        "        - {properties: {kind: {oneOf: [{type: string}, {type: integer}]}}}\n"
+    )
+
+    assert row.schema is not None
+    assert row.schema.issues[0].source_pointer == (
+        "#/components/schemas/Owner/allOf/1/properties/kind/oneOf"
+    )

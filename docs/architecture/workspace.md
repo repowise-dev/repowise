@@ -110,6 +110,13 @@ for files on a messaging SDK with no topic contract, kept apart from the HTTP
 figure. A topic dialect that locates a call but cannot settle its name records it
 with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
 
+An OpenAPI operation that no code route declares (a controller implementing a
+generated `OwnersApi` interface carries no route annotations) names its
+`operationId` as its handler. `bind_symbol_ids` binds it to the one method in the
+repo with that name. When several share it, the one in a file importing the
+interface the generator names after the operation's first tag (`OwnersApi`) wins, and
+else the operation stays unbound.
+
 ### Matching
 
 Matching always runs over the whole merged contract set, never a subset. The first
@@ -165,7 +172,8 @@ links are appended after it.
    consumer call routed through that gateway to a served route is a `gateway_route`
    link in `contract_links`.
 6. **Manual links** from `contracts.manual_links` are appended with strategy
-   `manual`.
+   `manual`. A `package` link contributes a structural `package` edge. The link
+   retains manual provenance; a manual-only edge has strategy `manual`.
 
 ### System graph and its adjacency
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import DynamicKind
-from ._walk import iter_glob
+from ._walk import iter_files, iter_glob
 
 
 @dataclass
@@ -73,3 +73,8 @@ class DynamicHintExtractor(ABC):
         if self._walk_snapshot is not None:
             return self._walk_snapshot.iter_glob(root, pattern)
         return iter_glob(root, pattern)
+
+    def _rfiles(self, root: Path) -> Iterator[Path]:
+        if self._walk_snapshot is not None:
+            return self._walk_snapshot.iter_files(root)
+        return iter_files(root)

@@ -804,7 +804,7 @@ dependency surface their syntax supports.
 | Full | **TypeScript** | `.ts` `.tsx` `.mts` `.cts` | ESM and `require()`, tsconfig and Vite `resolve.alias` path aliases, npm/yarn/pnpm workspaces, `export * from` barrels |
 | Full | **JavaScript** | `.js` `.jsx` `.mjs` `.cjs` | `import` and `require()`, including CommonJS re-export shapes |
 | Full | **Svelte** | `.svelte` | The TS/JS resolver plus SvelteKit's `$lib` and `#` subpath imports |
-| Full | **Vue** | `.vue` | The TS/JS resolver plus config aliases, directory-index components, router `import()` specifiers |
+| Full | **Vue** | `.vue` | The TS/JS resolver plus config aliases, directory-index components, router `import()` specifiers. An `@/` import no config declares is the package's `src/` (the Vue CLI default) |
 | Full | **ArkTS** | `.ets` | Relative `.ets`/`.ts` probing plus local `file:` dependencies from `oh-package.json5` (N-API `.so` type packages, HAR/HSP modules and subpaths), falling back to TS/JS resolution |
 | Full | **Java** | `.java` | Maven and Gradle reactor discovery, JPMS, `import static`, package fan-out |
 | Full | **Kotlin** | `.kt` `.kts` | Shares the JVM index with Java, so resolution is cross-language |
@@ -1086,9 +1086,11 @@ a use, and a class shaped like a Visualforce controller stays live.
 
 A static resource (`staticresources/`, or an NPSP-style `StaticResourceSources/`
 mirror) is vendored when it sits in a library's release folder (`arbor-v0.92/`)
-or opens with another project's versioned license banner. Ceiling: a library
-copied with neither, such as a minified Google client with no banner, stays
-production.
+or opens with another project's versioned license banner. Apex classes copied
+under `libs/<package>/` are vendored when the notices in that folder belong to
+someone else. A class the WSDL importer wrote is generated, and an anonymous
+`.apex` script is tooling. Ceiling: a library copied with no notice, such as a
+minified Google client with no banner, stays production.
 
 #### Lightning Web Components, Aura and Visualforce
 
@@ -1197,8 +1199,10 @@ credential's own endpoint is not read.
 - **Health.** Each paragraph and section is measured as a function. `IF`,
   `WHEN` arms, `PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its
   complexity. The advisory `cobol_unstructured_flow` marker lists each
-  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
-  not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` from a
+  performed paragraph to one outside its `PERFORM THRU` range. A paragraph
+  nothing in the file performs has no range to leave, so its plain `GO TO`
+  is not listed.
 - **Duplication.** The COBOL grammar keeps its verbs and keywords out of the
   tree, so the clone tokenizer reads them from the source text between a
   node's children, and a data or procedure name is an identifier. `MOVE` and
@@ -1289,8 +1293,11 @@ touching the shared pipeline files:
 - **`extractors/synthetic_symbols.py`**: recognise source-generator attributes
   and emit the symbols the generator would produce at compile time. Used today
   for CommunityToolkit MVVM (`[ObservableProperty]`, `[RelayCommand]`) and JVM
-  Lombok / `record` / Kotlin `data class`; the same shape fits Kotlin
-  `@Parcelize`, etc.
+  Lombok / MapStruct / AutoValue / Immutables / `record` / Kotlin `data class`;
+  the same shape fits Kotlin `@Parcelize`, etc. These symbols carry
+  `is_synthesized`, so dead code never reports them. A provider whose symbols
+  the source does declare (an SFC component, a registration macro) goes in
+  `_SOURCE_DECLARED`.
 - **`extractors/visibility.py::refine_<lang>_visibility`**: node-aware visibility
   refinement for languages where access is dictated by AST context (C/C++ access
   specifiers, storage class, export attributes) rather than modifier text alone.

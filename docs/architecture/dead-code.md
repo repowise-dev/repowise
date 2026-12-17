@@ -20,6 +20,7 @@ a path says otherwise.
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
+| `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
@@ -59,17 +60,18 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
 
 Candidate: file-node in-degree 0 after entry points, never-flag paths and the
 rescues in `file_reachability.py`. `co_changes` and `documents` edges do not
-count, so a file only a README links to is still a candidate. Base confidence comes from git
-(`_git_age_confidence`, `_GIT_AGE_RUNGS`):
+count, so a file only a README links to is still a candidate. Base
+confidence comes from git (`_git_age_confidence`, `_GIT_AGE_RUNGS`). The
+rows are checked in the order shown and the first match wins:
 
 | Condition | Confidence |
 |-----------|-----------|
-| No git row at all | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
-| Commits in the last 90 days | `0.40` |
+| No git row at all, because git has no history for the file (for example, not yet committed) | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
+| Commits in the last 90 days, including a new file's creating commit, so a newly committed file starts here | `0.40` |
 | No commits in 90 days, last commit 365+ days ago | `1.00` |
 | ... 180+ days ago | `0.90` |
 | ... 90+ days ago | `0.80` |
-| File under 30 days old | `0.55` |
+| No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
@@ -176,6 +178,19 @@ only at `>= 0.7` with no risk factor.
   and ABP `[ExposeServices]` or `[Dependency]` classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
+- **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
+  Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
+  class carrying an attribute the repository declares and its own generator looks up by name
+  (`ForAttributeWithMetadataName("Ns.FooAttribute")`), an
+  Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
+  `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
+  imports the platform namespace), a PowerShell `[Cmdlet]`, an MSBuild
+  task a project file's `<UsingTask TaskName>` names, a class a project
+  property named for a type (`...TypeName`) names by its full name, and an EF
+  Core migration or model snapshot (a `Migration` or `ModelSnapshot` subclass
+  in a file that imports EF's namespace, which the migrator finds in its
+  assembly), are never reported when every top-level type of their file is one
+  of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
@@ -195,7 +210,19 @@ base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
-scripts are run, not imported.
+scripts are run, not imported. A package is used, and never reported, when a
+build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
+`project(':x')` at any configuration, Maven dependencies at any scope, Maven
+plugins and what they load), when another Gradle build composes it in with
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+through `published_api.py` like an unused export and is held at `0.30`.
+
+Symbols marked `is_synthesized` (every provider in
+`ingestion/extractors/synthetic_symbols/` except those in `_SOURCE_DECLARED`:
+Lombok, MapStruct, AutoValue, Immutables, Java records, Kotlin and the C# MVVM
+toolkit) are kept for call resolution and skipped by the unused-export and
+unused-internal passes.
 
 ## Never flagged
 
@@ -288,6 +315,31 @@ The code decides. Read the named modules when a list here disagrees.
   names it, unless every importer leaves out the file extension, which only a
   bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
   indexed, so the name-occurrence search covers the names they write.
+- **Loaded by path** (`text_loads.py`). A script a page loads is used:
+  HTML, Razor and PHP pages, the unread templates above, and unread `.xml`
+  and `.properties` files are read for paths ending in `.js` or `.mjs`. The
+  literal end of the path is matched against indexed files by trailing
+  segments (a leading segment no folder has, such as `/static/`, is dropped
+  while two remain), and the copy nearest the page wins, every one on a tie.
+  A bare file name counts only beside the page, or after a computed URL prefix
+  (`${base}/utils.js`) when one file has that name. A `.min.js` path also
+  matches the `.js` beside it, unless the minified file is in the repository
+  too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
+  view loads `lib/form/link/link.js`. Comments do not count,
+  except IE conditional comments. A computed name (`js/${key}.js`) loads the
+  files of that folder whose name another indexed file writes. An export of a
+  loaded script is used when a page loading it writes its name. An AsciiDoc
+  `include::` path and Spring's `include-code::` (the enclosing section id as a
+  package path, in every language present) make the whole included file used.
+  A class an unread `.xml`, `.properties` or `.tld` file or a template names by
+  its full name (a Spring `<bean class>`, `key=org.acme.Type`, a JSP
+  `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
+  `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
+  package.
+  A classpath resource a Java or Kotlin file reads by a literal name
+  (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
+  `classpath:`) gets a
+  `dynamic_uses` edge from the JVM dynamic hints.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,
