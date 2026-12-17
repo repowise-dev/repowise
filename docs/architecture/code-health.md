@@ -501,6 +501,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- A .NET project folder is a test project when a word after its first dot is a test
+  suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
+  `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
+  (`Quartz.Benchmark.Competitors/`) is tooling, as a `benchmarks/` folder is. Words match
+  whole, so a shipped `Foo.Testing/` library stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.

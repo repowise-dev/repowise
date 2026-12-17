@@ -388,6 +388,27 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("Foo.IntegrationTests/Sql/Db.cs", None, "test"),
     ("Foo.IntegrationTests/Helpers/Db.cs", None, "support"),
     ("src/Polly.Testing/ResiliencePipelineExtensions.cs", None, ""),
+    # A dotted .NET project name with a test word that is not last is a test
+    # project too (Quartz, Akka.NET). The word must match a declared suffix
+    # exactly and in case: a shipped Foo.Testing library, Foo.Contest and
+    # Foo.Attestation stay production, and singular Foo.Test.* does as Foo.Test/
+    # does. A lowercase dotted folder (a host name) reads only by its last word.
+    ("src/Quartz.Tests.Unit/TestAssemblySetup.cs", None, "test"),
+    ("src/Quartz.Tests.Integration/Impl/AdoJobStore/JobStoreTest.cs", None, "test"),
+    ("src/Quartz.Tests.Integration/Impl/AdoJobStore/DbSchema.cs", None, "test"),
+    ("src/core/Akka.Tests.Performance/Dispatch/Throughput.cs", None, "test"),
+    ("src/core/Akka.Streams.Tests.Performance/FlowThroughput.cs", None, "test"),
+    ("src/Foo.Tests.Shared/Builders.cs", None, "test"),
+    ("src/Foo.UnitTests.Common/Clock.cs", None, "test"),
+    ("src/Foo.Specs.Steps/Login.cs", None, "test"),
+    ("src/MassTransit.Testing/InMemoryTestHarness.cs", None, ""),
+    ("src/MassTransit.Testing.Shared/Harness.cs", None, ""),
+    ("src/Foo.Contest/Entry.cs", None, ""),
+    ("src/Foo.Attestation/Verify.cs", None, ""),
+    ("src/Foo.Test.Data/Row.cs", None, ""),
+    ("src/Foo.tests.Shared/Row.cs", None, ""),
+    ("Tests.Shared/Row.cs", None, ""),
+    ("hosts/api.tests.example.com/handler.go", None, ""),
     # A name ending in "test" and a scaffolding word is the support for some
     # module's tests, wherever it sits (openclaw keeps them beside the module).
     ("extensions/telegram/src/bot.create-telegram-bot.test-harness.ts", None, "support"),

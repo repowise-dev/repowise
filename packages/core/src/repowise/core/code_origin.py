@@ -1584,7 +1584,7 @@ _SOURCE_MODULE_TOKENS = frozenset({"build", "devtools"})
 
 def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     if d not in _TOOLING_DIR_TOKENS:
-        return False
+        return _is_benchmark_project_dir(d)
     if d == _BENCHMARK_DIR:
         return i == 0
     if d == _TOOLS_DIR:
@@ -1646,11 +1646,22 @@ _GO_BENCHMARK_RE = re.compile(r"^Benchmark(?![a-z])\w*$")
 _PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
 
 
+# A .NET benchmark project named for its product (``Quartz.Benchmark/``,
+# ``Quartz.Benchmark.Competitors/``, ``Foo.Benchmarks/``) is a benchmarks
+# folder at any depth: a word after the first dot names it, never the first
+# (``benchmark.example.com/``).
+_BENCHMARK_PROJECT_WORDS = frozenset({"benchmark", "benchmarks"})
+
+
+def _is_benchmark_project_dir(d: str) -> bool:
+    return not _BENCHMARK_PROJECT_WORDS.isdisjoint(d.lower().split(".")[1:])
+
+
 def is_benchmark_path(path: str) -> bool:
     """Whether the code file at repo-relative *path* holds benchmarks by its path.
 
-    A benchmarks directory at any depth (``benches/`` is Cargo's), a
-    ``*_benchmark`` stem, ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit
+    A benchmarks directory at any depth (``benches/`` is Cargo's) or .NET
+    benchmark project (``Foo.Benchmarks/``), a ``*_benchmark`` stem, ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit
     in ordinary ``_test.go`` files: :func:`is_benchmark_function` finds those.
     """
     lowered = path.lower().replace("\\", "/")
@@ -1659,6 +1670,7 @@ def is_benchmark_path(path: str) -> bool:
         return False
     return (
         not _BENCHMARK_DIRS.isdisjoint(dirs)
+        or any(_is_benchmark_project_dir(d) for d in dirs)
         or _is_benchmark_file(name)
         or bool(_BENCHMARK_NAME_RE.match(name))
     )

@@ -630,8 +630,27 @@ def _has_test_layout(
             _has_wildcard_pair(segments, original, prefix_seg, camel_suffix)
             for prefix_seg, camel_suffix in rules.dir_wildcards
         )
-        or any(seg.endswith(dir_suffixes) for seg in original)
+        or any(_is_test_project_dir(seg, dir_suffixes) for seg in original)
     )
+
+
+def _is_test_project_dir(seg: str, dir_suffixes: tuple[str, ...]) -> bool:
+    """Whether a .NET project folder is named for tests: ``Foo.Tests/``, or a
+    dotted name with a test word that is not last (``Quartz.Tests.Unit/``,
+    ``Akka.Tests.Performance/``, ``Foo.Tests.Shared/``).
+
+    Each word after the first dot must equal a suffix's word in its case, so
+    ``Foo.Testing/`` (a shipped helper library) and ``Foo.Contest/`` stay
+    production, and a lowercase dotted folder (an Eclipse bundle,
+    ``org.foo.tests.model/``) reads only by its last word, as before.
+    """
+    return any(f".{word}" in dir_suffixes for word in seg.split(".")[1:])
+
+
+def is_test_project_dir(segment: str) -> bool:
+    """Whether one directory segment is a .NET test project (``Foo.Tests``,
+    ``Quartz.Tests.Integration``), by the languages' declared suffixes."""
+    return _is_test_project_dir(segment, _conventions().dir_suffixes)
 
 
 def _in_test_project(segments: list[str]) -> bool:
