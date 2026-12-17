@@ -3628,7 +3628,7 @@ requires-dist = [
     { name = "time-machine", marker = "extra == 'dev'", specifier = ">=2.14,<3" },
     { name = "tree-sitter", specifier = ">=0.25,<0.26" },
     { name = "tree-sitter-bash", specifier = ">=0.23,<1" },
-    { name = "tree-sitter-c-sharp", specifier = ">=0.23,<1" },
+    { name = "tree-sitter-c-sharp", specifier = ">=0.23,<0.25" },
     { name = "tree-sitter-cpp", specifier = ">=0.23,<1" },
     { name = "tree-sitter-dart", specifier = ">=0.1,<1" },
     { name = "tree-sitter-elixir", specifier = ">=0.3.5,<1" },
