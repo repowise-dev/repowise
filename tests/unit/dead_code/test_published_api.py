@@ -902,3 +902,19 @@ def test_a_packed_solution_holds_no_web_or_worker_app(tmp_path: Path) -> None:
     _demote(tmp_path, lib, classic, worker)
     assert lib.confidence == PUBLISHED_API_CONFIDENCE
     assert classic.confidence == 0.6 and worker.confidence == 0.6
+
+
+def test_a_cake_dotnet_core_pack_call_packs_the_project_it_names(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.cake": (
+                'Task("Pack").Does(() => {\n'
+                '    DotNetCoreBuild("./src/Other/Other.csproj");\n'
+                '    DotNetCorePack("./src/Lib/Lib.csproj", settings);\n});\n'
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Other/Api.cs") == [True, False]

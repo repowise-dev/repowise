@@ -358,7 +358,7 @@ _NUKE_BUILD = re.compile(r"\bNukeBuild\b")
 #: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
 _BUILD_TARGET = re.compile(r"^\s*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
 #: A ``DotNet*`` call other than a pack: ``DotNetBuild(``, ``DotNetTest(``.
-_OTHER_DOTNET_CALL = re.compile(r"\bDotNet(?:Core)?(?!Pack\b)\w+\s*\(")
+_OTHER_DOTNET_CALL = re.compile(r"\bDotNet(?!(?:Core)?Pack\b)\w+\s*\(")
 #: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
 _CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
 #: A C# string literal holding a relative path (``"./src/Lib"``) or a project or solution file.
