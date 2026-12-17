@@ -18,7 +18,9 @@ calls it as API.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path, PurePosixPath
 
 from ...code_origin import code_origin
 from ..published_packages import PUBLISHED_ROOTS, BuildFacts, package_of
@@ -27,6 +29,14 @@ from .models import DeadCodeFindingData, DeadCodeKind
 #: Where a published symbol lands: under ``RISK_CAP_CONFIDENCE``, so the
 #: default report and the stored index leave it out.
 PUBLISHED_API_CONFIDENCE = 0.3
+
+_JVM_LANGUAGES = frozenset({"java", "kotlin"})
+#: An annotation that keeps a type out of its library's API.
+_JVM_INTERNAL_MARK = re.compile(
+    r"@(?:[\w.]+\.)?(?:Internal|Internal\w*Api|InternalAPI)\b"
+    r"|@(?:[\w.]+\.)?API\s*\([^)]*\bINTERNAL\b"
+    r"|@(?:[\w.]+\.)?Restricted\s*\(\s*(?:[\w.]+\.)?NoExternalUse\b"
+)
 
 
 def demote_published_api(
@@ -52,6 +62,8 @@ def demote_published_api(
         package = package_of(finding.file_path, roots[reader])
         if package is None or code_origin(finding.file_path, repo_root=facts.repo_root) == "docs_example":
             continue
+        if languages.get(finding.file_path) in _JVM_LANGUAGES and _marked_internal(finding, facts):
+            continue
         finding.confidence = min(finding.confidence, PUBLISHED_API_CONFIDENCE)
         finding.safe_to_delete = False
         finding.evidence.append(
@@ -68,3 +80,34 @@ def _published_candidates(findings: Iterable[DeadCodeFindingData]) -> Iterable[D
         if f.kind
         in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.ZOMBIE_PACKAGE)
     )
+
+
+def _marked_internal(finding: DeadCodeFindingData, facts: BuildFacts) -> bool:
+    """Whether the type a JVM finding names is annotated as internal API.
+
+    An unused export names its type; an unreachable file is read for the
+    public type named like the file. A method or a file with no such type is
+    not judged, so it stays held.
+    """
+    if facts.repo_root is None or finding.kind is DeadCodeKind.ZOMBIE_PACKAGE:
+        return False
+    name = finding.symbol_name or PurePosixPath(finding.file_path).stem
+    try:
+        text = (Path(facts.repo_root) / finding.file_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # Deferred: the ingestion package imports analysis modules at load time.
+    from repowise.core.ingestion.resolvers.jvm_gradle import strip_gradle_comments
+
+    code = strip_gradle_comments(text)
+    declaration = re.search(
+        rf"\b(?:class|interface|enum|record|object)\s+{re.escape(name)}\b|@interface\s+{re.escape(name)}\b",
+        code,
+    )
+    if declaration is None:
+        return False
+    # The annotations and modifiers since the previous statement or block.
+    # Ceiling: an annotation argument holding a brace or semicolon cuts the
+    # header there, so a mark written before it is missed and the type stays held.
+    start = max(code.rfind(c, 0, declaration.start()) for c in ";{}")
+    return _JVM_INTERNAL_MARK.search(code, start + 1, declaration.start()) is not None

@@ -542,7 +542,27 @@ _MAVEN_RUNS_RE = re.compile(
     r"<artifactId>\s*(?:spring-boot|quarkus)-maven-plugin\s*</artifactId>"
 )
 _POM_MANAGED_PLUGINS_RE = re.compile(r"<pluginManagement>.*?</pluginManagement>", re.DOTALL)
-_GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {"io.quarkus"}
+_GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {
+    "io.quarkus",
+    "io.micronaut.application",
+    "com.google.cloud.tools.jib",
+}
+#: Plugins that stage, sign or upload a release to a public repository, as a
+#: build script names them: by plugin id, by artifact coordinate or by version
+#: catalog alias, compared with every separator read as a dot
+#: (``io.github.gradle-nexus:publish-plugin``, ``libs.io.github.gradle.nexus.publish.plugin``).
+_GRADLE_RELEASE_TOKENS = (
+    "gradle.nexus.publish",
+    "vanniktech.maven.publish",
+    "vanniktech.gradle.maven.publish",
+    "jreleaser",
+    "gradleup.nmcp",
+    "nexus.staging",
+)
+_GRADLE_SEPARATOR_RE = re.compile(r"[-:_]")
+_GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
+#: A Gradle run in CI: the wrapper or ``gradle``, then its tasks and options.
+_GRADLE_RUN = re.compile(r"\bgradlew?(?:\.bat)?\b(.*)")
 
 
 @dataclass(frozen=True)
@@ -614,19 +634,43 @@ _JVM_SOURCE_DIRS = ("src/main/java", "src/main/kotlin", "src/main/groovy")
 _JVM_SOURCE_SUFFIXES = (".java", ".kt", ".groovy")
 
 
-def _gradle(facts: BuildFacts, rel_dir: str, conventions: Mapping[str, frozenset[str]]) -> _Build:
-    from repowise.core.ingestion.resolvers.jvm_gradle import detect_gradle_plugins
+def _gradle(
+    facts: BuildFacts, rel_dir: str, scripts: frozenset[str], conventions: Mapping[str, frozenset[str]]
+) -> _Build:
+    from repowise.core.ingestion.resolvers.jvm_gradle import plugins_in_script
 
-    root = Path(facts.repo_root or ".")
-    declared = detect_gradle_plugins(root / rel_dir)
+    declared = frozenset().union(*(plugins_in_script(facts.read(rel_dir, s) or "") for s in scripts))
     plugins = _with_conventions(declared, conventions)
+    custom = scripts - _GRADLE_BUILD_FILES
+    name = _GRADLE_SCRIPT_PLUGIN_RE.sub(r"\1", next(iter(custom))) if custom else PurePosixPath(rel_dir).name
     return _Build(
-        name=PurePosixPath(rel_dir).name or root.name,
+        name=name or Path(facts.repo_root or ".").name,
         deploys=_gradle_publishes(declared),
         app=bool(plugins & _GRADLE_APPS),
         deployed=bool(plugins & _GRADLE_DEPLOYED),
         publishes_itself=_gradle_publishes(plugins),
     )
+
+
+def _gradle_scripts(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> frozenset[str]:
+    """The build script of the Gradle project in *rel_dir*, or nothing when it holds none.
+
+    ``build.gradle(.kts)``, or a project's own script named for it
+    (``web/spring-security-web.gradle``, which settings points at with
+    ``buildFileName``): the one Gradle script of a folder that holds ``src/``
+    and no settings file.
+    """
+    standard = names & _GRADLE_BUILD_FILES
+    if standard:
+        return standard
+    scripts = [n for n in names if n.endswith(_GRADLE_SCRIPT_SUFFIXES)]
+    if (
+        len(scripts) == 1
+        and not any(n.startswith("settings.gradle") for n in names)
+        and _join(rel_dir, "src") in facts.tree
+    ):
+        return frozenset(scripts)
+    return frozenset()
 
 
 def _gradle_publishes(plugins: frozenset[str]) -> bool:
@@ -748,16 +792,87 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
 def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
-    gradle_dirs = [d for d, names in facts.tree.items() if d not in poms and names & _GRADLE_BUILD_FILES]
+    scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
+    gradle_dirs = {d: found for d, found in scripts.items() if found}
     conventions = _gradle_conventions(facts) if gradle_dirs else {}
-    gradle = {d: _gradle(facts, d, conventions) for d in gradle_dirs}
+    gradle = {d: _gradle(facts, d, found, conventions) for d, found in gradle_dirs.items()}
     return gradle, poms
 
 
 def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
     gradle, poms = _jvm_builds(facts)
-    return {**_publishing(gradle), **_publishing(poms)}
+    published = _publishing(gradle)
+    if gradle and _gradle_build_releases(facts):
+        published |= _released_modules(facts, gradle)
+    return {**published, **_publishing(poms)}
+
+
+def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:
+    """The modules of a Gradle build that releases, where none of their own
+    scripts says so: every project of the root build that is no app, no
+    deployed module, and production code by its origin. The root project
+    counts only when it is the build's one project.
+
+    The release may be set up where the repository cannot show it (a plugin
+    published from another repository applies ``maven-publish``), so the
+    repository-level evidence of :func:`_gradle_build_releases` stands in for
+    each module's. A project under a settings file of its own (an included
+    build, a test fixture) or under ``buildSrc`` is another build. Ceiling:
+    only the root build is judged; a nested build is left to its own scripts.
+    """
+    # Deferred: code_origin reads the language registry, which imports analysis.
+    from repowise.core.code_origin import path_origin
+
+    settings = {d: d for d, names in facts.tree.items() if any(n.startswith("settings.gradle") for n in names)}
+    projects = [d for d in gradle if _innermost(d, settings) == "" and "buildSrc" not in PurePosixPath(d).parts]
+    return {
+        d: gradle[d].name
+        for d in projects
+        # The root project of a multi-project build only aggregates the others.
+        if (d or len(projects) == 1)
+        and not (gradle[d].app or gradle[d].deployed)
+        and path_origin(_join(d, "Module")) == "production"
+    }
+
+
+def _gradle_build_releases(facts: BuildFacts) -> bool:
+    """Whether the repository releases its Gradle build to a public repository.
+
+    Either a CI workflow or root build script runs a publishing task
+    (``./gradlew publishToSonatype``; ``publishToMavenLocal`` only installs
+    locally), or a build script of the repository's own build logic applies the
+    ``signing`` plugin or names a plugin that stages or uploads a release
+    (:data:`_GRADLE_RELEASE_TOKENS`).
+    """
+    root = Path(facts.repo_root or ".")
+    if any(_publish_task(arguments) for arguments in ci_command_arguments(root, _GRADLE_RUN)):
+        return True
+    return any(_names_release(facts, d, names) for d, names in facts.tree.items() if _build_logic(d))
+
+
+def _publish_task(arguments: str) -> bool:
+    for word in arguments.split():
+        task = word.rpartition(":")[2]
+        if task.startswith("publish") and task != "publishToMavenLocal":
+            return True
+    return False
+
+
+def _names_release(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> bool:
+    from repowise.core.ingestion.resolvers.jvm_gradle import (
+        plugins_in_script,
+        strip_gradle_comments,
+    )
+
+    for name in names:
+        text = facts.read(rel_dir, name) if name.endswith(_GRADLE_SCRIPT_SUFFIXES) else None
+        if not text:
+            continue
+        code = _GRADLE_SEPARATOR_RE.sub(".", strip_gradle_comments(text)).lower()
+        if any(token in code for token in _GRADLE_RELEASE_TOKENS) or "signing" in plugins_in_script(text):
+            return True
+    return False
 
 
 def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
