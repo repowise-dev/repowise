@@ -80,6 +80,8 @@ _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
 #: the markup extension ``TextExtension``.
 _MARKUP_EXTENSION = re.compile(rb"\{[ \t]*(?:[A-Za-z_]\w*:)?([A-Za-z_]\w*)")
 #: ``Component.InvokeAsync("CategoryMenu")``, the call form of a view component.
+#: A string literal holding one identifier: ``"CategoryWidget"``.
+_STRING_WORD = re.compile(rb'"([A-Za-z_][A-Za-z0-9_]*)"')
 _VIEW_COMPONENT_CALL = re.compile(rb"\bComponent\s*\.\s*InvokeAsync\s*\(\s*\"(\w+)\"")
 _MARKUP_SUFFIXES: tuple[str, ...] = (".xaml", ".axaml")
 #: An extension method's first parameter; a long signature wraps after ``(``.
@@ -701,13 +703,16 @@ class _NameIndex:
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
                 found.update(self._visible(self.types[token], path, project))
-        if path.endswith(VIEW_SUFFIXES):
-            # MVC finds a view component in every loaded assembly, so a view
-            # invokes one from a module its project does not reference.
-            # MVC matches the name without regard to case.
-            for name in _view_components(blob):
-                owners = self._by_lower_name.get((name + _VIEW_COMPONENT).lower(), [])
-                found.update(self._visible(owners, path, project, anywhere=True))
+        # MVC finds a view component by name, without regard to case, in every
+        # loaded assembly: a view invokes one from a module its project does
+        # not reference, and code hands the name over as a string
+        # (``InvokeAsync(widget.ViewComponentName)`` fed ``"CategoryWidget"``).
+        invoked = _view_components(blob) if path.endswith(VIEW_SUFFIXES) else set()
+        if path.endswith((".cs", ".vb")) and b'"' in blob:
+            invoked |= set(_STRING_WORD.findall(blob))
+        for name in invoked:
+            owners = self._by_lower_name.get((name + _VIEW_COMPONENT).lower(), [])
+            found.update(self._visible(owners, path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():
                 found.update(self._visible(self.extensions[token], path, project))

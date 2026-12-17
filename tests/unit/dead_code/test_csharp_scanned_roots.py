@@ -616,14 +616,21 @@ def test_equality_and_declarations_scan_nothing() -> None:
     assert "Profile" in registered_bases("cfg =>  cfg.AddMaps(asm);\n")
 
 
-def test_a_short_component_name_outside_a_view_names_nothing(tmp_path: Path) -> None:
+def test_code_names_a_component_only_by_a_string(tmp_path: Path) -> None:
     files = {
         "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
-        "Use.cs": "namespace App;\npublic class Use { int Menu = 1; }\n",
+        "Use.cs": (
+            'namespace App;\npublic class Use { int Menu = 1; string id = "carouselWidget"; }\n'
+        ),
         "MenuViewComponent.cs": "namespace App;\npublic class MenuViewComponent {}\n",
+        "CarouselWidgetViewComponent.cs": (
+            "namespace App;\npublic class CarouselWidgetViewComponent {}\n"
+        ),
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    # An identifier is no component name; a string handed to InvokeAsync is.
     assert "MenuViewComponent.cs" in flagged
+    assert "CarouselWidgetViewComponent.cs" not in flagged
 
 
 def test_a_container_registering_by_interface_reaches_every_implementation(tmp_path: Path) -> None:
