@@ -145,12 +145,11 @@ def _notice(head: str) -> _Notice:
 # Enough files to see every holder that owns a share of the repository, spread
 # evenly over it, without reading a large tree twice.
 _SURVEY_FILES = 4000
-# Folders a repository keeps libraries in. ``lib`` is as often its own code, so
-# the library's folder below the shelf has to carry someone else's notices, and
-# in a repository that keeps most of its code on a shelf the name says nothing.
-_SHELVES = frozenset(
-    {"lib", "libs", "library", "libraries", "external", "externals", "extern", "contrib", "ext"}
-)
+# Folders a repository keeps several libraries in. A singular ``lib/`` or
+# ``library/`` is as often the one the repository publishes. A monorepo keeps its
+# own packages in ``libs/`` too, so the library's folder has to carry someone
+# else's notices, and where most of the code is on a shelf the name says nothing.
+_SHELVES = frozenset({"libs", "libraries", "external", "externals", "extern", "contrib"})
 _SHELVED_SHARE = 0.5
 # A holder on more than this share of the files off the shelves writes here too.
 _OFF_SHELF_SHARE = 0.01

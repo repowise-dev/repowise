@@ -519,8 +519,8 @@ decided with the performance queue's in `analysis/health/queue/`:
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
 - Vendored also includes a folder whose README says it is a copy ("This is a copy of",
-  "Forked from"), and a library folder under `lib/`, `libs/`, `external/` or a similar shelf
-  whose files carry someone else's copyright notices and license. "Someone else" is read
+  "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
+  carry someone else's copyright notices and license. "Someone else" is read
   against the repository: the root license file, the owner and name of its remote, and the
   notices on its other files. A foreign notice on a single file never makes it vendored, as
   files that borrow one function or come from a contributor carry one too.

@@ -2008,17 +2008,24 @@ def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
 
 def test_the_owner_of_the_remote_is_no_stranger(tmp_path, monkeypatch) -> None:
     notice = "/*\n * Copyright 2018 Example Labs\n * Licensed under the Apache License\n */\n"
-    path = "clients/lib/plugin/Output.java"
+    path = "clients/libs/plugin/Output.java"
     files = {**_own(60), "LICENSE": "GNU AGPL", path: notice + "class O {}"}
     assert _origin_in(_repo(tmp_path / "a", files), path) == "vendored"
     monkeypatch.setattr("repowise.core.git_refs.remote_owner", lambda _root: "example")
     assert _origin_in(_repo(tmp_path / "b", files), path) == "production"
 
 
-def test_a_repository_that_lives_under_lib_is_not_a_shelf(tmp_path) -> None:
+def test_a_singular_lib_is_the_repositorys_own_module(tmp_path) -> None:
+    notice = f"/*\n * Copyright 2018 Someone\n * {_MIT_TEXT}\n */\n"
+    path = "lib/src/main/java/com/a/Crash.java"
+    root = _repo(tmp_path, {**_own(60), path: notice + "class Crash {}"})
+    assert _origin_in(root, path) == "production"
+
+
+def test_a_repository_that_lives_under_libs_is_not_a_shelf(tmp_path) -> None:
     header = "# Copyright 2015 Some Employer\n"
-    root = _repo(tmp_path, {f"lib/gem/part{i}.rb": header + "x = 1\n" for i in range(5)})
-    assert _origin_in(root, "lib/gem/part0.rb") == "production"
+    root = _repo(tmp_path, {f"libs/gem/part{i}.rb": header + "x = 1\n" for i in range(5)})
+    assert _origin_in(root, "libs/gem/part0.rb") == "production"
 
 
 def test_a_preserved_one_line_banner_is_vendored_anywhere() -> None:
