@@ -10,7 +10,9 @@ Four kinds of file have no caller in source and are used all the same:
   ``[Generator]``, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
   Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
-  ``.svc`` file or ``web.config`` names it, never a C# source);
+  ``.svc`` file or ``web.config`` names it, never a C# source), or an EF Core
+  migration (a ``Migration`` or ``ModelSnapshot`` subclass, which the migrator
+  finds in its assembly);
 * a file-based app, started by ``dotnet run <file>``: it opens with ``#:``
   directives (``#:sdk``, ``#:package``), as Polly's Cake script ``cake.cs`` does;
 * a class classic ASP.NET (System.Web) runs with no ``Program.cs``: the one a
@@ -91,6 +93,16 @@ _TRIGGER_PARAMETER_RE = re.compile(r"[\[,]\s*(?:[\w.]+\.)?\w+Trigger(?:Attribute
 #: implementing a contract is rooted too, which can only hide a finding.
 _SERVICE_CONTRACT_ATTRIBUTE = "ServiceContract"
 _WCF_CLIENT_BASES = frozenset({"ClientBase", "DuplexClientBase"})
+
+#: Bases a framework instantiates every subclass of, keyed by the namespace a
+#: file imports them from. EF Core's migrator runs each ``Migration`` in the
+#: migrations assembly and reads its ``ModelSnapshot``. ``dotnet ef`` writes
+#: the ``[Migration("id")]`` attribute into the generated ``.Designer.cs`` half,
+#: which ingestion skips, so the import in the hand-written half is the evidence.
+_NAMESPACE_LOADED_BASES: dict[str, frozenset[str]] = {
+    "Microsoft.EntityFrameworkCore.Migrations": frozenset({"Migration"}),
+    "Microsoft.EntityFrameworkCore.Infrastructure": frozenset({"ModelSnapshot"}),
+}
 
 # A ``partial class Name;`` has no body, so the parser reports no symbol for
 # it and the marker has to be read from the text.
@@ -199,6 +211,24 @@ def _wcf_services(parsed: Any, contracts: frozenset[str]) -> set[str]:
     return services.union(*(implemented[name] for name in services))
 
 
+def _framework_loaded(parsed: Any) -> set[str]:
+    """Classes of *parsed* deriving a base its imports bring from a loading framework.
+
+    Ceiling: the parser records a base without its namespace, so a base spelled
+    fully qualified with no matching import is not seen, which keeps a finding.
+    """
+    bases = frozenset().union(
+        *(_NAMESPACE_LOADED_BASES.get(imp.module_path, ()) for imp in parsed.imports)
+    )
+    if not bases:
+        return set()
+    return {
+        relation.child_name
+        for relation in getattr(parsed, "heritage", ())
+        if bare_type_name(relation.parent_name) in bases
+    }
+
+
 def _markup_classes(ctx: ResolverContext) -> frozenset[str]:
     """Fully qualified classes the repository's System.Web markup names."""
     if ctx.repo_path is None:
@@ -278,6 +308,7 @@ def _is_consumed_file(
     if not types:
         return _is_generator_input(parsed)
     services = _wcf_services(parsed, contracts) if contracts else set()
+    services |= _framework_loaded(parsed)
     hosted = markup
     if _imports_classic_web(parsed):
         hosted = markup | {
