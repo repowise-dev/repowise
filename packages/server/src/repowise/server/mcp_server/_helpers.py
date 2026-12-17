@@ -188,6 +188,12 @@ async def _default_repo(session: AsyncSession) -> Repository:
             obj = await get_repository_by_path(session, key)
             if obj:
                 return obj
+        if _state._served_repo_id is not None:
+            # Callers were let in for this row: gone, another one is no answer.
+            obj = await session.get(Repository, _state._served_repo_id)
+            if obj is None:
+                raise LookupError("No repositories found. Run 'repowise init' first.")
+            return obj
     rows = (await session.scalars(select(Repository).limit(2))).all()
     if not rows:
         raise LookupError("No repositories found. Run 'repowise init' first.")
