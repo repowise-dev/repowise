@@ -412,6 +412,24 @@ def test_a_type_test_is_a_scan_only_over_a_set_of_types() -> None:
     )
 
 
+def test_a_loop_comparing_or_handing_a_spelled_type_scans_for_it() -> None:
+    compare = (
+        "M void Add(Assembly a) { a.GetTypes().Where(x => x.GetInterfaces()"
+        ".Any(y => y.GetGenericTypeDefinition() == typeof(IEventHandler<>))); }"
+    )
+    assert _scans(compare) == {"IEventHandler"}
+    handed = (
+        "M void Map() { foreach (var type in Assembly.GetExecutingAssembly().GetTypes())"
+        " { if (type.HasInterface(typeof(ICommandHandler<>))) {} } }"
+    )
+    assert _scans(handed) == {"ICommandHandler"}
+    # One type in hand, or a call on something other than the loop variable.
+    assert _scans("M bool Is(Type t) => t.GetGenericTypeDefinition() == typeof(IFoo<>);") == set()
+    assert _scans(
+        "M void Reg() { foreach (var t in a.GetTypes()) services.Add(typeof(IBar), t); }"
+    ) == set()
+
+
 def test_the_types_a_finder_call_hands_over() -> None:
     find = "M Type[] Find(Assembly a, Type want) => a.GetTypes().Where(t => want.IsAssignableFrom(t));\n"
     assert _scans(find + "Find(typeof(Host).Assembly, typeof(IPlugin)).ToArray();") == {"IPlugin"}

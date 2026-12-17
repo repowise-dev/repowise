@@ -69,6 +69,14 @@ _TYPE_ENUMERATION = re.compile(
 #: A variable that runs over a set: ``t => ...`` or ``foreach (var t in ...)``.
 _LOOP_VARIABLE = re.compile(r"\b(\w+)\s*=>|\bforeach\s*\(\s*[\w.]+\s+(\w+)\s+in\b")
 _TEST_HINTS: tuple[bytes, ...] = (b"IsAssignable", b"IsSubclassOf")
+#: Two more tests of a reflection loop: a comparison with a type it spells out
+#: (``i.GetGenericTypeDefinition() == typeof(IHandler<>)``) and a call on the
+#: loop variable that is handed one (``type.HasInterface(typeof(IHandler<>))``,
+#: groups 2 and 3).
+_TYPE_COMPARISON = re.compile(
+    r"==\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+    r"|\b(\w+)\s*\.\s*\w+\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+)
 #: ``typeof(IFoo<>)`` as an argument. ``typeof(Host).Assembly`` says where to
 #: look, not what for.
 _TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)(?!\s*\.)")
@@ -355,7 +363,7 @@ def _looped_types(source: _Source) -> Iterator[str]:
     (``typeof(BaseModel).IsAssignableFrom(map.Type)`` in a mapping rule) and
     loads nothing.
     """
-    if not any(hint in source.blob for hint in _TEST_HINTS):
+    if b"typeof" not in source.blob:
         return
     for code, _text in source.regions():
         enumerates = _TYPE_ENUMERATION.search(code) is not None
@@ -363,3 +371,7 @@ def _looped_types(source: _Source) -> Iterator[str]:
         for from_type, from_subject, to_subject, to_type in _REFLECTION_TEST.findall(code):
             if enumerates or (from_subject or to_subject) in loop_variables:
                 yield from_type or to_type
+        if enumerates:
+            for compared, subject, handed in _TYPE_COMPARISON.findall(code):
+                if compared or subject in loop_variables:
+                    yield compared or handed

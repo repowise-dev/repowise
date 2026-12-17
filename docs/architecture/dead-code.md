@@ -156,7 +156,8 @@ only at `>= 0.7` with no risk factor.
   against a type it was handed, or passes its type parameter to one), the types
   a loop hands such a call by variable, the `T`
   of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
-  types, the bases a library registration in
+  types, a type such a loop compares with `== typeof(T)` or hands to a call on
+  its variable (`type.HasInterface(typeof(T))`), the bases a library registration in
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
   FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit and others), and
   tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
