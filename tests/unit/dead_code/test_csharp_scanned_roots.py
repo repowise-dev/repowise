@@ -560,6 +560,8 @@ def test_abp_module_registers_its_conventional_classes(tmp_path: Path) -> None:
             "namespace App;\n[ExposeServices(typeof(IdentityUserAppService))]\n"
             "public class UserService : IdentityUserAppService {}\n"
         ),
+        "IBasketRepository.cs": "namespace App;\npublic interface IBasketRepository : IRepository {}\n",
+        "BasketRepository.cs": "namespace App;\npublic class BasketRepository : IBasketRepository {}\n",
         "Leftover.cs": "namespace App;\npublic class Leftover {}\n",
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))

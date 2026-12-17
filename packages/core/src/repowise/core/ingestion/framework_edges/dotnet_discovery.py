@@ -199,13 +199,15 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
         ("EndpointConfiguration", "UseNServiceBus"),
     ),
     # ABP: every module (``[DependsOn(...)] class XModule : AbpModule``) has its
-    # assembly's classes registered by convention, by these markers and bases.
+    # assembly's classes registered by convention, by these markers and bases
+    # (a custom repository by its ``IRepository``).
     _Discovery(
         frozenset(
             {
                 "ITransientDependency",
                 "IScopedDependency",
                 "ISingletonDependency",
+                "IRepository",
                 "ApplicationService",
                 "CrudAppService",
                 "ReadOnlyAppService",
