@@ -362,11 +362,17 @@ _README_LINES = 15
 # The sentence has to be about the folder's code: "This is a copy of", "This source
 # was taken from", "These header files are vendored from". One about its defaults
 # or its values says nothing. A sentence with no subject needs a link to the source.
+# The words between are the ones that qualify a copy: "was built from a fork of" and
+# "is not a copy of" describe code of the repository's own.
+_COPY_QUALIFIERS = (
+    r"(?:a|an|the|our|originally|directly|mostly|largely|slightly|lightly|modified|patched|adapted"
+    r"|local|partial|minimal|temporary|trimmed(?:-down)?|stripped(?:-down)?|verbatim|exact)"
+)
 _COPY_SENTENCE_RE = re.compile(
     r"^\W*(?:"
     r"(?:this|these|the)\s+(?:(?:[\w`'.\-]+\s+){0,2}?"
     r"(?:code|sources?|folder|directory|module|package|library|project|class|classes|files?|headers?)\s+)?"
-    r"(?:is|are|was|were|has been|have been)\s+(?:[\w`'\-]+\s+){0,3}?"
+    r"(?:is|are|was|were|has been|have been)\s+(?:" + _COPY_QUALIFIERS + r"\s+){0,4}"
     r"(?:(?:copy|copies|fork|(?:vendored|forked|shaded) (?:copy|version))\s+of\b"
     r"|(?:forked|copied|vendored|taken|imported)\s+(?:\w+\s+)?from\b)"
     r"|(?:forked|copied|vendored)\s+from\b.*https?://)",
@@ -374,14 +380,20 @@ _COPY_SENTENCE_RE = re.compile(
 )
 
 
+# What follows "copied from": a path, perhaps quoted, as a link or in code marks.
+_SOURCE_PATH_RE = re.compile(r"[\s:`'\"(\[]*(?!https?:)((?:\.\.?/|\w)[\w@.\-]*/[\w@./\-]*)")
+
+
 def in_readme_copy(normalized: str, root: str) -> bool:
     """Whether a README above the file, below the root, says its folder is a copy."""
     parts = PurePosixPath(normalized).parts[:-1]
-    return any(_readme_says_copy(os.path.join(root, *parts[: i + 1])) for i in range(len(parts)))
+    return any(
+        _readme_says_copy(os.path.join(root, *parts[: i + 1]), root) for i in range(len(parts))
+    )
 
 
 @lru_cache(maxsize=16384)
-def _readme_says_copy(folder: str) -> bool:
+def _readme_says_copy(folder: str, root: str) -> bool:
     try:
         names = [n for n in os.listdir(folder) if _README_RE.match(n)]
     except (OSError, ValueError):
@@ -389,6 +401,17 @@ def _readme_says_copy(folder: str) -> bool:
     for name in names:
         text = _read_head(os.path.join(folder, name))
         lines = [" ".join(x[:_LINE_CHARS].split()) for x in text.splitlines() if x.strip()]
-        if any(_COPY_SENTENCE_RE.match(line) for line in lines[:_README_LINES]):
+        if any(_says_copied(line, folder, root) for line in lines[:_README_LINES]):
             return True
     return False
+
+
+def _says_copied(line: str, folder: str, root: str) -> bool:
+    """Whether the sentence names a copy, and not of a folder in this repository."""
+    match = _COPY_SENTENCE_RE.match(line)
+    if match is None:
+        return False
+    source = _SOURCE_PATH_RE.match(line[match.end() :])
+    return source is None or not any(
+        os.path.exists(os.path.join(base, source.group(1))) for base in (folder, root)
+    )

@@ -162,6 +162,7 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         (".github/scripts/label.js", "tooling"),
         # Browser scripts a served static tree ships are product code.
         ("src/main/resources/static/scripts/pages/OwnerDetailsPage.js", "production"),
+        ("src/Shop.Web/wwwroot/Scripts/checkout.js", "production"),
         ("public/scripts/app.js", "production"),
         ("scripts/public/seed.py", "tooling"),
         ("tools/gen.go", "tooling"),
@@ -1928,11 +1929,22 @@ def test_a_folder_whose_readme_says_it_is_a_copy_is_vendored(tmp_path, sentence:
         "The defaults are copied from production.",
         "This configuration is copied from the deployment guide.",
         "Copied from the old wiki page.",
+        "This package was built from a fork of an alpha version of react-window.",
+        "This is not a copy of the upstream parser.",
     ],
 )
 def test_a_readme_that_only_mentions_copying_stays_production(tmp_path, sentence: str) -> None:
     root = _repo(tmp_path, {"orders/README.md": sentence, "orders/A.java": "class A {}"})
     assert _origin_in(root, "orders/A.java") == "production"
+
+
+def test_a_readme_naming_a_folder_of_this_repository_is_no_outside_copy(tmp_path) -> None:
+    sentence = "These files are copied from `server/build/` in this monorepo."
+    files = {"lib/assets/README.md": sentence, "lib/assets/hook.java": "class H {}"}
+    root = _repo(tmp_path / "inside", {**files, "server/build/hook.java": "class H {}"})
+    assert _origin_in(root, "lib/assets/hook.java") == "production"
+    outside = _repo(tmp_path / "outside", files)
+    assert _origin_in(outside, "lib/assets/hook.java") == "vendored"
 
 
 def test_the_root_readme_of_a_fork_says_nothing_about_its_files(tmp_path) -> None:

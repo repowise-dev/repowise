@@ -1509,9 +1509,9 @@ def is_migration_path(path: str) -> bool:
 
 
 # A ``scripts/`` folder inside a served static tree holds the browser scripts
-# the product ships (Spring Boot's ``resources/static/scripts``, a ``public/``
-# folder), not developer tooling.
-_SERVED_DIRS = frozenset({"static", "public", "assets", "_static"})
+# the product ships (Spring Boot's ``resources/static/scripts``, ASP.NET's
+# ``wwwroot/Scripts``, a ``public/`` folder), not developer tooling.
+_SERVED_DIRS = frozenset({"static", "public", "assets", "_static", "wwwroot"})
 _SERVED_SCRIPTS_DIR = "scripts"
 # ``tools/`` is developer tooling at the repository root or under an engineering
 # folder (``eng/tools``, ``hack/tools``). Deeper it is as often the product's own
