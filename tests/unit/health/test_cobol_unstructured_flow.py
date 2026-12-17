@@ -122,6 +122,20 @@ def test_go_to_from_an_unperformed_paragraph_is_silent() -> None:
     ) == []
 
 
+def test_a_thru_end_out_of_sight_keeps_the_start_performed() -> None:
+    # MISSING-EXIT is not in this file, so A's range is A alone.
+    assert _hits(
+        _program(
+            "           PERFORM A THRU MISSING-EXIT.",
+            "           GOBACK.",
+            "       A.",
+            "           GO TO ELSEWHERE.",
+            "       ELSEWHERE.",
+            "           GOBACK.",
+        )
+    ) == [("A", "GO TO ELSEWHERE")]
+
+
 def test_go_to_back_out_of_the_range_fires() -> None:
     assert _hits(
         _program(

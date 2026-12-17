@@ -189,10 +189,11 @@ class _Ranges:
         if not labels:
             return None
         start = self.find(*labels[0], at=bisect_right(self.starts, perform.start_byte) - 1)
-        end = None if start is None else self.find(*labels[-1], at=start)
-        if start is None or end is None or end < start:
+        if start is None:
             return None
-        return start, self._last(end)
+        end = self.find(*labels[-1], at=start)
+        # A THRU end out of sight still leaves X performed: X alone is its range.
+        return start, self._last(start if end is None or end < start else end)
 
     def at(self, header: Node) -> int:
         """The header's index; -1 for a program's leading statements."""
