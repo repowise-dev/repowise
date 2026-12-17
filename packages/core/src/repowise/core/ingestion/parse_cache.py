@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import importlib.metadata
 import pickle
 from functools import lru_cache
 from pathlib import Path
@@ -38,9 +37,6 @@ from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 
 from . import models
 from .models import FileInfo, ParsedFile
-
-#: Distributions whose release changes what a file parses to.
-_GRAMMAR_PACKAGE_PREFIXES: tuple[str, ...] = ("tree-sitter", "repowise-grammars")
 
 log = structlog.get_logger(__name__)
 
@@ -80,23 +76,6 @@ def _models_schema_fingerprint(h: Any) -> None:
             h.update(f"|{f.name}:{f.type!s}".encode())
 
 
-def _grammar_versions_fingerprint(h: Any) -> None:
-    """Feed the installed tree-sitter and grammar package versions into *h*.
-
-    A grammar release changes the tree the same query reads, and can make a
-    query pattern compile or stop compiling, so it changes what a file parses to.
-    """
-    names = sorted(
-        f"{dist.metadata['Name']}=={dist.version}"
-        for dist in importlib.metadata.distributions()
-        if (dist.metadata["Name"] or "")
-        .lower()
-        .replace("_", "-")
-        .startswith(_GRAMMAR_PACKAGE_PREFIXES)
-    )
-    h.update(("grammars:" + ",".join(names)).encode())
-
-
 @lru_cache(maxsize=1)
 def parser_fingerprint() -> str:
     """Fingerprint of everything that determines a ParsedFile besides bytes.
@@ -122,7 +101,12 @@ def parser_fingerprint() -> str:
         _models_schema_fingerprint(h)
     except Exception:
         h.update(b"models-schema:unreadable")
-    _grammar_versions_fingerprint(h)
+    try:
+        from .parser.grammars import parser_dependency_versions
+
+        h.update(f"grammars:{parser_dependency_versions()}".encode())
+    except Exception:
+        h.update(b"grammars:unreadable")
     queries_dir = Path(__file__).parent / "queries"
     try:
         for scm in sorted(queries_dir.glob("*.scm")):

@@ -103,15 +103,17 @@ def test_a_top_level_token_is_its_own_pattern() -> None:
     ]
 
 
-def test_parse_cache_fingerprint_names_the_installed_grammars() -> None:
-    from repowise.core.ingestion.parse_cache import _grammar_versions_fingerprint
+def test_parser_dependency_versions_name_the_installed_grammars() -> None:
+    from repowise.core.ingestion.parser.grammars import parser_dependency_versions
 
-    class _Sink:
-        data = b""
+    assert "tree-sitter-c-sharp" in parser_dependency_versions()
 
-        def update(self, chunk: bytes) -> None:
-            self.data += chunk
 
-    sink = _Sink()
-    _grammar_versions_fingerprint(sink)
-    assert b"tree-sitter-c-sharp==" in sink.data.lower().replace(b"_", b"-")
+def test_a_bare_wildcard_is_its_own_pattern_and_a_capture_underscore_is_not() -> None:
+    scm = "_ @all\n(no_such_node) @bad\n_ @other\n(identifier) @type_name\n"
+    assert [p.strip() for p in _top_level_patterns(scm)] == [
+        "_ @all",
+        "(no_such_node) @bad",
+        "_ @other",
+        "(identifier) @type_name",
+    ]

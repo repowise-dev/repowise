@@ -26,7 +26,8 @@ QUERIES_DIR = Path(__file__).parent.parent / "queries"
 
 @cache
 def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | None, str | None]:
-    """Compile and return (Query, None) or (None, error_str).
+    """Compile and return (Query, None), (None, error_str), or (Query, what it
+    left out) when the grammar rejects some patterns.
 
     Cached process-wide so preflight and parsing workers never recompile the same query.
     """
@@ -101,11 +102,43 @@ def _compile_accepted_patterns(
     return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
 
 
+def _is_bare_wildcard(scm_text: str, index: int) -> bool:
+    """Whether the ``_`` at *index* is a wildcard pattern, not part of a capture name."""
+    before = scm_text[index - 1] if index else " "
+    after = scm_text[index + 1 : index + 2] or " "
+    return before.isspace() and not (after.isalnum() or after in "_-.")
+
+
+@cache
+def parser_dependency_versions() -> str:
+    """Installed tree-sitter bindings, grammar wheels and sqlglot, with versions.
+
+    Their release changes what a file parses to, so caches of parse output key
+    on it. A distribution whose metadata cannot be read is skipped.
+    """
+    from importlib.metadata import distributions
+
+    rows: set[tuple[str, str]] = set()
+    for dist in distributions():
+        try:
+            name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+            version = dist.version
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if name.startswith(_PARSER_DEPENDENCY_PREFIXES):
+            rows.add((name, version))
+    return repr(sorted(rows))
+
+
+#: Distributions that decide what a file parses to.
+_PARSER_DEPENDENCY_PREFIXES: tuple[str, ...] = ("tree-sitter", "repowise-grammars", "sqlglot")
+
+
 def _top_level_patterns(scm_text: str) -> list[str]:
     """Each top-level pattern of a query, with the captures and quantifiers after it.
 
-    A pattern opens with ``(``, ``[`` or a quoted token (``"+" @operator``) at
-    depth 0 and runs to the next one. Comments (``;``) are skipped and a
+    A pattern opens with ``(``, ``[``, a quoted token (``"+" @operator``) or the
+    ``_`` wildcard at depth 0 and runs to the next one. Comments (``;``) are skipped and a
     bracket inside a string does not count.
     """
     starts: list[int] = []
@@ -123,10 +156,10 @@ def _top_level_patterns(scm_text: str) -> list[str]:
             index += 1
             while index < len(scm_text) and scm_text[index] != '"':
                 index += 2 if scm_text[index] == "\\" else 1
-        elif char in "([":
+        elif char in "([" or (char == "_" and depth == 0 and _is_bare_wildcard(scm_text, index)):
             if depth == 0:
                 starts.append(index)
-            depth += 1
+            depth += char != "_"
         elif char in ")]":
             depth -= 1
         index += 1
