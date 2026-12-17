@@ -228,9 +228,9 @@ Most plans answer a health finding, so per-path marker rules in
 - A COBOL plan (Extract Paragraph) moves the span into a new paragraph and
   replaces it with `PERFORM`, and names the procedure the new paragraph goes
   after, chosen so control never falls into it and never between a paragraph
-  and its `-EXIT` paragraph. A paragraph whose decisions
-  only set fields, such as a screen's attribute or message setup, gets no plan
-  and stays out of Fix first.
+  and its `-EXIT` paragraph. A paragraph whose decisions only set fields, such
+  as a screen's attribute or message setup, gets no plan and stays out of Fix
+  first.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.

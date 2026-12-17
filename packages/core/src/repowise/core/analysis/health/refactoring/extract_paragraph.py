@@ -33,8 +33,8 @@ the new paragraph only when ``P`` ends in an unconditional transfer
 fall-through chain from the program's entry, a ``GO TO`` / ``ALTER`` /
 ``HANDLE`` target, or code a ``COPY`` brings in) and no ``PERFORM ... THRU``
 range runs on past it. A range the program is written for counts even where
-no ``PERFORM ... THRU`` runs it yet: paragraph ``X`` up to its ``X-EXIT``
-paragraph, or up to a later exit paragraph ``X`` jumps to. In a program with
+no ``PERFORM ... THRU`` runs it yet: ``X`` up to its ``X-EXIT`` paragraph,
+or up to a later exit paragraph ``X`` jumps to. In a program with
 sections the new paragraph is never the last of a section, which would move
 the section's end. The nearest such boundary at or after the host is
 preferred, else the nearest before it.
@@ -812,29 +812,31 @@ def _range_overrun(ranges: _Ranges, division: Node) -> set[int]:
 
 def _exit_pairs(ranges: _Ranges, procedures: list[tuple[str, Node, list[Node]]]) -> set[int]:
     """Headers inside a range the program is written for even where no
-    ``PERFORM ... THRU`` runs it yet: from a paragraph to its ``X-EXIT``
-    partner, or to a later exit paragraph it jumps to. A paragraph placed in
-    between would run whenever that range is performed. A section's range is
-    the section itself, which ``_fits_boundary`` already reads."""
+    ``PERFORM ... THRU`` runs it yet: from a procedure to its ``X-EXIT``
+    paragraph, or to a later exit paragraph it jumps to. A paragraph placed in
+    between would run whenever that range is performed."""
     inside: set[int] = set()
     for name, header, body in procedures:
         at = ranges.at(header)
-        if at < 0 or ranges.order[at][1] != "paragraph_header":
+        if at < 0:
             continue
         ends = _exits_jumped_to(ranges, at, body)
-        ends.add(ranges.find(f"{name}-EXIT", ranges.order[at][2], at=at))
+        ends.add(ranges.find(f"{name}-EXIT", "", at=at))
         last = max((e for e in ends if e is not None and e > at), default=at)
         inside.update(range(at, last))
     return inside
 
 
 def _exits_jumped_to(ranges: _Ranges, at: int, body: list[Node]) -> set[int | None]:
-    """The exit paragraphs a ``GO TO`` in the body of header *at* names."""
+    """The exit paragraphs a ``GO TO`` in the body of header *at* names. One
+    not in this text (a copybook's) runs to the program's end, as
+    :func:`_range_overrun` reads a ``THRU`` end out of sight."""
     ends: set[int | None] = set()
     for node in body:
         if node.type == "goto_statement":
             labels = [_label(c) for c in node.named_children if c.type == "label"]
-            ends |= {ranges.find(*label, at=at) for label in labels if _is_exit(label[0])}
+            found = (ranges.find(*label, at=at) for label in labels if _is_exit(label[0]))
+            ends |= {len(ranges.order) if e is None else e for e in found}
     return ends
 
 

@@ -113,8 +113,8 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   offered when it uses a `ref` or `out` name without returning it
   (`by_ref_lost`), or when it awaits and its helper would take or return a
   `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`).
-- COBOL (`extract_paragraph.py`): the span moves into a new paragraph that
-  the host `PERFORM`s, with no parameters or returns, since paragraphs share
+- COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
+  host `PERFORM`s, with no parameters or returns, since paragraphs share
   WORKING-STORAGE. A span is whole statements at one nesting level with their
   `END-` terminators, holds no period inside a scope (nor any period when the
   paragraph has a `NEXT SENTENCE`), and has no `GO TO`, `ALTER`, `EXIT`,
@@ -124,18 +124,18 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   whose last sentence is an unconditional `GOBACK`, `STOP RUN`, `GO TO` or
   `EXEC CICS RETURN` or `XCTL` without `RESP`, or one no fall-through chain,
   jump, `HANDLE` or `WHENEVER` label or `COPY` reaches and no `PERFORM ...
-  THRU` range runs past. It never goes between a paragraph `X` and its
-  `X-EXIT` paragraph, or a later exit paragraph `X` jumps to, since a
-  `PERFORM X THRU` that exit would run it. The program's opening statements count when they end
-  in such a transfer. A program with `DECLARATIVES`, `ENTRY` or `REPLACE`, or
-  with no such place, gets no plan (`no_safe_placement`). Text a procedure
-  `COPY` brings in is not read, beyond treating the header after it as an
-  entry point. A paragraph whose decisions only set fields (a
-  screen's attributes, messages or input copies, where each `IF` or `WHEN`
-  guards a `MOVE`, `SET`, `INITIALIZE`, `STRING`, a `NUMVAL` conversion or a
-  `PERFORM` of such a paragraph) is refused as `declarative_flat`, and so is a
-  span that is one of three or more near-identical blocks
-  (`repeated_blocks`). Plans are `medium` confidence, since copybook text is
+  THRU` range runs past. It never goes between a paragraph or section `X` and
+  its `X-EXIT` paragraph, or a later exit paragraph `X` jumps to, since a
+  `PERFORM X THRU` that exit would run it. The program's opening statements
+  count when they end in such a transfer. A program with `DECLARATIVES`,
+  `ENTRY` or `REPLACE`, or with no such place, gets no plan
+  (`no_safe_placement`). Text a procedure `COPY` brings in is not read, beyond
+  treating the header after it as an entry point. A paragraph whose decisions
+  only set fields (a screen's attributes, messages or input copies, where each
+  `IF` or `WHEN` guards a `MOVE`, `SET`, `INITIALIZE`, `STRING`, a `NUMVAL`
+  conversion or a `PERFORM` of such a paragraph) is refused as
+  `declarative_flat`, and so is a span that is one of three or more
+  near-identical blocks (`repeated_blocks`). Plans are `medium` confidence, since copybook text is
   not read.
 - Payoff: a plan the index stops detecting is resolved, with a `payoff`
   outcome. `applied` (Extract Method only) means the target lost at least half
