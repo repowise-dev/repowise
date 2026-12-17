@@ -429,11 +429,6 @@ def _fact_counts() -> dict[str, int]:
     from repowise.core.ingestion.models import RESOLUTION_ORIGIN_VALUES
 
     names = [b.name for b in registered_biomarkers()]
-    security_kinds = {
-        kind
-        for table in (patterns._CALL_PATTERNS, patterns._PATTERNS, patterns._SPANNING_PATTERNS)
-        for _, kind, _ in table
-    }
     # Shell has a grammar but sits outside the support ladder
     # (docs/layers/LANGUAGE_SUPPORT.md), so it is not one of the parsed tiers.
     parsed = {s.tag for s in REGISTRY.all_specs() if s.scm_file} - {"shell"}
@@ -441,7 +436,7 @@ def _fact_counts() -> dict[str, int]:
         "detectors": len(names),
         "score_movers": sum(1 for n in names if "defect" in scoring.dimensions_for(n)),
         "origins": len(RESOLUTION_ORIGIN_VALUES),
-        "security_kinds": len(security_kinds),
+        "security_kinds": len(patterns.RULE_KINDS),
         "parsed_languages": len(parsed),
         "agent_targets": len(list(agent_registry.all_targets())),
     }

@@ -13,6 +13,8 @@ from pathlib import Path
 
 from repowise.core.fs_walk import iter_glob
 
+from .msbuild import runtime_id
+
 # Default ImplicitUsings set for SDK ``Microsoft.NET.Sdk`` projects.
 # Source: dotnet/sdk repo, Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.Sdk.ImplicitNamespaceImports.props
 _DEFAULT_IMPLICIT_USINGS: frozenset[str] = frozenset(
@@ -41,6 +43,36 @@ _WEB_IMPLICIT_USINGS: frozenset[str] = frozenset(
         "Microsoft.Extensions.Logging",
     }
 )
+
+
+# The Worker SDK's additions; a subset of the Web SDK's.
+_WORKER_IMPLICIT_USINGS = frozenset(
+    ns for ns in _WEB_IMPLICIT_USINGS if ns.startswith("Microsoft.Extensions.")
+)
+
+
+def sdk_implicit_usings(sdk: str, properties: dict[str, str]) -> frozenset[str]:
+    """The namespaces ``ImplicitUsings`` adds to a project of *sdk*, as the SDK
+    itself picks them, given the project's literal *properties* (lower-cased
+    names); none unless those enable it.
+
+    :func:`collect_project_global_usings` reads the Web set off a package
+    reference instead, and the graph's edges rest on that answer.
+    """
+    if properties.get("implicitusings", "").lower() not in ("enable", "true"):
+        return frozenset()
+    name = sdk.partition("/")[0].strip().lower()
+    usings = set(_DEFAULT_IMPLICIT_USINGS)
+    frameworks = properties.get("targetframework") or properties.get("targetframeworks", "")
+    if any(runtime_id(tfm) == "dotnet-framework" for tfm in frameworks.split(";")):
+        usings.discard("System.Net.Http")  # the SDK leaves it out for .NET Framework
+    if name.endswith((".web", ".worker")):
+        usings |= _WEB_IMPLICIT_USINGS if name.endswith(".web") else _WORKER_IMPLICIT_USINGS
+    if properties.get("usewindowsforms", "").lower() == "true":
+        usings |= {"System.Drawing", "System.Windows.Forms"}
+    if properties.get("usewpf", "").lower() == "true":
+        usings -= {"System.IO", "System.Net.Http"}
+    return frozenset(usings)
 
 
 _GLOBAL_USING_RE = re.compile(

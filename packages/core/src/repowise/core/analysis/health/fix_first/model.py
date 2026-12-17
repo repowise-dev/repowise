@@ -27,7 +27,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #: confirms (#6912), a measured hotspot with no next step is labelled and counted
 #: ``investigate``, not ``now`` (#6951, #6954), and a measured item carries its
 #: database time (#7012).
-FIX_FIRST_MODEL_VERSION = 5
+#:
+#: 6: a finding item is sized from the lines its fix touches (a share of the
+#: function's code lines, or a condition's terms), not a default ``M``.
+FIX_FIRST_MODEL_VERSION = 6
 
 #: The tier a measured hotspot with no next step is labelled (``perf_units._perf_unit``):
 #: no rule names what its time is, so a person reads the function before
@@ -166,6 +169,9 @@ class FixGain:
 class FixEffortEstimate:
     bucket: FixEffort
     basis: str
+    #: The lines ``bucket`` was sized from (``worth.fix_lines``); ``None`` when
+    #: a plan sized the item or nothing did.
+    lines: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +205,12 @@ class FixVerify:
     #: How a performance item's change is timed (``perf_measure.verify_measure``);
     #: left out of the wire dict when there is none.
     measure: dict[str, Any] | None = None
+    #: How many reaching tests ``command`` runs when capped below ``tests_total``;
+    #: left out of the wire dict when ``None``.
+    command_tests: int | None = None
+    #: True when ``commands_for_tests`` widened function selectors to their
+    #: containing files, so ``command`` runs at least ``command_tests`` tests.
+    command_widened: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +255,10 @@ class FixItem:
         out = asdict(self)
         if out["verify"]["measure"] is None:
             del out["verify"]["measure"]
+        if out["verify"]["command_tests"] is None:
+            del out["verify"]["command_tests"]
+        if not out["verify"]["command_widened"]:
+            del out["verify"]["command_widened"]
         return out
 
     def compact(self) -> dict[str, Any]:

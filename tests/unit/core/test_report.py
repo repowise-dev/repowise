@@ -253,6 +253,54 @@ async def test_dead_code_not_run_is_inconclusive(ctx):
     assert items["dead-code"]["basis"] == "unresolved"
 
 
+async def _languages(ctx: ReportContext, extra: dict[str, str]) -> None:
+    """Give the seeded files their languages and add *extra* production files."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.crud.repository import stamp_analysis_ran
+    from repowise.core.persistence.models import GraphNode
+
+    for suffix, language in ((".py", "python"), (".java", "java")):
+        await ctx.session.execute(
+            update(GraphNode)
+            .where(GraphNode.node_id.endswith(suffix))
+            .values(language=language)
+        )
+    ctx.session.add_all(
+        GraphNode(repository_id=ctx.repository_id, node_id=p, node_type="file", language=lang)
+        for p, lang in extra.items()
+    )
+    await stamp_analysis_ran(ctx.session, ctx.repository_id, "dead_code")
+    await ctx.session.flush()
+
+
+async def test_dead_code_names_production_code_no_pass_judges(ctx):
+    await _languages(ctx, {"batch/A.cbl": "cobol", "batch/B.cbl": "cobol"})
+    items = await _section("dead-code", ctx)
+    # The judged languages keep their count, the rest is unresolved beside it.
+    assert items["dead-code"]["basis"] == "inferred"
+    assert any(d.startswith("Judged for Python, Java:") for d in items["dead-code"]["details"])
+    unjudged = items["dead-code:not-judged"]
+    assert unjudged["basis"] == "unresolved"
+    assert unjudged["reason"].startswith("not judged for COBOL (2 files")
+    assert unjudged["data"] == {"not_judged": {"cobol": 2}}
+
+
+async def test_dead_code_over_unjudged_code_only_is_unresolved_not_zero(ctx):
+    from sqlalchemy import delete
+
+    from repowise.core.persistence.models import DeadCodeFinding, GraphNode
+
+    await ctx.session.execute(delete(DeadCodeFinding))
+    await ctx.session.execute(delete(GraphNode))
+    await _languages(ctx, {"cbl/A.cbl": "cobol", "cpy/B.cpy": "cobol", "jcl/J.jcl": "jcl"})
+    items = await _section("dead-code", ctx)
+    assert set(items) == {"dead-code"}
+    assert items["dead-code"]["basis"] == "unresolved"
+    assert "0 open" not in items["dead-code"]["reason"]
+    assert items["dead-code"]["reason"].startswith("not judged for COBOL (2 files")
+
+
 async def test_test_reach_keeps_measured_and_inferred_apart(ctx):
     items = await _section("test-reach", ctx)
     assert (items["test-reach"]["basis"], items["test-reach"]["score"]) == ("inferred", 3.3)

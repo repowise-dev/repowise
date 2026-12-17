@@ -475,7 +475,7 @@ else the time the file itself records as an instant is read:
 
 Speedscope, `.cpuprofile` (its `startTime` counts from boot), collapsed
 stacks, pstats, `jfr print` text (local time without a zone), hyperfine,
-Vitest benchmarks, Criterion and JMH record none, and a file's modification time
+Vitest benchmarks, Criterion, BenchmarkDotNet and JMH record none, and a file's modification time
 is never read (a copied profile carries the copy's), so such a run's age reads
 as unknown. Profiles merged into one run take the earliest start, and only
 when every one records it. Re-adding a run stored without a time fills it in;
@@ -544,6 +544,22 @@ tool; mixed ones, the same file twice, and v1 files or benchmark results given
 together are refused with the reason. The merged run does not depend on the
 order the files are named in.
 
+`perf profile -- node ...` passes `--cpu-prof` through `NODE_OPTIONS` as well,
+so a `node` child the program starts (a `child_process` fork, spawn or
+`execFileSync`) writes its profile into the same directory and merges with the
+rest. A child that is not `node` is not profiled.
+
+A `.cpuprofile` records when each sample was taken on the machine's monotonic
+clock, which every Node process and worker thread shares. In a merged run of
+them, a sample of a thread that waits (`(idle)`, which is all a main thread
+waiting on its worker shows) or is blocked in a synchronous spawn
+(`spawnSync`, `execFileSync`, `execSync`) while another of the files was busy
+counts in no bucket and charges no self time: that work is on the other file's
+own stacks, as a Python pool's wait on its workers is. A wait before another
+file started, after it ended, or while every other file waited too stays a
+wait. Which file a thread waited on is not recorded, so a wait on something
+else (a socket) in that window is left out too.
+
 A single profile that spent at least 1% of its time starting or waiting on
 other processes is stored with a warning (`warnings`, `code:
 unprofiled_child_processes`, with the share). The signal is the parent's own
@@ -609,7 +625,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | Kind | Entries | Input formats read |
 |---|---|---|
 | `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
-| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, JMH JSON, or a v1 document |
+| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, BenchmarkDotNet full JSON, JMH JSON, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
@@ -618,7 +634,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `jmh`,
+`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`, `jmh`,
 `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
@@ -745,6 +761,7 @@ migration.
 | `google-benchmark` | a C++ binary built with Google Benchmark, run with `--benchmark_format=json` | `name` (``BM_Sort/1024``) names the series; a plain run carries `mean` from `real_time` with its `iterations`; a run with `--benchmark_repetitions` folds its `mean`, `median` and `stddev` aggregate rows into the entry, and `iterations` is the repetition count. The row's `time_unit` is the unit; the file carries no source path, so no entry claims a function |
 | `vitest-bench` | `vitest bench --outputJson=PATH` | `fullName > name` names the series, with a numeric suffix on repeated names; `min`, `max`, `mean`, `median` in milliseconds, lower is better, and `rounds` from `sampleCount` |
 | `criterion` | Cargo Criterion, `target/criterion/<group>/<id>/new/estimates.json` | one series, named by the sibling `benchmark.json`'s `full_id` (`criterion benchmark` when that file is missing); `mean`, `median`, `stddev` from the point estimates, in nanoseconds |
+| `benchmarkdotnet` | BenchmarkDotNet's `JsonExporter.Full` (`*-report-full.json`) | `FullName` (`Shop.CartBench.Total`, parameters included as `(Size: 10)`) names the series, one per case; `Median`, `Mean`, `Min`, `Max`, `StandardDeviation` in nanoseconds, lower is better, `rounds` from `N`; `bytes_per_op` from `Memory.BytesAllocatedPerOperation` with `[MemoryDiagnoser]` |
 | `jmh` | JMH, `java -jar benchmarks.jar -rf json -rff PATH` | one series per benchmark, mode and `params`, named `com.acme.CartBench.total (avgt)` with any parameters after it (`[size=10]`); `mean` from `score`, `min`, `median`, `max` from the 0th, 50th and 100th `scorePercentiles`; `thrpt` in `ops/s`, higher is better, `avgt`, `sample` and `ss` in `ns` per op, lower is better; `rounds` (measurement iterations times forks), `bytes_per_op` from `-prof gc`'s `gc.alloc.rate.norm` |
 
 - The node id without its parameters is the benchmark function's symbol id, so
@@ -773,6 +790,16 @@ migration.
   the same. Custom metrics (`MB/s`, `b.ReportMetric`) are not read. A
   result that a benchmark's own printing split over two lines is joined
   back.
+- **BenchmarkDotNet.** The benchmark links to its method in the one `.cs` file
+  under `--checkout-root` (`bin`, `obj` and `.git` skipped) that declares its
+  namespace, its type (and every type a nested `Outer+Inner` names) and the
+  method exactly once; overloads, a method declared in two files or a type
+  in nested `namespace` blocks keep the series without a function. Bytes per
+  operation are exact; time per operation is not, and BenchmarkDotNet records
+  no allocation count. A benchmark with no `Statistics` (it failed) is counted
+  under `skipped` as `failed`. Cases that share a `FullName` (one benchmark
+  under several jobs) keep the first and count the rest as `duplicate`.
+  Host details, `Measurements` and `Metrics` are not read.
 - **JMH.** The benchmark's class names its file: `com.acme.CartBench.total` links to
   the method `CartBench::total` in the one `.java` or `.kt` file under `--checkout-root`
   whose path ends in `com/acme/CartBench`. A nested class's method,
@@ -792,7 +819,7 @@ migration.
 |---|---|---|
 | `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
 
-| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
+| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds. A test run more than once is one entry, failed when any attempt failed, with the median duration of the attempts that ran; subtests are inside their parent's time and are not stored |
 | `jest-json` | `jest --json --outputFile=jest.json`, `vitest run --reporter=json --outputFile=vitest.json` | each test's `ancestorTitles` and `title`, its `duration` in milliseconds and its `status`; a `pending`, `todo` or `skipped` test is stored as skipped with no duration |
 
 - A Maven or Gradle report directory, one file per test class, is one run:
@@ -843,7 +870,7 @@ migration.
 - A single report that declares a document type is refused.
 - Timing is not exact evidence: a test's time includes its fixtures. A fixture
   shared by a class or module runs inside the first test that needs it, so the
-  first test of each `classname` is stored with `first_in_class`. A test run
+  first test of each `classname` that ran is stored with `first_in_class`. A test run
   again in one report (a rerun plugin) keeps its first attempt; the rest are
   counted as `duplicate`.
 - `--commit` is required; the report records none. Captured output,
@@ -1224,7 +1251,8 @@ and its rows never rank against code changed since.
 - The statement's id is `queryid` as 16 hex digits, or a digest of the text
   when the export leaves `queryid` out. Rows of one statement for several
   users or databases add up to one entry; their mean is the summed time over
-  the summed calls. Planning time is not read.
+  the summed calls, and `rows` is unknown when any of them has no readable
+  count. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored up to 4 KB (4,096 characters, enough to read a

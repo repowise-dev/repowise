@@ -69,7 +69,7 @@ For a map of every layer and how they feed each other, read
 | [layers/CHANGE_RISK.md](layers/CHANGE_RISK.md) | Score a commit, a `base..head` range or uncommitted work against your repo's own history |
 | [layers/BUG_HISTORY.md](layers/BUG_HISTORY.md) | Which files and functions keep getting fixed, and how recently |
 | [layers/TEST_INTELLIGENCE.md](layers/TEST_INTELLIGENCE.md) | Coverage ingestion, untested hotspots, and the tests a diff touches |
-| [layers/SECURITY.md](layers/SECURITY.md) | The local scan: 25 pattern kinds plus a symbol-name scan, and secrets across history |
+| [layers/SECURITY.md](layers/SECURITY.md) | The local scan: 26 pattern kinds plus a symbol-name scan, and secrets across history |
 | [start/CI.md](start/CI.md) | Gate pull requests with the GitHub Action or the GitLab template |
 | [start/GIT_HOSTS.md](start/GIT_HOSTS.md) | What works on each git host and CI, and how to name a self-managed host |
 | [start/PERFORCE.md](start/PERFORCE.md) | Index a Perforce depot through a git-p4 or p4-fusion mirror |

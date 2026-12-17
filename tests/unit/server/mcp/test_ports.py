@@ -36,6 +36,7 @@ _PORTS = [
         "repowise.server.mcp_server._savings.counterfactual",
         "replaced_tokens_for",
     ),
+    ("without_arguments", "repowise.server.mcp_server._no_checkout", "without_arguments"),
 ]
 
 

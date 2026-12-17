@@ -17,7 +17,7 @@ import click
 
 from repowise.cli.ci import ci_notices
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_json, emit_no_index, format_option
 
 _RELATIVE = re.compile(r"^(\d+)([dh])$")
 
@@ -82,11 +82,7 @@ def events_command(
     root = target.narrow(ci_notices(fmt), command="events").resolve()
     read = run_async(_read(root, _parse_since(since), kinds, limit))
     if read is None:
-        if fmt in ("json", "jsonl"):
-            emit_json({"error": "No index found. Run `repowise init` first."})
-        else:
-            console.print("No index found. Run `repowise init` first.")
-        raise SystemExit(1)
+        emit_no_index(fmt)
     events, runs = read
     if fmt == "json":
         emit_json({"events": [to_cloudevent(e) for e in events]})

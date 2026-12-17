@@ -38,7 +38,14 @@ import { OverviewSection } from "../overview/section";
 import { AiPromptModal } from "../health/ai-prompt-modal";
 import { buildDeadCodeAiPrompt } from "../health/ai-prompt-builder";
 
-import { AnalysedAt, DeadCodeLede, type DeadCodeLedeLabels } from "./dead-code-lede";
+import {
+  AnalysedAt,
+  DEFAULT_DEAD_CODE_LEDE_LABELS,
+  DeadCodeLede,
+  notJudgedLanguages,
+  nothingJudged,
+  type DeadCodeLedeLabels,
+} from "./dead-code-lede";
 import { SafeToDeletePile } from "./safe-to-delete-pile";
 import { FindingsTable } from "./findings-table";
 import { DEAD_CODE_STATUS_LABELS } from "./finding-cells";
@@ -182,6 +189,8 @@ export function DeadCodeView({
   // recorded ("not yet"); an absent field is a host that does not report runs,
   // where findings exist only once a pass has written them, so it reads as ran.
   const analyzed = summary?.analyzed_at === undefined || Boolean(summary.analyzed_at);
+  const lede = { ...DEFAULT_DEAD_CODE_LEDE_LABELS, ...ledeLabels };
+  const unjudged = summary ? notJudgedLanguages(summary) : null;
 
   // "Propose cleanup" opens the shared AI-prompt modal seeded with the safe
   // list, with the same agent picker as every other AI action in the dashboard.
@@ -361,6 +370,17 @@ export function DeadCodeView({
           >
             {analyzeAction("Run analysis")}
           </EmptyState>
+        ) : clean && nothingJudged(summary) ? (
+          // A zero over code no pass looked at is unresolved, never an all-clear.
+          <EmptyState
+            title={lede.notJudgedTitle}
+            description={
+              <>
+                {lede.notJudgedEmpty(unjudged ?? "")}
+                <AnalysedAt at={summary.analyzed_at} />
+              </>
+            }
+          />
         ) : (
           <DeadCodeLede
             summary={summary}
@@ -375,6 +395,7 @@ export function DeadCodeView({
                   <>
                     {cleanCopy?.description ??
                       "No unreachable files, unused exports or zombie packages across this repository."}
+                    {unjudged && ` ${lede.notJudged(unjudged)}`}
                     <AnalysedAt at={summary.analyzed_at} />
                   </>
                 }

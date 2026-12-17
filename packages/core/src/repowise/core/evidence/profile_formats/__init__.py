@@ -44,6 +44,7 @@ from typing import Any
 from repowise.core.registry.plugins import SeamRegistry
 
 from . import (
+    benchmarkdotnet,
     collapsed,
     cpuprofile,
     criterion,
@@ -67,7 +68,14 @@ from . import (
     vitest_bench,
 )
 from .error_run import ErrorRun
-from .model import SNIFF_BYTES, ProfileRun, Stack, StackTally, frame_language
+from .model import (
+    MAX_SNIFF_BYTES,
+    SNIFF_BYTES,
+    ProfileRun,
+    Stack,
+    StackTally,
+    frame_language,
+)
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,9 @@ class ProfileFormat:
     run_time: Callable[[bytes], datetime | None] | None = None
     #: An error format: the whole file as groups and raw frames, joined by :mod:`..error_convert`.
     read_errors: Callable[[bytes], ErrorRun] | None = None
+
+    #: Maximum bytes supplied to this format's sniffer.
+    max_sniff_bytes: int = SNIFF_BYTES
 
     def __post_init__(self) -> None:
         if sum(r is not None for r in (self.read, self.to_v1, self.read_errors)) != 1:
@@ -159,7 +170,14 @@ profile_formats.register(
     "micrometer-prometheus", ProfileFormat(micrometer.sniff, to_v1=micrometer.to_v1)
 )
 profile_formats.register("jfr", ProfileFormat(jfr.sniff, jfr.read))
-profile_formats.register("collapsed", ProfileFormat(collapsed.sniff, collapsed.read))
+profile_formats.register(
+    "collapsed",
+    ProfileFormat(
+        collapsed.sniff,
+        read=collapsed.read,
+        max_sniff_bytes=MAX_SNIFF_BYTES,
+    ),
+)
 profile_formats.register(
     "google-benchmark",
     ProfileFormat(
@@ -169,6 +187,10 @@ profile_formats.register(
 profile_formats.register(
     "criterion",
     ProfileFormat(criterion.sniff, to_v1=criterion.to_v1, to_v1_from_path=criterion.to_v1),
+)
+profile_formats.register(
+    "benchmarkdotnet",
+    ProfileFormat(benchmarkdotnet.sniff, to_v1=benchmarkdotnet.to_v1, needs_checkout=True),
 )
 profile_formats.register(
     "jmh", ProfileFormat(jmh.sniff, to_v1=jmh.to_v1, needs_checkout=True)
@@ -189,11 +211,14 @@ profile_formats.register("otlp-json", ProfileFormat(otlp_json.sniff, read_errors
 
 def detect_profile_format(head: bytes) -> str | None:
     """The name of the first registered format that claims *head*, else None."""
-    sample = head[:SNIFF_BYTES]
-    return next((name for name, fmt in profile_formats.all() if fmt.sniff(sample)), None)
+    return next(
+        (name for name, fmt in profile_formats.all() if fmt.sniff(head[: fmt.max_sniff_bytes])),
+        None,
+    )
 
 
 __all__ = [
+    "MAX_SNIFF_BYTES",
     "SNIFF_BYTES",
     "ErrorRun",
     "ProfileFormat",

@@ -58,7 +58,6 @@ from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_BACKFILL_REWALK,
     GIT_HISTORY_ISSUE_LINKS_REWALK,
-    GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
     git_history_stale,
 )
@@ -90,11 +89,14 @@ from .persistence import (
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
+    _stamp_git_history,
+    _stamp_scope,
     accept_landed_decisions,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
     parser_changed,
+    prune_orphan_vectors,
     renderer_changed,
     rescan_security_if_changed,
     security_scanner_changed,
@@ -209,6 +211,8 @@ def _finish_outcome(
     read views, then the editor files that quote them. ``write=False`` (a dry
     run) skips the first two."""
     if write:
+        with timed(timings, "orphan_vectors"):
+            prune_orphan_vectors(repo_path)
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
@@ -848,8 +852,12 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
-def _prepare_repo(repo_path: Path) -> None:
-    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts."""
+def _prepare_repo(repo_path: Path, *, dry_run: bool = False) -> bool:
+    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts.
+
+    A dry run writes nothing. It only checks the seed, and returns True when an
+    unindexed worktree would be seeded, so the caller can report that and stop.
+    """
     # A fresh linked worktree seeds from its base checkout (best-effort).
     if not (repo_path / ".repowise" / "state.json").exists():
         from repowise.cli.worktree import (
@@ -862,11 +870,19 @@ def _prepare_repo(repo_path: Path) -> None:
         if wt_base is not None and base_is_seedable(wt_base):
             console.print(
                 f"[dim]\\[worktree][/dim] Unindexed linked worktree of {wt_base}; "
-                f"seeding its index."
+                f"{'checking its index for a seed' if dry_run else 'seeding its index'}."
             )
-            seed_index_from_base(
-                root=repo_path, repo_paths=[repo_path], seed_base=wt_base, require_ancestor=False
+            seeded = seed_index_from_base(
+                root=repo_path,
+                repo_paths=[repo_path],
+                seed_base=wt_base,
+                require_ancestor=False,
+                dry_run=dry_run,
             )
+            if dry_run:
+                return seeded
+    if dry_run:
+        return False
 
     ensure_repowise_dir(repo_path)
 
@@ -874,6 +890,7 @@ def _prepare_repo(repo_path: Path) -> None:
     from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
 
     inherit_workspace_distill_verdict(repo_path)
+    return False
 
 
 def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1488,9 +1505,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     )
     # A live owner is never evicted on age; say where to look instead.
     if lock_is_suspect(age):
-        advice = stuck_lock_advice(
-            existing_lock.get("pid"), log="[bold].repowise/.update.log[/bold]"
-        )
+        advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
@@ -2397,7 +2412,10 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         with timed(run.timings, "security_rescan"):
             rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
+    if run.full_git_summaries:
+        _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
     # Saved before the editor files quote it.
+    _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
@@ -2637,16 +2655,6 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
     state["phase_timings"] = run.timings.totals
-    if run.full_git_summaries:
-        coverage = getattr(run.full_git_summaries[0], "history_coverage", None)
-        if coverage is not None:
-            state["git_history_coverage"] = coverage.to_dict()
-        else:
-            state.pop("git_history_coverage", None)
-        # Every row was rewritten under the current rules, unless they never
-        # reached the store; then the next update walks again.
-        if "Git persist" not in docs.failed_steps:
-            state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
     save_state(repo_path, state)
     _advance_content_baseline(run, clean=not docs.failed_steps)
 
@@ -2861,7 +2869,19 @@ def run_update(
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """The single-repo update, from preparing the checkout to the outcome."""
-    _prepare_repo(run.repo_path)
+    if _prepare_repo(run.repo_path, dry_run=opts.dry_run):
+        # The cost of a --full catch-up is planned from the copied index, which
+        # a dry run does not make, so it is named rather than priced.
+        then = (
+            "then rebuilt in full, pages written by a model included"
+            if opts.full
+            else "then caught up"
+        )
+        console.print(
+            f"[yellow]Dry run: this worktree's index would be copied from its base "
+            f"checkout and {then}. No changes made.[/yellow]"
+        )
+        return _emit_done(run, UpdateOutcome.DRY_RUN)
     if not opts.dry_run:
         # A moved or copied checkout still names its old path; adopt the store's
         # only row before any write keys on the new one and adds a second row.
