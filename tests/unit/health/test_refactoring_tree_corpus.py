@@ -72,7 +72,9 @@ def test_the_cross_file_clone_with_no_history_is_demoted() -> None:
     clone as evidence rather than instruct a rewrite of both call sites.
     """
     clones = [
-        row for row in plans_for_tree(TREES_DIR / "tsapp") if row["refactoring_type"] == "extract_helper"
+        row
+        for row in plans_for_tree(TREES_DIR / "tsapp")
+        if row["refactoring_type"] == "extract_helper"
     ]
     if not clones:
         pytest.skip("no clone pair survived the detector's gates on this build")

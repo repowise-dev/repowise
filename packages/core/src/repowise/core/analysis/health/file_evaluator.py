@@ -70,11 +70,7 @@ def _mark_deepest_block(
     findings: list[HealthFindingData], functions: list[FunctionComplexity]
 ) -> None:
     """Copy the function's deepest nested block onto its size findings as ``deepest_block``."""
-    blocks = {
-        (fc.name, fc.start_line): fc.deepest_block
-        for fc in functions
-        if fc.deepest_block
-    }
+    blocks = {(fc.name, fc.start_line): fc.deepest_block for fc in functions if fc.deepest_block}
     if not blocks:
         return
     for finding in findings:
@@ -313,9 +309,7 @@ class FileEvaluator:
             self.dup_report.duplication_pct.get(file_path),
         )
         source_lines = (
-            _read_source_lines(pf.file_info.abs_path, self.analyzer.read_source)
-            if clones
-            else None
+            _read_source_lines(pf.file_info.abs_path, self.analyzer.read_source) if clones else None
         )
         ctx = self._context(pf, fcx, clones, dup_pct, source_lines)
         findings, scores = self._findings(ctx, fcx)

@@ -51,8 +51,8 @@ from .test_paths import is_test_related_path
 
 __all__ = [
     "CODE_ORIGINS",
-    "UNMAINTAINED_ORIGINS",
     "CONTENT_TEST_SUFFIXES",
+    "UNMAINTAINED_ORIGINS",
     "CodeOrigin",
     "code_origin",
     "declares_test",
