@@ -184,7 +184,11 @@ def test_update_emits_summary_warning_for_truncated_pages(
     monkeypatch.setattr(update_command_mod, "_sync_workspace_entry", lambda *_a, **_k: None)
 
     def _fake_update(_opts, _run):
-        cap_embed_text("file_page:big.py", "x" * (EMBED_TEXT_MAX_CHARS + 50))
+        cap_embed_text(
+            "file_page:big.py",
+            "x" * (EMBED_TEXT_MAX_CHARS + 50),
+            embedder=MockEmbedder(),
+        )
         return UpdateOutcome.REGENERATED
 
     monkeypatch.setattr(update_command_mod, "_update_single_repo", _fake_update)

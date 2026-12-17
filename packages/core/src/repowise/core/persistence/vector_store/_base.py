@@ -168,7 +168,7 @@ def _parse_max_chars(raw: str) -> int:
     return EMBED_TEXT_MAX_CHARS
 
 
-def cap_embed_text(page_id: str, text: str, *, embedder: object | None = None) -> str:
+def cap_embed_text(page_id: str, text: str, *, embedder: object | None) -> str:
     """Return text bounded for one embedding input and report any loss.
 
     Both batch and single-item writers use this helper. Previously only the
