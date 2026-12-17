@@ -405,17 +405,21 @@ def _own_generator_markers(parsed_files: dict[str, Any]) -> frozenset[str]:
 
     A Roslyn generator finds its input by the attribute's full name
     (``ForAttributeWithMetadataName("Ns.GeneratedCommandAttribute", ...)``), so a
-    class carrying it is the generator's input though no source names it.
+    class carrying it is the generator's input though no source names it. Only an
+    attribute the repository declares counts: a generator that names
+    ``System.ObsoleteAttribute`` to skip it does not make every obsolete class an input.
     """
     names: set[str] = set()
+    declared: set[str] = set()
     for parsed in parsed_files.values():
-        if parsed.file_info.language != _LANGUAGE or not any(
-            _attribute_name(d) == "Generator" for sym in parsed.symbols for d in sym.decorators
-        ):
+        if parsed.file_info.language != _LANGUAGE:
+            continue
+        declared.update(sym.name for sym in parsed.symbols if sym.name.endswith("Attribute"))
+        if not any(_attribute_name(d) == "Generator" for sym in parsed.symbols for d in sym.decorators):
             continue
         for literal in _ATTRIBUTE_NAME_LITERAL.findall(read_text(parsed, encoding="utf-8-sig")):
-            names.add(literal.rsplit(".", 1)[-1].removesuffix("Attribute"))
-    return frozenset(names)
+            names.add(literal.rsplit(".", 1)[-1])
+    return frozenset(name.removesuffix("Attribute") for name in names & declared)
 
 
 def _mark_roots(

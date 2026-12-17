@@ -443,9 +443,14 @@ def test_a_class_a_project_property_names_by_full_name_is_a_root(tmp_path: Path)
 def test_input_of_the_repositorys_own_generator_is_a_root(tmp_path: Path) -> None:
     generator = (
         "namespace Gen;\n[Generator]\npublic sealed class CommandGenerator : IIncrementalGenerator {\n"
-        '    void Init(C c) => c.ForAttributeWithMetadataName("App.GeneratedCommandAttribute", null, null);\n}\n'
+        '    void Init(C c) => c.ForAttributeWithMetadataName("App.GeneratedCommandAttribute", null, null);\n'
+        '    bool Skip(string n) => n == "System.ObsoleteAttribute";\n}\n'
     )
+    marker = "namespace App;\npublic sealed class GeneratedCommandAttribute : Attribute { }\n"
     action = "namespace App;\n[GeneratedCommand]\ninternal sealed class RedoAction { }\n"
     other = "namespace App;\n[Serializable]\ninternal sealed class Leftover { }\n"
-    roots = _roots(tmp_path, {"Gen.cs": generator, "Redo.cs": action, "Leftover.cs": other})
-    assert "Redo.cs" in roots and "Leftover.cs" not in roots
+    old = "namespace App;\n[Obsolete]\ninternal sealed class OldAction { }\n"
+    files = {"Gen.cs": generator, "Marker.cs": marker, "Redo.cs": action, "Leftover.cs": other, "Old.cs": old}
+    roots = _roots(tmp_path, files)
+    assert "Redo.cs" in roots
+    assert "Leftover.cs" not in roots and "Old.cs" not in roots
