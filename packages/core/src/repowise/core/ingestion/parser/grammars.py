@@ -10,7 +10,7 @@ from pathlib import Path
 from types import ModuleType
 
 import structlog
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Node, Parser, QueryError
 
 from repowise.core.platform.offline import is_offline, require_online
 
@@ -78,7 +78,7 @@ def _compile_accepted_patterns(
     for pattern in patterns:
         try:
             query_type(language, pattern)
-        except Exception:
+        except QueryError:
             dropped.append(" ".join(pattern.split())[:120])
         else:
             kept.append(pattern)
@@ -86,7 +86,7 @@ def _compile_accepted_patterns(
         return None, error
     try:
         query = query_type(language, "\n".join(kept))
-    except Exception:
+    except QueryError:
         return None, error
     return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
 
