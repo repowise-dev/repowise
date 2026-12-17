@@ -344,7 +344,9 @@ The code decides. Read the named modules when a list here disagrees.
   `dotnet pack` on, by name or through the solution it names) or one with a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
   that builds no program (not its `main` or `internal/` packages), a Rust
   crate with a library target and no `publish = false`, a Maven or Gradle
-  module that deploys (not a war, Spring Boot or `application` module), a
+  module that deploys (not a war, Spring Boot or `application` module), also
+  through a `buildSrc` or `build-logic` convention plugin that applies
+  `maven-publish`, a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules), a `package.json` that is not `private` and names an
   entry, and a C/C++ library a CMake `install(TARGETS)` installs.

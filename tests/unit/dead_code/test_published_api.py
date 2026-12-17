@@ -344,6 +344,120 @@ def test_a_gradle_module_publishes_through_its_root_build(tmp_path: Path) -> Non
     ) == [True, False]
 
 
+def test_a_gradle_module_publishes_through_a_precompiled_convention_plugin(tmp_path: Path) -> None:
+    """A build-logic script plugin that applies maven-publish, two steps down."""
+    plugins = "build-logic/publishing/src/main/kotlin"
+    _write(
+        tmp_path,
+        {
+            "settings.gradle.kts": 'pluginManagement { includeBuild("build-logic") }\n',
+            f"{plugins}/build-logic.published-library.gradle.kts": (
+                'plugins {\n    id("build-logic.jvm-library")\n    id("build-logic.publish")\n}\n'
+            ),
+            f"{plugins}/build-logic.publish.gradle.kts": 'plugins {\n    id("maven-publish")\n}\n',
+            "build-logic/jvm/src/main/kotlin/build-logic.jvm-library.gradle.kts": (
+                'plugins {\n    id("java-library")\n}\n'
+            ),
+            "core/build.gradle.kts": 'plugins {\n    id("build-logic.published-library")\n}\n',
+            "examples/build.gradle.kts": 'plugins {\n    id("build-logic.jvm-library")\n}\n',
+        },
+    )
+    assert _demoted(
+        tmp_path, "java", "core/src/main/java/A.java", "examples/src/main/java/B.java"
+    ) == [True, False]
+
+
+def test_a_gradle_module_publishes_through_a_binary_convention_plugin(tmp_path: Path) -> None:
+    """A buildSrc plugin class publishes when it applies MavenPublishPlugin, not
+    when it only reacts to it."""
+    classes = "buildSrc/src/main/java/org/acme/build"
+    _write(
+        tmp_path,
+        {
+            "buildSrc/build.gradle": (
+                "gradlePlugin {\n  plugins {\n"
+                '    deployedPlugin {\n      id = "org.acme.deployed"\n'
+                '      implementationClass = "org.acme.build.DeployedPlugin"\n    }\n'
+                '    conventionsPlugin {\n      implementationClass = "org.acme.build.ConventionsPlugin"\n'
+                '      id = "org.acme.conventions"\n    }\n'
+                "  }\n}\n"
+            ),
+            f"{classes}/DeployedPlugin.java": (
+                "public class DeployedPlugin implements Plugin<Project> {\n"
+                "  public void apply(Project project) {\n"
+                "    project.getPlugins().apply(MavenPublishPlugin.class);\n  }\n}\n"
+            ),
+            f"{classes}/ConventionsPlugin.java": (
+                "public class ConventionsPlugin implements Plugin<Project> {\n"
+                "  public void apply(Project project) {\n"
+                "    // project.getPlugins().apply(MavenPublishPlugin.class);\n"
+                "    project.getPlugins().withType(MavenPublishPlugin.class, (p) -> {});\n  }\n}\n"
+            ),
+            "core/build.gradle": 'plugins {\n  id "java-library"\n  id "org.acme.deployed"\n}\n',
+            "docs/build.gradle": 'plugins {\n  id "java"\n  id "org.acme.conventions"\n}\n',
+        },
+    )
+    assert _demoted(
+        tmp_path, "java", "core/src/main/java/A.java", "docs/src/main/java/B.java"
+    ) == [True, False]
+
+
+def test_a_root_convention_plugin_publishes_the_root_module_only(tmp_path: Path) -> None:
+    """A plugin a root build applies reaches no subproject, unlike a ``subprojects`` block."""
+    _write(
+        tmp_path,
+        {
+            "build-logic/src/main/kotlin/acme.publish.gradle.kts": 'plugins {\n    id("maven-publish")\n}\n',
+            "build.gradle.kts": 'plugins {\n    id("acme.publish")\n}\n',
+            "bench/build.gradle.kts": 'plugins {\n    id("java")\n}\n',
+        },
+    )
+    assert _demoted(tmp_path, "java", "src/main/java/A.java", "bench/src/main/java/B.java") == [True, False]
+
+
+def test_only_first_party_build_logic_defines_conventions(tmp_path: Path) -> None:
+    """A test fixture's plugin of the same id never counts; ``apply false`` applies nothing;
+    a script publishing through ``pluginManager.apply`` and a default-package plugin class count."""
+    fixture = "plugin/src/test/resources/projects/demo/buildSrc/src/main/kotlin"
+    _write(
+        tmp_path,
+        {
+            f"{fixture}/acme.app.gradle.kts": 'plugins {\n    id("maven-publish")\n}\n',
+            "fixtures/buildSrc/src/main/kotlin/acme.app.gradle.kts": 'plugins {\n    id("maven-publish")\n}\n',
+            "buildSrc/src/main/kotlin/acme.app.gradle.kts": 'plugins {\n    id("java")\n}\n',
+            "buildSrc/src/main/kotlin/acme.lib.gradle.kts": 'pluginManager.apply("maven-publish")\n',
+            "buildSrc/build.gradle.kts": (
+                'gradlePlugin { plugins { create("bare") {\n'
+                '  id = "acme.bare"\n  implementationClass = "BarePlugin"\n} } }\n'
+            ),
+            "buildSrc/src/main/java/BarePlugin.java": (
+                "class BarePlugin { void apply(Project p) { p.getPluginManager().apply(\"maven-publish\"); } }\n"
+            ),
+            "build.gradle.kts": 'plugins { id("java"); id("acme.lib") version "1" apply false }\n',
+            "app/build.gradle.kts": 'plugins {\n    id("acme.app")\n}\n',
+            "lib/build.gradle.kts": 'plugins {\n    id("acme.lib")\n}\n',
+            "bare/build.gradle.kts": 'plugins {\n    id("acme.bare")\n}\n',
+        },
+    )
+    assert _demoted(
+        tmp_path,
+        "java",
+        "src/main/java/R.java",
+        "app/src/main/java/A.java",
+        "lib/src/main/java/L.java",
+        "bare/src/main/java/B.java",
+    ) == [False, False, True, True]
+
+
+def test_a_docs_sample_inside_a_published_module_is_no_api(tmp_path: Path) -> None:
+    """The artifact ships it, but code_origin calls it docs_example, so it stays reported."""
+    _write(
+        tmp_path,
+        {"pom.xml": "<project><artifactId>lib</artifactId><distributionManagement></distributionManagement></project>"},
+    )
+    assert _demoted(tmp_path, "java", "src/main/java/A.java", "docs/Demo.java") == [True, False]
+
+
 def test_a_python_distribution_publishes_its_public_modules(tmp_path: Path) -> None:
     _write(
         tmp_path,
