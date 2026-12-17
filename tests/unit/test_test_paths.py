@@ -270,8 +270,12 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # spring-boot's smoke-test sample apps
     ("smoke-test/spring-boot-smoke-test-jetty/src/main/java/smoketest/jetty/App.java", None, "test"),
     ("integration-test/app-it/src/main/java/x/Stub.java", None, "test"),
-    # ...but not without a `src` root below, nor a compound or published starter
+    ("smoke-test/app/src/main/resources/application.properties", None, "test"),
+    # ...only with the JVM project shape below it, and not as a compound or a
+    # published starter
     ("tools/smoke-test/run.py", None, ""),
+    ("packages/smoke-test/src/cli.ts", None, ""),
+    ("integration-test/src/lib.rs", None, ""),
     ("assets_smoke_test/src/main.rs", None, ""),
     ("starter/spring-boot-starter-integration-test/src/main/java/x/A.java", None, ""),
     # a Gradle source set spelt with a separator, as `src/integrationTest` is
