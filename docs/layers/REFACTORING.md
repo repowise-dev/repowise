@@ -114,7 +114,7 @@ symbols into new files, so it seldom applies where a file holds one type (most
 Java, C# and Apex files), which routes to Extract Class instead, and never to a
 COBOL program, whose paragraphs share one WORKING-STORAGE and run through
 `PERFORM ... THRU`. A COBOL program gets Extract Paragraph (an Extract Method
-plan), Extract Helper and Break Cycle.
+plan) and Extract Helper.
 
 Each detector reports nothing when a signal it needs is missing, so a gap means
 "no suggestion", never a guessed one. The same commit gives the same plans and
