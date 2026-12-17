@@ -584,11 +584,9 @@ def _constructor_indices(method_fcs: list[FunctionComplexity], lmap: LanguageNod
 def _linking_refs(
     members_per_method: list[set[str]],
     method_fcs: list[FunctionComplexity],
-    method_names: set[str],
     constructors: frozenset[int],
-) -> tuple[list[set[str]], bool]:
-    """Each method's references as cohesion links, and whether a constructor
-    lost a field link.
+) -> list[set[str]]:
+    """Each method's references as cohesion links.
 
     A constructor links nothing, neither through the methods it calls nor
     through a method that names it (``this(...)``, a bare type name): it stays
@@ -596,14 +594,25 @@ def _linking_refs(
     an extracted group.
     """
     ctor_names = {method_fcs[i].name for i in constructors}
-    out: list[set[str]] = []
-    dropped = False
-    for i, members in enumerate(members_per_method):
-        if i in constructors:
-            dropped = dropped or bool(members - method_names)
-            members = set()
-        out.append(members - ctor_names)
-    return out, dropped
+    return [
+        set() if i in constructors else members - ctor_names
+        for i, members in enumerate(members_per_method)
+    ]
+
+
+def _constructor_bridged(
+    members_per_method: list[set[str]],
+    method_names: set[str],
+    constructors: frozenset[int],
+    groups: list[CohesionGroup],
+) -> bool:
+    """Whether a constructor's fields span two or more of *groups*: the
+    components it would have joined had it linked."""
+    for i in constructors:
+        fields = members_per_method[i] - method_names
+        if sum(1 for g in groups if fields.intersection(g.fields)) >= 2:
+            return True
+    return False
 
 
 def _contract_indices(
@@ -822,9 +831,7 @@ def _compute_lcom4(
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
     all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
-    members_per_method, ctor_linked = _linking_refs(
-        refs.per_method, method_fcs, method_names, constructors
-    )
+    members_per_method = _linking_refs(refs.per_method, method_fcs, constructors)
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
@@ -846,7 +853,8 @@ def _compute_lcom4(
     components = [g for _, g in indexed]
     # Methods a constructor used to join may each read one field: accessors,
     # not responsibilities, so only components that hold state count then.
-    counts = holds_state if ctor_linked else (lambda g: bool(g.fields))
+    bridged = _constructor_bridged(refs.per_method, method_names, constructors, components)
+    counts = holds_state if bridged else (lambda g: bool(g.fields))
     return max(sum(1 for g in components if counts(g)), 1), field_count, components, tcc
 
 

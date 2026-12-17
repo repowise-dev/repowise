@@ -636,3 +636,22 @@ class Account {
     account = _classes("java", source, "Account.java")["Account"]
     assert account.lcom4 == 2
     assert all("Account" not in g.methods for g in account.components)
+
+
+def test_a_constructor_that_bridges_nothing_leaves_one_field_clusters_counted():
+    source = """
+class C:
+    def __init__(self):
+        self.a = 0
+    def f1(self):
+        return self.a
+    def f2(self):
+        return self.a + 1
+    def g1(self):
+        return self.b
+    def g2(self):
+        return self.b + 1
+"""
+    c = _classes("python", source, "c.py")["C"]
+    # ``__init__`` touches only ``a``: it joined nothing, so both clusters count.
+    assert c.lcom4 == 2
