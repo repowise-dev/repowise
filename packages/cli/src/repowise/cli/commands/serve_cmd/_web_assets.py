@@ -344,7 +344,7 @@ def _stage_and_publish(archive: Path, version: str) -> None:
     prefix = f".{_WEB_CACHE_DIR.name}.new-"
     for leftover in parent.glob(f"{prefix}*"):
         if not leftover.is_symlink() and leftover.is_dir():
-            shutil.rmtree(leftover)
+            shutil.rmtree(leftover, ignore_errors=True)
     with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:
         staged = Path(path)
         _safe_extract_tar(archive, staged)
