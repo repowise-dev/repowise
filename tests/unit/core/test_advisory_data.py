@@ -501,3 +501,30 @@ def test_maven_and_nuget_fixes_pick_the_smallest_above():
     assert pick_fixed("maven", ["2.12.2", "2.3.1", "2.15.0"], "2.14.1") == "2.15.0"
     assert pick_fixed("maven", ["2.17.1"], "2.17.1") is None
     assert pick_fixed("nuget", ["13.0.1", "12.0.4"], "12.0.3") == "12.0.4"
+
+
+@pytest.mark.parametrize("version", ["@project.version@", "1.0-@build.number@", "${spring.version}", "$(SpringVersion)"])
+def test_a_build_placeholder_is_no_version(version):
+    for doc in (
+        {"bomFormat": "CycloneDX", "components": [{"name": "spring-web", "version": version}]},
+        {"results": [{"packages": [{"package": {"name": "g:a", "version": version, "ecosystem": "Maven"}}]}]},
+    ):
+        assert [m.version for m in parse_document(doc).mentions] == [None]
+
+
+def test_a_placeholder_gives_way_to_the_purl_version():
+    component = {"name": "x", "version": "${v}", "purl": "pkg:maven/g/x@1.2.3"}
+    doc = parse_document({"bomFormat": "CycloneDX", "components": [component]})
+    assert doc.mentions[0].version == "1.2.3"
+
+
+async def test_an_advisory_on_a_placeholder_version_is_undecided(session, tmp_path):  # noqa: F811
+    package = {"name": "requests", "version": "@requests.version@", "ecosystem": "PyPI"}
+    path = tmp_path / "scan.json"
+    path.write_text(
+        json.dumps({"results": [{"packages": [{"package": package, "vulnerabilities": [{"id": "GHSA-x"}]}]}]}),
+        encoding="utf-8",
+    )
+    result = await join_usage(session, REPO, tmp_path, str(path))
+    (advisory,) = result["matched"][0]["advisories"]
+    assert advisory["affected"] is None

@@ -449,10 +449,12 @@ def test_download_web_http_error_keeps_cache(web_cache, fake_download) -> None:
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
 
+@pytest.mark.parametrize("offline", ["", "1"])
 @pytest.mark.parametrize("as_dir", [False, True])
 def test_web_bundle_env_installs_a_local_tarball_without_network(
-    web_cache, fake_download, monkeypatch, tmp_path, as_dir
+    web_cache, fake_download, monkeypatch, tmp_path, as_dir, offline
 ) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", offline)
     staged = tmp_path / "bundle"
     staged.mkdir()
     (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// staged"}))
@@ -490,6 +492,24 @@ def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, overri
     assert fake_download["urls"] == [("GET", url)]
 
 
+@pytest.mark.parametrize("override", ["", "https://mirror.example/repowise/"])
+def test_offline_refuses_a_remote_web_ui_and_names_the_bundle(
+    web_cache, fake_download, monkeypatch, capsys, override
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("old")
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", override)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert fake_download["urls"] == []
+    assert (web_cache / "server.js").read_text() == "old"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+    output = " ".join(capsys.readouterr().out.split())
+    assert "REPOWISE_OFFLINE is set. Set REPOWISE_WEB_BUNDLE to a local copy" in output
+    assert "repowise offline bundle" in output
+
+
 @pytest.mark.parametrize("truncated", [False, True])
 def test_a_mirror_error_page_keeps_the_cached_ui(
     web_cache, fake_download, monkeypatch, truncated
@@ -520,6 +540,50 @@ def test_a_bundle_for_another_version_is_refused(
 
     assert serve_cmd._download_web("1.2.3") is False
     assert not (web_cache / ".version").exists()
+
+
+def _refused(url: str) -> httpx.HTTPStatusError:
+    """What ``raise_for_status`` raises for a 403 from *url*, which its text quotes."""
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        httpx.Response(403, request=httpx.Request("GET", url)).raise_for_status()
+    return refused.value
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ci:s3cret@mirror.example/web.tar.gz",
+        "https://s3cret@mirror.example/web.tar.gz",
+        "https://mirror.example/web.tar.gz?token=s3cret",
+        "https://mirror.example/web.tar.gz#s3cret",
+        "https://ci:s3cret/x@mirror.example/web.tar.gz",
+    ],
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        _refused("https://cdn.example/web.tar.gz?sig=s3cret"),
+        httpx.InvalidURL("Invalid port: 's3cret'"),
+        httpx.RemoteProtocolError("Invalid URL in location header: Invalid port: 's3cret'."),
+    ],
+    ids=["status", "invalid", "redirect"],
+)
+def test_a_mirror_token_is_never_printed(
+    web_cache, fake_download, monkeypatch, tmp_path, capsys, url, error
+) -> None:
+    """Neither the source line nor the error names the token, its own or a redirect's."""
+    from repowise.cli.commands.offline_cmd import _stage_web
+
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", url)
+    assert "s3cret" in str(error)
+    fake_download["error"] = error
+
+    assert serve_cmd._download_web("1.2.3") is False
+    out = capsys.readouterr().out
+    assert "mirror.example" in out
+    step = _stage_web(tmp_path / "web")
+    assert step.status == "FAIL" and "mirror.example" in step.detail
+    assert "s3cret" not in out + step.detail
 
 
 def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> None:
@@ -967,6 +1031,16 @@ def test_serve_no_assets_runs_api_only(serve) -> None:
     names = _names(serve["events"])
     assert names[4:] == ["find_local", "cached", "download", "uvicorn"]
     assert serve["lock"]["ui_port"] is None
+
+
+def test_serve_offline_without_assets_does_not_send_you_to_the_network(serve, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    result = _invoke()
+    assert "Could not get the web UI" in result.output
+    assert "repowise serve --refresh-ui" in result.output
+    assert "Check the network" not in result.output
+    assert "docker" not in result.output
+    assert _names(serve["events"])[-1] == "uvicorn"
 
 
 def test_serve_frontend_that_fails_to_start(serve) -> None:

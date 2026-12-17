@@ -675,13 +675,15 @@ class ResolveMixin:
         registrations: bool = True,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
         decorate, over every file. *cpp_index* is the C/C++ workspace index
         the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index, on the same terms.
+        *rails_index* is the Zeitwerk index and *jvm_index* the Java and Kotlin
+        package index, on the same terms.
         """
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
@@ -700,6 +702,7 @@ class ResolveMixin:
             csharp_project_usings=self._csharp_project_usings,
             cpp_index=cpp_index,
             rails_index=rails_index,
+            jvm_index=jvm_index,
             source_map=self._source_map,
         )
 
@@ -741,6 +744,8 @@ class ResolveMixin:
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
+            # While the resolver's per-file caches still hold this file.
+            self._add_external_refs(resolver, (path,), external_sites)
             for rc in resolved or ():
                 if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
                     continue
@@ -802,6 +807,9 @@ class ResolveMixin:
             if progress:
                 progress.on_item_done("graph.calls")
 
+        called = {path for path, _ in files_with_calls}
+        uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
+        self._add_external_refs(resolver, uncalled, external_sites)
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -821,6 +829,19 @@ class ResolveMixin:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
             self._add_registration_edges(resolver, sites or [])
+
+    def _add_external_refs(
+        self,
+        resolver: Any,
+        paths: Iterable[str],
+        external_sites: dict[str, list[ExternalCallSite]],
+    ) -> None:
+        """Add each file's imports and type names into packages, ahead of its
+        calls, where its language binds them by type (Java)."""
+        for path in paths:
+            refs = resolver.external_refs_of_file(path)
+            if refs:
+                external_sites[path] = refs + external_sites.get(path, [])
 
     def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
         """Finish the call pass of a patch that re-resolves no file, without a resolver.

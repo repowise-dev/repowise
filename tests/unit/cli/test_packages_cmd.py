@@ -163,3 +163,64 @@ def test_report_inventory(repo):
     md = _invoke(["report", "inventory", str(repo), "--no-workspace"])
     assert md.exit_code == 0, md.output
     assert md.output.startswith("# Inventory: ")
+
+
+def _cyclonedx(tmp_path, **doc) -> Path:
+    path = tmp_path / "bom.cdx.json"
+    component = {"bom-ref": "r", "name": "requests", "version": "2.31.0", "purl": "pkg:pypi/requests@2.31.0"}
+    path.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [component], **doc}), "utf-8")
+    return path
+
+
+@pytest.mark.parametrize("kind", ["syft", "spdx", "cyclonedx"])
+def test_a_package_list_is_reported_as_not_checked(repo, tmp_path, kind):
+    path = (
+        _cyclonedx(tmp_path, vulnerabilities=[])
+        if kind == "cyclonedx"
+        else FIXTURES / f"{kind}.json"
+    )
+    imported = _invoke(["packages", "import", str(path), "--path", str(repo)])
+    assert "no package was checked" in " ".join(imported.output.split())
+
+    for fmt in ("text", "json", "sarif"):
+        result = _invoke(["packages", "vulns", "--path", str(repo), "--format", fmt])
+        assert result.exit_code == 2, result.output
+        assert f"The imported {kind} document lists packages and no vulnerabilities" in result.output
+        assert "applies to the versions" not in result.output
+
+    check = _invoke(["packages", "check", "pypi:requests@2.31.0", "--path", str(repo)])
+    assert "unknown_no_source" in check.output
+
+
+def test_cyclonedx_vulnerabilities_reach_vulns(repo, tmp_path):
+    path = _cyclonedx(tmp_path, vulnerabilities=[{"id": "CVE-2024-35195", "affects": [{"ref": "r"}]}])
+    _invoke(["packages", "import", str(path), "--path", str(repo)])
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    assert [a["id"] for a in json.loads(result.output)["advisories"]] == ["CVE-2024-35195"]
+    check = _invoke(["packages", "check", "pypi:requests@2.31.0", "--path", str(repo)])
+    assert check.exit_code == 1
+
+    # --tier hides a weaker advisory; the text says so instead of reading as clean.
+    narrowed = _invoke(["packages", "vulns", "--path", str(repo), "--tier", "package_called"])
+    assert "1 at a weaker one" in narrowed.output
+
+
+def test_a_document_clearing_every_vulnerability_reads_as_checked(repo, tmp_path):
+    vuln = {"id": "CVE-1", "analysis": {"state": "not_affected"}, "affects": [{"ref": "r"}]}
+    path = _cyclonedx(tmp_path, vulnerabilities=[vuln])
+    imported = _invoke(["packages", "import", str(path), "--path", str(repo)])
+    assert "1 advisory match(es) left out: the document marks them" in imported.output
+    result = _invoke(["packages", "vulns", "--path", str(repo)])
+    assert result.exit_code == 0, result.output
+    assert "No advisory in the imported document applies" in result.output
+
+
+@pytest.mark.parametrize("affects", [[{"ref": "gone"}], []])
+def test_a_vulnerability_naming_no_component_is_listed_by_vulns(repo, tmp_path, affects):
+    path = _cyclonedx(tmp_path, vulnerabilities=[{"id": "CVE-1", "affects": affects}])
+    _invoke(["packages", "import", str(path), "--path", str(repo)])
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    (row,) = json.loads(result.output)["advisories"]
+    assert (row["id"], row["tier"]) == ("CVE-1", "unknown")
+    gated = _invoke(["packages", "vulns", "--path", str(repo), "--fail-on", "imported"])
+    assert gated.exit_code == 1 and "CVE-1" in gated.output

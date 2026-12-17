@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.resolve import validate_base_url
-from repowise.server.deps import resolve_session_factory, verify_api_key
+from repowise.server.deps import RoutingRepoId, resolve_session_factory, verify_api_key
 from repowise.server.provider_config import (
     PROVIDER_CATALOG,
     _redact_key,
@@ -24,6 +24,7 @@ from repowise.server.provider_security import (
     enforce_base_url_ssrf,
     enforce_body_repo_scope,
     enforce_key_isolation,
+    refuse_scoped_server_write,
 )
 from repowise.server.schemas import (
     ProviderModelsResponse,
@@ -128,7 +129,9 @@ async def _plan_route(request: Request, repo_id: str | None, repo_path: str | No
 
 
 @router.patch("/active", response_model=ProviderStatusResponse)
-async def set_active(body: SetActiveProviderRequest, request: Request):
+async def set_active(
+    body: SetActiveProviderRequest, request: Request, _repo_id: RoutingRepoId = None
+):
     """Set the active provider, model and base URL.
 
     With ``repo_id`` the choice is written to that repo's
@@ -168,7 +171,7 @@ async def add_provider_key(provider_id: str, body: SetApiKeyRequest, request: Re
     With ``repo_id`` in the body, the key is also written to that repo's
     ``.repowise/.env`` so a subsequent CLI run in the repo uses it.
     """
-    await enforce_body_repo_scope(request, body.repo_id)
+    refuse_scoped_server_write(request)
     repo_path = await _repo_path_for(request, body.repo_id)
     try:
         set_api_key(provider_id, body.api_key, repo_path=repo_path)
@@ -189,6 +192,7 @@ async def remove_provider_key(
     With ``?repo_id=``, the key is also cleared from that repo's
     ``.repowise/.env`` (the mirror written when it was added).
     """
+    refuse_scoped_server_write(request)
     repo_path = await _repo_path_for(request, repo_id)
     try:
         set_api_key(provider_id, None, repo_path=repo_path)
