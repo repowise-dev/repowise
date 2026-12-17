@@ -1199,6 +1199,11 @@ credential's own endpoint is not read.
   complexity. The advisory `cobol_unstructured_flow` marker lists each
   paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
   not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+- **Duplication.** The COBOL grammar keeps its verbs and keywords out of the
+  tree, so the clone tokenizer reads them from the source text between a
+  node's children, and a data or procedure name is an identifier. `MOVE` and
+  `ADD` over the same names are different statements, and a prologue copied
+  into several programs is found as a clone.
 - **Dead code.** The only claim is a paragraph nothing names and nothing falls
   through into, at low confidence. A paragraph whose performer is in another
   file (a copybook's) is judged by the target's name alone.

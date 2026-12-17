@@ -19,7 +19,10 @@ Two normalization knobs control how aggressive matching is:
   reason; string content is rarely the meaningful signal in a clone.
 
 Operators and keywords pass through as their literal token text so we
-preserve structure. Each identifier token also keeps its raw text in
+preserve structure. A grammar that keeps its keywords out of the tree (COBOL:
+``MOVE A TO B`` parses to the leaves ``A`` and ``B``) has them read back from
+the text between a node's children (:data:`_HIDDEN_KEYWORD_LANGUAGES`), so
+``MOVE`` and ``ADD`` over the same names are not one statement. Each identifier token also keeps its raw text in
 ``Token.name`` so a hash match can be checked against the real names.
 """
 
@@ -55,6 +58,9 @@ _IDENTIFIER_KINDS = frozenset(
         "shorthand_property_identifier",
         "type_identifier",
         "scoped_identifier",
+        # COBOL: a data or procedure name, and a data entry's name.
+        "WORD",
+        "entry_name",
     }
 )
 
@@ -129,6 +135,12 @@ def _bodiless(node: Node) -> bool:
 # Import-like headers whose node kind also covers real code, so a kind alone
 # cannot skip them: Ruby ``require 'x'`` is a ``call``, shell ``source x`` a
 # ``command``, PHP ``namespace A;`` shares its kind with the block form.
+#: Languages whose grammar leaves its keywords out of the tree, so the words
+#: between a node's children are its keywords. Elsewhere that text is string
+#: content, which is a literal, never a keyword.
+_HIDDEN_KEYWORD_LANGUAGES = frozenset({"cobol"})
+_HIDDEN_WORD = re.compile(rb"[A-Za-z0-9][A-Za-z0-9-]*")
+
 _HEADER_NODES: dict[str, tuple[str, HeaderTest]] = {
     "ruby": (
         "call",
@@ -179,6 +191,7 @@ def token_rows(
     source: bytes,
     skip_kinds: frozenset[str] = frozenset(),
     header: tuple[str, HeaderTest] | None = None,
+    hidden_keywords: bool = False,
 ) -> list[TokenRow]:
     """Walk *root* and return one ``TokenRow`` per kept leaf, in source order.
 
@@ -187,7 +200,8 @@ def token_rows(
     re-exports. A clone scan walks every node of every file, so this is a
     cursor walk that reads each node's attributes once and emits plain
     tuples; ``tokenize_tree`` wraps them in ``Token`` for callers that want
-    objects.
+    objects. With *hidden_keywords*, the words between a node's children are
+    kept too, upper-cased, as keyword tokens.
     """
     header_kind, is_header = header or ("", None)
     out: list[TokenRow] = []
@@ -237,11 +251,41 @@ def token_rows(
                             name,
                         )
                     )
-            elif cursor.goto_first_child():
-                continue
+            else:
+                if hidden_keywords:
+                    _hidden_rows(node, source, newlines, append)
+                if cursor.goto_first_child():
+                    continue
         while not cursor.goto_next_sibling():
             if not cursor.goto_parent():
+                if hidden_keywords:
+                    out.sort(key=lambda row: row[3])
                 return out
+
+
+def _hidden_rows(
+    node: Node, source: bytes, newlines: list[int], append: Callable[[TokenRow], None]
+) -> None:
+    """A row per word in the text between *node*'s children (and its edges):
+    the keywords a grammar matched without making them nodes."""
+    gaps, pos = [], node.start_byte
+    for child in node.children:
+        gaps.append((pos, child.start_byte))
+        pos = max(pos, child.end_byte)
+    gaps.append((pos, node.end_byte))
+    for lo, hi in gaps:
+        for m in _HIDDEN_WORD.finditer(source, lo, hi) if hi > lo else ():
+            start, stop = m.start(), m.end()
+            append(
+                (
+                    sys.intern(m.group().decode("ascii", "replace").upper()),
+                    bisect_left(newlines, start) + 1,
+                    bisect_left(newlines, stop) + 1,
+                    start,
+                    stop,
+                    "",
+                )
+            )
 
 
 def tokenize_tree(
@@ -274,7 +318,13 @@ def tokenize_file_rows(language: str, source: bytes, path: str | None = None) ->
 
 def tree_token_rows(language: str, root: Node, source: bytes) -> list[TokenRow]:
     """:func:`tokenize_file_rows` over a tree the caller already parsed from *source*."""
-    return token_rows(root, source, import_node_kinds(language), _HEADER_NODES.get(language))
+    return token_rows(
+        root,
+        source,
+        import_node_kinds(language),
+        _HEADER_NODES.get(language),
+        hidden_keywords=language in _HIDDEN_KEYWORD_LANGUAGES,
+    )
 
 
 def import_kinds_signature() -> str:
@@ -321,6 +371,10 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
     if parsed is None:
         return None
     root, _source = parsed
+    if language in _HIDDEN_KEYWORD_LANGUAGES:
+        # Its branch words are text, not leaves: read them off the token rows.
+        rows = tree_token_rows(language, root, _source)
+        return frozenset(row[1] for row in rows if row[0].lower() in _DECISION_TOKENS)
     lines: set[int] = set()
     cursor = root.walk()
     while True:
