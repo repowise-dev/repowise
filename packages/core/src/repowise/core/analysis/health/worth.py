@@ -48,10 +48,10 @@ TANGLED_NESTING = 5
 #: one per level it nests, is at most this share of its CCN, so nearly every
 #: decision sits at the top level. That is one check, copy or mapping per field
 #: (a validator, an update or a mapper): its length is inherent and splitting it
-#: buys little. On six Java, C#, Apex and Python repos two blind graders marked
-#: 8 of the 8 due items it catches as weak work to schedule first, and kept all 5
-#: shallow functions they agreed were worth it (those carry nested loops or
-#: state across blocks, which lifts cognitive past this share).
+#: buys little. On six Java, C#, Apex and Python repos it moved 8 due items to
+#: later: two blind graders called 7 weak work to schedule first and split on 1.
+#: It kept all 5 shallow functions graded worth doing, which carry nested loops
+#: or state across blocks and so sit past this share.
 #: Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
 FLAT_COGNITIVE = 1.15
 FLAT_NESTING = SIZE_NESTING[0] - 1
