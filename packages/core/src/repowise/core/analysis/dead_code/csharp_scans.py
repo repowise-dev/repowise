@@ -403,10 +403,15 @@ def _looped_types(source: _Source) -> Iterator[str]:
             if enumerates or (from_subject or to_subject) in loop_variables:
                 yield from_type or to_type
         if enumerates:
-            interfaces = "GetInterfaces" in code
-            for match in _TYPE_COMPARISON.finditer(code):
-                if interfaces or not match.group("param"):
-                    yield match.group("type")
-            for subject, handed in _HANDED_TYPE.findall(code):
-                if subject in loop_variables:
-                    yield handed
+            yield from _compared_types(code, loop_variables)
+
+
+def _compared_types(code: str, loop_variables: AbstractSet[str]) -> Iterator[str]:
+    """The interfaces and bases a member enumerating types compares or hands over."""
+    interfaces = "GetInterfaces" in code
+    for match in _TYPE_COMPARISON.finditer(code):
+        if interfaces or not match.group("param"):
+            yield match.group("type")
+    for subject, handed in _HANDED_TYPE.findall(code):
+        if subject in loop_variables:
+            yield handed
