@@ -16,6 +16,7 @@ Usage::
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from collections import OrderedDict
@@ -761,6 +762,12 @@ class FullTextSearch:
                 text("SELECT id FROM wiki_pages WHERE freshness_status != 'tombstone'")
             )
             return {r[0] for r in rows.fetchall()}
+
+    def for_repository(self, repository_id: str) -> FullTextSearch:
+        """This index read for one repository's pages, sharing the term counts."""
+        scoped = copy.copy(self)
+        scoped._repository_id = repository_id
+        return scoped
 
     async def search(
         self,

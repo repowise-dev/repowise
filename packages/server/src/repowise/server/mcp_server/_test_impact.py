@@ -116,7 +116,7 @@ async def cross_repo_tests_for(
     """
     if _state._registry is None:
         return None
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if enricher is None or not getattr(enricher, "has_contract_data", False):
         return None
     try:
