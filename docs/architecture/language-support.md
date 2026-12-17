@@ -1197,8 +1197,10 @@ credential's own endpoint is not read.
 - **Health.** Each paragraph and section is measured as a function. `IF`,
   `WHEN` arms, `PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its
   complexity. The advisory `cobol_unstructured_flow` marker lists each
-  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` that does
-  not jump forward to an `...EXIT` paragraph of its own `PERFORM THRU` range.
+  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` from a
+  performed paragraph to one outside its `PERFORM THRU` range. A paragraph
+  nothing in the file performs has no range to leave, so its plain `GO TO`
+  is not listed.
 - **Duplication.** The COBOL grammar keeps its verbs and keywords out of the
   tree, so the clone tokenizer reads them from the source text between a
   node's children, and a data or procedure name is an identifier. `MOVE` and
