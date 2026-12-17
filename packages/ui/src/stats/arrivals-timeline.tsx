@@ -1,5 +1,6 @@
 import type { StatsArrival } from "@repowise-dev/types/stats";
-import { formatDate, formatDateWith, formatNumber, parseDate } from "../lib/format";
+import { formatDate, formatDateWith, parseDate } from "../lib/format";
+import { statsLabels, type ArrivalsTimelineLabels } from "./labels";
 
 const FIRST_SHOWN = 3;
 const W = 600;
@@ -34,28 +35,31 @@ function curvePath(times: number[]): string {
 export function ArrivalsTimeline({
   arrivals,
   partialSince = null,
+  labels,
 }: {
   arrivals: StatsArrival[];
   /** Start of the indexed commit window when it is not the whole history. */
   partialSince?: string | null | undefined;
+  labels?: Partial<ArrivalsTimelineLabels> | undefined;
 }) {
   const dated = (arrivals ?? []).filter((a): a is StatsArrival & { first_commit_at: string } =>
     Boolean(a.first_commit_at),
   );
   if (dated.length === 0) return null;
+  const l = statsLabels(labels);
   const times = dated.map((a) => parseDate(a.first_commit_at).getTime());
   const d = curvePath(times);
   const first = dated[0]!.first_commit_at;
   const last = dated[dated.length - 1]!.first_commit_at;
 
   return (
-    <section aria-label="Contributor arrivals" className="flex flex-col gap-3">
+    <section aria-label={l.arrivalsAriaLabel} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">
-          {partialSince ? "First seen" : "Arrivals"}
+          {partialSince ? l.arrivalsFirstSeenTitle : l.arrivalsTitle}
         </h2>
         <span className="font-mono text-[10px] uppercase tabular-nums tracking-[0.12em] text-[var(--color-text-tertiary)]">
-          {formatNumber(dated.length)} people
+          {l.arrivalsPeopleCount(dated.length)}
         </span>
       </div>
       {dated.length > 1 && (
@@ -65,7 +69,11 @@ export function ArrivalsTimeline({
             preserveAspectRatio="none"
             className="block h-[100px] w-full"
             role="img"
-            aria-label={`${formatNumber(dated.length)} contributors arrived between ${monthYear(first)} and ${monthYear(last)}`}
+            aria-label={l.arrivalsChartAriaLabel({
+              count: dated.length,
+              first: monthYear(first),
+              last: monthYear(last),
+            })}
           >
             <path d={`${d} L${W},${H} Z`} fill="var(--color-text-primary)" opacity={0.06} />
             <path
@@ -99,8 +107,7 @@ export function ArrivalsTimeline({
       </ol>
       {partialSince && (
         <p className="text-xs text-[var(--color-text-tertiary)]">
-          The index holds commits from {formatDate(partialSince)} on, so this is when each person
-          first appears in that window. Anyone here may have arrived before it.
+          {l.arrivalsPartialNote(formatDate(partialSince))}
         </p>
       )}
     </section>

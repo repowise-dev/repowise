@@ -14,6 +14,12 @@
  */
 
 import type { StatsChronotype } from "@repowise-dev/types/stats";
+import {
+  joinDayNames,
+  statsLabels,
+  type ArchetypeLabels,
+  type StatsTimeLabels,
+} from "./labels";
 
 export interface Archetype {
   /** Short display name. */
@@ -68,14 +74,6 @@ function hoursToCover80(hours: number[], total: number): number {
   return n;
 }
 
-function hourLabel(h: number): string {
-  const period = h < 12 ? "am" : "pm";
-  const twelve = h % 12 === 0 ? 12 : h % 12;
-  return `${twelve}${period}`;
-}
-
-const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
 /**
  * Name a repository from its weekday-by-hour commit matrix.
  *
@@ -89,6 +87,7 @@ const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satu
 export function repoArchetype(
   matrix: number[][],
   weekendDays: readonly number[],
+  labels?: Partial<ArchetypeLabels & StatsTimeLabels> | undefined,
 ): Archetype | null {
   if (!matrix || matrix.length !== 7) return null;
 
@@ -96,6 +95,7 @@ export function repoArchetype(
   const total = sum(dayTotals);
   if (total < NAME_MIN_COMMITS) return null;
 
+  const l = statsLabels(labels);
   const hours = Array.from({ length: 24 }, (_, h) => matrix.reduce((a, r) => a + (r[h] ?? 0), 0));
   const weekend = pct(
     dayTotals.reduce((a, v, wd) => a + (weekendDays.includes(wd) ? v : 0), 0),
@@ -115,51 +115,51 @@ export function repoArchetype(
   );
   const spread = hoursToCover80(hours, total);
 
-  const busiestDay = DAY_NAMES[dayTotals.indexOf(Math.max(...dayTotals))] ?? "";
-  const weekendNames = weekendDays
-    .map((d) => DAY_NAMES[d]?.slice(0, 3))
-    .filter(Boolean)
-    .join(" and ");
+  const busiestDay = l.weekdays[dayTotals.indexOf(Math.max(...dayTotals))] ?? "";
+  const weekendNames = joinDayNames(
+    weekendDays.map((d) => l.weekdaysShort[d]).filter((d): d is string => Boolean(d)),
+    l.joinTwoDays,
+  );
 
   if (weekend >= 45) {
     return {
-      name: "Weekend Project",
-      because: `${Math.round(weekend)}% of commits land on ${weekendNames}. This is somebody's nights-and-weekends thing.`,
+      name: l.archetypeWeekendProjectName,
+      because: l.archetypeWeekendProjectBecause(Math.round(weekend), weekendNames),
     };
   }
   if (night >= 20) {
     return {
-      name: "Night Shift",
-      because: `${Math.round(night)}% of commits are written between 10pm and 5am.`,
+      name: l.archetypeNightShiftName,
+      because: l.archetypeNightShiftBecause(Math.round(night)),
     };
   }
   if (dawn >= 20) {
     return {
-      name: "Dawn Patrol",
-      because: `${Math.round(dawn)}% of commits land before 9am, most of it shipped before the day starts.`,
+      name: l.archetypeDawnPatrolName,
+      because: l.archetypeDawnPatrolBecause(Math.round(dawn)),
     };
   }
   if (weekend >= 28) {
     return {
-      name: "Weekend Workshop",
-      because: `${Math.round(weekend)}% of commits land on ${weekendNames}. The week does not stop on Friday.`,
+      name: l.archetypeWeekendWorkshopName,
+      because: l.archetypeWeekendWorkshopBecause(Math.round(weekend), weekendNames),
     };
   }
   if (core >= 65 && weekend < 15) {
     return {
-      name: "Office Hours",
-      because: `${Math.round(core)}% of commits fall inside working hours on working days.`,
+      name: l.archetypeOfficeHoursName,
+      because: l.archetypeOfficeHoursBecause(Math.round(core)),
     };
   }
   if (spread >= 14) {
     return {
-      name: "Always On",
-      because: `It takes ${spread} different hours of the day to account for 80% of the work.`,
+      name: l.archetypeAlwaysOnName,
+      because: l.archetypeAlwaysOnBecause(spread),
     };
   }
   return {
-    name: "Steady State",
-    because: `Busiest on ${busiestDay}s, with no strong pull toward any part of the clock.`,
+    name: l.archetypeSteadyStateName,
+    because: l.archetypeSteadyStateBecause(busiestDay),
   };
 }
 
@@ -176,6 +176,7 @@ export function repoArchetype(
 export function contributorArchetype(
   person: StatsChronotype,
   weekendDays: readonly number[],
+  labels?: Partial<ArchetypeLabels & StatsTimeLabels> | undefined,
 ): Archetype | null {
   const hours = person.hour_commits;
   const weekdays = person.weekday_commits;
@@ -184,6 +185,7 @@ export function contributorArchetype(
   const total = sum(hours);
   if (total < NAME_MIN_COMMITS) return null;
 
+  const l = statsLabels(labels);
   const weekend = pct(
     weekdays.reduce((a, v, wd) => a + (weekendDays.includes(wd) ? v : 0), 0),
     total,
@@ -195,31 +197,49 @@ export function contributorArchetype(
   const peak = person.peak_hour;
 
   if (night >= 25 || peak >= 22 || peak <= 4) {
-    return { name: "Night Owl", because: `${Math.round(night)}% of their commits land between 10pm and 5am` };
+    return {
+      name: l.contributorNightOwlName,
+      because: l.contributorNightOwlBecause(Math.round(night)),
+    };
   }
   if (dawn >= 25 || (peak >= 5 && peak <= 8)) {
-    return { name: "Dawn Patrol", because: `${Math.round(dawn)}% of their commits land before 9am` };
+    return {
+      name: l.contributorDawnPatrolName,
+      because: l.contributorDawnPatrolBecause(Math.round(dawn)),
+    };
   }
   if (weekend >= 33) {
-    return { name: "Weekend Warrior", because: `${Math.round(weekend)}% of their commits land at the weekend` };
+    return {
+      name: l.contributorWeekendWarriorName,
+      because: l.contributorWeekendWarriorBecause(Math.round(weekend)),
+    };
   }
   if (core >= 70 && weekend < 15) {
     return {
-      name: "Nine to Fiver",
-      because: `${Math.round(core)}% between 9am and 6pm, and almost never at the weekend`,
+      name: l.contributorNineToFiverName,
+      because: l.contributorNineToFiverBecause(Math.round(core)),
     };
   }
   if (spread <= 6) {
     return {
-      name: "Clockwork",
-      because: `80% of their work fits inside ${spread} hours of the day`,
+      name: l.contributorClockworkName,
+      because: l.contributorClockworkBecause(spread),
     };
   }
   if (peak >= 17 && peak <= 21) {
-    return { name: "The Closer", because: `peaks at ${hourLabel(peak)}, after most people stop` };
+    return {
+      name: l.contributorTheCloserName,
+      because: l.contributorTheCloserBecause(l.hourLabel(peak)),
+    };
   }
   if (peak >= 12 && peak <= 16) {
-    return { name: "Afternoon Regular", because: `peaks reliably around ${hourLabel(peak)}` };
+    return {
+      name: l.contributorAfternoonRegularName,
+      because: l.contributorAfternoonRegularBecause(l.hourLabel(peak)),
+    };
   }
-  return { name: "Daylight", because: `peaks around ${hourLabel(peak)}, no strong off-hours pull` };
+  return {
+    name: l.contributorDaylightName,
+    because: l.contributorDaylightBecause(l.hourLabel(peak)),
+  };
 }
