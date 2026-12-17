@@ -23,7 +23,13 @@ from repowise.core.analysis.health.queue.value import (
 )
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
-from repowise.core.analysis.health.worth import SIZE_MARKERS, measure, measured_nloc, worth_size
+from repowise.core.analysis.health.worth import (
+    INHERENT_SHAPE,
+    SIZE_MARKERS,
+    measure,
+    measured_nloc,
+    worth_size,
+)
 from repowise.core.analysis.next_call import ActionCommand
 
 from . import text
@@ -422,6 +428,13 @@ class _ShapeRank:
 
     @property
     def value(self) -> int:
+        if self.low is not None:
+            # Among later items, the size of the problem orders them: a file's
+            # health gain is largest where the file holds little else, which
+            # lifted a 30-line function over a 100-line one. A size the shape
+            # makes inherent counts none. A duplicate inside still lifts it a step.
+            size = 0 if self.low in INHERENT_SHAPE else worth_size(self.shape)
+            return size + int(self.cloned)
         return shape_value(self.gain, self.shape, self.cloned, central=self.central)
 
     @property

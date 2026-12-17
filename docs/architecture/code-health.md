@@ -563,6 +563,10 @@ decided with the performance queue's in `analysis/health/queue/`:
    function, or a performance cause, a top-fifth-churn file weighs 1.25. The product is
    then weighed by confidence and divided by the effort weight (`S` 1, `M` 2, `L` 3,
    `XL` 5, `queue/order.priority`).
+4. **Among `later` items** value is the problem size alone (`worth.worth_size`), one step
+   more for a duplicate inside, and none when the reason makes the size inherent
+   (`worth.INHERENT_SHAPE`: dispatch, chain, straight, flat). Health recovered does not
+   count there, since it is largest for a short function in a small file.
 
 Effort is `effort.effort_bucket` over lines touched (40/150/400). A plan item takes its
 plan's bucket. A finding item is sized by `worth.fix_lines`, the one rule for which lines

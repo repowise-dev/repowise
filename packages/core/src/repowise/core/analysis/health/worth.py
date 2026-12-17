@@ -80,6 +80,11 @@ LowPriority = Literal[
     "above_bar_after",
 ]
 
+#: Reasons that say a function's size is inherent to its shape (one dispatch,
+#: one chain, a straight sequence, a flat run of checks): splitting it buys
+#: little however large it is, so among later items it ranks with the smallest.
+INHERENT_SHAPE: frozenset[str] = frozenset({"dispatch", "chain", "straight", "flat"})
+
 #: Why an item can wait, as the tier reason a surface shows beside it.
 LOW_PRIORITY_LABEL: dict[str, str] = {
     "dispatch": (
@@ -564,6 +569,7 @@ __all__ = [
     "CHAIN_SHARE",
     "COST_PROOFS",
     "EXTREME_MAGNITUDE",
+    "INHERENT_SHAPE",
     "LOW_PRIORITY_LABEL",
     "MEASURED_CONFIRMATIONS",
     "SIZE_CCN",
