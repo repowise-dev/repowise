@@ -560,3 +560,11 @@ def test_every_pack_on_a_line_and_its_framework_option_are_read(tmp_path: Path) 
     assert a.confidence == PUBLISHED_API_CONFIDENCE
     assert b.confidence == PUBLISHED_API_CONFIDENCE
     assert c.confidence == 0.6
+
+
+def test_a_separator_inside_quotes_does_not_cut_the_pack_command(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text('dotnet pack -p:DefineConstants="A;B" src/Lib/Lib.csproj\n')
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
