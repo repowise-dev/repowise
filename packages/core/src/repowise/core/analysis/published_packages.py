@@ -181,16 +181,28 @@ def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
     names nothing that can be checked, so it adds nothing.
     """
     out: set[Path] = set()
+    for arguments in ci_command_arguments(root, _DOTNET_PACK):
+        out |= _pack_target_projects(_pack_target(arguments), root)
+    return frozenset(out)
+
+
+def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
+    """What follows *command* on each line of a CI workflow or root build script that runs it.
+
+    *command* captures the rest of the line in its first group
+    (``\\bdotnet\\s+pack\\b(.*)``). Line continuations are joined first. A
+    comment, a printed command (``echo``, ``Write-Host``) or a workflow step's
+    title is not a run, judged only within the command the match belongs to:
+    ``echo building && dotnet pack`` runs it.
+    """
     for text in _build_scripts(root):
         for line in _CONTINUATION.sub(" ", text).splitlines():
-            match = _DOTNET_PACK.search(line)
-            # Only the command the pack belongs to: ``echo building && dotnet pack`` packs.
+            match = command.search(line)
             if match is None or _NOT_RUN.search(
                 _COMMAND_SEPARATOR.split(line[: match.start()])[-1]
             ):
                 continue
-            out |= _pack_target_projects(_pack_target(match.group(1)), root)
-    return frozenset(out)
+            yield match.group(1)
 
 
 def _build_scripts(root: Path) -> Iterator[str]:
