@@ -78,7 +78,7 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
  * "COBOL (118 files)" for each production language no dead-code pass judges,
  * or null when the host reports none.
  */
-export function notJudgedLanguages(summary: DeadCodeSummary): string | null {
+export function notJudgedLanguages(summary: Pick<DeadCodeSummary, "not_judged">): string | null {
   const entries = Object.entries(summary.not_judged ?? {});
   if (entries.length === 0) return null;
   return entries.map(([lang, files]) => `${techName(lang)} (${plural(files, "file")})`).join(", ");
