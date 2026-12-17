@@ -142,12 +142,19 @@ _MARKUP_CLASS_RE = re.compile(
 #: MSBuild files, and the ``<UsingTask TaskName="...">`` that loads a task class
 #: from a built assembly, by short or fully qualified name.
 _PROJECT_FILES = ("*.csproj", "*.vbproj", "*.props", "*.targets")
-_USING_TASK_RE = re.compile(r"""<UsingTask\b[^>]*?\bTaskName\s*=\s*["']([\w.]+)["']""")
-#: Files that name the class a host runs, and the pattern reading each name.
-_HOST_NAMING_FILES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
-    (_MARKUP_FILES, _MARKUP_CLASS_RE),
-    (_PROJECT_FILES, _USING_TASK_RE),
+_USING_TASK_RE = re.compile(
+    r"""<UsingTask\b(?:[^>"']|"[^"]*"|'[^']*')*?\bTaskName\s*=\s*["']([\w.]+)["']"""
 )
+_XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+#: Files that name the class a host runs, the pattern reading each name, and
+#: whether a name without a namespace matches a class in any namespace
+#: (MSBuild finds a task by short name; markup names the class it means).
+_HOST_NAMING_FILES: tuple[tuple[tuple[str, ...], re.Pattern[str], bool], ...] = (
+    (_MARKUP_FILES, _MARKUP_CLASS_RE, False),
+    (_PROJECT_FILES, _USING_TASK_RE, True),
+)
+#: Prefix of a hosted name that matches a class of that name in any namespace.
+_ANY_NAMESPACE = "*."
 #: Controllers the System.Web routing discovers by name.
 _CLASSIC_CONTROLLER_NAMESPACES = ("System.Web.Mvc", "System.Web.Http")
 _CONTROLLER_SUFFIX = "Controller"
@@ -175,6 +182,19 @@ def _attribute_name(decorator: str) -> str:
     """``[System.Foo.CmdletAttribute(...)]`` → ``Cmdlet``."""
     name = bare_type_name(decorator_base(decorator))
     return name.removesuffix("Attribute") or name
+
+
+def _is_platform_attribute(decorator: str, imported: frozenset[str]) -> bool:
+    """Whether *decorator* is one of the platform attributes a file's imports bring.
+
+    *imported* holds ``Namespace.Name`` pairs. An attribute spelled with another
+    qualifier (``[Company.Register]``) is that namespace's, not the platform's.
+    """
+    qualifier, _, _name = decorator_base(decorator).rpartition(".")
+    name = _attribute_name(decorator)
+    if qualifier:
+        return f"{qualifier}.{name}" in imported
+    return any(pair.rsplit(".", 1)[1] == name for pair in imported)
 
 
 def _is_host_run(method: Any) -> bool:
@@ -235,12 +255,14 @@ def _wcf_services(parsed: Any, contracts: frozenset[str]) -> set[str]:
 def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
     """Classes the repository's System.Web markup and MSBuild ``<UsingTask>`` name.
 
-    Markup names a class fully qualified; a task is named either way.
+    Markup names a class fully qualified; a task is named either way, and a
+    short task name is kept under :data:`_ANY_NAMESPACE`. Commented-out
+    elements name nothing.
     """
     if ctx.repo_path is None:
         return frozenset()
     names: set[str] = set()
-    for patterns, naming in _HOST_NAMING_FILES:
+    for patterns, naming, any_namespace in _HOST_NAMING_FILES:
         for found in glob_via(
             getattr(ctx, "walk_snapshot", None),
             ctx.repo_path,
@@ -251,7 +273,8 @@ def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
                 text = found.read_text(encoding="utf-8-sig", errors="ignore")
             except OSError:
                 continue
-            names.update(naming.findall(text))
+            for name in naming.findall(_XML_COMMENT.sub(" ", text)):
+                names.add(_ANY_NAMESPACE + name if any_namespace and "." not in name else name)
     return frozenset(names)
 
 
@@ -273,13 +296,17 @@ def _is_consumed(
 ) -> bool:
     namespace = _namespace_of(sym, modules)
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
-    if qualified in _COMPILER_CONSUMED_TYPES[_LANGUAGE] or {qualified, sym.name} & hosted:
+    if qualified in _COMPILER_CONSUMED_TYPES[_LANGUAGE] or qualified in hosted:
+        return True
+    if _ANY_NAMESPACE + sym.name in hosted:
         return True
     markers = _GENERATOR_MARKER_ATTRIBUTES[_LANGUAGE]
     if any(bare_type_name(d) in markers for d in sym.decorators):
         return True
-    loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE] | imported_attributes
+    loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE]
     if any(_attribute_name(d) in loaded for d in sym.decorators):
+        return True
+    if any(_is_platform_attribute(d, imported_attributes) for d in sym.decorators):
         return True
     if sym.name in services or (
         sym.kind == "class"
@@ -323,17 +350,17 @@ def _is_consumed_file(
             for s in types
             if s.kind == "class" and s.name.endswith(_CONTROLLER_SUFFIX)
         }
-    attributes = frozenset().union(
-        *(_NAMESPACE_LOADED_ATTRIBUTES.get(imp.module_path, ()) for imp in parsed.imports)
+    attributes = frozenset(
+        f"{imp.module_path}.{name}"
+        for imp in parsed.imports
+        for name in _NAMESPACE_LOADED_ATTRIBUTES.get(imp.module_path, ())
     )
     return all(
         _is_consumed(s, modules, parsed.symbols, services, hosted, attributes) for s in types
     )
 
 
-def consumed_files(
-    parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()
-) -> list[str]:
+def consumed_files(parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()) -> list[str]:
     """C# files the compiler or a tool uses with no reference in source.
 
     *markup* is the classes System.Web markup and MSBuild tasks name (see
@@ -343,8 +370,7 @@ def consumed_files(
     return [
         path
         for path, parsed in parsed_files.items()
-        if parsed.file_info.language == _LANGUAGE
-        and _is_consumed_file(parsed, contracts, markup)
+        if parsed.file_info.language == _LANGUAGE and _is_consumed_file(parsed, contracts, markup)
     ]
 
 

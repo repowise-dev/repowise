@@ -155,7 +155,8 @@ only at `>= 0.7` with no risk factor.
   Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
   `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
   imports the platform namespace), a PowerShell `[Cmdlet]` and an MSBuild
-  task a project file's `<UsingTask TaskName>` names are never reported.
+  task a project file's `<UsingTask TaskName>` names are never reported
+  when every top-level type of their file is one of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.

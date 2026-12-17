@@ -224,7 +224,7 @@ def test_implementing_an_interface_without_service_contract_is_not_a_root(
 
 def test_trigger_after_another_attribute_in_one_bracket_counts(tmp_path: Path) -> None:
     text = (
-        "namespace App;\npublic class Resize\n{\n    [Function(\"Resize\")]\n"
+        'namespace App;\npublic class Resize\n{\n    [Function("Resize")]\n'
         '    public void Run([Blob("out"), BlobTrigger("in/{name}")] string blob) { }\n}\n'
     )
     assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
@@ -384,7 +384,9 @@ def test_msbuild_task_no_project_names_is_not_a_root(tmp_path: Path) -> None:
     ],
     ids=["apple-register", "android-activity", "android-application", "android-receiver"],
 )
-def test_class_a_mobile_runtime_creates_is_a_root(tmp_path: Path, using: str, attribute: str) -> None:
+def test_class_a_mobile_runtime_creates_is_a_root(
+    tmp_path: Path, using: str, attribute: str
+) -> None:
     text = f"using {using};\nnamespace App;\n[{attribute}]\npublic class Loaded {{ }}\n"
     assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
 
@@ -392,3 +394,32 @@ def test_class_a_mobile_runtime_creates_is_a_root(tmp_path: Path, using: str, at
 def test_a_common_attribute_name_without_its_platform_import_is_not_a_root(tmp_path: Path) -> None:
     text = "namespace App;\n[Service]\npublic class Loaded { }\n"
     assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_an_attribute_qualified_with_another_namespace_is_not_the_platform_one(
+    tmp_path: Path,
+) -> None:
+    text = 'using Foundation;\nnamespace App;\n[Company.Register("x")]\npublic class Loaded { }\n'
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_a_using_task_with_a_quoted_condition_or_in_a_comment(tmp_path: Path) -> None:
+    project = (
+        "<Project>\n"
+        "  <UsingTask Condition=\"'$(Count)' > '0'\" TaskName=\"Build.Tasks.EmojiDataTask\" "
+        'AssemblyFile="t.dll" />\n'
+        '  <!-- <UsingTask TaskName="Old" AssemblyFile="t.dll" /> -->\n'
+        "</Project>\n"
+    )
+    old = "namespace Build.Tasks;\npublic class Old : Task { }\n"
+    roots = _roots(
+        tmp_path, {"Directory.Build.targets": project, "EmojiDataTask.cs": TASK_CS, "Old.cs": old}
+    )
+    assert "EmojiDataTask.cs" in roots and "Old.cs" not in roots
+
+
+def test_short_markup_name_does_not_root_a_class_in_another_namespace(tmp_path: Path) -> None:
+    markup = '<%@ Page Language="C#" Inherits="Home" %>\n'
+    other = "namespace Legacy;\npublic class Home { }\n"
+    roots = _roots(tmp_path, {"Default.aspx": markup, "Home.cs": other})
+    assert "Home.cs" not in roots
