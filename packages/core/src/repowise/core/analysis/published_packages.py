@@ -17,10 +17,14 @@ What counts as published, per ecosystem:
 
 - .NET: a project that opts into packing (``IsPackable``, ``PackageId``,
   ``GeneratePackageOnBuild``), or keeps a public-API baseline
-  (``PublicAPI.Shipped.txt``). A library project a CI workflow or root build
-  script runs ``dotnet pack`` on, by name or as a member of the solution it
-  names, ships too, unless it opts out (``IsPackable`` false, a test project,
-  an executable or web app, code that is not production).
+  (``PublicAPI.Shipped.txt``). A library project ships too when the
+  ``Directory.Build.props`` it inherits sets ``IsPackable`` true, when a CI
+  workflow or build script runs ``dotnet pack`` on it (by name or as a member
+  of the solution it names), when a Nuke or Cake build packs it, or when a
+  ``.nuspec`` names its package or assembly. Such a project is left out when
+  it opts out (``IsPackable`` false, also from ``Directory.Build.targets``), is
+  a test project, an executable or web app, a .NET tool or template pack, or
+  code that is not production.
 - Go: a module whose root package is importable, or that has no ``main``
   package at all; its non-``main`` packages outside ``internal/``.
 - Rust: a crate with a library target (``[lib]`` or ``src/lib.rs``) and no
@@ -114,29 +118,50 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
     if index is None:
         return {}
     root = Path(index.repo_path)
-    packed = _ci_packed_projects(facts, root)
+    packed = _packed_projects(facts, index, root)
+    shared: dict[Path, Any] = {}
     out: dict[str, str | None] = {}
     for project in index.projects.values():
         rel = _relative(project.project_dir, root)
         if rel is None:
             continue
         name = project.published_id
-        if name is None and (
-            keeps_api_baseline(project.project_dir)
-            or (project.path.resolve() in packed and _packed_library(project, rel, root))
-        ):
+        if name is None and _ships(project, rel, root, packed, shared):
             name = project.assembly_name or project.path.stem
         out[rel] = name
     return out
 
 
-#: Where a repository's release is built: CI workflows and root build scripts.
+def _ships(project: Any, rel: str, root: Path, packed: frozenset[Path], shared: dict) -> bool:
+    """Whether *project*, silent about packing itself, ships a package all the same.
+
+    It keeps a public-API baseline, or it is packed (by a build, a ``.nuspec``,
+    or the ``IsPackable`` its ``Directory.Build.props`` sets) and is a library.
+    """
+    if keeps_api_baseline(project.project_dir):
+        return True
+    props = _shared_build_file(project, root, shared, _BUILD_PROPS)
+    opted_in = props is not None and (props.is_packable or props.generate_package_on_build)
+    if not opted_in and project.path.resolve() not in packed:
+        return False
+    return _packed_library(project, rel, root, shared)
+
+
+#: Where a repository's release is built: CI workflows, root build scripts and
+#: the scripts and pipelines in a build folder.
 _CI_DIR = ".github/workflows"
 _ROOT_BUILD_FILES = re.compile(
-    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml|build\.(?:ps1|sh|cake))$",
+    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml"
+    r"|build[\w.-]*\.(?:ps1|sh|cake|cmd|bat))$",
     re.IGNORECASE,
 )
-_DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b(.*)")
+#: Folders a build keeps its pipelines, scripts and build project in, read two levels deep.
+_BUILD_DIRS = ("build", "eng", "ci", ".azure", ".pipelines")
+_SCRIPT_SUFFIXES = frozenset({".yml", ".yaml", ".ps1", ".sh", ".cmd", ".bat", ".cake"})
+#: ``dotnet pack``, or a ``dotnet build`` that generates packages on the way.
+_DOTNET_PACK = re.compile(
+    r"\bdotnet\s+(?:pack\b|build\b(?=.*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
+)
 #: A line that only talks about a command: a comment, one that prints it, or a
 #: workflow step's title (``- name: dotnet pack``).
 _NOT_RUN = re.compile(
@@ -148,6 +173,17 @@ _NOT_RUN = re.compile(
 _COMMAND_SEPARATOR = re.compile(r"&&|\|\||[;|&]")
 #: A shell, PowerShell or cmd line continuation.
 _CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
+#: A workflow expression, which may hold spaces: ``${{ needs.version.outputs.v }}``.
+_EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
+#: A literal assignment in a script or pipeline: ``$sln = "All.sln"``,
+#: ``SLN=All.sln``, ``solution: All.sln``.
+_ASSIGNMENT = re.compile(
+    r"^[ \t]*(?:\$|set[ \t]+|export[ \t]+)?([A-Za-z_]\w*)[ \t]*[:=][ \t]*(.+?)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+#: A variable reference: ``${name}``, ``$(name)``, ``%name%``, ``$name``.
+_REFERENCE = re.compile(r"\$\{(\w+)\}|\$\((\w+)\)|%(\w+)%|\$(\w+)")
 #: ``dotnet pack`` options that take the next word as their value.
 _PACK_VALUE_OPTIONS = frozenset(
     {
@@ -170,49 +206,100 @@ _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
 _UNPACKED_SDKS = ("microsoft.net.sdk.web",)
 
 
-def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
-    """The project files a CI workflow or root build script runs ``dotnet pack`` on.
+def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Path]:
+    """The project files a build of the repository packs.
 
-    A command names a project, a solution (its member projects), or nothing,
-    which packs the solution at the repository root when there is exactly one.
-    Paths are read from the repository root; a path built from a variable
-    names nothing that can be checked, so it adds nothing.
+    A CI or build script's ``dotnet pack`` names a project, a solution (its
+    member projects), or nothing, which packs the solution at the repository
+    root when there is exactly one. Paths are read from the repository root; a
+    path built from a variable the script does not assign names nothing. A
+    Nuke or Cake build packs what its pack target names, and a ``.nuspec``
+    packs the project its id or assembly names.
     """
     out: set[Path] = set()
     for arguments in ci_command_arguments(root, _DOTNET_PACK):
         out |= _pack_target_projects(_pack_target(arguments), root)
+    out |= _build_code_packed(root)
+    names = _nuspec_names(facts)
+    out |= {
+        project.path.resolve()
+        for project in index.projects.values()
+        if (project.assembly_name or project.path.stem).casefold() in names
+    }
     return frozenset(out)
 
 
 def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
-    """What follows *command* on each line of a CI workflow or root build script that runs it.
+    """What follows *command* on each line of a CI workflow or build script that runs it.
 
     *command* captures the rest of the line in its first group
     (``\\bdotnet\\s+pack\\b(.*)``). Line continuations are joined first. A
     comment, a printed command (``echo``, ``Write-Host``) or a workflow step's
     title is not a run, judged only within the command the match belongs to:
-    ``echo building && dotnet pack`` runs it.
+    ``echo building && dotnet pack`` runs it. A variable the same file assigns
+    a literal (``$sln = "All.sln"``) is replaced by its value, and a workflow
+    expression (``${{ ... }}``) is kept as one word.
     """
     for text in _build_scripts(root):
+        variables = _literal_variables(text)
         for line in _CONTINUATION.sub(" ", text).splitlines():
             match = command.search(line)
             if match is None or _NOT_RUN.search(
                 _COMMAND_SEPARATOR.split(line[: match.start()])[-1]
             ):
                 continue
-            yield match.group(1)
+            yield _bind(_EXPRESSION.sub("{{expression}}", match.group(1)), variables)
+
+
+def _literal_variables(text: str) -> dict[str, str]:
+    """``{name: value}`` for each variable *text* assigns one literal word, the last one winning.
+
+    Ceiling: a value computed at run time, or assigned in another file, stays unknown.
+    """
+    out: dict[str, str] = {}
+    for match in _ASSIGNMENT.finditer(text):
+        value = match.group(2)
+        quoted = _QUOTED.findall(value)
+        word = (quoted[-1][0] or quoted[-1][1]) if quoted else value
+        if word and not re.search(r"[\s$%]", word):
+            out[match.group(1).casefold()] = word
+    return out
+
+
+def _bind(arguments: str, variables: Mapping[str, str]) -> str:
+    def value(match: re.Match[str]) -> str:
+        name = next(group for group in match.groups() if group)
+        return variables.get(name.casefold(), match.group(0))
+
+    return _REFERENCE.sub(value, arguments)
 
 
 def _build_scripts(root: Path) -> Iterator[str]:
-    """The text of each CI workflow and root build script."""
+    """The text of each CI workflow, root build script and build-folder script."""
     workflows = root / _CI_DIR
     paths = [p for p in _listdir(workflows) if p.suffix in (".yml", ".yaml")]
     paths += [p for p in _listdir(root) if _ROOT_BUILD_FILES.match(p.name)]
+    paths += [p for p in _build_dir_files(root) if p.suffix.lower() in _SCRIPT_SUFFIXES]
     for path in paths:
-        try:
-            yield path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        yield _read(path)
+
+
+def _build_dir_files(root: Path) -> list[Path]:
+    """The files in each of :data:`_BUILD_DIRS` and its direct subfolders."""
+    out: list[Path] = []
+    for name in _BUILD_DIRS:
+        folder = root / name
+        out += _listdir(folder)
+        for sub in _subdirs(folder):
+            out += _listdir(sub)
+    return out
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _listdir(folder: Path) -> list[Path]:
@@ -220,6 +307,81 @@ def _listdir(folder: Path) -> list[Path]:
         return [p for p in folder.iterdir() if p.is_file()]
     except OSError:
         return []
+
+
+def _subdirs(folder: Path) -> list[Path]:
+    try:
+        return [p for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return []
+
+
+#: A Nuke build that takes the packing component, which packs the build's solution.
+_NUKE_PACK = re.compile(r"\bIPack\b")
+#: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
+_CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
+#: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
+_BUILD_TARGET = re.compile(r"^\s*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
+#: A C# string literal holding a relative path (``"./src/Lib"``) or a project or solution file.
+_PATH_LITERAL = re.compile(
+    r"\"((?:\.{1,2}[/\\])*[\w-][\w.-]*[/\\][\w./\\-]*|[\w.-]+\.(?:sln|slnx|csproj|vbproj|fsproj))\""
+)
+_NUKE_PARAMETERS = ".nuke/parameters.json"
+
+
+def _build_code_packed(root: Path) -> set[Path]:
+    """The project files a Nuke or Cake build packs.
+
+    A target that calls ``DotNetPack`` packs the projects, solutions and project
+    folders its string literals name; a build that takes Nuke's ``IPack``
+    packs its solution. Ceiling: a pack target that names its project only
+    through a variable assigned elsewhere packs nothing that can be checked.
+    """
+    out: set[Path] = set()
+    for path in _listdir(root) + _build_dir_files(root):
+        if path.suffix.lower() not in (".cs", ".cake"):
+            continue
+        text = _read(path)
+        for target in _BUILD_TARGET.split(text):
+            if _CODE_PACK.search(target):
+                for literal in _PATH_LITERAL.findall(target):
+                    out |= _pack_target_projects(literal, root)
+        if _NUKE_PACK.search(text):
+            out |= _pack_target_projects(_nuke_solution(root), root)
+    return out
+
+
+def _nuke_solution(root: Path) -> str | None:
+    """The solution a Nuke build names in ``.nuke/parameters.json``, or None."""
+    try:
+        solution = json.loads(_read(root / _NUKE_PARAMETERS) or "{}").get("Solution")
+    except (ValueError, AttributeError):
+        return None
+    return solution if isinstance(solution, str) and solution else None
+
+
+_NUSPEC_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>", re.IGNORECASE)
+_NUSPEC_ASSEMBLY = re.compile(r"<file\b[^>]*\bsrc\s*=\s*\"([^\"]+)\.dll\"", re.IGNORECASE)
+
+
+def _nuspec_names(facts: BuildFacts) -> set[str]:
+    """The package ids and assembly names the repository's ``.nuspec`` files ship, casefolded.
+
+    A nuspec named after its package (``Lib.nuspec``) counts by its file name too.
+    """
+    names: set[str] = set()
+    for rel_dir, files in facts.tree.items():
+        for name in files:
+            if not name.lower().endswith(".nuspec"):
+                continue
+            text = facts.read(rel_dir, name) or ""
+            names.add(name[: -len(".nuspec")].casefold())
+            names.update(found.casefold() for found in _NUSPEC_ID.findall(text))
+            names.update(
+                PurePosixPath(found.replace("\\", "/")).name.casefold()
+                for found in _NUSPEC_ASSEMBLY.findall(text)
+            )
+    return names
 
 
 def _pack_target(arguments: str) -> str | None:
@@ -279,15 +441,28 @@ def _solution_projects(solution: Path) -> set[Path]:
     }
 
 
-def _packable(project: Any, root: Path) -> bool:
-    """Whether *project*, with the nearest ``Directory.Build.props`` it inherits, packs a library.
+_BUILD_PROPS = "Directory.Build.props"
+_BUILD_TARGETS = "Directory.Build.targets"
 
-    Its own literal ``IsPackable`` and ``OutputType`` win over the shared file's.
+
+def _shared_build_file(project: Any, root: Path, cache: dict, name: str) -> Any:
+    """The nearest *name* (``Directory.Build.props``) above *project*, parsed once per *cache*."""
+    from repowise.core.ingestion.resolvers.dotnet.msbuild import _shared_props
+
+    return _shared_props(project, root, cache, name)
+
+
+def _packable(project: Any, root: Path, cache: dict) -> bool:
+    """Whether *project*, with the shared build files it inherits, packs a library.
+
+    Its own literal ``IsPackable`` and ``OutputType`` win over the nearest
+    ``Directory.Build.props``. The nearest ``Directory.Build.targets`` is read
+    after the project, so its ``IsPackable`` false wins over both.
     """
-    from repowise.core.ingestion.resolvers.dotnet.msbuild import _nearest_above, parse_csproj
-
-    shared_path = _nearest_above(project.project_dir, root, "Directory.Build.props")
-    shared = parse_csproj(shared_path) if shared_path is not None else None
+    targets = _shared_build_file(project, root, cache, _BUILD_TARGETS)
+    if targets is not None and targets.is_packable is False:
+        return False
+    shared = _shared_build_file(project, root, cache, _BUILD_PROPS)
     packable = project.is_packable
     if packable is None and shared is not None:
         packable = shared.is_packable
@@ -300,14 +475,18 @@ def _packable(project: Any, root: Path) -> bool:
 _SLNX_PROJECT = re.compile(r"<Project\b[^>]*?\bPath\s*=\s*\"([^\"]+\.(?:cs|vb|fs)proj)\"")
 
 
-def _packed_library(project: Any, rel: str, root: Path) -> bool:
-    """Whether a packed *project* ships a library: not opted out, a test, an app or non-production."""
+def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
+    """Whether a packed *project* ships a library.
+
+    Not when it opts out, or is a test, an app, a .NET tool, a template pack
+    or code that is not production.
+    """
     from repowise.core.code_origin import unscored_origin
     from repowise.core.dotnet_test_projects import is_test_project_csproj
 
-    if project.is_test_project or not _packable(project, root):
+    if project.is_test_project or not _packable(project, root, cache):
         return False
-    if project.sdk.lower().startswith(_UNPACKED_SDKS):
+    if project.sdk.lower().startswith(_UNPACKED_SDKS) or _tool_or_template(project):
         return False
     try:
         if is_test_project_csproj(project.path.read_text(encoding="utf-8-sig", errors="replace")):
@@ -316,6 +495,15 @@ def _packed_library(project: Any, rel: str, root: Path) -> bool:
         return False
     file = f"{rel}/{project.path.name}" if rel else project.path.name
     return unscored_origin(file, root) == "production"
+
+
+def _tool_or_template(project: Any) -> bool:
+    """A ``PackAsTool`` project ships a program and a ``Template`` package ships project templates."""
+    properties = project.properties
+    return (
+        properties.get("packastool", "").lower() == "true"
+        or "template" in properties.get("packagetype", "").lower()
+    )
 
 
 def _join(rel_dir: str, child: str) -> str:

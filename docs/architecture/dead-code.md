@@ -330,9 +330,17 @@ The code decides. Read the named modules when a list here disagrees.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
-- **Published libraries** (held at `0.30`). A packed .NET project (one that
-  opts into packing, or a library a CI workflow or root build script runs
-  `dotnet pack` on, by name or through the solution it names) or one with a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
+- **Published libraries** (held at `0.30`). A packed .NET project or one with
+  a `PublicAPI.Shipped.txt`. A project is packed when it opts into packing or
+  inherits `IsPackable` true from its `Directory.Build.props`. A library is
+  packed too when a CI workflow or build script runs `dotnet pack` on it, by
+  name or through the solution it names (a script variable assigned a literal
+  path counts, and so does a `dotnet build` with `GeneratePackageOnBuild`). A
+  Nuke build with `IPack` packs its solution, a Nuke or Cake pack target packs
+  the projects it names, and a `.nuspec` packs the project its id or assembly
+  names. A test, an executable, a web app, a .NET tool, a template pack and a
+  project a `Directory.Build.targets` marks `IsPackable` false never count.
+  Also held: a Go module whose root package is importable or
   that builds no program (not its `main` or `internal/` packages), a Rust
   crate with a library target and no `publish = false`, a Maven or Gradle
   module that deploys (not a war, Spring Boot or `application` module), a
