@@ -136,9 +136,7 @@ def test_a_module_nothing_uses_is_still_a_zombie(report) -> None:
 
 
 _POM = "<project><modelVersion>4.0.0</modelVersion>{}</project>"
-_CHILD = (
-    "<parent><groupId>org.sample</groupId><artifactId>root</artifactId><version>1</version></parent>"
-)
+_CHILD = "<parent><groupId>org.sample</groupId><artifactId>root</artifactId><version>1</version></parent>"
 
 
 def test_maven_plugin_modules_and_deployed_apps_are_no_zombies(tmp_path: Path) -> None:
@@ -194,3 +192,20 @@ def test_a_gradle_build_composed_from_a_subfolder_is_no_zombie(tmp_path: Path) -
         f"tooling/conventions/{_JAVA}/c/Rules.java": "package org.sample.c;\npublic class Rules {}\n",
     }
     assert set(_zombies(_analyze(tmp_path, files))) == {"app"}
+
+
+def test_a_synthesized_private_symbol_is_not_judged_by_the_internal_pass() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.dead_code.passes.unused_internals import UnusedInternalPass
+
+    ctx = SimpleNamespace(
+        graph=None,
+        _name_matches_dynamic=lambda *_: False,
+        _apex=lambda: SimpleNamespace(reached_by_runtime=lambda _: False),
+        _framework_meta_annotations=lambda _: set(),
+    )
+    unused = UnusedInternalPass(ctx)
+    helper = {"name": "helper", "kind": "function", "language": "python"}
+    assert unused._is_judgeable_internal(helper, ())
+    assert not unused._is_judgeable_internal({**helper, "is_synthesized": True}, ())
