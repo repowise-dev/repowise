@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -19,6 +19,7 @@ class _Finding:
     function_name: str
     line_start: int
     health_impact: float
+    details: dict = field(default_factory=dict)
 
 
 def _program(*procedure: str) -> bytes:
@@ -410,3 +411,50 @@ def test_an_unguarded_loop_is_logic_in_a_flat_paragraph() -> None:
     attrs.insert(2, "           PERFORM LOG-IT UNTIL WS-D > 5")
     procs = _procedures(_program(*_MAIN, *_WORK, *_LOG, *attrs))
     assert not xp.flat(procs["SET-ATTRS"])
+
+
+def test_a_block_copied_into_other_programs_gets_no_paragraph() -> None:
+    from repowise.core.analysis.health.duplication.detector import ClonePair
+
+    source = _program(*_MAIN, *_WORK, *_LOG, *_attrs())
+    procs = _procedures(source)
+    work = procs["WORK-PARA"]
+
+    def plans(spans: list[tuple[int, int]]) -> list:
+        clones = [ClonePair("DEMO.cbl", "OTHER.cbl", a, b, a, b, 80) for a, b in spans]
+        finding = _Finding("complex_method", "WORK-PARA", work.start_line, 1.5)
+        ctx = RefactoringContext(
+            file_path="DEMO.cbl",
+            language="cobol",
+            nloc=120,
+            findings=[finding],
+            function_analyses=list(procs.values()),
+            clones=clones,
+        )
+        return [s for s in ExtractMethodDetector().detect(ctx) if s.target_symbol == "WORK-PARA"], finding
+
+    alone, _ = plans([])
+    first = alone[0].plan["span"]
+    # The lifted block is copied elsewhere: the plan moves to the other one.
+    other, _ = plans([(first["start"], first["end"])])
+    assert other and other[0].plan["span"] != first
+    # Both blocks are copied: no plan, and the finding says why.
+    second = other[0].plan["span"]
+    none, finding = plans([(first["start"], first["end"]), (second["start"], second["end"])])
+    assert not none
+    assert finding.details["extract_method_refused"] == xp.REFUSED_COPIED
+
+
+def test_the_worker_job_hands_its_clones_to_the_detector(monkeypatch, tmp_path) -> None:
+    from repowise.core.analysis.health import file_evaluator
+    from repowise.core.analysis.health.duplication.detector import ClonePair
+
+    seen = []
+    monkeypatch.setattr(ExtractMethodDetector, "detect", lambda self, ctx: seen.append(ctx) or [])
+    source = _program(*_MAIN, *_WORK, *_LOG, *_attrs())
+    path = tmp_path / "DEMO.cbl"
+    path.write_bytes(source)
+    clone = ClonePair("DEMO.cbl", "OTHER.cbl", 12, 23, 12, 23, 80)
+    job = file_evaluator.ExtractMethodJob(str(path), "cobol", "DEMO.cbl", source, [], (clone,))
+    file_evaluator.run_extract_method_job(job)
+    assert seen and seen[0].clones == [clone]

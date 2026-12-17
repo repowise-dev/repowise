@@ -74,6 +74,7 @@ from ..complexity.cobol import (
     _Ranges,
 )
 from ..dataflow.gating import is_flagged
+from ..duplication.detector import union_line_count
 from ..dataflow.parsing import parse_source
 from ..dataflow.slice import Extraction
 from .anchors import Scope, Source
@@ -121,6 +122,9 @@ _MAX_PERFORM_DEPTH = 64
 REFUSED_COPYBOOK = "copybook_procedure"
 REFUSED_PLACEMENT = "no_safe_placement"
 REFUSED_REPEATED = "repeated_blocks"
+#: A span copied into other programs: the fix is a shared copybook, not a
+#: paragraph in each copy.
+REFUSED_COPIED = "copied_block"
 #: The same refusal Extract Method gives a flat record builder (``declarative``).
 REFUSED_FLAT = "declarative_flat"
 #: Statements that only set a field: a flat paragraph's decisions guard these.
@@ -533,10 +537,16 @@ def _prefix(proc: CobolProcedure) -> _Prefix:
     return _Prefix(points, code)
 
 
-def paragraph_spans(proc: CobolProcedure, refused: set[str]) -> list[Extraction]:
+def paragraph_spans(
+    proc: CobolProcedure,
+    refused: set[str],
+    copied: list[tuple[int, int]] | tuple[()] = (),
+) -> list[Extraction]:
     """The spans of *proc* a paragraph can take, best first (most decision
     points, then most code lines), as Extract Method ranks its own. Why a
-    span was dropped goes in *refused*."""
+    span was dropped goes in *refused*. A span at least half inside *copied*
+    (the file's cross-file clone ranges) is dropped: lifting a block every
+    program carries into a paragraph of each copy is not the fix."""
     body = proc.body
     walk = _walk(body)
     containers = _containers(walk, body)
@@ -552,6 +562,9 @@ def paragraph_spans(proc: CobolProcedure, refused: set[str]) -> list[Extraction]
                     refused.add(REFUSED_REPEATED)
                 continue
             first, last = body[i].start_point[0], _end_row(proc.program, body[j])
+            if copied and _copied_share(first + 1, last + 1, copied) >= 0.5:
+                refused.add(REFUSED_COPIED)
+                continue
             out[(i, j)] = Extraction(
                 start_line=first + 1,
                 end_line=last + 1,
@@ -561,6 +574,14 @@ def paragraph_spans(proc: CobolProcedure, refused: set[str]) -> list[Extraction]
                 ccn_removed=prefix.ccn(i, j),
             )
     return sorted(out.values(), key=lambda x: (-x.ccn_removed, -x.slice_nloc, x.start_line))
+
+
+def _copied_share(start: int, end: int, copied: list[tuple[int, int]] | tuple[()]) -> float:
+    """The share of lines *start*..*end* inside the *copied* ranges."""
+    inside = union_line_count(
+        [(max(a, start), min(b, end)) for a, b in copied if a <= end and b >= start]
+    )
+    return inside / (end - start + 1)
 
 
 def _movable(proc: CobolProcedure, walk: _Walk, i: int, j: int) -> bool:
@@ -918,6 +939,7 @@ def ends_sentence(proc: CobolProcedure, extraction: Extraction) -> bool:
 
 
 __all__ = [
+    "REFUSED_COPIED",
     "REFUSED_COPYBOOK",
     "REFUSED_FLAT",
     "REFUSED_PLACEMENT",

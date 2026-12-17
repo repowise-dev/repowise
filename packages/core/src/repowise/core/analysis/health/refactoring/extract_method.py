@@ -120,6 +120,7 @@ from ..dataflow import Extraction, find_extractions, get_defuse_dialect
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
 from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
+from ..duplication.detector import clone_ranges
 from ..effort import effort_bucket
 from ..gain import removal_gain
 from ..models import Severity
@@ -306,11 +307,12 @@ class ExtractMethodDetector(RefactoringDetector):
         refused: set[str] = set()
         best = None
         if reason is None:
-            spans = extract_paragraph.paragraph_spans(proc, refused)
+            copied = clone_ranges(ctx.file_path, ctx.clones, cross_file_only=True)
+            spans = extract_paragraph.paragraph_spans(proc, refused, copied)
             best = _choose(proc, spans, _marker_severities(matched))
         place = extract_paragraph.placement(proc)
         if best is None or place is None:
-            why = reason or (extract_paragraph.REFUSED_REPEATED if refused else None)
+            why = reason or (min(refused) if refused else None)
             if why:
                 _mark_refused(matched, why)
             return []

@@ -151,6 +151,8 @@ class ExtractMethodJob:
     file_path: str
     source: bytes
     findings: list[HealthFindingData]
+    #: The file's clone pairs: a COBOL span copied across programs gets no plan.
+    clones: tuple[ClonePair, ...] = ()
 
 
 def extract_method_units(dataflow: Any) -> list[Any]:
@@ -183,6 +185,7 @@ def run_extract_method_job(
         nloc=0,
         findings=job.findings,
         function_analyses=analyses,
+        clones=list(job.clones),
     )
     try:
         suggestions = ExtractMethodDetector().detect(ctx)
@@ -354,8 +357,16 @@ class FileEvaluator:
         source = self.analyzer.read_source(pf.file_info.abs_path)
         if source is None:
             return None
+        clones, _ = self.analyzer._without_kit_clones(
+            pf.file_info.path, self.dup_report.pairs_by_file.get(pf.file_info.path, []), None
+        )
         return ExtractMethodJob(
-            pf.file_info.abs_path, pf.file_info.language, pf.file_info.path, source, findings
+            pf.file_info.abs_path,
+            pf.file_info.language,
+            pf.file_info.path,
+            source,
+            findings,
+            tuple(clones),
         )
 
     def _context(
