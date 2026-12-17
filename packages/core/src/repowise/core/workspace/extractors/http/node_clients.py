@@ -592,6 +592,12 @@ def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
 # `base + '/'` before the name: a lone separator after a base the code holds elsewhere.
 _SEPARATOR_AFTER_BASE_RE = re.compile(r"""[A-Za-z_$)\]][\w$.]*\s*\+\s*(['"`])/\1\s*$""")
 
+# A literal path ending in a separator before the name (`'/profiles/'`).
+_LITERAL_SEPARATOR_RE = re.compile(r"""(['"`])[^'"`]*[^/'"`]/\1\s*$""")
+
+# A parameter named for one value in a segment (`id`, `petId`, `username`, `slug`).
+_ID_PARAM_RE = re.compile(r"(?i)(?:id|name|slug|uuid|code)s?$")
+
 
 # A parameter named for a path its callers pass, never an id in one segment.
 _PATH_PARAM_RE = re.compile(r"(?i)(?:path|url|uri|endpoint|route|resource|href)(?:name)?s?$")
@@ -606,14 +612,21 @@ def _unparenthesised(text: str) -> str:
 
 
 def _separates_segment(before: str, name: str) -> bool:
-    """Whether the URL text *before* a trailing ``+ name`` ends in a lone ``'/'`` after a base.
+    """Whether the URL text *before* a trailing ``+ name`` ends a segment for *name*.
 
     ``this.entityUrl + '/' + petId`` puts an id in a segment of its own, so
     the call is a route even though ``petId`` is the function's first
     parameter. ``'/api/' + url`` is a wrapper's prefix, and so is
     ``API_URL + '/' + path``: a parameter named for a path is its callers'.
+    After a bare literal the name must read as one value
+    (``'/profiles/' + username``), since ``'/api/' + p`` is as likely a
+    wrapper's prefix, as `` `/profiles/${username}` `` is already a route.
     """
-    return _SEPARATOR_AFTER_BASE_RE.search(before) is not None and not _PATH_PARAM_RE.search(name)
+    if _PATH_PARAM_RE.search(name):
+        return False
+    if _SEPARATOR_AFTER_BASE_RE.search(before):
+        return True
+    return _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
 
 
 def _extract_client_call_contract(
