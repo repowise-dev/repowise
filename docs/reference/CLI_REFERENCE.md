@@ -5,7 +5,7 @@ Look up any `repowise` command, its flags, defaults and exit codes here. For a g
 Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `bot`, `changes`, `check`, `ci-summary`, `components`,
 `config`, `context`, `corrections`, `costs`, `coverage`, `dead-code`, `decision`, `delete`, `distill`, `doc-drift`,
 `doctor`, `events`, `evidence`, `expand`, `export`, `generate`, `generate-claude-md`, `grammars`, `health`, `hook`, `hosted`,
-`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
+`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `offline`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
 `reindex`, `report`, `restyle`, `risk`,
 `saved`, `savings`, `search`, `security`, `serve`, `status`, `suspects`, `symbol`, `telemetry`, `uninstall`, `update`,
 `watch`, `whats-new`, `whoami`, `why`, `wiki-styles`, `workspace`. `repowise --version` prints the version.
@@ -51,7 +51,7 @@ Grouped by task. `PATH` and flags are in each command's section.
   set-default`](#repowise-workspace-set-default-alias), [`workspace diagnostics`](#repowise-workspace-diagnostics),
   [`workspace check`](#repowise-workspace-check), [`workspace metrics`](#repowise-workspace-metrics-path), [`workspace
   impacted-tests`](#repowise-workspace-impacted-tests-repopath)
-- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`whats-new`](#repowise-whats-new),
+- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`offline bundle`](#repowise-offline-bundle-dir), [`whats-new`](#repowise-whats-new),
   [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config`](#repowise-config), [`config hints`](#repowise-config-hints-onoff),
   [`login`](#repowise-login), [`logout`](#repowise-logout), [`whoami`](#repowise-whoami),
   [`hosted`](#repowise-hosted), [`bot`](#repowise-bot),
@@ -106,7 +106,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 |------|--------------|---------|
 | `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
 | `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`. | auto-detect |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
 | `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
@@ -340,7 +340,9 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
 (`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh download of `repowise-web.tar.gz` from the matching GitHub release.
+a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+it, or its URL on an internal mirror). Unset, it is the matching GitHub release. With `REPOWISE_OFFLINE` set, only a local
+tarball or folder is used.
 
 ---
 
@@ -546,7 +548,8 @@ repowise next --horizon quarter --all
 ### `repowise mark ID STATUS`
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
-`repowise report --format json`. `STATUS` is `done`, `ack`, `false-positive` or `snooze`.
+`repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
+`done`, `ack`, `false-positive` or `snooze`.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
@@ -1199,7 +1202,7 @@ repowise evidence tests                  # groups of tests that make the suite s
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`); `production` for a production file |
-| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
+| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`, the clock a profile sampled. Required when the file does not say (collapsed stacks, py-spy). | the profile's own |
 | `--allow-partial` | Store the run even when over half its entries do not map. Flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset, or `now`. | the time the file records, else unknown |
@@ -1518,11 +1521,15 @@ verdict (`pass`, `warn` or `fail`).
 
 ```bash
 repowise ci-summary DIR --gate NAME=EXIT_CODE... [--comment-file FILE] [--previous FILE] [--comment-key KEY]
+                      [--gitlab-note] [--azure-thread] [--bitbucket-comment]
 ```
 
 - Each gate run with `--format github` or `--format markdown` while `REPOWISE_GATE_SUMMARY_DIR` names `DIR` leaves its result there. Each `--gate NAME=EXIT_CODE` reconciles one with its exit code. A gate that left nothing reads as could not evaluate.
 - `--comment-file` writes a pull-request comment that lists each gate's findings. `--previous` (the comment it replaces) adds how many were resolved since. `--comment-key` keeps one comment per working directory.
 - `--gitlab-note` posts that comment as one merge-request note, edited in place by later pipelines. It needs `REPOWISE_GITLAB_TOKEN`, `CI_API_V4_URL`, `CI_PROJECT_ID` and `CI_MERGE_REQUEST_IID`, and outside a merge request pipeline it posts nothing and says so on stderr.
+- `--azure-thread` posts that comment as one Azure Repos pull-request thread, edited in place by later runs. It needs `REPOWISE_AZURE_TOKEN` or `SYSTEM_ACCESSTOKEN`, and reads the pull request from `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_ID` and `SYSTEM_PULLREQUEST_PULLREQUESTID`. Outside an Azure Repos pull-request build it posts nothing and says so on stderr.
+- `--bitbucket-comment` posts that comment as one Bitbucket pull-request comment, edited in place by later builds. It needs `REPOWISE_BITBUCKET_TOKEN` (and `REPOWISE_BITBUCKET_USER` for an account token). On Bitbucket Cloud it reads `BITBUCKET_PR_ID` and `BITBUCKET_REPO_FULL_NAME`. On Data Center it reads the pull request's address from `REPOWISE_BITBUCKET_PR_URL`, else Jenkins' `CHANGE_URL`. Without a pull request it posts nothing and says so on stderr.
+- Posting never changes the exit code or the printed verdict. A refused token or an unreachable host is reported on stderr.
 
 ---
 
@@ -1545,9 +1552,19 @@ repowise events --since 7d --kind bus_factor_drop
 | `--format` | `table`, `json` or `jsonl`. | `table` |
 
 **Kinds**: `ownership_shift`, `owner_inactive`, `bus_factor_drop` (critical components), `new_hotspot` (off by default),
-`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`.
+`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`,
+`security_finding_introduced`, `health_regression`, `new_error_group`.
 
-- Each `init` and `update` snapshots every component. What moved since the previous run becomes an event. An analyzer upgrade starts a fresh baseline.
+| Kind | Fires when | Evidence |
+|------|------------|----------|
+| `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
+| `health_regression` | A production file drops a band into Needs work or At risk (`events.health_regression_band` sets the mildest band that fires), or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
+
+- Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- A finding in a file that git reports as renamed between the two runs is not a new one, and the file's score is compared with the one at its old path.
+- Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
+- `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.
 
 **Config**: `events:` in `.repowise/config.yaml`.
@@ -2162,7 +2179,7 @@ repowise reindex --embedder gemini --batch-size 50
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`, `auto`. | `auto` |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`, `auto`. | `auto` |
 | `--batch-size` | Batch size. | `32` |
 
 ### `repowise doctor [PATH]`
@@ -2198,11 +2215,27 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex) into `DIR`, printing each with its cache
-state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
+Download the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars into `DIR`, printing each with its cache state. Exits 1
+if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it. Only a platform with no
+`repowise-grammars` wheel needs this: everywhere else the wheel ships these grammars.
 
 ```bash
 repowise grammars fetch ./grammars
+```
+
+### `repowise offline bundle DIR`
+
+Stage everything an air-gapped machine needs into `DIR`: the grammars that download on first use, the fastembed
+model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
+its version in `web/VERSION`).
+`--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
+writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
+any part fails.
+
+```bash
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`
@@ -2252,7 +2285,7 @@ repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write
 | `--format` | `table` or `json`. | `table` |
 
 - `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It exits 1 if a check fails or a plugin fails to load. See the [plugin reference](PLUGINS_REFERENCE.md#check-the-contracts).
-- `new` writes an installable plugin package for `issue-source`, `evidence-source` or `authorizer` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
+- `new` writes an installable plugin package for `authorizer`, `event-sink`, `evidence-source`, `issue-source`, `mcp-tool` or `report-section` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
 
 #### `repowise plugins add <id>`
 

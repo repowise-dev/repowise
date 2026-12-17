@@ -158,6 +158,13 @@ _NEXT_APP_ROUTE_STEMS: frozenset[str] = frozenset(
 )  # fmt: skip
 _PAGE_EXTS: frozenset[str] = frozenset({".vue", ".svelte", ".astro", ".md", ".mdx"})
 
+# A JVM build module of shared test helpers (``orders-test-utilities/src/main/java``):
+# its main source set is what other modules' tests compile against. Only with the
+# JVM source-set shape: npm packages of the same name are published entry points.
+_JVM_SUPPORT_MODULE_WORDS: frozenset[str] = frozenset(
+    {"utilities", "utils", "util", "support", "fixtures", "helpers", "harness"}
+)
+
 # The separators a directory segment splits into words on.
 _SEGMENT_WORD_SEPARATORS = re.compile(r"[-_.]+")
 
@@ -378,7 +385,7 @@ def _in_support_anywhere_dir(
             original[: i + 1], filename if i == len(segments) - 1 else "", package_root
         ):
             return True
-    return False
+    return _in_jvm_support_module(segments)
 
 
 def _is_package_root(
@@ -753,6 +760,18 @@ def _classify_with_context(
     return "test"
 
 
+def _in_jvm_support_module(segments: list[str]) -> bool:
+    """Whether the file is in a shared test-helper module's main source set."""
+    return any(
+        segments[i + 1 : i + 3] == ["src", "main"]
+        and segments[i + 3] in _JVM_SOURCE_ROOTS
+        and len(words := _words(seg)) > 2
+        and words[-2] == "test"
+        and words[-1] in _JVM_SUPPORT_MODULE_WORDS
+        for i, seg in enumerate(segments[:-3])
+    )
+
+
 def _is_support_in_test_tree(segments: list[str], filename: str) -> bool:
     """Whether a file already inside a test tree is scaffolding (``e2e/fixtures.ts``)."""
     return (
@@ -1061,7 +1080,7 @@ _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 # JVM, .NET, PHPUnit, XCTest and Hspec tests are a PascalCase class or module
 # named for the one under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
-    ".java": ("Test", "Tests"),
+    ".java": ("Test", "Tests", "IT"),
     ".cs": ("Test", "Tests"),
     ".vb": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
@@ -1111,6 +1130,16 @@ def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
         *(("", tail) for tail in js_tails),
         *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
     ]
+
+
+def can_pair_as_test(path: str, known_tests: Collection[str] = ()) -> bool:
+    """Whether *path* can participate in a test-name lookup before dropping its directory.
+
+    Java's short IT suffix also ends production names like AUDIT. Require
+    a known test or a path the Java conventions recognize, so an acronym
+    like APIIT still pairs in a test source tree.
+    """
+    return not path.endswith("IT.java") or path in known_tests or is_test_path(path)
 
 
 def paired_test_names(rel_path: str) -> frozenset[str]:
@@ -1171,6 +1200,8 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
     one of them claims is that file's test: ``test_foo_bar.py`` is for
     ``foo_bar.py``, not ``foo.py``, and ``foo.config.test.ts`` for ``foo.config.ts``.
     """
+    if not can_pair_as_test(test_path):
+        return False
     name = PurePath(test_path).name
     if name in paired_test_names(rel_path):
         return True

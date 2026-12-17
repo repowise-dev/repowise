@@ -22,8 +22,8 @@ case (an ``it`` callback, no symbol of its own) names the file's module
 
 Timing is not exact evidence: a test's time includes its fixtures. A
 fixture shared by a class or module runs once, inside the first test that
-needs it, so the first case of each ``classname`` is marked
-``first_in_class`` (and every other case is not): its time may carry the
+needs it, so the first case of each ``classname`` that ran is marked
+``first_in_class`` (a skipped case and every later one is not): its time may carry the
 whole class's setup.
 
 The file carries no commit; ``evidence add`` needs ``--commit``. Properties,
@@ -58,9 +58,33 @@ from .model import wall_time
 _ROOT = re.compile(rb"^(?:<\?xml[^>]*\?>|<!--.*?-->|\s)*<testsuites?[\s>/]", re.S)
 _ROOT_TAGS = ("testsuites", "testsuite")
 _OUTCOME_CHILDREN = (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
+# Attribute stamped onto children lifted from a cargo-nextest root so combined
+# reports keep nextest provenance per suite without affecting ordinary suites.
+_NEXTEST_ATTR = "repowise-nextest"
+_MARKED_TAGS = ("testsuite", "testcase")
+
+
+def _is_nextest_root(root: ET.Element) -> bool:
+    return root.tag == "testsuites" and root.get("name") == "nextest-run"
+
+
+def _lift_report_children(root: ET.Element) -> list[ET.Element]:
+    if root.tag != "testsuites":
+        return [root]
+    children = list(root)
+    if not _is_nextest_root(root):
+        return children
+    for child in children:
+        if child.tag in _MARKED_TAGS:
+            child.set(_NEXTEST_ATTR, "1")
+    return children
 
 
 def sniff(head: bytes) -> bool:
+    if head.startswith(b"\xff\xfe"):
+        head = head[2:].decode("utf-16-le", errors="ignore").encode("utf-8")
+    elif head.startswith(b"\xfe\xff"):
+        head = head[2:].decode("utf-16-be", errors="ignore").encode("utf-8")
     return _ROOT.match(head.lstrip(b"\xef\xbb\xbf")) is not None
 
 
@@ -82,7 +106,7 @@ def combine(reports: Iterable[bytes]) -> bytes:
             # A JUnit report never declares one (testng-results.xml does): not a report.
             continue
         if root.tag in _ROOT_TAGS:
-            out.extend(list(root) if root.tag == "testsuites" else [root])
+            out.extend(_lift_report_children(root))
     if not len(out):
         raise EvidenceFormatError(
             "no file holds a JUnit XML report (<testsuites> or <testsuite>)",
@@ -98,16 +122,19 @@ def to_v1(data: bytes) -> dict[str, Any]:
     # module path: a crate named like one of its files must not place its tests
     # there, so its cases stay unplaced. Ceiling: Rust tests keep their timing
     # but no file until binary ids map to crate roots.
-    by_binary = root.tag == "testsuites" and root.get("name") == "nextest-run"
+    root_by_binary = _is_nextest_root(root)
     seen_classes: set[str] = set()
     tests: list[dict[str, Any]] = []
-    for case, suite_file in _cases(root):
+    root_file = root.get("file") if root.tag == "testsuite" else None
+    for case, suite_file, by_binary in _cases(root, root_file, root_by_binary):
         classname = (case.get("classname") or "").strip()
         entry = _entry(case, classname, suite_file)
         if by_binary:
             entry.pop("classname", None)
-        entry["first_in_class"] = classname not in seen_classes
-        seen_classes.add(classname)
+        ran = entry["outcome"] != "skipped"
+        entry["first_in_class"] = ran and classname not in seen_classes
+        if ran:
+            seen_classes.add(classname)
         tests.append(entry)
     return {
         "format": EVIDENCE_FORMAT,
@@ -164,13 +191,18 @@ def _parse(data: bytes, *, junit_only: bool = True) -> ET.Element:
     return root
 
 
-def _cases(element: ET.Element, suite_file: str | None = None) -> Iterator[tuple[ET.Element, str | None]]:
-    """Every ``<testcase>`` in document order, with the ``file`` of its nearest suite."""
+def _cases(
+    element: ET.Element,
+    suite_file: str | None = None,
+    by_binary: bool = False,
+) -> Iterator[tuple[ET.Element, str | None, bool]]:
+    """Every ``<testcase>`` in document order, with suite ``file`` and nextest flag."""
     for child in element:
+        child_by_binary = by_binary or child.get(_NEXTEST_ATTR) == "1"
         if child.tag == "testsuite":
-            yield from _cases(child, child.get("file") or suite_file)
+            yield from _cases(child, child.get("file") or suite_file, child_by_binary)
         elif child.tag == "testcase":
-            yield child, suite_file
+            yield child, suite_file, child_by_binary
 
 
 def _entry(case: ET.Element, classname: str, suite_file: str | None) -> dict[str, Any]:

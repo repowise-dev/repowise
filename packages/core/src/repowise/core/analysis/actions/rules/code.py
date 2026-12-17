@@ -745,7 +745,7 @@ def fix_first(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
         severity = evidence_severity(
             (f.value for f in item.facts if f.label == "severity"), tier_severity
         )
-        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, effort))
+        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, item.effort.bucket))
         target = item.target
         symbol = target.symbol
         actions.append(

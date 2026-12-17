@@ -101,6 +101,7 @@ gain, the effort and the tests to run.
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
 | Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait, reason shown). A measured hotspot with no next step is labelled `investigate` (read the function first) and is never due |
 | First step | A stored Extract Method plan that shrinks the function leads, showing the helper header and replacing call. Otherwise "Break up" with the function's shape and what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
+| Effort | `S` up to 40 lines touched, `M` up to 150, `L` up to 400, `XL` beyond, the same buckets refactoring plans use. A plan's item is sized by the plan. A finding's item is sized by the lines its whole fix touches: about 80% of the function's code lines for a size or nesting finding, or one line per term for a complex condition. The basis names the lines it was `inferred` from. A finding no stored measure bounds (an error handler, a long parameter list, a duplicate, missing tests) reads `not sized` |
 | Shown | A `now` or `next` item shows its first step and check command on the card and over MCP |
 | Verify | When no test reaches the code, add a characterization test first |
 | Counts | Counted the same everywhere (open, in scope, eligible, due, shown, each exclusion by reason), so the dashboard, `get_health` and `repowise health --format json` (`queue_counts`) agree |
@@ -158,7 +159,7 @@ every id with its threshold and weight is in
 | Test quality | 4 | 0.5 | Oversized or duplicated assertion blocks; two advisory markers |
 | SQL | 4 | none | Complex SQL, `SELECT *`, `UPDATE`/`DELETE` with no `WHERE`, cartesian joins |
 | Apex | 4 | none | SOQL injection, a class with queries and no sharing keyword, hardcoded record Ids, `SeeAllData=true` tests; all advisory |
-| COBOL | 1 | none | `ALTER`, `GO TO ... DEPENDING ON`, and `GO TO` out of a paragraph's `PERFORM THRU` range; advisory |
+| COBOL | 1 | none | `ALTER`, `GO TO ... DEPENDING ON`, and `GO TO` out of a performed paragraph's `PERFORM THRU` range; advisory |
 | Performance | 21 | none | See [PERFORMANCE.md](PERFORMANCE.md) |
 
 - Caps are code-health caps; SQL deducts only in maintainability (2.0) and performance

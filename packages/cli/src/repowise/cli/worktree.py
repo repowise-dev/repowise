@@ -167,7 +167,9 @@ def seed_index_from_base(
     moved past the worktree's fork point is still a valid start, and update
     has no full init to fall back to.
     """
-    sweep_stale_seed_backups([root, *repo_paths])
+    # A dry run only validates: it must leave the old backups and seed dirs alone.
+    if not dry_run:
+        sweep_stale_seed_backups([root, *repo_paths])
 
     temp_dirs: list[tuple[Path, Path]] = []
     success = True

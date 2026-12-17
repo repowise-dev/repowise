@@ -202,6 +202,8 @@
   "errors": {
     "workspaceErrorTitle": "无法加载工作区",
     "workspaceErrorFallback": "无法加载工作区数据，后端可能不可用。",
+    "workspaceAccessTitle": "你无法打开此工作区",
+    "workspaceAccessBody": "工作区页面汇总了工作区中的所有仓库，而你的登录凭据未覆盖全部仓库。请联系管理员获取其余仓库的权限。你可以读取的仓库在仪表盘中。",
     "settingsErrorTitle": "无法加载设置",
     "settingsErrorFallback": "无法加载设置，后端可能不可用。",
     "notFoundTitle": "页面不存在",
@@ -212,6 +214,8 @@
     "repoCodeHealth": "代码健康",
     "repoDocs": "文档",
     "backToDashboard": "返回仪表盘",
+    "accessTitle": "你没有访问权限",
+    "accessBody": "此服务器不接受你的登录凭据访问其仓库。请重新登录，或联系管理员获取权限。",
     "errorTitle": "出错了",
     "errorFallback": "发生了意外错误，请重试。",
     "digest": "摘要",
@@ -2226,7 +2230,10 @@
           "contract_broken": "有使用方的契约消失",
           "decision_stale": "治理决策已过时",
           "dead_code_growth": "死代码发现增多",
-          "test_reach_drop": "测试覆盖下降"
+          "test_reach_drop": "测试覆盖下降",
+          "security_finding_introduced": "出现新的高危安全发现",
+          "health_regression": "健康度下降",
+          "new_error_group": "生产环境出现新的错误分组"
         },
         "severities": {
           "critical": "严重",
@@ -2663,7 +2670,10 @@
       "moreFlagged": "另有 {count, number} 项已标记，待审查。",
       "flaggedInAll": "共有 {findings, number} 项发现、{lines, number} 行被标记。",
       "noneReady": "目前没有可删除的代码。",
-      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。"
+      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
+      "notJudged": "未判定：{languages}。",
+      "notJudgedTitle": "未判定",
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始 —— 完成后发现项会刷新",

@@ -948,13 +948,17 @@ async def _parse_stage(
 
 
 def _detect_tech_items(
-    repo_path: Path, progress: ProgressCallback | None, *, consequence: str
+    repo_path: Path,
+    progress: ProgressCallback | None,
+    *,
+    consequence: str,
+    build_units: Any = None,
 ) -> list:
     """Detect the repo's tech stack; a failure warns and yields ``[]``."""
     try:
         from repowise.core.ingestion.tech_stack import detect_tech_stack
 
-        return detect_tech_stack(repo_path)
+        return detect_tech_stack(repo_path, build_units)
     except Exception as tech_exc:
         logger.warning("tech_stack_detection_failed", error=str(tech_exc))
         emit_warning(
@@ -1191,7 +1195,10 @@ async def _run_ingestion(
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.
     tech_items = _detect_tech_items(
-        repo_path, progress, consequence=", along with every edge that depends on them."
+        repo_path,
+        progress,
+        consequence=", along with every edge that depends on them.",
+        build_units=graph_builder.build_units,
     )
     _add_framework_edges(graph_builder, tech_items, progress)
     await _add_dynamic_hints(graph_builder, repo_path, file_infos, source_map, progress)

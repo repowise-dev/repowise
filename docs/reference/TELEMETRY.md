@@ -167,6 +167,7 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `sync_off` | Decision sync is off for this repo. |
 | `offline` | REPOWISE_OFFLINE is set, so nothing goes over the network. |
 | `not_github` | The repo has no GitHub origin to sync with. |
+| `bundle_incomplete` | A part of the offline bundle could not be staged. |
 | `signed_out` | Not signed in to repowise.dev. |
 | `plan_not_found` | No refactoring plan has the id named. |
 | `no_refactoring_analysis` | The index has no refactoring analysis yet. |
@@ -442,7 +443,7 @@ Any one of these disables all telemetry:
 repowise telemetry disable        # persisted to ~/.repowise/platform.json
 export REPOWISE_TELEMETRY_DISABLED=1
 export DO_NOT_TRACK=1             # the cross-tool standard (https://consoledonottrack.com); also skips the PyPI release check
-export REPOWISE_OFFLINE=1         # also skips the PyPI release check and agent-CLI login probes
+export REPOWISE_OFFLINE=1         # blocks every network call repowise makes on its own (see CONFIG.md)
 ```
 
 Check the current state anytime:

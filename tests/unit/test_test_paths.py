@@ -312,6 +312,12 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # a helper directory that is a package root ships (preact's `test-utils/`);
     # path-only, its own manifest is the evidence
     ("test-utils/package.json", None, ""),
+    # a JVM module of shared test helpers
+    ("orders-test-utilities/src/main/java/a/OrderFactory.java", None, "support"),
+    ("libs/orders-test-support/src/main/kotlin/a/Orders.kt", None, "support"),
+    ("orders-utilities/src/main/java/a/OrderFactory.java", None, ""),
+    ("packages/react-test-utils/src/render.ts", None, ""),
+    ("orders-test-utils/src/prod/java/a/Main.java", None, ""),
     ("pkg/testutil/go.mod", None, ""),
     # `test-data` / `test_data` are golden data, the same as Go's `testdata`
     ("test-data/users.json", None, "support"),

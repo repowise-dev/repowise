@@ -151,6 +151,19 @@ class ExtractMethodJob:
     file_path: str
     source: bytes
     findings: list[HealthFindingData]
+    #: The file's clone pairs: a COBOL span copied across programs gets no plan.
+    clones: tuple[ClonePair, ...] = ()
+
+
+def extract_method_units(dataflow: Any) -> list[Any]:
+    """What Extract Method reads for a file: the flagged functions' dataflow
+    analyses, or a COBOL file's flagged procedures, whose paragraphs share
+    WORKING-STORAGE and so need none (``refactoring.extract_paragraph``)."""
+    if dataflow.language == "cobol":
+        from .refactoring.extract_paragraph import flagged_procedures
+
+        return flagged_procedures(dataflow.abs_path, dataflow.source())
+    return dataflow.flagged_analyses()
 
 
 def run_extract_method_job(
@@ -165,13 +178,14 @@ def run_extract_method_job(
     from .dataflow.facts import FileDataflow
     from .refactoring.extract_method import ExtractMethodDetector
 
-    analyses = FileDataflow(job.abs_path, job.language, job.source).flagged_analyses()
+    analyses = extract_method_units(FileDataflow(job.abs_path, job.language, job.source))
     ctx = RefactoringContext(
         file_path=job.file_path,
         language=job.language,
         nloc=0,
         findings=job.findings,
         function_analyses=analyses,
+        clones=list(job.clones),
     )
     try:
         suggestions = ExtractMethodDetector().detect(ctx)
@@ -343,8 +357,16 @@ class FileEvaluator:
         source = self.analyzer.read_source(pf.file_info.abs_path)
         if source is None:
             return None
+        clones, _ = self.analyzer._without_kit_clones(
+            pf.file_info.path, self.dup_report.pairs_by_file.get(pf.file_info.path, []), None
+        )
         return ExtractMethodJob(
-            pf.file_info.abs_path, pf.file_info.language, pf.file_info.path, source, findings
+            pf.file_info.abs_path,
+            pf.file_info.language,
+            pf.file_info.path,
+            source,
+            findings,
+            tuple(clones),
         )
 
     def _context(
@@ -560,7 +582,7 @@ class FileEvaluator:
             if self.dataflow_cache is not None
             else FileDataflowCache(self.analyzer.read_source)
         )
-        return cache.get(pf.file_info.abs_path, pf.file_info.language).flagged_analyses()
+        return extract_method_units(cache.get(pf.file_info.abs_path, pf.file_info.language))
 
 
 def _declares_only_types(file_path: str, pf: Any, read_source: SourceReader) -> bool:

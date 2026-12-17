@@ -48,6 +48,13 @@ whether it or the file wins.
 > file. `repowise doctor --repair` resets bad values to their defaults (except
 > under `decisions:` and the provider selection, where it names the command).
 
+> **Git Bash on Windows.** The shell rewrites a POSIX path argument such as
+> `/app` into a path under the Git install (`C:/Program Files/Git/app`) before
+> repowise starts, so the file keeps a path nobody typed. `config set` prints
+> a one-line warning naming the fix when it sees one; run the command as
+> `MSYS_NO_PATHCONV=1 repowise config set ...`, or from PowerShell or cmd, to
+> store the path as typed.
+
 ```yaml
 provider: anthropic
 model: claude-haiku-5-5
@@ -80,7 +87,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `max_file_pages` | unset | >= 0 | Most per-file pages to write; 0 means every file. Unset lets the repo size decide. |  |
 | `folder_coverage` | `[]` |  | Least share of files per folder that get their own page, as "glob=0.5". |  |
 | `enable_onboarding` | `true` |  | Write the onboarding pages. |  |
-| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
+| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
 | `embedding_model` | unset |  | The embedding model id. Unset uses the embedder's default. | `REPOWISE_EMBEDDING_MODEL` (wins over the file) |
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
@@ -742,7 +749,7 @@ security:
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
 | `patterns` | `[]` |  | Your own secret shapes for security check, each {name, regex, severity}. |
-| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
+| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_deserialization`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
 <!-- END GENERATED settings:security -->
 
 Each pattern:
@@ -833,11 +840,17 @@ agent_provenance:
 | `kinds.decision_stale` | `true` |  | Record when a decision goes stale. |
 | `kinds.dead_code_growth` | `true` |  | Record when dead code grows. |
 | `kinds.test_reach_drop` | `true` |  | Record when test reach drops. |
+| `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
+| `kinds.health_regression` | `true` |  | Record when a production file falls in health or gains a high finding. |
+| `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
+| `health_regression_band` | `needs_work` | `fair`, `needs_work`, `at_risk` | The mildest band a file's score must fall into to record health_regression. New high findings record it in any band. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 
 - Each index run is compared with the previous one. After an upgrade that
   changes the analysis, the next run starts a new baseline.
+- `new_error_group` is recorded when `repowise evidence add` stores a
+  production error run, not at an index run.
 - Owners are stored as digests made with `.repowise/events.key`, and a
   declared owner is named only when it is a group. Severity follows
   `repowise.dev/criticality`.
@@ -1287,9 +1300,15 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there gets a
-  key from outside `.repowise/.env` only after you confirm in Settings or
-  `repowise init`.
+- Because `config.yaml` may be committed, a non-local base URL there is used
+  only after you confirm it on this machine, with or without a key, since the
+  requests carry the repo's code. Confirm it by running
+  `repowise config set <provider>.base_url <url>` in a terminal, or by saving
+  it in Settings. Run from a script or an agent with no console, that command
+  writes the value without confirming it.
+  A key in the repo's own `.repowise/.env` needs no confirmation, unless that
+  file links to another one. A base URL from your shell or the web UI's
+  global default is yours already and needs none.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1306,7 +1325,7 @@ openai: {base_url: http://localhost:1234/v1}
 <!-- BEGIN GENERATED settings:provider-endpoints (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. |
+| `<provider>.base_url` | unset | provider: `gemini`, `anthropic`, `openai`, `deepseek`, `kimi`, `edenai`, `ollama`, `litellm` | Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server. A non-local one is used once confirmed on this machine, and setting it with repowise config set confirms it. |
 <!-- END GENERATED settings:provider-endpoints -->
 
 ## Embeddings (for semantic search)
@@ -1320,6 +1339,7 @@ The embedder is separate from the LLM provider.
 | `openrouter` | `OPENROUTER_API_KEY` | Routed through OpenRouter |
 | `ollama` | `OLLAMA_EMBEDDING_MODEL` | Local, no API key |
 | `edenai` | `EDENAI_API_KEY` | See [Eden AI](#eden-ai-hosted-with-an-eu-endpoint) |
+| `litellm` | `LITELLM_EMBEDDING_MODEL`, plus the cloud's own credentials | Bedrock, Azure OpenAI, Vertex or a gateway. See [Embeddings from your cloud](#embeddings-from-your-cloud-bedrock-azure-vertex) |
 | `mock` | n/a | No semantic search; default when no key is found |
 
 ```bash
@@ -1329,7 +1349,7 @@ repowise reindex --embedder gemini   # switch embedder and rebuild index
 
 Resolution, first match wins: `--embedder`, `REPOWISE_EMBEDDER`, the
 `embedder` pin in `.repowise/config.yaml`, the first key present (gemini,
-openai, openrouter, ollama, edenai), `embedder` in `~/.repowise/config.yaml`,
+openai, openrouter, ollama, litellm, edenai), `embedder` in `~/.repowise/config.yaml`,
 then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 
 - The pin records what built the vector store. `search`, `serve` and MCP use
@@ -1338,6 +1358,53 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- Each page is cut to `REPOWISE_EMBEDDING_MAX_CHARS` characters (16,000 by
+  default) before it is embedded. A model with a short input window rejects
+  longer pages, so lower it for one: about 1,000 for a 512-token model such
+  as `bge-small-en-v1.5` on a self-hosted OpenAI-compatible server. Set it
+  where `update`, `serve` and the MCP server run too, for example in
+  `.repowise/.env`. A higher value is ignored.
+- The `openai`, `ollama` and `edenai` embedders read the same
+  `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
+  of the provider's `*_BASE_URL` variable. The same confirmation applies, so
+  a non-local URL there is used only after you confirm it, keyless embedders
+  such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
+  moves the `openai` embedder there too. Pick another embedder in that case.
+
+### Embeddings from your cloud (Bedrock, Azure, Vertex)
+
+The `litellm` embedder sends embedding calls to your own cloud account
+through the `repowise[litellm]` extra. Bedrock also needs `pip install boto3`. `LITELLM_EMBEDDING_MODEL` names the
+model in LiteLLM's `<provider>/<model>` form and selects the embedder.
+Credentials are LiteLLM's standard variables. Titan, Cohere v3, OpenAI
+`text-embedding-*` and Vertex `text-embedding-00x` models have a known width.
+For any other model or deployment name, set `REPOWISE_EMBEDDING_DIMS`, or
+`REPOWISE_EMBEDDING_DECLARED_DIMS` for a model that rejects a `dimensions`
+parameter, such as `text-embedding-ada-002`.
+
+```bash
+# AWS Bedrock
+export AWS_ACCESS_KEY_ID="..." AWS_SECRET_ACCESS_KEY="..." AWS_REGION_NAME="us-east-1"
+export LITELLM_EMBEDDING_MODEL="bedrock/amazon.titan-embed-text-v2:0"   # or bedrock/cohere.embed-english-v3
+repowise reindex --embedder litellm
+
+# Azure OpenAI
+export AZURE_API_KEY="..." AZURE_API_BASE="https://<resource>.openai.azure.com" AZURE_API_VERSION="2024-10-21"
+export LITELLM_EMBEDDING_MODEL="azure/<deployment>"
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1536   # the deployment's model width
+repowise reindex --embedder litellm
+
+# A self-hosted LiteLLM gateway
+export LITELLM_API_BASE="https://llm-gateway.internal" LITELLM_API_KEY="..."
+export LITELLM_EMBEDDING_MODEL="litellm_proxy/<model alias>"
+export REPOWISE_EMBEDDING_DECLARED_DIMS=1024
+repowise reindex --embedder litellm
+```
+
+Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
+`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
+Cohere models get `search_query` or `search_document` as their input type.
 
 ### Gemini Embedding 2
 
@@ -1369,7 +1436,7 @@ A repository's `.repowise/.env` never sets proxy, certificate or process
 variables. These include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 and any other `*_PROXY` in any case, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
 `NETRC`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`,
-`CLAUDE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
+`CLAUDE_CONFIG_DIR`, `REPOWISE_CONFIG_DIR`, and every `SSL_*`, `OPENSSL_*`, `GIT_*`, `NODE_*`,
 `NPM_CONFIG_*`, `PYTHON*`, `LD_*` and `DYLD_*` variable, so a cloned
 repository cannot route your keys through its own proxy. Set them in your
 shell. When the file names one, repowise prints a line naming it, ignores it
@@ -1407,11 +1474,12 @@ and carries on.
 | `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
-| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
+| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
 | `REPOWISE_EMBEDDING_MODEL` | unset |  | The embedding model id. Unset uses the embedder's default. | `embedding_model` (this wins) |
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
 | `REPOWISE_EMBEDDING_DECLARED_DIMS` | unset | > 0 | Vector width an OpenAI-compatible server really returns, when it differs from the width requested. |  |
+| `REPOWISE_EMBEDDING_MAX_CHARS` | `16000` | 1-16000 | Characters of each page sent to the embedder. Lower it for a model with a short input window, such as a 512-token model on a self-hosted server. |  |
 | `REPOWISE_EMBEDDING_TIMEOUT` | unset | > 0 | Seconds one embedding request may take. Unset uses the embedder's own. |  |
 | `REPOWISE_EMBED_DOC_PREFIX` | unset |  | Text put before each document before embedding (e.g. "passage: "). |  |
 | `REPOWISE_EMBED_QUERY_PREFIX` | unset |  | Text put before each search query before embedding (e.g. "query: "). |  |
@@ -1422,7 +1490,8 @@ and carries on.
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `OPENAI_`, `GEMINI_`, `OPENROUTER_`, `EDENAI_`, `OLLAMA_`, `LITELLM_EMBEDDING_TIMEOUT` | That embedder only; wins over the shared variable |
+| `LITELLM_EMBEDDING_MODEL` | LiteLLM embedding model (`bedrock/...`, `azure/...`, `vertex_ai/...`); also selects the `litellm` embedder |
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 
@@ -1464,7 +1533,7 @@ and carries on.
 | `REPOWISE_GIT_INDEX_TIMEOUT_S` | `120` | > 0 | Seconds one file's git history lookup may take. |
 | `REPOWISE_GIT_SCOPE` | `module` |  | Set to repo to index the whole repository's history when indexing one module. |
 | `REPOWISE_GIT_WINDOW_ANCHOR` | unset |  | Set to now to measure git windows (recent churn, prior defects, blame age) from today instead of from the indexed commit's date. |
-| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of pre-downloaded language grammars, for offline machines. |
+| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines with no `repowise-grammars` wheel. Takes precedence over the wheel. |
 | `REPOWISE_WORKTREE_FALLBACK` | on | on unless `0`, `false`, `no`, `off` | Let a git worktree read its main checkout's index; 0 turns it off. |
 | `REPOWISE_INDEX_INFORMATION_FLOOR` | `0` | >= 0 | Least characters of real prose a wiki page needs to be found by semantic search. Shorter pages stay readable, just not in that search. 0 is off. |
 <!-- END GENERATED settings:env-indexing -->
@@ -1519,6 +1588,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_PORT` | `7337` | 1-65535 | Port for the API server. |
 | `REPOWISE_API_URL` | `http://localhost:7337` |  | Where the web UI finds the API. repowise serve sets it. |
 | `REPOWISE_NO_OPEN` | off | `1`, `on`, `true`, `yes` | Do not open a browser when repowise serve starts. |
+| `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE refuses a URL. |
 | `REPOWISE_DB_URL` | unset |  | Database to use instead of the repo's SQLite file, for example Postgres. |
 | `REPOWISE_DATABASE_URL` | unset |  | Older name for REPOWISE_DB_URL, read when that is unset. |
 | `REPOWISE_POSTGRES_KEEPALIVE` | off | `1`, `on`, `true`, `yes` | Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters. |
@@ -1549,7 +1619,7 @@ any truthy value turns it off (cross-tool convention).
 <!-- BEGIN GENERATED settings:env-account (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
-| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
+| `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block every network call repowise makes on its own: telemetry, update checks, plan status, agent sign-in checks, decision sync, repowise.dev account calls, web feedback, the web UI download and runtime grammar downloads. Also sets HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE, LITELLM_LOCAL_MODEL_COST_MAP and NEXT_TELEMETRY_DISABLED. |
 | `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
@@ -1557,8 +1627,14 @@ any truthy value turns it off (cross-tool convention).
 | `REPOWISE_CHANGELOG` | unset |  | A changelog file for the what's-new check to read instead of the bundled one. |
 <!-- END GENERATED settings:env-account -->
 
-`REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_OFFLINE` covers every connection repowise opens on its own behalf.
+A grammar that is not staged, or a web UI that is neither cached nor in a
+local `REPOWISE_WEB_BUNDLE`, fails at once with the fix instead of downloading. The libraries under it (fastembed's
+HuggingFace hub, litellm's price map, Next.js) are told to stay local. What
+you point repowise at still connects: model and embedding providers, evidence
+sources, the git remote of a checkout the server manages, and commands run to
+fetch something (`grammars fetch`, `login`, plugin installs). `DO_NOT_TRACK` also turns off the PyPI
+release check and the `init` probe of signed-in agent CLIs.
 `REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
 check, so upgrade notices still show with telemetry off.
 
@@ -1590,10 +1666,18 @@ setup runs as usual.
 | Variable | Default | What it does |
 |----------|---------|--------------|
 | `REPOWISE_GITLAB_TOKEN` | unset | GitLab access token (api scope) that posts the CI summary as a merge-request note. |
+| `REPOWISE_AZURE_TOKEN` | unset | Azure DevOps personal access token (Code, read and write) that posts the CI summary as a pull-request thread. Unset, the pipeline's System.AccessToken is used. |
+| `REPOWISE_BITBUCKET_TOKEN` | unset | Bitbucket access token (pull requests, read and write) that posts the CI summary as a pull-request comment on Bitbucket Cloud or Data Center. |
+| `REPOWISE_BITBUCKET_USER` | unset | Account the Bitbucket token belongs to (its email for a Cloud API token), sent with Basic auth. Unset, the token is sent as a Bearer token, as access tokens need. |
+| `REPOWISE_BITBUCKET_PR_URL` | unset | Web address of the Bitbucket pull request the CI summary comment goes to, outside Bitbucket Pipelines. Unset, Jenkins' CHANGE_URL is read. |
 <!-- END GENERATED settings:env-health -->
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
+`REPOWISE_AZURE_TOKEN` is read by `repowise ci-summary --azure-thread`; set it
+as a secret pipeline variable ([CI.md](../start/CI.md#azure-devops)).
+The `REPOWISE_BITBUCKET_*` variables are read by `repowise ci-summary
+--bitbucket-comment` ([CI.md](../start/CI.md#bitbucket)).
 
 ### Issue links
 
@@ -1705,6 +1789,8 @@ export REPOWISE_POSTGRES_COMMAND_TIMEOUT=600   # optional, seconds
 A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
 `contracts:` block that tunes cross-repo contract detection.
+
+For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
 ### `repos[].tags`
 
