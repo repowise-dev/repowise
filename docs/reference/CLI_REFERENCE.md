@@ -2214,8 +2214,9 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL) into `DIR`, printing each with its cache
-state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
+Download the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars into `DIR`, printing each with its cache state. Exits 1
+if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it. Only a platform with no
+`repowise-grammars` wheel needs this: everywhere else the wheel ships these grammars.
 
 ```bash
 repowise grammars fetch ./grammars
@@ -2227,12 +2228,13 @@ Stage everything an air-gapped machine needs into `DIR`: the grammars that downl
 model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
 its version in `web/VERSION`).
 `--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
-`PIP_INDEX_URL` (run it with the target's Python version, since pip reads dependency markers for its own). It
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
 writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
 any part fails.
 
 ```bash
-repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`

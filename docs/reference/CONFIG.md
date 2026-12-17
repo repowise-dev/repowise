@@ -1350,6 +1350,12 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- Each page is cut to `REPOWISE_EMBEDDING_MAX_CHARS` characters (16,000 by
+  default) before it is embedded. A model with a short input window rejects
+  longer pages, so lower it for one: about 1,000 for a 512-token model such
+  as `bge-small-en-v1.5` on a self-hosted OpenAI-compatible server. Set it
+  where `update`, `serve` and the MCP server run too, for example in
+  `.repowise/.env`. A higher value is ignored.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
@@ -1465,6 +1471,7 @@ and carries on.
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
 | `REPOWISE_EMBEDDING_DECLARED_DIMS` | unset | > 0 | Vector width an OpenAI-compatible server really returns, when it differs from the width requested. |  |
+| `REPOWISE_EMBEDDING_MAX_CHARS` | `16000` | 1-16000 | Characters of each page sent to the embedder. Lower it for a model with a short input window, such as a 512-token model on a self-hosted server. |  |
 | `REPOWISE_EMBEDDING_TIMEOUT` | unset | > 0 | Seconds one embedding request may take. Unset uses the embedder's own. |  |
 | `REPOWISE_EMBED_DOC_PREFIX` | unset |  | Text put before each document before embedding (e.g. "passage: "). |  |
 | `REPOWISE_EMBED_QUERY_PREFIX` | unset |  | Text put before each search query before embedding (e.g. "query: "). |  |
@@ -1518,7 +1525,7 @@ and carries on.
 | `REPOWISE_GIT_INDEX_TIMEOUT_S` | `120` | > 0 | Seconds one file's git history lookup may take. |
 | `REPOWISE_GIT_SCOPE` | `module` |  | Set to repo to index the whole repository's history when indexing one module. |
 | `REPOWISE_GIT_WINDOW_ANCHOR` | unset |  | Set to now to measure git windows (recent churn, prior defects, blame age) from today instead of from the indexed commit's date. |
-| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines. |
+| `REPOWISE_GRAMMAR_DIR` | unset |  | Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines with no `repowise-grammars` wheel. Takes precedence over the wheel. |
 | `REPOWISE_WORKTREE_FALLBACK` | on | on unless `0`, `false`, `no`, `off` | Let a git worktree read its main checkout's index; 0 turns it off. |
 | `REPOWISE_INDEX_INFORMATION_FLOOR` | `0` | >= 0 | Least characters of real prose a wiki page needs to be found by semantic search. Shorter pages stay readable, just not in that search. 0 is off. |
 <!-- END GENERATED settings:env-indexing -->

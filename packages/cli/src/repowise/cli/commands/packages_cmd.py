@@ -21,9 +21,15 @@ from repowise.cli.helpers import console, repo_index_session, resolve_command_ta
 from repowise.cli.output import emit_json, format_option
 
 _NO_INDEX = "No index found for this repository; run `repowise init` first."
-_NO_DOCUMENT = (
-    "No advisory document imported; run `repowise packages import <file>` "
+_IMPORT_HINT = (
+    "Run `repowise packages import <file>` "
     "(OSV-Scanner JSON works best: its versions are already resolved)."
+)
+_NO_DOCUMENT = f"No advisory document imported. {_IMPORT_HINT}"
+#: The stored or just-imported document only lists packages.
+_NOT_JUDGED = (
+    "The imported {format} document lists packages and no vulnerabilities, so no package was "
+    "checked. Import OSV JSON, OSV-Scanner output, or CycloneDX with a `vulnerabilities` section."
 )
 
 
@@ -187,10 +193,26 @@ def packages_import(file: str, repo: str | None, fmt: str) -> None:
         console.print(
             f"[dim]{escape(row['name'])} ({escape(ids)}): not declared or imported here.[/dim]"
         )
+    _print_import_notes(result)
+    console.print(f"[dim]{escape(result['method'])}.[/dim]")
+
+
+def _print_import_notes(result: dict[str, Any]) -> None:
+    """What the import left out, and whether it checked anything."""
+    from rich.markup import escape
+
     clear = sum(len(row.get("not_affected", ())) for row in result["matched"])
     if clear:
         console.print(f"{clear} advisory match(es) left out: the pinned version is outside the range.")
-    console.print(f"[dim]{escape(result['method'])}.[/dim]")
+    if result["cleared"]:
+        console.print(
+            f"{result['cleared']} advisory match(es) left out: the document marks them "
+            "not affected, false positive or resolved."
+        )
+    if not result["stored"]:
+        console.print("[yellow]The file names no package, so the last imported document was kept.[/yellow]")
+    elif not result["judges"]:
+        console.print(f"[yellow]{escape(_NOT_JUDGED.format(format=result['format']))}[/yellow]")
 
 
 def _advisory_cell(a: dict[str, Any]) -> str:
@@ -229,18 +251,31 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     Tiers: package_called (a function production code reaches calls into the
     package, at the call site shown; Python and Java), imported (shipping code imports
     it), unknown (no shipping import found; it may still come through another
-    dependency, so it ranks with imported). Exits 2 when no advisory document
-    was imported.
+    dependency, so it ranks with imported). Exits 2 when nothing was checked: no
+    document was imported, or it only lists packages (an SBOM).
     """
+    from repowise.core.inventory.advisories import load_advisories
     from repowise.core.inventory.advisory_tiers import tier_advisories
 
     root = _repo_root(repo)
-    rows = run_async(_with_index(root, lambda s, rid: tier_advisories(s, rid, root)))
-    if rows is None:
-        click.echo(_NO_DOCUMENT, err=True)
+
+    async def read(session: Any, rid: str) -> tuple[list[Any], str | None]:
+        """The tiered advisories, and why nothing was checked when nothing was."""
+        rows = await tier_advisories(session, rid, root)
+        if rows:
+            return rows, None
+        stored = await load_advisories(session, rid)
+        if stored is None:
+            return [], _NO_DOCUMENT
+        return [], None if stored.judges else _NOT_JUDGED.format(format=stored.format)
+
+    rows, unchecked = run_async(_with_index(root, read))
+    if unchecked:
+        click.echo(unchecked, err=True)
         raise SystemExit(2)
     # The gate reads every stored advisory; --tier only narrows the listing.
     failing = fail_on != "never" and any(r.rank <= _TIER_RANK[fail_on] for r in rows)
+    total = len(rows)
     if min_tier is not None:
         rows = [r for r in rows if r.rank <= _TIER_RANK[min_tier]]
     if fmt == "json":
@@ -248,19 +283,23 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     elif fmt == "sarif":
         emit_json(_vulns_sarif(rows))
     else:
-        _print_vulns(rows)
+        _print_vulns(rows, hidden=total - len(rows))
     if failing:
         raise SystemExit(1)
 
 
-def _print_vulns(rows: list[Any]) -> None:
+def _print_vulns(rows: list[Any], hidden: int = 0) -> None:
     from collections import Counter
 
     from rich.markup import escape
     from rich.table import Table
 
     if not rows:
-        console.print("No stored advisory applies to the versions in use.")
+        console.print(
+            f"No advisory at this tier; {hidden} at a weaker one (drop --tier to list them)."
+            if hidden
+            else "No advisory in the imported document applies to the versions in use."
+        )
         return
     table = Table("Tier", "Package", "Advisory", "Where")
     for r in rows:
@@ -379,5 +418,5 @@ def _print_check(doc: dict[str, Any]) -> None:
         console.print(f"Imported in {doc['files']} file(s).")
     if doc["verdict"] == "unknown_no_source":
         console.print(
-            f"[dim]No stored advisory document names it. {escape(_NO_DOCUMENT)}[/dim]"
+            f"[dim]No stored advisory document checks it. {escape(_IMPORT_HINT)}[/dim]"
         )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -18,9 +19,10 @@ from pathlib import Path
 import click
 from rich.markup import escape
 
-from repowise.cli.errors import failed_exit
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import console
 from repowise.core.fs_walk import walk_repo
+from repowise.core.platform.offline import OFFLINE_ENV, is_offline
 
 MANIFEST_NAME = "MANIFEST"
 
@@ -51,7 +53,7 @@ def offline_group() -> None:
     "--platform",
     "platform_tag",
     default=None,
-    help="pip --platform for the wheelhouse, e.g. manylinux2014_x86_64. Default: this machine.",
+    help="Target platform for the wheelhouse, e.g. manylinux_2_34_x86_64. Default: this machine.",
 )
 @click.option(
     "--python-version",
@@ -67,6 +69,12 @@ def bundle_command(
     python_version: str | None,
 ) -> None:
     """Stage grammars, the embedding model, the web UI and wheels into DIRECTORY."""
+    if is_offline():
+        raise reasoned_error(
+            f"offline bundle downloads what it stages, and {OFFLINE_ENV} is set.",
+            reason="bundle_incomplete",
+            next_step="unset it and run this on a machine with network access",
+        )
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     steps = [
@@ -138,6 +146,7 @@ def _stage_web(target: Path) -> _Step:
         WEB_TARBALL,
         WEB_VERSION_FILE,
         fetch_web_tarball,
+        shown_source,
         web_bundle_source,
     )
 
@@ -150,7 +159,7 @@ def _stage_web(target: Path) -> _Step:
     error = fetch_web_tarball(source, partial, __version__)
     if error is not None:
         partial.unlink(missing_ok=True)
-        return _Step("web UI", "FAIL", f"{source}: {error}")
+        return _Step("web UI", "FAIL", f"{shown_source(source)}: {error}")
     partial.replace(dest)
     (target / WEB_VERSION_FILE).write_text(__version__, encoding="utf-8")
     return _Step("web UI", "OK", f"{WEB_TARBALL} for {__version__}", {WEB_BUNDLE_ENV: str(target)})
@@ -165,8 +174,8 @@ def _stage_wheels(
     spec = f"repowise[{extras}]=={__version__}" if extras else f"repowise=={__version__}"
     cmd = [sys.executable, "-m", "pip", "download", spec, "-d", str(target)]
     cmd.append("--only-binary=:all:")
-    if platform_tag:
-        cmd += ["--platform", platform_tag]
+    for tag in _pip_platforms(platform_tag):
+        cmd += ["--platform", tag]
     if python_version:
         cmd += ["--python-version", python_version]
     # pip's own progress shows: a full resolve takes minutes.
@@ -182,6 +191,26 @@ def _stage_wheels(
         # pip evaluates dependency markers (python_version < ...) on this interpreter.
         detail += f". Dependency markers were read for this Python, so run with {python_version}"
     return _Step("wheels", "OK", detail)
+
+
+def _pip_platforms(tag: str | None) -> list[str]:
+    """*tag*, plus the older glibc tags a ``manylinux_2_N`` machine also installs.
+
+    pip matches only the tags it is given, and the wheels repowise needs are
+    built for different glibc versions, so one tag never resolves them all.
+    """
+    if not tag:
+        return []
+    match = re.fullmatch(r"manylinux_2_(\d+)_(\w+)", tag)
+    if match is None:
+        return [tag]
+    newest, arch = int(match[1]), match[2]
+    # x86 wheels go back to glibc 2.5, every other architecture starts at 2.17.
+    oldest = 5 if arch in ("x86_64", "i686") else 17
+    tags = [tag] + [f"manylinux_2_{n}_{arch}" for n in range(newest - 1, oldest - 1, -1)]
+    if newest >= 17:
+        tags.append(f"manylinux2014_{arch}")  # pip adds manylinux2010 and manylinux1 to it
+    return tags
 
 
 def write_manifest(directory: Path) -> int:
