@@ -2878,7 +2878,9 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         # The cost of a --full catch-up is planned from the copied index, which
         # a dry run does not make, so it is named rather than priced.
         then = (
-            "then rebuilt in full, model-written pages included" if opts.full else "then caught up"
+            "then rebuilt in full, pages written by a model included"
+            if opts.full
+            else "then caught up"
         )
         console.print(
             f"[yellow]Dry run: this worktree's index would be copied from its base "
