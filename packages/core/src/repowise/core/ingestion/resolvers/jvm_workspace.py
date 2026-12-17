@@ -157,6 +157,28 @@ _JAVA_LANG_TYPES = frozenset({
     "Override", "Deprecated", "SuppressWarnings", "FunctionalInterface", "SafeVarargs",
 })
 
+# Every public top-level type of ``java.lang`` from Java 8 to 21, which a Java
+# file names without an import. ``_JAVA_LANG_TYPES`` above is the subset the
+# graph's same-package pass skips; widening that one would move edges.
+JAVA_LANG_IMPLICIT_TYPES = _JAVA_LANG_TYPES | frozenset({
+    "Appendable", "CharSequence", "Readable", "ClassLoader", "ClassValue", "Compiler",
+    "InheritableThreadLocal", "Module", "ModuleLayer", "Package", "ProcessHandle",
+    "RuntimePermission", "SecurityManager", "StackTraceElement", "StackWalker",
+    "StrictMath", "ThreadGroup", "ThreadLocal",
+    "ArrayIndexOutOfBoundsException", "ArrayStoreException",
+    "EnumConstantNotPresentException", "IllegalAccessException", "IllegalCallerException",
+    "IllegalMonitorStateException", "IllegalThreadStateException", "InstantiationException",
+    "LayerInstantiationException", "MatchException", "NegativeArraySizeException",
+    "NoSuchFieldException", "NoSuchMethodException", "NumberFormatException",
+    "ReflectiveOperationException", "TypeNotPresentException", "WrongThreadException",
+    "AbstractMethodError", "AssertionError", "BootstrapMethodError", "ClassCircularityError",
+    "ClassFormatError", "ExceptionInInitializerError", "IllegalAccessError",
+    "IncompatibleClassChangeError", "InstantiationError", "InternalError", "LinkageError",
+    "NoClassDefFoundError", "NoSuchFieldError", "NoSuchMethodError", "OutOfMemoryError",
+    "StackOverflowError", "ThreadDeath", "UnknownError", "UnsatisfiedLinkError",
+    "UnsupportedClassVersionError", "VerifyError", "VirtualMachineError",
+})
+
 
 @dataclass(frozen=True)
 class JvmPackage:

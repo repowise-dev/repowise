@@ -28,7 +28,8 @@ import hmac
 import inspect
 import logging
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -80,6 +81,16 @@ SHARED_KEY_PRINCIPAL = Principal(id="shared-key", kind="shared-key")
 #: The principal a tool is running for (MCP HTTP and chat), so a tool that
 #: lists repos can filter to its scope. None outside an authenticated call.
 current_principal: ContextVar[Principal | None] = ContextVar("current_principal", default=None)
+
+
+@contextmanager
+def acting_as(principal: Principal | None) -> Iterator[None]:
+    """Run the block as *principal*, so the tools in it keep to its scope."""
+    reset = current_principal.set(principal)
+    try:
+        yield
+    finally:
+        current_principal.reset(reset)
 
 
 @runtime_checkable

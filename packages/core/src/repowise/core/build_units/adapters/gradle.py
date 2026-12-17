@@ -13,6 +13,8 @@ An edge declared inside a property-gated branch
 (``when (testMode) { KSP -> "kspTest"(project(":x")) }``) is kept: an edge
 any build mode declares counts, and a static reader does not evaluate
 properties.
+Facts are the Java level and Spring versions the project's build script
+declares (:class:`~repowise.core.ingestion.external_systems.gradle.DeclaredJvmVersions`).
 Ceiling: type-safe accessors (``projects.core``) and dependencies added by a
 convention plugin are not read; reading Gradle's own model export is the
 upgrade path.
@@ -25,7 +27,8 @@ import re
 from pathlib import Path
 
 from repowise.core.build_units.adapters import Found
-from repowise.core.build_units.model import BuildUnit
+from repowise.core.build_units.model import BuildUnit, UnitFacts
+from repowise.core.ingestion.external_systems.gradle import DeclaredJvmVersions
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.jvm_gradle import (
     JvmGradleProject,
@@ -68,8 +71,9 @@ def _src_dirs(project: JvmGradleProject) -> set[str]:
     return {d for d in dirs if d != ".." and not d.startswith("../")}
 
 
-def _unit(project_path: str, root: str, repo: Path) -> BuildUnit:
+def _unit(project_path: str, root: str, repo: Path, versions: DeclaredJvmVersions) -> BuildUnit:
     script = _read_build_script(repo / root)
+    java, frameworks = versions.read(repo / root)
     return BuildUnit(
         id=f"gradle:{project_path}",
         ecosystem="gradle",
@@ -78,6 +82,7 @@ def _unit(project_path: str, root: str, repo: Path) -> BuildUnit:
         manifest=_manifest(repo, root),
         source="gradle",
         deps=tuple({f"gradle:{path}" for path in _PROJECT_DEP_RE.findall(script)}),
+        facts=UnitFacts(runtimes=(java,) if java else (), frameworks=frameworks),
     )
 
 
@@ -107,13 +112,14 @@ def units(ctx: ResolverContext) -> Found:
         return Found([])
 
     listed = _listed_files(projects, ctx.sorted_paths)
+    versions = DeclaredJvmVersions(ctx.repo_path)
     claims = [
-        (_unit(_project_path(project), project.root_dir, ctx.repo_path), tuple(files))
+        (_unit(_project_path(project), project.root_dir, ctx.repo_path, versions), tuple(files))
         for project, files in zip(projects, listed, strict=True)
     ]
     has_root_script = any((ctx.repo_path / name).is_file() for name in _BUILD_SCRIPTS)
     if has_root_script and all(project.root_dir for project in projects):
-        claims.append((_unit(":", "", ctx.repo_path), ()))
+        claims.append((_unit(":", "", ctx.repo_path, versions), ()))
     # The settings script was read and is no unit of its own.
     ruled_out = frozenset(name for name in _SETTINGS if (ctx.repo_path / name).is_file())
     return Found(claims, ruled_out)

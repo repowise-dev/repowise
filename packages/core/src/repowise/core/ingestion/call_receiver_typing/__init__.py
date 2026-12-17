@@ -86,6 +86,7 @@ from ._shared import (  # noqa: F401
 )
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
+from .csharp import CSharpTypeVisibility
 from .framework import FrameworkReceiverTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
@@ -364,6 +365,7 @@ def _rebinds_global(text: str, name: str) -> bool:
 
 
 class ReceiverTypingMixin(
+    CSharpTypeVisibility,
     JavaTypeVisibility,
     PythonReturnTypes,
     GoReturnTypes,
@@ -387,6 +389,8 @@ class ReceiverTypingMixin(
         # {file: {(line, receiver, target): call site}}, for the calls above.
         self._call_sites: dict[str, dict[tuple[int, str | None, str], CallSite]] = {}
         self._symbol_spans: dict[str, dict[str, tuple[int, int]]] = {}
+        # {C# file: its namespace declarations}, kept for every file asked about.
+        self._csharp_namespace_spans: dict[str, list[tuple[int, int, str]]] = {}
         self._body_types: dict[tuple[str, str], dict[str, str | None]] = {}
         self._field_types: dict[str, dict[str, dict[str, str | None]]] = {}
         # {file: {class_id: {field: type}}} for fields held through an Arc/Rc.

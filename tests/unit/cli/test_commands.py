@@ -574,7 +574,7 @@ class TestBuildRepoGraph:
 
         monkeypatch.setattr(
             "repowise.core.ingestion.tech_stack.detect_tech_stack",
-            lambda _p: [],
+            lambda _p, _units=None: [],
         )
 
         calls: list = []

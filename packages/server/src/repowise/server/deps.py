@@ -14,9 +14,11 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, Security
+from fastapi import HTTPException, Query, Request, Security
+from fastapi.dependencies.models import Dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -253,17 +255,64 @@ def request_action(request: Request) -> Action:
     return Action.READ if request.method in _READ_METHODS else Action.WRITE
 
 
+def declares_query_repo(dependant: Dependant) -> bool:
+    """Whether a route, or a dependency of it, declares a ``repo_id`` query parameter."""
+    return any(p.alias == "repo_id" for p in dependant.query_params) or any(
+        declares_query_repo(d) for d in dependant.dependencies
+    )
+
+
+def _route_repo_id(request: Request) -> str | None:
+    """The repo this route acts on: ``repo_id`` from the path, or from the query
+    when the route declares that parameter or checks its own output
+    (:data:`_SCOPE_FILTERED_ROUTES`). On any other route the handler ignores a
+    ``repo_id`` in the query, so it names nothing."""
+    in_path = request.path_params.get("repo_id")
+    if in_path:
+        return in_path
+    route = request.scope.get("route")
+    dependant = getattr(route, "dependant", None)
+    if (request.method, getattr(route, "path", None)) not in _SCOPE_FILTERED_ROUTES and (
+        dependant is None or not declares_query_repo(dependant)
+    ):
+        return None
+    return request.query_params.get("repo_id")
+
+
+#: ``repo_id`` in the query of a route that names its object another way (a page
+#: id, a JSON body): it routes the session in a workspace, and a repo-scoped
+#: caller must send it. The handler checks the object belongs to that repo.
+RoutingRepoId = Annotated[
+    str | None,
+    Query(
+        alias="repo_id",
+        description="Repository to act in. Routes to its database in workspace mode, "
+        "and is required for a repository-scoped credential.",
+    ),
+]
+
+
+async def repo_identifiers(session: AsyncSession, repo: Any) -> tuple[str, ...]:
+    """The forms a scope may list *repo* by: its id, and its stored name unless
+    that is the id of another repository (names are free text)."""
+    from repowise.core.persistence import crud
+
+    if repo.name == repo.id or await crud.get_repository(session, repo.name) is not None:
+        return (repo.id,)
+    return (repo.id, repo.name)
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
-    """The id plus the stored name, so a scope may list either."""
+    """:func:`repo_identifiers` of the repo stored as *repo_id*, or the id alone."""
     from repowise.core.persistence import crud
 
     try:
         factory = resolve_session_factory(request.app.state, repo_id)
         async with get_session(factory) as session:
             repo = await crud.get_repository(session, repo_id)
+            return await repo_identifiers(session, repo) if repo is not None else (repo_id,)
     except Exception:
-        repo = None
-    return (repo_id, repo.name) if repo is not None else (repo_id,)
+        return (repo_id,)
 
 
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
@@ -275,7 +324,7 @@ async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
     if not checks_repo_access(principal, authorizer):
         return
     action = request_action(request)
-    repo_id = request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    repo_id = _route_repo_id(request)
     if repo_id:
         if authorize_repo(principal, (repo_id,), action, authorizer):
             return
@@ -303,7 +352,7 @@ def scoped_repo_id(request: Request) -> str | None:
     principal = request_principal(request)
     if principal is None or not checks_repo_access(principal):
         return None
-    return request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    return _route_repo_id(request)
 
 
 async def verify_api_key(
