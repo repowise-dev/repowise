@@ -821,14 +821,21 @@ def _exit_pairs(ranges: _Ranges, procedures: list[tuple[str, Node, list[Node]]])
         at = ranges.at(header)
         if at < 0 or ranges.order[at][1] != "paragraph_header":
             continue
-        ends = {ranges.find(f"{name}-EXIT", ranges.order[at][2], at=at)}
-        for node in body:
-            if node.type == "goto_statement":
-                labels = [_label(c) for c in node.named_children if c.type == "label"]
-                ends |= {ranges.find(*label, at=at) for label in labels if _is_exit(label[0])}
+        ends = _exits_jumped_to(ranges, at, body)
+        ends.add(ranges.find(f"{name}-EXIT", ranges.order[at][2], at=at))
         last = max((e for e in ends if e is not None and e > at), default=at)
         inside.update(range(at, last))
     return inside
+
+
+def _exits_jumped_to(ranges: _Ranges, at: int, body: list[Node]) -> set[int | None]:
+    """The exit paragraphs a ``GO TO`` in the body of header *at* names."""
+    ends: set[int | None] = set()
+    for node in body:
+        if node.type == "goto_statement":
+            labels = [_label(c) for c in node.named_children if c.type == "label"]
+            ends |= {ranges.find(*label, at=at) for label in labels if _is_exit(label[0])}
+    return ends
 
 
 def placement(proc: CobolProcedure) -> Placement | None:
