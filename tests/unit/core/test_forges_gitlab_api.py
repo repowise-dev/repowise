@@ -183,6 +183,10 @@ def test_interleaved_first_upserts_keep_the_oldest_own_summary() -> None:
             note_id = int(request.url.path.rsplit("/", 1)[1])
             deleted.append(note_id)
             return httpx.Response(204 if notes.pop(note_id, None) else 404)
+        if request.method == "PUT":
+            note = notes[int(request.url.path.rsplit("/", 1)[1])]
+            note["body"] = json.loads(request.content)["body"]
+            return httpx.Response(200, json=note)
         if request.url.params.get("page") == "2":
             return httpx.Response(200, json=list(notes.values())[3:])
         link = f'<https://gitlab.com{mr_path}?page=2>; rel="next"'
@@ -198,7 +202,8 @@ def test_interleaved_first_upserts_keep_the_oldest_own_summary() -> None:
         assert reconcile_created_note(first, 88814111, 1, marker, older) == older
         # The second pipeline still has its POST response after the first
         # pipeline deleted the duplicate. Its DELETE gets a harmless 404.
-        assert reconcile_created_note(second, 88814111, 1, marker, newer) == older
+        kept = reconcile_created_note(second, 88814111, 1, marker, newer)
+        assert (kept["id"], kept["body"]) == (older["id"], f"{marker}\nB")
 
     assert deleted == [newer["id"], newer["id"]]
     assert set(notes) == {1, 2, 3, older["id"]}
@@ -215,6 +220,8 @@ def test_a_failed_duplicate_cleanup_is_best_effort(capsys) -> None:
             note = _note(2, json.loads(request.content)["body"], author=1001)
             notes.extend([_note(1, marker, author=1001), note])
             return httpx.Response(201, json=note)
+        if request.method == "PUT":
+            return httpx.Response(200, json=notes[0])
         if request.method == "DELETE":
             assert request.url.path.endswith("/notes/2")
             return httpx.Response(403)

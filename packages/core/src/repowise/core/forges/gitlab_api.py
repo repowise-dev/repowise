@@ -128,6 +128,8 @@ def reconcile_created_note(
 ) -> dict[str, Any]:
     """Keep the lowest note ID if concurrent pipelines created the same summary.
 
+    When that is another pipeline's note, it takes this run's text before the
+    new note goes, so the newer result is the one that stays.
     The POST response identifies the token's author. Take a snapshot of all
     matching pages before deleting so deletions do not shift the pagination.
     """
@@ -141,7 +143,10 @@ def reconcile_created_note(
         if type(note.get("id")) is int:
             notes[note["id"]] = note
     oldest_id = min(notes)
-    for note_id in notes.keys() - {oldest_id}:
+    if oldest_id != created_id:
+        notes[oldest_id] = update_note(client, project, mr_iid, oldest_id, created["body"])
+    # This run's own note goes last, so when a delete fails it still exists.
+    for note_id in sorted(notes.keys() - {oldest_id}, key=lambda found: (found == created_id, found)):
         note_path = f"{path}/{note_id}"
         try:
             client.send("DELETE", client.url(note_path), note_path, None, None)

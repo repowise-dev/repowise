@@ -102,7 +102,7 @@ def _reconcile_posted_note(client, project: str, mr_iid: int, marker: str, note:
             err=True,
         )
         return note_id, "Posted"
-    return kept_id, "Posted" if kept_id == note_id else "Kept"
+    return kept_id, "Posted" if kept_id == note_id else "Updated"
 
 
 #: A personal access token that posts the pull-request thread; else the
@@ -263,7 +263,7 @@ def post_bitbucket_comment(
                 previous=lambda found: current_text(client, pr, found, marker),
                 not_ours=NOT_OURS,
             )
-        return answer["id"], created
+        return answer["id"], "Posted" if created else "Updated"
 
     _report("pull-request comment", run)
 
