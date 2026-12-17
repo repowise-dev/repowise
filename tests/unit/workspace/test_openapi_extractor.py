@@ -290,6 +290,69 @@ def test_swagger_20_extracts_providers_with_basepath_definitions_and_body_param(
     assert _field(body.children, "priority").enum_values == ["standard", "express"]
 
 
+def _extract_text(text: str) -> tuple[list[Contract], dict[str, int]]:
+    stats: dict[str, int] = {}
+    rows = OpenApiExtractor().extract(
+        Path("."), "api", files=[("openapi.yaml", ".yaml", text)], stats=stats
+    )
+    return rows, stats
+
+
+_PING = "paths:\n  /owners:\n    get:\n      responses:\n        '204': {description: ok}\n"
+
+
+@pytest.mark.parametrize(
+    ("servers", "expected"),
+    [
+        ("servers:\n  - url: http://localhost:9966/petclinic/api/\n", "/petclinic/api/owners"),
+        ("servers:\n  - url: /api/v1\n", "/api/v1/owners"),
+        (
+            "servers:\n  - url: https://{host}/{base}\n    variables:\n"
+            "      host: {default: example.com}\n      base: {default: v2}\n",
+            "/v2/owners",
+        ),
+        (
+            "servers:\n  - url: https://api.example.com/v3\n  - url: http://localhost:8080/v3\n",
+            "/v3/owners",
+        ),
+        ("servers:\n  - url: https://api.example.com\n", "/owners"),
+        ("", "/owners"),
+    ],
+)
+def test_openapi_3_paths_sit_under_the_servers_base_path(servers: str, expected: str) -> None:
+    rows, stats = _extract_text("openapi: 3.0.3\n" + servers + _PING)
+
+    assert rows[0].contract_id == f"http::GET::{expected}"
+    assert rows[0].meta["schema_operation_pointer"] == "#/paths/~1owners/get"
+    assert "openapi_reason_servers_base_ambiguous" not in stats
+
+
+def test_servers_that_disagree_leave_paths_at_the_root() -> None:
+    servers = "servers:\n  - url: https://a.example.com/v1\n  - url: https://b.example.com/v2\n"
+    rows, stats = _extract_text("openapi: 3.0.3\n" + servers + _PING)
+
+    assert rows[0].contract_id == "http::GET::/owners"
+    assert stats["openapi_reason_servers_base_ambiguous"] == 1
+
+
+def test_merge_matches_a_code_route_declared_without_the_servers_base() -> None:
+    spec = _extract_text("openapi: 3.0.3\nservers:\n  - url: /api\n" + _PING)[0][0]
+    code = Contract(
+        repo="api",
+        contract_id="http::GET::/owners",
+        contract_type="http",
+        role="provider",
+        file_path="src/owners.py",
+        symbol_name="list_owners",
+        confidence=0.9,
+    )
+
+    merged = merge_openapi_providers([code, spec], {})
+
+    assert merged == [code]
+    assert code.schema == spec.schema
+
+
 def test_malformed_union_and_excessive_parse_depth_become_diagnostics() -> None:
     malformed_union = """
 openapi: 3.1.0
