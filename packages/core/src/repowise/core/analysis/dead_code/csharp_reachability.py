@@ -591,6 +591,8 @@ def scanned_implementations(
     }
     if TAG_HELPER_CONTRACT in bases:
         export_attr_names |= _TAG_HELPER_ATTRIBUTES
+    if scans.by_interface:
+        bases |= {data.get("name") or "" for data in types if data.get("kind") == "interface"}
     classes = [data for data in types if _is_concrete_class(data)]
     out = {
         _class_key(d)

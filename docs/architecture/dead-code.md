@@ -163,7 +163,10 @@ only at `>= 0.7` with no risk factor.
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
   FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and
   tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
-  as an assembly registration asks (`t.Name.EndsWith("Repository")`). A view
+  as an assembly registration asks (`t.Name.EndsWith("Repository")`). When a container
+  registers an assembly's classes under the interfaces they implement
+  (`RegisterMany(assemblies)`, `AsImplementedInterfaces()`), a class implementing
+  any interface of the repository is live. A view
   names `CategoryMenuViewComponent` as `"CategoryMenu"` or
   `<vc:category-menu>`, from any project, since MVC finds a view component in
   every loaded module, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand

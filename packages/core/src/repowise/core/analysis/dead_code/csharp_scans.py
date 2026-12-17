@@ -99,6 +99,11 @@ _SUFFIX_CALL = re.compile(r"\bName\s*\.\s*EndsWith\s*\(")
 #: ``GetTypes()``.
 _SUFFIX_FILTER = re.compile(r"""\bName\s*\.\s*EndsWith\s*\(\s*"(\w+)\"""")
 _TYPE_REGISTRATION = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses)\b")
+#: A registration of an assembly's classes under the interfaces they implement:
+#: Autofac and Scrutor ``.AsImplementedInterfaces()``, and DryIoc
+#: ``container.RegisterMany(assemblies, ...)`` (``RegisterMany<T>()`` is one type).
+_INTERFACE_REGISTRATION = re.compile(r"\bAsImplementedInterfaces\s*\(|\bRegisterMany\s*\((?!\s*\))")
+_INTERFACE_HINT = re.compile(rb"AsImplementedInterfaces|RegisterMany")
 #: An instance created from a type held in a variable and cast to the contract
 #: it must meet: ``(IPlugin)Activator.CreateInstance(type)`` or ``... as
 #: IPlugin``. The type is computed (``assembly.GetType(name)``), so every class
@@ -209,6 +214,9 @@ class Scans(NamedTuple):
     types: frozenset[str]
     #: Class-name endings an assembly's types are registered by.
     suffixes: tuple[str, ...]
+    #: Whether a container registers every class of an assembly under each
+    #: interface it implements, so a class implementing any is reachable.
+    by_interface: bool = False
 
 
 def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
@@ -220,7 +228,12 @@ def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
     if any(_loads_tag_helpers(blob) for path, blob in run if path.endswith(VIEW_SUFFIXES)):
         types.add(TAG_HELPER_CONTRACT)
     suffixes = {suffix for source in sources for suffix in _registered_suffixes(source)}
-    return Scans(frozenset(types), tuple(sorted(suffixes)))
+    by_interface = any(
+        _INTERFACE_REGISTRATION.search(source.code)
+        for source in sources
+        if _INTERFACE_HINT.search(source.blob)
+    )
+    return Scans(frozenset(types), tuple(sorted(suffixes)), by_interface)
 
 
 def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:

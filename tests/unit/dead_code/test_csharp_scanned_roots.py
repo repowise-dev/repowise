@@ -624,3 +624,25 @@ def test_a_short_component_name_outside_a_view_names_nothing(tmp_path: Path) -> 
     }
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert "MenuViewComponent.cs" in flagged
+
+
+def test_a_container_registering_by_interface_reaches_every_implementation(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Startup.cs": (
+            "namespace App;\npublic class Startup {\n"
+            "    public void Add(IContainer c, Assembly[] all) { c.RegisterMany(all, reuse: Reuse.Singleton); }\n}\n"
+        ),
+        "IJoinProxy.cs": "namespace App;\npublic interface IJoinProxy { }\n",
+        "JoinProxy.cs": "namespace App;\npublic class JoinProxy : IJoinProxy { }\n",
+        "Model.cs": "namespace App;\npublic class Model { }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "JoinProxy.cs" not in flagged and "Model.cs" in flagged
+
+
+def test_registering_one_type_by_interface_reaches_nothing_else() -> None:
+    graph = nx.DiGraph()
+    graph.add_node("S.cs")
+    source = "class S { void M(IContainer c) { c.RegisterMany<Foo>(); } }"
+    assert not read_scans(graph, {"S.cs": source.encode()}).by_interface
