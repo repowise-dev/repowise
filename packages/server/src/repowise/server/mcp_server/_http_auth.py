@@ -339,9 +339,11 @@ async def may_read_workspace(principal: Principal) -> bool:
     if registry is None:
         return not checks_repo_access(principal)
     await registry.ensure_repo_ids()
-    members = _call_targets({"repo": "all"})
     try:
-        members += await asyncio.to_thread(registry.unloaded_members)
+        # Both read member indexes from disk.
+        members = await asyncio.to_thread(
+            lambda: _call_targets({"repo": "all"}) + registry.unloaded_members()
+        )
     except Exception:  # an unreadable member list covers nobody
         logger.warning("workspace_members_unreadable", exc_info=True)
         return False

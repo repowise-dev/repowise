@@ -321,7 +321,7 @@ async def _open_to_repo_scope(request: Request, principal: Principal, action: Ac
     path = getattr(request.scope.get("route"), "path", None) or ""
     if (request.method, path) in _SCOPE_FILTERED_ROUTES:
         return True
-    if action is not Action.READ or not path.startswith("/api/workspace"):
+    if action is not Action.READ or not (path + "/").startswith("/api/workspace/"):
         return False
     # Here, not at the top: it loads the MCP SDK, which the web app starts without.
     from repowise.server.mcp_server._http_auth import may_read_workspace
