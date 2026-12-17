@@ -312,6 +312,23 @@ class DeadCodeAnalyzer:
             csharp_named_files=self._csharp_named_files,
             swift_named_files=self._swift_named_files,
             apex_live_files=self._apex().live,
+            meta_registered_files=self._meta_registered_files(),
+        )
+
+    def _meta_registered_files(self) -> frozenset[str]:
+        """JVM files declaring a symbol a repo meta-annotation registers."""
+        self._framework_meta_annotations("")
+        if not self._meta_annotations:
+            return frozenset()
+        return frozenset(
+            path
+            for path in self._source_map
+            if path.endswith((".java", ".kt"))
+            and (meta := self._framework_meta_annotations(path))
+            and any(
+                _is_framework_registered(sym.get("decorators") or [], meta)
+                for _, sym in self._defined_symbols(path)
+            )
         )
 
     def _apex(self) -> ApexLiveness:
