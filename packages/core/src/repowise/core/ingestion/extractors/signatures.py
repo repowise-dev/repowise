@@ -51,14 +51,14 @@ def build_signature(
         # Rust: return_type field. A bodiless ``function_signature_item`` carries
         # the same ``name`` / ``parameters`` / ``return_type`` fields, so it
         # takes this branch rather than the bare-name fallback at the end.
-        return f"fn {name}{params_text}{_ret(('return_type',))}"
+        return f"fn {name}{_type_parameters(def_node, src)}{params_text}{_ret(('return_type',))}"
     if node_type in ("function_declaration", "generator_function_declaration") or (
         # TS overload signature; Dart's same-named node has no ``parameters`` field.
         node_type == "function_signature" and def_node.child_by_field_name("parameters")
     ):
         # TS/JS use return_type; Go uses result
         returns = _ret(("return_type", "result")) or _kotlin_return(def_node, src)
-        return f"function {_kotlin_receiver(def_node, src)}{name}{params_text}{returns}"
+        return f"function {_kotlin_receiver(def_node, src)}{name}{_type_parameters(def_node, src)}{params_text}{returns}"
     if node_type == "function_signature":
         # Dart: the return type is the unfielded nodes ahead of the name.
         name_node = def_node.child_by_field_name("name")
@@ -150,6 +150,16 @@ def build_signature(
         return f"{name}{params_text}"
     # Fallback
     return f"{name}{params_text}"
+
+
+def _type_parameters(def_node: Node, src: str) -> str:
+    """The declared type parameters (``[Q any]``, ``<T>``), or "" when there are none.
+
+    Go, TypeScript and Rust expose them as the ``type_parameters`` field. Kotlin's
+    are an unfielded child, so they are not read here.
+    """
+    node = def_node.child_by_field_name("type_parameters")
+    return node_text(node, src) if node is not None else ""
 
 
 def _csharp_member_signature(node_type: str, name: str, node: Node, src: str) -> str | None:
