@@ -370,3 +370,12 @@ class TestQualifiedNames:
         assert not g.has_edge("src/Web/User.cs", "src/B/Thing.cs")
         # Bound to ``Acme.Core.Thing``, so not the own-namespace ``Thing`` either.
         assert not g.has_edge("src/Web/User.cs", "src/Web/Thing.cs")
+
+    def test_qualified_name_of_the_own_namespace_keeps_the_same_namespace_hint(self) -> None:
+        texts = {
+            "src/Order.cs": "namespace Acme.Core;\npublic class Order {}\n",
+            "src/Svc.cs": "namespace Acme.Core;\npublic class Svc { Acme.Core.Order o; }\n",
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
+        assert g["src/Svc.cs"]["src/Order.cs"]["hint_source"] == "same_namespace"

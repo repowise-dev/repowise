@@ -234,32 +234,39 @@ def _qualified_refs(
 
     Blanking keeps the bare-name scan from reading a bound name's last segment
     as a type of the file's own scope. A name two files declare binds but
-    links to neither, as in the other tiers.
+    links to neither, as in the other tiers. A type of the file's own
+    namespace keeps the same-namespace hint, so the edge stays cohesion.
     """
     positions = namespace_positions(text)
     starts = [start for start, _ in positions]
     found: dict[str, tuple[list[str], str]] = {}
-    chars = list(text)
+    spans: list[tuple[int, int]] = []
     for match in _QUALIFIED_RE.finditer(text):
         segments = match.group(2).split(".")
-        if match.group(1):
-            levels = [""]
-        else:
-            at = bisect_right(starts, match.start())
-            levels = enclosing_namespaces(positions[at - 1][1] if at else "")
-        bound = names.bind(segments, levels, imported)
+        at = bisect_right(starts, match.start())
+        own = positions[at - 1][1] if at else ""
+        bound = names.bind(segments, [""] if match.group(1) else enclosing_namespaces(own), imported)
         if bound is None:
             continue
         namespace, name, used = bound
-        begin = match.start(2)
-        end = begin + len(".".join(segments[:used]))
-        chars[begin:end] = " " * (end - begin)
+        spans.append((match.start(2), match.start(2) + len(".".join(segments[:used]))))
         files = names.declarers(namespace, name)
         if len(files) == 1 and files[0] != path:
-            listed, _ = found.setdefault(files[0], ([], _QUALIFIED_HINT))
+            hint = SAME_NAMESPACE_HINT if namespace == own else _QUALIFIED_HINT
+            listed, _ = found.setdefault(files[0], ([], hint))
             if name not in listed:
                 listed.append(name)
-    return found, "".join(chars)
+    return found, _blank(text, spans)
+
+
+def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with each ``(start, end)`` span replaced by spaces."""
+    if not spans:
+        return text
+    chars = list(text)
+    for begin, end in spans:
+        chars[begin:end] = " " * (end - begin)
+    return "".join(chars)
 
 
 def resolve_csharp_same_namespace_refs(
