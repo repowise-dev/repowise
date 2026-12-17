@@ -74,9 +74,9 @@ from ..complexity.cobol import (
     _Ranges,
 )
 from ..dataflow.gating import is_flagged
-from ..duplication.detector import union_line_count
 from ..dataflow.parsing import parse_source
 from ..dataflow.slice import Extraction
+from ..duplication.detector import union_line_count
 from .anchors import Scope, Source
 
 if TYPE_CHECKING:
