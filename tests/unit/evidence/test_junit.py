@@ -119,6 +119,26 @@ def test_other_xml_is_not_junit() -> None:
     assert detect_profile_format(b'<?xml version="1.0"?><coverage line-rate="1"/>') is None
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_junit_is_detected_and_read(encoding: str) -> None:
+    xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<testsuite><testcase name="adds" time="1"/></testsuite>'
+    )
+    bom = b"\xff\xfe" if encoding == "utf-16-le" else b"\xfe\xff"
+    data = bom + xml.encode(encoding)
+
+    assert detect_profile_format(data) == "junit"
+    (entry,) = _doc(data).entries
+    assert entry["test_id"] == "adds"
+    assert entry["duration_s"] == 1.0
+    assert entry["outcome"] == "passed"
+
+
+def test_utf16_unrelated_xml_is_not_detected_as_junit() -> None:
+    assert detect_profile_format('<?xml version="1.0"?><coverage/>'.encode("utf-16")) is None
+
+
 def test_pytest_cases_keep_their_classname_until_placed() -> None:
     doc = _doc(PYTEST_XUNIT2)
 
@@ -146,6 +166,47 @@ def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
     # never takes the crate's tests.
     placed = place_test_entries(doc, ["src/nx.rs", "src/lib.rs", "src/cart.rs", "tests/basic.rs"])
     assert [e.get("test_file") for e in placed.entries] == [None, None, None]
+
+
+def test_combined_nextest_reports_stay_unplaced_with_same_stem_decoy() -> None:
+    first = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    second = b"""<testsuites name="nextest-run">
+      <testsuite name="cart">
+        <testsuite name="nested"><testcase name="removes" classname="cart" time="1"/></testsuite>
+      </testsuite>
+    </testsuites>"""
+
+    single_placed = place_test_entries(_doc(first), ["src/cart.rs"])
+    assert [e.get("test_file") for e in single_placed.entries] == [None]
+
+    combined = junit.combine([first, second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(combined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+    # Re-combining preserves the per-suite nextest marker.
+    recombined = junit.combine([junit.combine([first]), second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(recombined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+
+
+def test_combined_mixed_nextest_and_ordinary_junit_keeps_ordinary_placement() -> None:
+    nextest = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    ordinary = b"""<testsuites>
+      <testsuite name="pytest">
+        <testcase classname="tests.test_cart.TestCart" name="test_adds" time="0.5"/>
+      </testsuite>
+    </testsuites>"""
+
+    combined = junit.combine([nextest, ordinary])
+    placed = place_test_entries(_doc(combined), ["src/cart.rs", "tests/test_cart.py"])
+    assert [e.get("test_file") for e in placed.entries] == [None, "tests/test_cart.py"]
 
 
 def test_a_case_that_names_its_file_gets_a_path_id() -> None:

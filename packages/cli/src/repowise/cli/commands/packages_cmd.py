@@ -249,7 +249,7 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     """Each stored advisory, tiered by how close production code comes to it.
 
     Tiers: package_called (a function production code reaches calls into the
-    package, at the call site shown; Python), imported (shipping code imports
+    package, at the call site shown; Python and Java), imported (shipping code imports
     it), unknown (no shipping import found; it may still come through another
     dependency, so it ranks with imported). Exits 2 when nothing was checked: no
     document was imported, or it only lists packages (an SBOM).
