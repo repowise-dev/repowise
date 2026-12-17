@@ -655,3 +655,66 @@ class C:
     c = _classes("python", source, "c.py")["C"]
     # ``__init__`` touches only ``a``: it joined nothing, so both clusters count.
     assert c.lcom4 == 2
+
+
+def test_a_method_named_like_its_class_still_links():
+    source = """
+class C {
+    int a, b, c, d;
+    int C() { return a + b + c + d; }
+    int f() { return a + b; }
+    int g() { return a * b; }
+    int h() { return c + d; }
+    int i() { return c * d; }
+}
+"""
+    assert _classes("java", source, "C.java")["C"].lcom4 == 1
+
+
+def test_a_python_method_named_like_its_class_still_links():
+    source = """
+class C:
+    def C(self):
+        return self.a + self.b + self.c + self.d
+    def f(self):
+        return self.a + self.b
+    def h(self):
+        return self.c + self.d
+"""
+    assert _classes("python", source, "c.py")["C"].lcom4 == 1
+
+
+def test_a_constructor_that_initialises_through_setters_bridges_like_one_that_assigns():
+    source = """
+class C:
+    def __init__(self):
+        self.set_a()
+        self.set_b()
+    def set_a(self):
+        self.a = 1
+    def get_a(self):
+        return self.a
+    def set_b(self):
+        self.b = 1
+    def get_b(self):
+        return self.b
+"""
+    assert _classes("python", source, "c.py")["C"].lcom4 == 1
+
+
+def test_a_class_template_out_of_line_constructor_links_nothing():
+    source = """
+template<class T>
+struct C {
+    int a, b, c, d;
+    C();
+    int f() { return a+b; }
+    int g() { return a*b; }
+    int h() { return c+d; }
+    int i() { return c*d; }
+};
+
+template<class T>
+C<T>::C() { a=b=c=d=1; }
+"""
+    assert _classes("cpp", source, "c.hpp")["C"].lcom4 == 2

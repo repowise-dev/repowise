@@ -563,21 +563,31 @@ def _class_member_refs(
     )
 
 
-def _constructor_indices(method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap) -> frozenset[int]:
+def _constructor_indices(
+    method_nodes: list[Node], method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[int]:
     """Indices of the methods that construct the class, as LCOM4 leaves them out.
 
     A constructor assigns every field it is handed, so linking through it joins
     every method into one component, and a class built by constructor injection
     always read LCOM4 1. LCOM4 (Hitz and Montazeri) and TCC (Bieman and Kang)
-    leave constructors out for this reason. A name-pattern constructor (Go
-    ``NewX``, Rust ``new`` / ``from_x``) is a free function with no receiver, so
-    a method of that name that reads its fields is an ordinary method.
+    leave constructors out for this reason.
+
+    Only the declaration says so where the language has one: a constructor node
+    kind (Java ``int C()`` is a method) or a reserved name (Python ``__init__``,
+    so ``def C(self)`` is a method). A name-pattern constructor (Go ``NewX``,
+    Rust ``new`` / ``from_x``) is a free function with no receiver, so a method
+    of that name that reads its fields is an ordinary method. C++ has neither
+    and keeps the class-name match.
     """
     pattern = lmap.ctor_name_pattern
+    declared = bool(lmap.ctor_kinds or lmap.ctor_names)
     return frozenset(
         i
-        for i, fc in enumerate(method_fcs)
-        if fc.is_constructor and not (pattern is not None and pattern.fullmatch(fc.name))
+        for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
+        if fc.is_constructor
+        and not (pattern is not None and pattern.fullmatch(fc.name))
+        and (not declared or node.type in lmap.ctor_kinds or fc.name in lmap.ctor_names)
     )
 
 
@@ -606,11 +616,16 @@ def _constructor_bridged(
     constructors: frozenset[int],
     groups: list[CohesionGroup],
 ) -> bool:
-    """Whether a constructor's fields span two or more of *groups*: the
-    components it would have joined had it linked."""
+    """Whether a constructor's fields and calls span two or more of *groups*:
+    the components it would have joined had it linked (``self.a = 1`` and
+    ``self.set_a()`` initialise the same way)."""
     for i in constructors:
         fields = members_per_method[i] - method_names
-        if sum(1 for g in groups if fields.intersection(g.fields)) >= 2:
+        calls = members_per_method[i] & method_names
+        joined = sum(
+            1 for g in groups if fields.intersection(g.fields) or calls.intersection(g.methods)
+        )
+        if joined >= 2:
             return True
     return False
 
@@ -1012,7 +1027,7 @@ def _class_complexity(
         lcom4, field_count, components, tcc = 1, 0, [], 1.0
     else:
         lcom4, field_count, components, tcc = _compute_lcom4(
-            body.methods, method_fcs, lmap, refs, _constructor_indices(method_fcs, lmap)
+            body.methods, method_fcs, lmap, refs, _constructor_indices(body.methods, method_fcs, lmap)
         )
     return ClassComplexity(
         name=cname,
