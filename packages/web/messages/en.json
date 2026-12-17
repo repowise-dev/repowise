@@ -202,6 +202,8 @@
   "errors": {
     "workspaceErrorTitle": "Failed to load the workspace",
     "workspaceErrorFallback": "Could not load workspace data. The backend may be unavailable.",
+    "workspaceAccessTitle": "You can't open the workspace",
+    "workspaceAccessBody": "Workspace pages combine every repository in the workspace, and your sign-in does not cover all of them. Ask an administrator for access to the rest. The repositories you can read are on the dashboard.",
     "settingsErrorTitle": "Failed to load settings",
     "settingsErrorFallback": "Could not load settings. The backend may be unavailable.",
     "notFoundTitle": "Page not found",
