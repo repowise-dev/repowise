@@ -26,6 +26,7 @@ from ...code_origin import path_origin
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
 from ...ingestion.git_indexer.records import _rename_sides
 from ...ingestion.traverser import is_candidate_source_path
+from ...owned_paths import MANAGED_FILES
 from ...support_paths import DOC_EXTENSIONS
 from ..changed_lines import untracked_diffs
 
@@ -327,7 +328,10 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     if not status.strip():
         return False
     for line in status.splitlines():
-        if line.startswith("??") and is_candidate_source_path(line[3:].strip()):
+        path = line[3:].strip()
+        # A managed file (.vscode/mcp.json) is not source, but the user's own
+        # entry in it is their change; the caller drops repowise-only ones.
+        if line.startswith("??") and (is_candidate_source_path(path) or path in MANAGED_FILES):
             return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
