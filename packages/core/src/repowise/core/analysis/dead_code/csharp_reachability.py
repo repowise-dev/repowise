@@ -68,11 +68,11 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 _STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*(?:.*?\*/|.*)|//[^\n]*', re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
-#: Endings a use leaves off: ``[NotNullWhen(...)]`` names
-#: ``NotNullWhenAttribute``, ``Component.InvokeAsync("CategoryMenu")`` names
-#: ``CategoryMenuViewComponent``.
+#: An ending a use leaves off: ``[NotNullWhen(...)]`` names
+#: ``NotNullWhenAttribute``. A view names ``CategoryMenuViewComponent`` as
+#: ``Component.InvokeAsync("CategoryMenu")``, read by :func:`_view_components`.
 _VIEW_COMPONENT = b"ViewComponent"
-_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", _VIEW_COMPONENT)
+_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute",)
 #: ``<vc:category-menu>``, the tag form of a view component.
 _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
 #: ``{wpf:Text Key}`` or, in the default namespace, ``{Text Key}``: XAML names
@@ -357,15 +357,12 @@ def _view_components(blob: bytes) -> set[bytes]:
 
 
 def _written_names(path: str, blob: bytes) -> set[bytes]:
-    """Every identifier *blob* writes.
+    """Every identifier *blob* writes, XAML's ``{local:Text}`` as ``TextExtension`` too.
 
-    A view's ``<vc:my-menu>`` writes ``MyMenu``, and XAML's ``{local:Text}``
-    writes ``TextExtension`` as well as ``Text``.
+    View components are read apart, by :func:`_view_components`.
     """
     names = set(_IDENT.findall(blob))
-    if path.endswith(VIEW_SUFFIXES):
-        names |= _view_components(blob)
-    elif path.endswith(_MARKUP_SUFFIXES):
+    if path.endswith(_MARKUP_SUFFIXES):
         names.update(name + b"Extension" for name in _MARKUP_EXTENSION.findall(blob))
     return names
 
@@ -689,15 +686,16 @@ class _NameIndex:
 
     def _claimable(self, path: str, project: str | None, blob: bytes) -> set[Any]:
         found: set[Any] = set()
-        invoked = _view_components(blob) if path.endswith(VIEW_SUFFIXES) else set()
         for token in _written_names(path, blob) & self.types.keys():
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
-                # MVC finds a view component in every loaded assembly, so a
-                # view names one from a module its project does not reference.
-                components = self.types.get(token + _VIEW_COMPONENT, ()) if token in invoked else ()
                 found.update(self._visible(self.types[token], path, project))
-                found.update(self._visible(list(components), path, project, anywhere=True))
+        if path.endswith(VIEW_SUFFIXES):
+            # MVC finds a view component in every loaded assembly, so a view
+            # invokes one from a module its project does not reference.
+            for name in _view_components(blob):
+                owners = self.types.get(name + _VIEW_COMPONENT, [])
+                found.update(self._visible(owners, path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():
                 found.update(self._visible(self.extensions[token], path, project))

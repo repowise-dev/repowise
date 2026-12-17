@@ -81,7 +81,7 @@ _TYPE_COMPARISON = re.compile(
     r"(?:GetGenericTypeDefinition\s*\(\s*\)|\bBaseType|(?P<param>\b\w+\s*=>\s*\w+))"
     r"\s*==\s*typeof\s*\(\s*(?P<type>[A-Za-z_][\w.]*)"
 )
-_HANDED_TYPE = re.compile(r"\b(\w+)\s*\.\s*\w+\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)")
+_HANDED_TYPE = re.compile(r"\b(\w+)\s*\.\s*(?!Equals\b)\w+\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)")
 #: ``typeof(IFoo<>)`` as an argument. ``typeof(Host).Assembly`` says where to
 #: look, not what for.
 _TYPEOF_ARGUMENT = re.compile(r"\btypeof\s*\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*)?\)(?!\s*\.)")

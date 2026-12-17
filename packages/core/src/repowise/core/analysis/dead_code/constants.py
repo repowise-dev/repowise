@@ -1011,7 +1011,7 @@ _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
 _RUNNER_DIRS: tuple[str, ...] = (".github/workflows/", ".circleci/", ".buildkite/")
 #: Razor views, and the comments in one: what they hold is not rendered.
 VIEW_SUFFIXES: tuple[str, ...] = (".cshtml", ".razor")
-VIEW_COMMENT = re.compile(rb"@\*.*?\*@|<!--.*?-->", re.DOTALL)
+VIEW_COMMENT = re.compile(rb"@\*(?:.*?\*@|.*)|<!--(?:.*?-->|.*)", re.DOTALL)
 _RUNNER_SUFFIXES: tuple[str, ...] = (
     ".sh",
     ".bash",
@@ -1056,6 +1056,8 @@ def is_runner_file(path: str) -> bool:
         or name.endswith(_RUNNER_SUFFIXES)
         or any(f"/{d}" in f"/{path}" for d in _RUNNER_DIRS)
     )
+
+
 # Languages whose imports name a namespace, never a file, so a file no edge
 # reaches is not evidence that nothing uses it: a same-namespace ``new T()``
 # needs no ``using``, and one ``using`` stands for every file of the namespace.

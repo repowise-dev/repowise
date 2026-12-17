@@ -235,9 +235,12 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
 #: A registration call. ``void AddMaps(`` and ``IServiceCollection AddMaps(``
 #: declare a method: only a keyword stands before a call.
 _CALL_RE = re.compile(
-    r"(?:(?<![\w>\]?]\s)|(?<=\bnew\s)|(?<=\breturn\s)|(?<=\bawait\s))"
     r"\b(" + "|".join(sorted({c for d in _DISCOVERIES for c in d.calls})) + r")\s*[<(]"
 )
+#: What a declaration puts before the name: a type (``void``, ``List<T>``,
+#: ``Foo[]``, ``Foo?``). A keyword that leads an expression does not count.
+_DECLARING_TAIL = re.compile(r"[\w>\]?]\s*$")
+_EXPRESSION_KEYWORD = re.compile(r"\b(?:new|return|await)\s*$")
 
 #: A comment or a string literal, blanked so a call written in one is not read
 #: as the registration. Read from the text rather than the parsed call sites,
@@ -261,7 +264,14 @@ def _calls_made(text: str | None) -> set[str]:
     """Registration calls written in *text*'s code, comments and strings excluded."""
     if not text or not _CALL_RE.search(text):
         return set()
-    return set(_CALL_RE.findall(code_text(text)))
+    code = code_text(text)
+    return {match.group(1) for match in _CALL_RE.finditer(code) if _is_call(code, match.start())}
+
+
+def _is_call(code: str, start: int) -> bool:
+    """Whether the name at *start* is called, not declared (``void AddMaps(``)."""
+    before = code[max(0, start - 64) : start]
+    return not _DECLARING_TAIL.search(before) or _EXPRESSION_KEYWORD.search(before) is not None
 
 
 def registered_bases(text: str) -> frozenset[str]:

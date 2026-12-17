@@ -604,3 +604,23 @@ def test_an_abp_dependency_in_either_attribute_spelling_registers() -> None:
     for spelling in ("DependsOn", "DependsOnAttribute"):
         text = f"[{spelling}(typeof(CoreModule))]\npublic class AppModule : AbpModule {{}}\n"
         assert "ITransientDependency" in registered_bases(text)
+
+
+def test_equality_and_declarations_scan_nothing() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    assert (
+        _scans("M void F(Assembly a) { a.GetTypes().Where(t => t.Equals(typeof(Base))); }") == set()
+    )
+    assert registered_bases("public void  AddMaps() { }\n") == frozenset()
+    assert "Profile" in registered_bases("cfg =>  cfg.AddMaps(asm);\n")
+
+
+def test_a_short_component_name_outside_a_view_names_nothing(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Use.cs": "namespace App;\npublic class Use { int Menu = 1; }\n",
+        "MenuViewComponent.cs": "namespace App;\npublic class MenuViewComponent {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "MenuViewComponent.cs" in flagged
