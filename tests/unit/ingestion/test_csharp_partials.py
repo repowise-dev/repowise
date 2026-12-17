@@ -122,6 +122,15 @@ class TestPartialClassEdges:
         assert edge_ab["hint_source"] == "partial_class"
         assert edge_ba and edge_ba["hint_source"] == "partial_class"
 
+    def test_every_split_type_is_named_when_two_share_a_file_pair(self, tmp_path: Path) -> None:
+        for name in ("a.cs", "b.cs"):
+            (tmp_path / name).write_text(
+                "namespace Acme;\npublic partial class Order { }\npublic partial class Invoice { }\n"
+            )
+        graph = _build(tmp_path)
+        split = graph.graph["split_partial_types"]
+        assert sorted(split["a.cs"]) == sorted(split["b.cs"]) == ["Invoice", "Order"]
+
     def test_non_partial_same_names_not_linked(self, tmp_path: Path) -> None:
         (tmp_path / "a.cs").write_text("namespace A;\npublic class Order {}\n")
         (tmp_path / "b.cs").write_text("namespace B;\npublic class Order {}\n")

@@ -118,12 +118,16 @@ def cycle_edges(graph: Any, members: tuple[str, ...]) -> list[tuple[str, str]]:
 def build_split_partial_types(graph: Any) -> dict[str, frozenset[str]]:
     """Each file's ``partial`` type names that have parts in other files.
 
-    Read from the ``partial_class`` edges that link a partial type's files.
-    Both ends count: the linker skips a direction that already had an edge.
+    Read from the names the .NET linker records on the graph, and from the
+    ``partial_class`` edges that link a partial type's files (a graph seeded
+    from an older snapshot holds only those). Both ends count: the linker
+    skips a direction that already had an edge.
     """
     if graph is None:
         return {}
-    out: dict[str, set[str]] = {}
+    out: dict[str, set[str]] = {
+        path: set(names) for path, names in graph.graph.get("split_partial_types", {}).items()
+    }
     for u, v, data in graph.edges(data=True):
         if data.get("hint_source") == "partial_class":
             names = data.get("imported_names") or ()

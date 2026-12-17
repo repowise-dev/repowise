@@ -468,6 +468,14 @@ class ResolveMixin:
                         )
                     if len(rels) < 2:
                         continue
+                    # One edge per file pair holds one name, and a pair that
+                    # already had an edge gets none, so the split names are
+                    # kept on the graph as well (``build_split_partial_types``).
+                    split = self._graph.graph.setdefault("split_partial_types", {})
+                    for rel in rels:
+                        names = split.setdefault(rel, [])  # a list: to_json dumps it
+                        if local_name not in names:
+                            names.append(local_name)
                     for a in rels:
                         for b in rels:
                             if a == b or self._graph.has_edge(a, b):

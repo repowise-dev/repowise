@@ -203,13 +203,13 @@ def _collect_class_body(
 def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
     """Whether a source generator writes another part of this ``partial`` type.
 
-    A ``partial`` member is a declaration the generator completes, and an
-    attribute on a field (``[ObservableProperty]``) asks it to write the
-    property the methods use in the field's place. Neither part is in the
+    A ``partial`` member (method, property, event) is a declaration the
+    generator completes, and an attribute on a field (``[ObservableProperty]``)
+    asks it to write the property the methods use in the field's place. Neither part is in the
     repository, so the cohesion graph would miss the links they make.
     """
     members = [m for child in class_node.children for m in child.children]
-    if any(m.type in lmap.function_kinds and "partial" in _decl_words(m) for m in members):
+    if any(m.type not in lmap.class_kinds and "partial" in _decl_words(m) for m in members):
         return True
     return any(
         c.type == "attribute_list"
