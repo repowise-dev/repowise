@@ -732,7 +732,7 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     "WebServlet", "WebFilter", "WebListener", "WebService", "WebServiceProvider", "Path",
     "Provider", "ApplicationPath", "PreMatching", "ApplicationScoped", "RequestScoped",
     "SessionScoped", "ConversationScoped", "ViewScoped", "Singleton", "Stateless",
-    "Stateful", "MessageDriven", "Dependent", "Named", "Interceptor", "Decorator",
+    "Stateful", "MessageDriven", "Dependent", "Interceptor", "Decorator",
     "ServerEndpoint", "ClientEndpoint", "FacesConverter", "FacesValidator",
     # Quarkus, Micronaut
     "QuarkusMain", "QuarkusTest", "QuarkusIntegrationTest", "NativeImageTest",
