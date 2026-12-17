@@ -76,6 +76,20 @@ def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
     return stored_commit, head_result.stdout.strip()
 
 
+async def _repo_sessions(app_state: Any, primary):
+    """Yield ``(factory, session)`` for every database that can hold repositories.
+
+    A repository in workspace or multi-repo mode has no row in the primary
+    database, so both are scanned; each session closes before the next opens.
+    """
+    from repowise.core.persistence.database import get_session
+    from repowise.server.repo_db import repo_session_factories
+
+    for factory in repo_session_factories(app_state, primary):
+        async with get_session(factory) as session:
+            yield factory, session
+
+
 def setup_scheduler(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -98,11 +112,10 @@ def setup_scheduler(
         from sqlalchemy import func, select
 
         from repowise.core.generation.page_selection import STALE_STATUSES
-        from repowise.core.persistence.database import get_session
         from repowise.core.persistence.models import Page, Repository
 
         try:
-            async with get_session(session_factory) as session:
+            async for _factory, session in _repo_sessions(app_state, session_factory):
                 result = await session.execute(select(Repository))
                 repos = result.scalars().all()
 
@@ -138,17 +151,20 @@ def setup_scheduler(
         from sqlalchemy import select
 
         from repowise.core.persistence import crud
-        from repowise.core.persistence.database import get_session
         from repowise.core.persistence.models import GenerationJob, Repository
 
+        # A repo registered through the API also has a mirror row in the
+        # primary database, read last: poll each checkout once, on its own db.
+        polled: set[str] = set()
         try:
-            async with get_session(session_factory) as session:
+            async for factory, session in _repo_sessions(app_state, session_factory):
                 result = await session.execute(select(Repository))
                 repos = result.scalars().all()
 
                 for repo in repos:
-                    if not repo.local_path:
+                    if not repo.local_path or repo.local_path in polled:
                         continue
+                    polled.add(repo.local_path)
 
                     # Keep each repo sequential, but move its complete
                     # filesystem + Git inspection off the server event loop.
@@ -203,7 +219,7 @@ def setup_scheduler(
                         from repowise.server.job_executor import execute_job
 
                         task = asyncio.create_task(
-                            execute_job(job.id, app_state),
+                            execute_job(job.id, app_state, session_factory_override=factory),
                             name=f"poll-job-{job.id}",
                         )
                         bg_tasks: set = getattr(app_state, "background_tasks", set())

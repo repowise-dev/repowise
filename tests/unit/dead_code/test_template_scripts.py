@@ -94,7 +94,7 @@ def test_theme_that_is_its_own_repository_keeps_pages_at_the_root(tmp_path: Path
 
 
 def test_export_name_with_a_dollar_is_found_in_a_template(tmp_path: Path) -> None:
-    templates = {"views/pay.jsp": "import { pay$now } from '/client/cart.mjs'"}
+    templates = {"views/pay.jsp": "import { pay$now } from cart"}
     assert not _lonely(tmp_path, "client/cart.mjs", templates, name="pay$now").safe_to_delete
 
 

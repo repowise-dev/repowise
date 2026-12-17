@@ -51,6 +51,9 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 # Double-quoted items of a ``srcDirs(...)`` list.
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
+_PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
+# A line comment, not the ``//`` of a repository's URL.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
     r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
 )
@@ -71,7 +74,7 @@ _ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*([^)]+)\s*\)")
 _PLUGINS_BLOCK_RE = re.compile(r"plugins\s*\{([^}]+)\}", re.DOTALL)
 _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
-    r"^\s*(application|java-library|maven-publish|java)\s*$", re.MULTILINE
+    r"^\s*(application|java-library|maven-publish|java|war|ear)\s*$", re.MULTILINE
 )
 _GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
@@ -194,6 +197,21 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
 def included_builds(settings_text: str) -> list[str]:
     """The directories a settings script composes in with ``includeBuild``, as written."""
     return [match.group(2) for match in _INCLUDE_BUILD_RE.finditer(settings_text)]
+
+
+def plugin_builds(settings_text: str) -> list[str]:
+    """The :func:`included_builds` a settings script composes in only for their
+    Gradle plugins: those inside ``pluginManagement { }``."""
+    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    opening = _PLUGIN_MANAGEMENT_RE.search(text)
+    if opening is None:
+        return []
+    depth = 1
+    for brace in re.finditer(r"[{}]", text[opening.end() :]):
+        depth += 1 if brace.group() == "{" else -1
+        if depth == 0:
+            return included_builds(text[opening.end() :][: brace.start()])
+    return []
 
 
 def _module_dir(repo_path: Path, module_name: str, overrides: dict[str, str]) -> Path:

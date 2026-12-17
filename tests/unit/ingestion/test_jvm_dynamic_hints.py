@@ -16,12 +16,10 @@ class TestClassForName:
         (tmp_path / "Loader.java").write_text(
             "package com.x;\n"
             "public class Loader {\n"
-            "  void load() { Class.forName(\"com.x.Plugin\"); }\n"
+            '  void load() { Class.forName("com.x.Plugin"); }\n'
             "}\n"
         )
-        (tmp_path / "Plugin.java").write_text(
-            "package com.x;\npublic class Plugin {}\n"
-        )
+        (tmp_path / "Plugin.java").write_text("package com.x;\npublic class Plugin {}\n")
         edges = JvmDynamicHints().extract(tmp_path)
         assert ("Loader.java", "Plugin.java", "class_forname") in _edges_to_pairs(edges)
 
@@ -39,18 +37,13 @@ class TestMockito:
         )
 
     def test_mockito_resolves_in_java(self, tmp_path: Path) -> None:
-        (tmp_path / "Svc.java").write_text(
-            "package x;\npublic class Svc {}\n"
-        )
+        (tmp_path / "Svc.java").write_text("package x;\npublic class Svc {}\n")
         (tmp_path / "SvcTest.java").write_text(
             "package x;\nimport static org.mockito.Mockito.mock;\n"
             "public class SvcTest {\n  Svc s = Mockito.mock(Svc.class);\n}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "SvcTest.java" and e.target == "Svc.java"
-            for e in edges
-        )
+        assert any(e.source == "SvcTest.java" and e.target == "Svc.java" for e in edges)
 
 
 class TestSpringBootRun:
@@ -61,7 +54,8 @@ class TestSpringBootRun:
         )
         edges = JvmDynamicHints().extract(tmp_path)
         assert any(
-            e.source == "Main.kt" and e.target == "MyApp.kt"
+            e.source == "Main.kt"
+            and e.target == "MyApp.kt"
             and e.hint_source.endswith("spring_boot_run")
             for e in edges
         )
@@ -69,9 +63,7 @@ class TestSpringBootRun:
 
 class TestMapStruct:
     def test_mappers_getmapper(self, tmp_path: Path) -> None:
-        (tmp_path / "UserMapper.java").write_text(
-            "package x;\npublic interface UserMapper {}\n"
-        )
+        (tmp_path / "UserMapper.java").write_text("package x;\npublic interface UserMapper {}\n")
         (tmp_path / "Caller.java").write_text(
             "package x;\nimport org.mapstruct.factory.Mappers;\n"
             "public class Caller {\n"
@@ -79,10 +71,7 @@ class TestMapStruct:
             "}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "Caller.java" and e.target == "UserMapper.java"
-            for e in edges
-        )
+        assert any(e.source == "Caller.java" and e.target == "UserMapper.java" for e in edges)
 
 
 class TestJacksonReadValue:
@@ -95,10 +84,59 @@ class TestJacksonReadValue:
             "}\n"
         )
         edges = JvmDynamicHints().extract(tmp_path)
-        assert any(
-            e.source == "Parser.java" and e.target == "Dto.java"
-            for e in edges
-        )
+        assert any(e.source == "Parser.java" and e.target == "Dto.java" for e in edges)
+
+
+def test_classpath_resources_link_to_the_file_the_build_copies(tmp_path: Path) -> None:
+    files = {
+        "web/src/main/java/a/View.java": (
+            "package a;\nclass View {\n"
+            '  Object js = View.class.getResourceAsStream("view.js");\n'
+            '  Object sql = new ClassPathResource("db/init.sql");\n'
+            '  @Value("classpath:/static/app.js") Object app;\n'
+            '  Object gone = getClass().getResource("missing.js");\n}\n'
+        ),
+        "web/src/main/resources/a/view.js": "",
+        "web/src/main/resources/view.js": "",
+        "web/src/main/resources/db/init.sql": "",
+        "web/src/main/resources/static/app.js": "",
+        "other/src/main/resources/static/app.js": "",
+        "web/lib/view.js": "",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    edges = JvmDynamicHints().extract(tmp_path)
+    assert {e.target for e in edges if e.hint_source == "jvm:classpath_resource"} == {
+        "web/src/main/resources/a/view.js",
+        "web/src/main/resources/db/init.sql",
+        "web/src/main/resources/static/app.js",
+    }
+
+
+def test_a_wicket_resource_reference_reads_the_file_beside_its_class(tmp_path: Path) -> None:
+    src = tmp_path / "core/src/main/java/org/acme/ui"
+    src.mkdir(parents=True)
+    (src / "Panel.java").write_text(
+        "package org.acme.ui;\nclass Panel {\n"
+        '  Object js = new JavaScriptResourceReference(Panel.class, "panel.js");\n}\n'
+    )
+    (src / "panel.js").write_text("")
+    edges = JvmDynamicHints().extract(tmp_path)
+    assert {e.target for e in edges} == {"core/src/main/java/org/acme/ui/panel.js"}
+
+
+def test_a_root_module_reads_its_own_classpath_copy(tmp_path: Path) -> None:
+    files = {
+        "src/main/java/a/View.java": 'package a;\nclass View { Object o = new ClassPathResource("app.js"); }\n',
+        "src/main/resources/app.js": "",
+        "lib/src/main/resources/app.js": "",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    edges = JvmDynamicHints().extract(tmp_path)
+    assert {e.target for e in edges} == {"src/main/resources/app.js"}
 
 
 def test_a_bean_reaches_its_bean_info_by_name(tmp_path: Path) -> None:

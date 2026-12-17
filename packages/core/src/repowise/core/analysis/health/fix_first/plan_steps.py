@@ -122,6 +122,11 @@ def _extract_text(sym: str, body: Mapping[str, Any], start: Any, end: Any) -> st
         is_async=bool(body.get("needs_async", False)),
     )
     where = f"lines {start}-{end} of {sym}" if start and end else f"part of {sym}"
+    symbol = body.get("new_symbol")
+    if isinstance(symbol, dict) and symbol.get("kind") == "paragraph":
+        # A COBOL paragraph takes nothing and returns nothing: it is PERFORMed.
+        name = body.get("suggested_name") or "a new paragraph"
+        return f"Extract {where} into paragraph {name} and PERFORM it in their place"
     return _stage_one(f"Extract {where} into {into}", body)
 
 
