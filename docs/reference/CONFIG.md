@@ -48,6 +48,13 @@ whether it or the file wins.
 > file. `repowise doctor --repair` resets bad values to their defaults (except
 > under `decisions:` and the provider selection, where it names the command).
 
+> **Git Bash on Windows.** The shell rewrites a POSIX path argument such as
+> `/app` into a path under the Git install (`C:/Program Files/Git/app`) before
+> repowise starts, so the file keeps a path nobody typed. `config set` prints
+> a one-line warning naming the fix when it sees one; run the command as
+> `MSYS_NO_PATHCONV=1 repowise config set ...`, or from PowerShell or cmd, to
+> store the path as typed.
+
 ```yaml
 provider: anthropic
 model: claude-haiku-5-5
