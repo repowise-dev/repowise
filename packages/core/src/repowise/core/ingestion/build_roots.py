@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .resolvers.jvm_gradle import included_builds
@@ -95,6 +95,10 @@ class BuildRoots:
     def composes(self, root: str | None, other: str | None) -> bool:
         """Does the build at *root* compose the build at *other* in?"""
         return root is not None and other in self._includes.get(root, ())
+
+    def compositions(self) -> Iterator[tuple[str, str]]:
+        """Each ``(root, other)`` where the build at *root* composes the one at *other* in."""
+        return ((root, other) for root, included in self._includes.items() for other in included)
 
     def script_sees(self, script: str, other: str | None) -> bool:
         """Does Gradle Kotlin *script* compile against code in build root *other*?

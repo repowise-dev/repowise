@@ -84,6 +84,7 @@ async def _run_dead_code_analysis(
             repo_root=repo_path,
             unindexed_source_files=unindexed_source_files,
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            build_units=getattr(graph_builder, "build_units", None),
         )
 
         def _step(_stage: str) -> None:

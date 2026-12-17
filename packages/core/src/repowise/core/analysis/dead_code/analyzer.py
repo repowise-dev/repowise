@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -25,6 +26,7 @@ from ...code_origin import code_origin
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
+from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
@@ -135,6 +137,9 @@ from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
 from .template_scripts import clamp_template_scripts
 from .token_cache import token_cache
 
+if TYPE_CHECKING:
+    from ...build_units import BuildUnitIndex
+
 #: The unindexed scan below and the repo-wide absence check ask the same
 #: question of different file sets, so they share one identifier shape rather
 #: than each carrying a copy. See :mod:`name_occurrences`, which owns it.
@@ -186,8 +191,12 @@ class DeadCodeAnalyzer:
         unindexed_source_files: list[tuple[str, str]] | None = None,
         dotnet_index: Any | None = None,
         as_of: datetime | None = None,
+        build_units: BuildUnitIndex | None = None,
     ) -> None:
         self.graph = graph
+        # The repo's build units (``GraphBuilder.build_units``): a package
+        # another unit declares a dependency on is no zombie.
+        self._build_units = build_units
         # "Now" for git-age checks; resolved from the repo on first use.
         self._as_of = as_of
         # The C# resolver's project index (``GraphBuilder.dotnet_index``):
@@ -496,21 +505,36 @@ class DeadCodeAnalyzer:
     def _published_api_languages(
         self, findings: list[DeadCodeFindingData], type_names: dict[str, frozenset[str]]
     ) -> dict[str, str]:
-        """Language of each file whose finding is about public API.
+        """Language of each file or package whose finding is about public API.
 
         Every unused export is; an unreachable file only when it declares a
-        public type (*type_names*).
+        public type (*type_names*); a zombie package always, in the language
+        most of its files are written in that has a published-package rule.
         """
         files = {
             f.file_path
             for f in findings
             if f.kind is DeadCodeKind.UNUSED_EXPORT or type_names.get(f.file_path)
         }
-        return {
+        languages = {
             path: self.graph.nodes[path].get("language", "")
             for path in files
             if self.graph.has_node(path)
         }
+        packages = {f.file_path for f in findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE}
+        return languages | self._package_languages(packages) if packages else languages
+
+    def _package_languages(self, packages: set[str]) -> dict[str, str]:
+        """Each top-level package's most common language that has a published-package rule."""
+        counts: dict[str, Counter[str]] = {}
+        for node, data in self.graph.nodes(data=True):
+            language = data.get("language", "")
+            if data.get("node_type") == "symbol" or language not in PUBLISHED_ROOTS:
+                continue
+            top = str(node).partition("/")[0]
+            if top in packages:
+                counts.setdefault(top, Counter())[language] += 1
+        return {pkg: c.most_common(1)[0][0] for pkg, c in counts.items()}
 
     # ------------------------------------------------------------------
     # Detection methods

@@ -7,7 +7,8 @@ project) is ruled out, so the fallback skips it too. A POM it could not
 parse, or one whose coordinates keep an unresolved ``${...}``, is left to the
 fallback. Deps are the ``<dependencies>`` naming another module's
 ``groupId:artifactId``, inherited parent dependencies included, at every
-scope: a ``test`` dependency is built first like any other. Facts are the
+scope: a ``test`` dependency is built first like any other. So is a module the
+POM runs as a build plugin or loads into one (a Checkstyle rules jar). Facts are the
 Java level and Spring versions the effective POM declares
 (:class:`~repowise.core.ingestion.external_systems.maven_model.MavenProject`).
 """
@@ -45,11 +46,8 @@ def units(ctx: ResolverContext) -> Found:
 
     out: list[tuple[BuildUnit, tuple[str, ...]]] = []
     for project in projects:
-        deps = {
-            f"maven:{dep.coordinate}"
-            for dep in project.dependencies
-            if dep.coordinate in coordinates
-        }
+        named = {dep.coordinate for dep in project.dependencies} | set(project.build_tools)
+        deps = {f"maven:{c}" for c in named & coordinates if c != project.coordinate}
         unit = BuildUnit(
             id=f"maven:{project.coordinate}",
             ecosystem="maven",

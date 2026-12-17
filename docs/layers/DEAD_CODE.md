@@ -40,7 +40,7 @@ In the dashboard, open the **Dead code** view of a repository.
 |------|---------|------------------|
 | `unreachable_file` | No file in the repository imports this file, and it is not an entry point. | Yes |
 | `unused_export` | A public, top-level symbol that no import, call, inheritance or type reference reaches. | Yes |
-| `zombie_package` | A top-level package that no other package in the repository imports. | Yes |
+| `zombie_package` | A top-level package that no other package in the repository imports or declares as a build dependency. | Yes |
 | `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
 
 Methods, fields, properties and enum members are never reported as unused
@@ -163,6 +163,16 @@ annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
 stereotypes, Jackson components, CDI observers and similar, including a
 repository's own annotation that carries one). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
+A symbol an annotation processor, the compiler or a source generator writes
+(a Lombok builder, a MapStruct `*MapperImpl`, an AutoValue or Immutables
+class, a record accessor, a Kotlin `copy`) resolves calls but is never
+reported, since no source declares it.
+A package another package's build depends on (a Gradle `project(':x')` in any
+configuration, a Maven dependency at any scope, test scope included) or that
+another Gradle build composes in with `includeBuild` or `buildSrc` is never a
+zombie, because deleting it breaks that build. Neither is a Maven module that a
+POM runs as a plugin or loads into one (a Checkstyle rules jar), nor a module
+that builds a deployed application (a war, an ear, a Spring Boot or Quarkus app).
 The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).
 
 ### Production code only
@@ -218,7 +228,8 @@ The cases where a finding is most likely wrong:
   crate, a deploying Maven or Gradle module, a `pyproject.toml` with a build
   system, a non-`private` `package.json`, a CMake `install(TARGETS)` library)
   is held at `0.30`, below the default floor, with an evidence line naming the
-  package. Apps keep their findings.
+  package. A zombie package that is itself such a package (a published client
+  SDK) is held the same way. Apps keep their findings.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported.
 

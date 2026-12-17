@@ -31,10 +31,12 @@ def demote_published_api(
     languages: Mapping[str, str],
     facts: BuildFacts,
 ) -> list[DeadCodeFindingData]:
-    """Cap unused exports and unreachable files of a published package.
+    """Cap unused exports, unreachable files and zombie packages of a published package.
 
-    *languages* maps each file that may hold published API to its language;
-    the caller leaves out an unreachable file that declares no public type.
+    *languages* maps each file or zombie package that may hold published API
+    to its language; the caller leaves out an unreachable file that declares
+    no public type. A zombie package is looked up by its own directory, which
+    holds its manifest.
     Mutates in place and returns the same list.
     """
     roots: dict[Callable[..., Mapping[str, str | None]], Mapping[str, str | None]] = {}
@@ -60,5 +62,6 @@ def _published_candidates(findings: Iterable[DeadCodeFindingData]) -> Iterable[D
     return (
         f
         for f in findings
-        if f.kind in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNREACHABLE_FILE)
+        if f.kind
+        in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.ZOMBIE_PACKAGE)
     )
