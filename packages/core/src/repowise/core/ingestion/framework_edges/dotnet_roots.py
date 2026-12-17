@@ -8,7 +8,7 @@ Four kinds of file have no caller in source and are used all the same:
   ``[EfCoreConverter<T>]`` class is the generator's input);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
   ``[Generator]``, ``[DiagnosticAnalyzer]`` or code fix, an MSBuild task a
-  project's ``<UsingTask>`` names, an Apple ``[Register]`` class, an Android
+  project's ``<UsingTask>`` names, a class a project property names by full name, an Apple ``[Register]`` class, an Android
   ``[Activity]``, ``[Application]``, ``[Service]`` or receiver, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
   Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
@@ -146,13 +146,18 @@ _PROJECT_FILES = ("*.csproj", "*.vbproj", "*.fsproj", "*.proj", "*.props", "*.ta
 _USING_TASK_RE = re.compile(
     r"""<UsingTask\b(?:[^>"']|"[^"]*"|'[^']*')*?\bTaskName\s*=\s*["']([\w.]+)["']"""
 )
-_XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+#: A property whose value is a type, fully qualified and optionally with its
+#: assembly: ``<ProvideApplicationPartFactoryAttributeTypeName>Ns.Factory,
+#: Asm</...>``. Only a class of exactly that full name matches.
+_PROPERTY_TYPE_RE = re.compile(r">\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*(?:,\s*[\w.]+\s*)?</")
+_XML_COMMENT = re.compile(r"<!--(?:.*?-->|.*)", re.DOTALL)
 #: Files that name the class a host runs, the pattern reading each name, and
 #: whether a name without a namespace matches a class in any namespace
 #: (MSBuild finds a task by short name; markup names the class it means).
 _HOST_NAMING_FILES: tuple[tuple[tuple[str, ...], re.Pattern[str], bool], ...] = (
     (_MARKUP_FILES, _MARKUP_CLASS_RE, False),
     (_PROJECT_FILES, _USING_TASK_RE, True),
+    (_PROJECT_FILES, _PROPERTY_TYPE_RE, False),
 )
 #: Prefix of a hosted name that matches a class whose qualified name ends in it.
 _ANY_NAMESPACE = "*."

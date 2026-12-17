@@ -425,3 +425,16 @@ def test_short_markup_name_does_not_root_a_class_in_another_namespace(tmp_path: 
     other = "namespace Legacy;\npublic class Home { }\n"
     roots = _roots(tmp_path, {"Default.aspx": markup, "Home.cs": other})
     assert "Home.cs" not in roots
+
+
+def test_a_class_a_project_property_names_by_full_name_is_a_root(tmp_path: Path) -> None:
+    props = (
+        "<Project><PropertyGroup><PartFactoryTypeName>App.Parts.Factory, App"
+        "</PartFactoryTypeName><RootNamespace>App.Parts</RootNamespace></PropertyGroup></Project>\n"
+    )
+    factory = "namespace App.Parts;\npublic class Factory { }\n"
+    other = "namespace Other;\npublic class Factory { }\n"
+    roots = _roots(
+        tmp_path, {"Module.props": props, "Factory.cs": factory, "OtherFactory.cs": other}
+    )
+    assert "Factory.cs" in roots and "OtherFactory.cs" not in roots
