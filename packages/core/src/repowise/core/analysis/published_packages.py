@@ -92,7 +92,9 @@ class BuildFacts:
         if self.repo_root is None:
             return None
         try:
-            with open(Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace") as f:
+            with open(
+                Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace"
+            ) as f:
                 return f.read(limit)
         except OSError:
             return None
@@ -202,6 +204,14 @@ _PACK_VALUE_OPTIONS = frozenset(
         "--version-suffix",
         "-s",
         "--source",
+        "-f",
+        "--framework",
+        "-p",
+        "--property",
+        "-a",
+        "--arch",
+        "--os",
+        "--artifacts-path",
     }
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
@@ -240,12 +250,16 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     (``\\bdotnet\\s+pack\\b(.*)``). Line continuations are joined first. A
     comment, a printed command (``echo``, ``Write-Host``) or a workflow step's
     title is not a run, judged only within the command the match belongs to:
-    ``echo building && dotnet pack`` runs it. A variable the same file assigns
+    ``echo building && dotnet pack`` runs it. Each command on a line is read
+    on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``.
+    A variable the same file assigns
     a literal (``$sln = "All.sln"``) is replaced by the value it last held above
     the command, else by its last value in the file (a function defined above
     the assignment). A workflow expression (``${{ ... }}``) is kept as one word.
     Ceiling: a value computed at run time, or assigned in another file, stays unknown.
     """
+    # Ceiling: a separator inside a quoted argument (``-p:X="a;b"``) also cuts
+    # the command there. Splitting with a shell lexer would lift it.
     for text in _build_scripts(root):
         lines = _CONTINUATION.sub(" ", text).splitlines()
         assignments = [_literal_assignment(line) for line in lines]
@@ -254,13 +268,12 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
         for line, assignment in zip(lines, assignments, strict=True):
             if assignment is not None:
                 held[assignment[0]] = assignment[1]
-            match = command.search(line)
-            if match is None or _NOT_RUN.search(
-                _COMMAND_SEPARATOR.split(line[: match.start()])[-1]
-            ):
-                continue
-            arguments = _EXPRESSION.sub("{{expression}}", match.group(1))
-            yield _bind(arguments, ChainMap(held, later))
+            # An expression may hold ``&&`` or ``||``: make it one word first.
+            for segment in _COMMAND_SEPARATOR.split(_EXPRESSION.sub("{{expression}}", line)):
+                match = command.search(segment)
+                if match is None or _NOT_RUN.search(segment[: match.start()]):
+                    continue
+                yield _bind(match.group(1), ChainMap(held, later))
 
 
 def _literal_assignment(line: str) -> tuple[str, str] | None:
@@ -403,7 +416,9 @@ def _nuspec_ships(stem: str, text: str) -> set[str]:
         return set()
     names = {stem.casefold(), *(found.casefold() for found in _NUSPEC_ID.findall(text))}
     for element in _NUSPEC_FILE.findall(text):
-        attributes = {k.lower(): v.replace("\\", "/") for k, v in _NUSPEC_ATTRIBUTE.findall(element)}
+        attributes = {
+            k.lower(): v.replace("\\", "/") for k, v in _NUSPEC_ATTRIBUTE.findall(element)
+        }
         source, target = attributes.get("src", ""), attributes.get("target", "lib")
         if source.lower().endswith(".dll") and target.lower().startswith(("lib", "ref")):
             names.add(PurePosixPath(source).stem.casefold())
@@ -715,7 +730,9 @@ def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
 def _cargo_bin_paths(rel_dir: str, data: dict[str, Any]) -> list[str]:
     """Binary targets beside the library: programs, not its API."""
     bins = data.get("bin")
-    declared = [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
+    declared = (
+        [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
+    )
     paths = ["src/main.rs", "src/bin", *(p for p in declared if isinstance(p, str))]
     return [_join(rel_dir, p.removeprefix("./")) for p in paths]
 
@@ -737,9 +754,7 @@ _MAVEN_DEPLOYS = (
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(
-    r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<"
-)
+_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -771,7 +786,9 @@ def _pom(text: str) -> _Build:
     artifact = _POM_ARTIFACT_RE.search(own)
     declared = _POM_PACKAGING_RE.search(own)
     packaging = declared.group(1).lower() if declared else "jar"
-    release_parent = parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+    release_parent = (
+        parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
+    )
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
@@ -902,7 +919,11 @@ def _python_private(facts: BuildFacts, package_dir: str) -> dict[str, None]:
         if rel_dir != package_dir and _private_name(PurePosixPath(rel_dir).name):
             out[rel_dir] = None
         out.update(
-            {_join(rel_dir, n): None for n in names if n.endswith((".py", ".pyi")) and _private_name(n)}
+            {
+                _join(rel_dir, n): None
+                for n in names
+                if n.endswith((".py", ".pyi")) and _private_name(n)
+            }
         )
     return out
 
@@ -959,11 +980,30 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
 #: Keywords that end the target list of ``install(TARGETS a b ...)``.
 _CMAKE_INSTALL_KEYWORDS = frozenset(
     {
-        "EXPORT", "RUNTIME", "LIBRARY", "ARCHIVE", "OBJECTS", "FRAMEWORK", "BUNDLE",
-        "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE", "FILE_SET", "CXX_MODULES_BMI",
-        "INCLUDES", "DESTINATION", "COMPONENT", "PERMISSIONS", "CONFIGURATIONS",
-        "OPTIONAL", "EXCLUDE_FROM_ALL", "NAMELINK_ONLY", "NAMELINK_SKIP",
-        "NAMELINK_COMPONENT", "RUNTIME_DEPENDENCIES", "RUNTIME_DEPENDENCY_SET",
+        "EXPORT",
+        "RUNTIME",
+        "LIBRARY",
+        "ARCHIVE",
+        "OBJECTS",
+        "FRAMEWORK",
+        "BUNDLE",
+        "PUBLIC_HEADER",
+        "PRIVATE_HEADER",
+        "RESOURCE",
+        "FILE_SET",
+        "CXX_MODULES_BMI",
+        "INCLUDES",
+        "DESTINATION",
+        "COMPONENT",
+        "PERMISSIONS",
+        "CONFIGURATIONS",
+        "OPTIONAL",
+        "EXCLUDE_FROM_ALL",
+        "NAMELINK_ONLY",
+        "NAMELINK_SKIP",
+        "NAMELINK_COMPONENT",
+        "RUNTIME_DEPENDENCIES",
+        "RUNTIME_DEPENDENCY_SET",
     }
 )
 

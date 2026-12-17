@@ -174,7 +174,9 @@ def test_a_shared_build_file_can_opt_projects_out(tmp_path: Path) -> None:
 
 
 def test_a_pack_command_that_is_only_printed_or_commented_packs_nothing(tmp_path: Path) -> None:
-    (tmp_path / "build.sh").write_text('# dotnet pack\necho "dotnet pack"\n')
+    (tmp_path / "build.sh").write_text(
+        "# dotnet pack src/Lib/Lib.csproj\necho dotnet pack src/Lib/Lib.csproj\n"
+    )
     _project(tmp_path, "src/Lib/Lib.csproj")
     _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
     lib = _export("src/Lib/Retry.cs", "Retry")
@@ -186,7 +188,7 @@ def test_a_workflow_step_titled_dotnet_pack_packs_nothing(tmp_path: Path) -> Non
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
     (workflows / "ci.yml").write_text(
-        "steps:\n  - name: dotnet pack library\n    run: dotnet build\n"
+        "steps:\n  - name: dotnet pack src/Lib/Lib.csproj\n    run: dotnet build\n"
     )
     _project(tmp_path, "src/Lib/Lib.csproj")
     _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
@@ -778,3 +780,28 @@ def test_an_installed_cmake_library_publishes_its_functions(tmp_path: Path) -> N
         "tools/ext.c",
         "hidden/core/core.c",
     ) == [True, True, False, False, False, False, False]
+
+
+def test_a_bare_pack_before_a_second_command_packs_the_root_solution(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text("dotnet pack -c Release && dotnet nuget push out/*.nupkg\n")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, lib)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+
+
+def test_every_pack_on_a_line_and_its_framework_option_are_read(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text(
+        "dotnet pack -f net8.0 src/A/A.csproj && dotnet pack --property Version=1.0 src/B/B.csproj\n"
+    )
+    _project(tmp_path, "src/A/A.csproj")
+    _project(tmp_path, "src/B/B.csproj")
+    _project(tmp_path, "src/C/C.csproj")
+    a = _export("src/A/Api.cs", "Api")
+    b = _export("src/B/Api.cs", "Api")
+    c = _export("src/C/Api.cs", "Api")
+    _demote(tmp_path, a, b, c)
+    assert a.confidence == PUBLISHED_API_CONFIDENCE
+    assert b.confidence == PUBLISHED_API_CONFIDENCE
+    assert c.confidence == 0.6
