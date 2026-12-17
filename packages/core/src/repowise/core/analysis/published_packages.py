@@ -87,9 +87,7 @@ class BuildFacts:
         if self.repo_root is None:
             return None
         try:
-            with open(
-                Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace"
-            ) as f:
+            with open(Path(self.repo_root) / rel_dir / name, encoding="utf-8", errors="replace") as f:
                 return f.read(limit)
         except OSError:
             return None
@@ -495,9 +493,7 @@ def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
 def _cargo_bin_paths(rel_dir: str, data: dict[str, Any]) -> list[str]:
     """Binary targets beside the library: programs, not its API."""
     bins = data.get("bin")
-    declared = (
-        [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
-    )
+    declared = [b.get("path") for b in bins if isinstance(b, dict)] if isinstance(bins, list) else []
     paths = ["src/main.rs", "src/bin", *(p for p in declared if isinstance(p, str))]
     return [_join(rel_dir, p.removeprefix("./")) for p in paths]
 
@@ -519,10 +515,21 @@ _MAVEN_DEPLOYS = (
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
-_MAVEN_NON_LIBRARY_PACKAGING = frozenset({"pom", "war", "ear"})
+_MAVEN_NO_LIBRARY_RE = re.compile(
+    r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<"
+)
+_MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
+_MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
 _GRADLE_APPS = frozenset({"application", "org.springframework.boot", "com.android.application"})
+#: A module the repository deploys, which no other module depends on: a war or
+#: ear a server runs, or a runnable application its build packages.
+_MAVEN_RUNS_RE = re.compile(
+    r"<plugin>\s*(?:<groupId>[^<]*</groupId>\s*)?"
+    r"<artifactId>\s*(?:spring-boot|quarkus)-maven-plugin\s*</artifactId>"
+)
+_POM_MANAGED_PLUGINS_RE = re.compile(r"<pluginManagement>.*?</pluginManagement>", re.DOTALL)
+_GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {"io.quarkus"}
 
 
 @dataclass(frozen=True)
@@ -530,6 +537,8 @@ class _Build:
     name: str | None
     deploys: bool
     app: bool
+    #: Is itself deployed (see ``_MAVEN_RUNS_RE``), so nothing need depend on it.
+    deployed: bool = False
 
 
 def _pom(text: str) -> _Build:
@@ -538,15 +547,19 @@ def _pom(text: str) -> _Build:
     parent_artifact = _POM_ARTIFACT_RE.search(parent.group(1)) if parent else None
     own = _POM_PARENT_RE.sub("", text, count=1)
     artifact = _POM_ARTIFACT_RE.search(own)
-    packaging = _POM_PACKAGING_RE.search(own)
-    release_parent = (
-        parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
-    )
+    declared = _POM_PACKAGING_RE.search(own)
+    packaging = declared.group(1).lower() if declared else "jar"
+    release_parent = parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
-        app=(packaging.group(1).lower() if packaging else "jar") in _MAVEN_NON_LIBRARY_PACKAGING
+        app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
         or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
+        or (
+            packaging != "pom"
+            and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
+        ),
     )
 
 
@@ -559,6 +572,7 @@ def _gradle(facts: BuildFacts, rel_dir: str) -> _Build:
         name=PurePosixPath(rel_dir).name or root.name,
         deploys=any(p.startswith(_GRADLE_PUBLISHES) for p in plugins),
         app=bool(plugins & _GRADLE_APPS),
+        deployed=bool(plugins & _GRADLE_DEPLOYED),
     )
 
 
@@ -573,15 +587,37 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
     }
 
 
-def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
-    """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
+def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
+    """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
     gradle = {
         d: _gradle(facts, d)
         for d, names in facts.tree.items()
         if d not in poms and names & {"build.gradle", "build.gradle.kts"}
     }
+    return gradle, poms
+
+
+def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
+    gradle, poms = _jvm_builds(facts)
     return {**_publishing(gradle), **_publishing(poms)}
+
+
+def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
+    """Every Maven or Gradle module dir whose build packages an application or a war.
+
+    A fixture or example module is left out: it is not what the repository ships.
+    """
+    # Deferred: code_origin reads the language registry, which imports analysis.
+    from repowise.core.code_origin import path_origin
+
+    return frozenset(
+        d
+        for builds in _jvm_builds(facts)
+        for d, build in builds.items()
+        if build.deployed and path_origin(f"{d}/Module") == "production"
+    )
 
 
 # --- Python -----------------------------------------------------------------
@@ -644,11 +680,7 @@ def _python_private(facts: BuildFacts, package_dir: str) -> dict[str, None]:
         if rel_dir != package_dir and _private_name(PurePosixPath(rel_dir).name):
             out[rel_dir] = None
         out.update(
-            {
-                _join(rel_dir, n): None
-                for n in names
-                if n.endswith((".py", ".pyi")) and _private_name(n)
-            }
+            {_join(rel_dir, n): None for n in names if n.endswith((".py", ".pyi")) and _private_name(n)}
         )
     return out
 
@@ -705,30 +737,11 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
 #: Keywords that end the target list of ``install(TARGETS a b ...)``.
 _CMAKE_INSTALL_KEYWORDS = frozenset(
     {
-        "EXPORT",
-        "RUNTIME",
-        "LIBRARY",
-        "ARCHIVE",
-        "OBJECTS",
-        "FRAMEWORK",
-        "BUNDLE",
-        "PUBLIC_HEADER",
-        "PRIVATE_HEADER",
-        "RESOURCE",
-        "FILE_SET",
-        "CXX_MODULES_BMI",
-        "INCLUDES",
-        "DESTINATION",
-        "COMPONENT",
-        "PERMISSIONS",
-        "CONFIGURATIONS",
-        "OPTIONAL",
-        "EXCLUDE_FROM_ALL",
-        "NAMELINK_ONLY",
-        "NAMELINK_SKIP",
-        "NAMELINK_COMPONENT",
-        "RUNTIME_DEPENDENCIES",
-        "RUNTIME_DEPENDENCY_SET",
+        "EXPORT", "RUNTIME", "LIBRARY", "ARCHIVE", "OBJECTS", "FRAMEWORK", "BUNDLE",
+        "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE", "FILE_SET", "CXX_MODULES_BMI",
+        "INCLUDES", "DESTINATION", "COMPONENT", "PERMISSIONS", "CONFIGURATIONS",
+        "OPTIONAL", "EXCLUDE_FROM_ALL", "NAMELINK_ONLY", "NAMELINK_SKIP",
+        "NAMELINK_COMPONENT", "RUNTIME_DEPENDENCIES", "RUNTIME_DEPENDENCY_SET",
     }
 )
 

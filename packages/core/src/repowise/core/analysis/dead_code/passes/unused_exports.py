@@ -314,6 +314,10 @@ class UnusedExportPass:
             return False
         if _is_declaration_only(sym):
             return False
+        # A generator's output (a Lombok builder, a MapStruct ``Impl``): no
+        # source declares it, so there is nothing to delete.
+        if sym.get("is_synthesized"):
+            return False
         # Dotted names are namespace path fragments, not exports.
         if "." in sym_name:
             return False

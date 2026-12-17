@@ -55,7 +55,7 @@ from repowise.core.test_runners.packages import (
     runs_for_tests,
 )
 
-from ...models import GraphMetric, GraphNode, HealthFileMetric, Repository
+from ...models import GitMetadata, GraphMetric, GraphNode, HealthFileMetric, Repository
 from .._shared import _BATCH_SIZE
 from ..graph import get_graph_metrics
 from .coverage_map import tests_covering_files
@@ -235,6 +235,7 @@ async def validation_inputs(
             function_tests=await tests_in_files(session, repository_id, target_files),
             test_runs=runs,
             timed=await _timed_targets(session, repository_id, checkout, suggestions),
+            test_churn=await _test_churn(session, repository_id, test_files),
         ),
     )
     return ValidationInputs(
@@ -327,6 +328,26 @@ async def _timed_targets(
     return await asyncio.to_thread(
         timed_targets, root, paths, units=units, runtime=runtime, stacks=stacks, go_mains=mains
     )
+
+
+async def _test_churn(
+    session: AsyncSession, repository_id: str, test_files: set[str]
+) -> dict[str, int]:
+    """90-day commit churn per test file, used to break equal-reach ties."""
+    if not test_files:
+        return {}
+    churn: dict[str, int] = {}
+    paths = sorted(test_files)
+    for start in range(0, len(paths), _BATCH_SIZE):
+        rows = await session.execute(
+            select(GitMetadata.file_path, GitMetadata.commit_count_90d)
+            .where(GitMetadata.repository_id == repository_id)
+            .where(GitMetadata.file_path.in_(paths[start : start + _BATCH_SIZE]))
+        )
+        for file_path, count in rows:
+            if count:
+                churn[file_path] = int(count)
+    return churn
 
 
 async def _symbol_spans(

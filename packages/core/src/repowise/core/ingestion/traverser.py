@@ -262,6 +262,7 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".rst",
         ".topic",
         ".xml",
+        ".tld",  # a JSP tag library names its tag classes
     }
 )
 
@@ -280,6 +281,7 @@ _TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
     ".handlebars",
     ".heex",
     ".jade",
+    ".jelly",
     ".jsp",
     ".jspf",
     ".jspx",

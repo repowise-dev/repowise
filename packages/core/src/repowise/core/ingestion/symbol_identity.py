@@ -35,6 +35,10 @@ gains a discriminator:
 - ``#setter`` / ``#deleter`` on a Python property's ``@x.setter`` or
   ``@x.deleter`` def, ``m.py::C::x#setter``. The getter keeps the plain id,
   and no call names the mutator, so the suffix is no payload to split off.
+- ``#type`` on a TypeScript type alias or interface sharing its name with a
+  value of the same scope, ``commands.ts::Theme#type`` beside the
+  ``const Theme``. The value keeps the plain id; interfaces that merge keep
+  sharing one. Like ``#setter``, it is no payload to split off.
 
 ``Symbol.name``, ``qualified_name`` and the signature never change, and a name
 declared once keeps its plain id. Discriminators are registered per language
@@ -525,6 +529,18 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
         role = property_mutator_role(symbol.decorators)
         if role is not None and taken[symbol.id] > 1:
             symbol.id = f"{symbol.id}#{role}"
+
+
+_TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
+_VALUE_KINDS = frozenset({"constant", "variable", "function"})
+_TYPE_SUFFIX = "#type"
+
+
+def split_type_value_twins(symbols: list[Symbol]) -> None:
+    valued = {symbol.id for symbol in symbols if symbol.kind in _VALUE_KINDS}
+    for symbol in symbols:
+        if symbol.kind in _TYPE_ONLY_KINDS and symbol.id in valued:
+            symbol.id = f"{symbol.id}{_TYPE_SUFFIX}"
 
 
 def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
