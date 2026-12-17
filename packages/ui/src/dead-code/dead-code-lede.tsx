@@ -47,6 +47,10 @@ export interface DeadCodeLedeLabels {
   flaggedForReview: (c: DeadCodeFlaggedCounts) => string;
   /** "Not judged for COBOL (118 files)." after the posture. */
   notJudged: (languages: string) => string;
+  /** Empty-state title when no production language is judged. */
+  notJudgedTitle: string;
+  /** Empty-state body when no production language is judged. */
+  notJudgedEmpty: (languages: string) => string;
 }
 
 function plural(n: number, word: string): string {
@@ -72,6 +76,9 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   noneReady: "Nothing is deletion-ready right now.",
   flaggedForReview: (c) => `${flagged(c)} ${isAre(c.findings)} flagged for review.`,
   notJudged: (languages) => `Not judged for ${languages}.`,
+  notJudgedTitle: "Not judged",
+  notJudgedEmpty: (languages) =>
+    `Dead-code analysis does not judge ${languages}, so there is no finding count for this repository.`,
 };
 
 /**

@@ -481,3 +481,12 @@ def test_a_unit_below_the_stored_floor_says_so(monkeypatch) -> None:
     )
     assert serving.not_judged_text({"cobol": 1}, units=False) == "COBOL (1 file)"
     assert serving.not_judged_text({}) is None
+
+
+def test_every_unit_a_pass_judges_belongs_to_an_exempt_language():
+    from repowise.core.analysis.dead_code.constants import (
+        _DEAD_CODE_EXEMPT_LANGUAGES,
+        _EXEMPT_LANGUAGE_UNITS,
+    )
+
+    assert set(_EXEMPT_LANGUAGE_UNITS) <= _DEAD_CODE_EXEMPT_LANGUAGES

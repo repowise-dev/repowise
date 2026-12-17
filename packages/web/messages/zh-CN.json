@@ -2669,7 +2669,9 @@
       "flaggedInAll": "共有 {findings, number} 项发现、{lines, number} 行被标记。",
       "noneReady": "目前没有可删除的代码。",
       "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
-      "notJudged": "未判定：{languages}。"
+      "notJudged": "未判定：{languages}。",
+      "notJudgedTitle": "未判定",
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始 —— 完成后发现项会刷新",

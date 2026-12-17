@@ -411,3 +411,11 @@ def test_files_no_pass_judges_are_left_out_of_dead_code_not_counted_as_zero():
     )["dead_code"]
     assert (mixed["findings"], mixed["not_judged_files"], mixed["basis"]) == (1, 1, "inferred")
     assert mixed["method"].endswith("; 1 file(s) in languages it does not judge excluded")
+
+
+def test_cobol_beside_job_control_only_is_not_judged():
+    facts = rollup_component(
+        ["A.cbl", "RUN.jcl"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )["dead_code"]
+    assert facts["basis"] == "unavailable" and facts["not_judged_files"] == 1

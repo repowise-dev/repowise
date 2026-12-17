@@ -102,6 +102,8 @@ export function useLedeLabels(): DeadCodeLedeLabels {
       noneReady: t("noneReady"),
       flaggedForReview: ({ findings, lines }) => t("flaggedForReview", { findings, lines }),
       notJudged: (languages) => t("notJudged", { languages }),
+      notJudgedTitle: t("notJudgedTitle"),
+      notJudgedEmpty: (languages) => t("notJudgedEmpty", { languages }),
     }),
     [t],
   );

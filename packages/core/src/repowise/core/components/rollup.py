@@ -19,6 +19,7 @@ from typing import Any
 from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
 from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.analysis.health.rows import field
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.analysis.ownership_concentration import owned_files, truck_factor
@@ -165,6 +166,9 @@ def _test_reach(production: list[str], health_rows: Mapping[str, Any]) -> dict[s
     return out
 
 
+_CODE = REGISTRY.code_languages()
+
+
 def _no_judged_files(unjudged: int, gated: int) -> dict[str, Any]:
     """Dead code for a component none of whose production files is served."""
     if not (unjudged or gated):
@@ -193,7 +197,9 @@ def _dead_code(
     unjudged = {p for p in production if language_of(p) in NOT_JUDGED_LANGUAGES}
     gated = {p for p in production if p not in unjudged and gate_for("dead_code", p)}
     served = [p for p in production if p not in gated and p not in unjudged]
-    if not served:
+    # Beside unjudged code, files in no code language (JCL, YAML) are no
+    # judged population either: their zero would read as a clean component.
+    if not served or (unjudged and not any(language_of(p) in _CODE for p in served)):
         return _no_judged_files(len(unjudged), len(gated))
     in_served = set(served)
     findings = [(p, lines) for p, lines in dead_rows if p in in_served]

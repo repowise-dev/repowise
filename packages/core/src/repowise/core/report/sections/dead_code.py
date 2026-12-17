@@ -33,7 +33,9 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     summary = await get_dead_code_summary(
         ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
     )
-    if summary["not_judged"] and not summary["judged_languages"]:
+    # Only with no finding: a pass the coverage sentence does not name (single-file
+    # components) can still have found something.
+    if summary["not_judged"] and not summary["judged_languages"] and not summary["total_findings"]:
         return [_unjudged(summary["not_judged"])]
     tiers = summary["confidence_summary"]
     out = [

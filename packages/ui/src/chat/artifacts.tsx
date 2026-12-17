@@ -41,7 +41,7 @@ import { Markdown } from "../shared/markdown";
 import { MermaidDiagram } from "../wiki/mermaid-diagram";
 import { getPageTypeLabel } from "../lib/page-types";
 import { formatNumber } from "../lib/format";
-import { notJudgedLanguages } from "../dead-code/dead-code-lede";
+import { DEFAULT_DEAD_CODE_LEDE_LABELS, notJudgedLanguages } from "../dead-code/dead-code-lede";
 
 // ---------------------------------------------------------------------------
 // Shared atoms
@@ -993,9 +993,9 @@ export function DeadCodeRenderer({ data }: { data: DeadCodeArtifactData }) {
           value={formatNumber(data.summary.deletable_lines)}
         />
       </div>
-      {data.summary.not_judged && Object.keys(data.summary.not_judged).length > 0 && (
+      {notJudgedLanguages(data.summary) && (
         <p className="text-xs text-[var(--color-text-tertiary)]">
-          Not judged for {notJudgedLanguages(data.summary)}.
+          {DEFAULT_DEAD_CODE_LEDE_LABELS.notJudged(notJudgedLanguages(data.summary) ?? "")}
         </p>
       )}
 
