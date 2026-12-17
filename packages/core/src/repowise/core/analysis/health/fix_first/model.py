@@ -30,7 +30,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #:
 #: 6: a finding item is sized from the lines its fix touches (a share of the
 #: function's code lines, or a condition's terms), not a default ``M``.
-FIX_FIRST_MODEL_VERSION = 6
+#:
+#: 7: later items waiting on a function's size rank by that size, not by the
+#: file's health gain; a size the shape makes inherent counts none.
+FIX_FIRST_MODEL_VERSION = 7
 
 #: The tier a measured hotspot with no next step is labelled (``perf_units._perf_unit``):
 #: no rule names what its time is, so a person reads the function before

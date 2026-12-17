@@ -13,6 +13,7 @@ from repowise.core.analysis.health.queue.eligibility import DeadSpan, dead_targe
 from repowise.core.analysis.health.queue.order import LEVEL_RANK
 from repowise.core.analysis.health.queue.value import (
     MIN_CHURN_COMMITS,
+    VALUE_MAX,
     function_reach,
     history_weight,
     removed,
@@ -25,7 +26,9 @@ from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
 from repowise.core.analysis.health.worth import (
     INHERENT_SHAPE,
+    LOCAL_FIX,
     SIZE_MARKERS,
+    SIZE_WAITS,
     measure,
     measured_nloc,
     worth_size,
@@ -428,14 +431,21 @@ class _ShapeRank:
 
     @property
     def value(self) -> int:
-        if self.low is not None:
-            # Among later items, the size of the problem orders them: a file's
-            # health gain is largest where the file holds little else, which
-            # lifted a 30-line function over a 100-line one. A size the shape
-            # makes inherent counts none. A duplicate inside still lifts it a step.
-            size = 0 if self.low in INHERENT_SHAPE else worth_size(self.shape)
-            return size + int(self.cloned)
-        return shape_value(self.gain, self.shape, self.cloned, central=self.central)
+        size = self._later_size()
+        if size is None:
+            return shape_value(self.gain, self.shape, self.cloned, central=self.central)
+        return min(VALUE_MAX, size + int(self.cloned))
+
+    def _later_size(self) -> int | None:
+        """Among later items waiting on the function's size, that size orders
+        them: a file's health gain is largest where the file holds little else,
+        which lifted a 30-line function over a 100-line one. A size the shape
+        makes inherent counts none, and so does a fix to one condition or one
+        error site, which is not as big as its function. ``None`` for every
+        other unit, which keeps :func:`shape_value`."""
+        if self.low in INHERENT_SHAPE or self.low in LOCAL_FIX:
+            return 0
+        return worth_size(self.shape) if self.low in SIZE_WAITS else None
 
     @property
     def cold_value(self) -> int:
@@ -450,7 +460,9 @@ class _ShapeRank:
         return history_weight(self.changes, self.churning)
 
     def facts(self) -> list[FixRankFact]:
-        size = size_value(self.shape, self.central) if self.low is None else worth_size(self.shape)
+        size = self._later_size()
+        if size is None:
+            size = size_value(self.shape, self.central) if self.low is None else worth_size(self.shape)
         return [
             FixRankFact("health gain", f"{self.gain:.2f}"),
             FixRankFact("complexity removed", str(self.ccn_removed)),

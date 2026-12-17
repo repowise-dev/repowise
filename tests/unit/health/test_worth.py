@@ -184,17 +184,23 @@ def test_later_items_rank_by_problem_size_not_by_file_gain() -> None:
         {"file_path": "src/small.py", "nloc": 40, "is_test": False, "code_origin": "production"},
         {"file_path": "src/big.py", "nloc": 900, "is_test": False, "code_origin": "production"},
         {"file_path": "src/form.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/gate.py", "nloc": 900, "is_test": False, "code_origin": "production"},
     ]
     findings = [
         _finding("src/small.py", "short", {"ccn": 14, "nloc": 30, "max_nesting": 3}, 3.0),
         _finding("src/big.py", "longer", {"ccn": 30, "nloc": 140, "max_nesting": 4}, 0.4),
         _finding("src/form.py", "checks", {"ccn": 90, "nloc": 420, "max_nesting": 2,
                                             "cognitive": 92}, 0.4),
+        # One condition in a large function: the fix is the condition alone.
+        _finding("src/gate.py", "guard", {"ccn": 70, "nloc": 300, "max_nesting": 5,
+                                           "operator_count": 6}, 2.5,
+                 marker="complex_conditional"),
     ]
-    items = {i.target.symbol: i for i in build_fix_first(metrics=metrics, findings=findings).items}
-    assert {i.tier for i in items.values()} == {"later"}
-    value = {name: _value_within_later(item) for name, item in items.items()}
-    assert value == {"longer": 1, "short": 0, "checks": 0}
+    items = build_fix_first(metrics=metrics, findings=findings).items
+    assert {i.tier for i in items} == {"later"}
+    assert items[0].target.symbol == "longer"
+    value = {i.target.symbol: _value_within_later(i) for i in items}
+    assert value == {"longer": 1, "short": 0, "checks": 0, "guard": 0}
 
 
 def _value_within_later(item) -> int:
