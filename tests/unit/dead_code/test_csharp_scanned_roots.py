@@ -430,6 +430,18 @@ def test_a_loop_comparing_or_handing_a_spelled_type_scans_for_it() -> None:
     ) == set()
 
 
+def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> None:
+    assert _scans("M void L(Type t) { var p = (IPlugin)Activator.CreateInstance(t); }") == {
+        "IPlugin"
+    }
+    assert _scans("M void L(Type t) { var p = Activator.CreateInstance(t, a) as IJob; }") == {
+        "IJob"
+    }
+    # A named class is a use of its name, and a cast to object loads nothing.
+    assert _scans("M void L() { var p = (IPlugin)Activator.CreateInstance(typeof(Pdf)); }") == set()
+    assert _scans("M void L(Type t) { var p = (object)Activator.CreateInstance(t); }") == set()
+
+
 def test_the_types_a_finder_call_hands_over() -> None:
     find = "M Type[] Find(Assembly a, Type want) => a.GetTypes().Where(t => want.IsAssignableFrom(t));\n"
     assert _scans(find + "Find(typeof(Host).Assembly, typeof(IPlugin)).ToArray();") == {"IPlugin"}

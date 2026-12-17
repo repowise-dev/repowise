@@ -89,6 +89,16 @@ _VARIABLE = re.compile(r"\s*[A-Za-z_]\w*\s*")
 #: ``GetTypes()``.
 _SUFFIX_FILTER = re.compile(r"""\bName\s*\.\s*EndsWith\s*\(\s*"(\w+)\"""")
 _TYPE_REGISTRATION = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses)\b")
+#: An instance created from a type held in a variable and cast to the contract
+#: it must meet: ``(IPlugin)Activator.CreateInstance(type)`` or ``... as
+#: IPlugin``. The type is computed (``assembly.GetType(name)``), so every class
+#: meeting the contract can be the one created. ``typeof(Foo)`` names its class.
+_CREATED_AS = re.compile(
+    r"\(\s*([A-Za-z_][\w.]*)\s*(?:<[^()]*>)?\s*\)\s*(?:Activator|ActivatorUtilities)\s*\.\s*"
+    r"CreateInstance\s*\((?!\s*typeof\b)"
+    r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)[^;]*?\)\s+as\s+"
+    r"([A-Za-z_][\w.]*)"
+)
 #: The type's own name at the head of a type argument: ``Ns.IFoo`` of ``Ns.IFoo<A>``.
 _TYPE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 #: ``@addTagHelper *, Assembly`` loads every tag helper of that assembly. The
@@ -211,7 +221,7 @@ def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
 def _source_types(source: _Source, finders: _Finders) -> Iterator[str]:
     """Simple names of the types the scans in *source* collect."""
     yield from registered_bases(source.text)
-    for raw in (*_found_types(source, finders), *_looped_types(source)):
+    for raw in (*_found_types(source, finders), *_looped_types(source), *_created_types(source)):
         name = simple_type_name(raw)
         if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
             yield name
@@ -299,6 +309,13 @@ def _found_types(source: _Source, finders: _Finders) -> Iterator[str]:
     if finders.in_source(source):
         for code, _text in source.regions():
             yield from finders.types(code)
+
+
+def _created_types(source: _Source) -> Iterator[str]:
+    """The contracts an instance created from a computed type is cast to."""
+    if b"CreateInstance" in source.blob:
+        for cast, as_type in _CREATED_AS.findall(source.code):
+            yield cast or as_type
 
 
 def _registered_suffixes(source: _Source) -> Iterator[str]:
