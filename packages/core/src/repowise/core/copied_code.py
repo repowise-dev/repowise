@@ -180,12 +180,13 @@ class _Survey:
         return bool(notice.grant) and _GRANT_TEXTS[notice.grant] not in self.license_files
 
 
-def _read_head(path: str) -> str:
+def read_head(path: str, limit: int = _HEAD_BYTES) -> str:
+    """The first *limit* bytes of *path* as text, ``""`` when it is not a readable file."""
     try:
         if not os.path.isfile(path):
             return ""
         with open(path, "rb") as fh:
-            return fh.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
+            return fh.read(limit).decode("utf-8", errors="ignore")
     except (OSError, ValueError):
         return ""
 
@@ -211,7 +212,7 @@ def _survey(root: str, suffixes: tuple[str, ...]) -> _Survey:
     ]
     holders: Counter[str] = Counter()
     for path in off_shelf:
-        holders.update(_notice(_read_head(path)).holders)
+        holders.update(_notice(read_head(path)).holders)
     return _Survey(
         frozenset(h for h, n in holders.items() if n > len(off_shelf) * _OFF_SHELF_SHARE),
         len(off_shelf) > len(sample) * _SHELVED_SHARE,
@@ -235,7 +236,7 @@ def _license_files(root: str) -> str:
         return ""
     return squash(
         " ".join(
-            _read_head(os.path.join(root, n))
+            read_head(os.path.join(root, n))
             for n in sorted(names)
             if n.lower().startswith(_LICENSE_NAMES)
         )
@@ -292,7 +293,7 @@ def _is_copied_package(folder: str, root: str, suffixes: tuple[str, ...]) -> boo
     files = list(islice(_source_files(folder, suffixes), _PACKAGE_FILES + 1))
     if len(files) > _PACKAGE_FILES:
         return False
-    notices = [n for n in map(_notice, map(_read_head, files)) if n.holders]
+    notices = [n for n in map(_notice, map(read_head, files)) if n.holders]
     return (
         bool(notices)
         and len(notices) >= len(files) * _NOTICED_SHARE
@@ -348,7 +349,7 @@ def _readme_says_copy(folder: str, root: str) -> bool:
     except (OSError, ValueError):
         return False
     for name in names:
-        text = _read_head(os.path.join(folder, name))
+        text = read_head(os.path.join(folder, name))
         lines = [" ".join(x[:_LINE_CHARS].split()) for x in text.splitlines() if x.strip()]
         if any(_says_copied(line, folder, root) for line in lines[:_README_LINES]):
             return True

@@ -38,6 +38,7 @@ from .copied_code import (
     comment_text,
     in_copied_package,
     in_readme_copy,
+    read_head,
     squash,
 )
 from .support_paths import (
@@ -1145,9 +1146,7 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # run the system (tooling below). Unlike ``support_paths`` these count only as
 # the first segment or under a docs root: ``src/pkg/examples/`` is as often
 # shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (
-    EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
-) | {"playground"}
+_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1349,9 +1348,7 @@ def _is_content_bank(folder: str) -> bool:
                 code += 1
                 languages.add(EXTENSION_TO_LANGUAGE.get(suffix, suffix))
     return (
-        code > 0
-        and code <= files * _DATA_MAX_CODE_SHARE
-        and len(languages) >= _DATA_MIN_LANGUAGES
+        code > 0 and code <= files * _DATA_MAX_CODE_SHARE and len(languages) >= _DATA_MIN_LANGUAGES
     )
 
 
@@ -1398,7 +1395,14 @@ _GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
 def _plugin_build_dirs(root: str) -> tuple[str, ...]:
     from .ingestion.resolvers.jvm_gradle import plugin_builds
 
-    settings = next((text for n in _GRADLE_SETTINGS if (text := _read_text(root, n))), "")
+    settings = next(
+        (
+            text
+            for n in _GRADLE_SETTINGS
+            if (text := read_head(os.path.join(root, n), _BUILD_SCRIPT_CHARS))
+        ),
+        "",
+    )
     dirs = (
         d.removeprefix("./").rstrip("/") for d in plugin_builds(settings) if not d.startswith("/")
     )
@@ -1414,21 +1418,13 @@ def _publishes(root: str, build_dir: str) -> bool:
 
     return any(
         name == "package.json"
-        or (name.endswith(_GRADLE_SCRIPT_SUFFIXES) and "publish" in _read_text(str(folder), name))
+        or (
+            name.endswith(_GRADLE_SCRIPT_SUFFIXES)
+            and "publish" in read_head(os.path.join(folder, name), _BUILD_SCRIPT_CHARS)
+        )
         for folder, _subdirs, names in walk_repo(os.path.join(root, build_dir))
         for name in names
     )
-
-
-def _read_text(folder: str, name: str) -> str:
-    try:
-        path = os.path.join(folder, name)
-        if not os.path.isfile(path):
-            return ""
-        with open(path, encoding="utf-8", errors="ignore") as fh:
-            return fh.read(_BUILD_SCRIPT_CHARS)
-    except OSError:
-        return ""
 
 
 # A root ``cmake/`` holds CMake modules and the scripts they run; a nested one is
@@ -1448,9 +1444,7 @@ _MIGRATION_DIR = "migrations"
 # (``src/django_test_migrations/``).
 _MIGRATION_DB_DIR = "db"
 _MIGRATION_DB_SUBDIR_SUFFIX = "_migrations"
-_MIGRATION_DIR_PAIRS = frozenset(
-    {("db", "migrate"), ("db", "migration"), ("alembic", "versions")}
-)
+_MIGRATION_DIR_PAIRS = frozenset({("db", "migrate"), ("db", "migration"), ("alembic", "versions")})
 # A singular ``migration/`` directory holds migrations when its entries are
 # numbered: TypeORM's ``src/migration/1700000000000-Init.ts``, a data
 # migration's ``migration/20240101_add_x/migration.ts``. A bare ``migration/``
@@ -1766,9 +1760,7 @@ def _in_copied_folder(normalized: str, repo_root: str | os.PathLike[str] | None)
     if repo_root is None or not normalized.lower().endswith(_code_suffixes()):
         return False
     root = os.fspath(repo_root)
-    return in_readme_copy(normalized, root) or in_copied_package(
-        normalized, root, _code_suffixes()
-    )
+    return in_readme_copy(normalized, root) or in_copied_package(normalized, root, _code_suffixes())
 
 
 def _copied_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
