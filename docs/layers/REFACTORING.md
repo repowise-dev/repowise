@@ -108,8 +108,8 @@ key, MCP returns `error: "no_provider"`.
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
 
-Not every type applies to every language. Extract Class and Move Method need
-classes, so Go, C and COBOL get neither. Split File moves a file's top-level
+Not every type applies to every language. Extract Class needs classes, so Go,
+C and COBOL get none, and C and COBOL have no methods for Move Method to move. Split File moves a file's top-level
 symbols into new files, so it seldom applies where a file holds one type (most
 Java, C# and Apex files), which routes to Extract Class instead, and never to a
 COBOL program, whose paragraphs share one WORKING-STORAGE and run through
