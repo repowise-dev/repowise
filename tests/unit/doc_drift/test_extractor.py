@@ -154,6 +154,37 @@ def test_link_with_fragment_yields_both_a_link_and_an_anchor():
     assert {r.kind for r in refs} == {DriftKind.LINK, DriftKind.ANCHOR}
 
 
+@pytest.mark.parametrize("definition", ["[p]: ../src/parser.py", '   [p]: <../src/parser.py> "Parser"'])
+def test_reference_definition_is_a_link(definition: str):
+    [ref] = extract(f"See [the parser][p].\n\n{definition}\n", "docs/a.md")
+    assert (ref.kind, ref.target) == (DriftKind.LINK, "../src/parser.py")
+    assert (ref.line, ref.column) == (3, definition.index("../src/parser.py"))
+
+
+def test_reference_definition_with_fragment():
+    refs = extract("[p]: guide.md#setup", "docs/a.md")
+    assert {(r.kind, r.target) for r in refs} == {
+        (DriftKind.LINK, "guide.md"),
+        (DriftKind.ANCHOR, "guide.md#setup"),
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[^1]: src/a.py",
+        "[p]: https://example.com/src/a.py",
+        "    [p]: src/a.py",
+        "Example [p]: src/a.py",
+        "[p]: <src/a.py",
+        "~~~\n[p]: src/a.py\n~~~",
+        "<!-- repowise-drift-ignore -->\n[p]: src/a.py",
+    ],
+)
+def test_ignored_reference_definitions(text: str):
+    assert not extract(text, "docs/a.md")
+
+
 def test_same_document_anchor_targets_its_own_file():
     refs = extract("See [below](#some-heading).", "docs/x.md")
     assert [(r.kind, r.target) for r in refs] == [

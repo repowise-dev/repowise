@@ -251,6 +251,11 @@ def _normalize(token: str) -> str:
 
 _INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]{2,120})`(?!`)")
 _MD_LINK_RE = re.compile(r"\[[^\]\n]{0,200}?\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_MD_DEFINITION_RE = re.compile(
+    r"^ {0,3}\[(?!\^)(?![ \t]*\])[^\[\]]{1,999}\]:[ \t]*"
+    r"(?:<([^<>]+)>|([^\s<>]+))"
+    r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$"""
+)
 
 # Commands whose target is checkable against a manifest in the tree.
 _COMMAND_RE = re.compile(
@@ -291,10 +296,20 @@ class _SectionTrail:
         return " > ".join(title for _, title in self._stack)
 
 
+def _link_destinations(line: str) -> Iterator[tuple[str, int]]:
+    """Report the destination where it is written, not at each use of a label."""
+    definition = _MD_DEFINITION_RE.match(line)
+    if definition:
+        group = 1 if definition[1] else 2
+        yield definition[group], definition.start(group)
+        return
+    for match in _MD_LINK_RE.finditer(line):
+        yield match[1], match.start(1)
+
+
 def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
     """Markdown links: the LINK class, and the ANCHOR class from fragments."""
-    for m in _MD_LINK_RE.finditer(line):
-        raw = m.group(1)
+    for raw, column in _link_destinations(line):
         if _URL_RE.match(raw):
             continue
         target, _, frag = raw.partition("#")
@@ -303,7 +318,7 @@ def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
             # Same-document anchor, checkable against this file's own headings.
             yield DocReference(
                 DriftKind.ANCHOR, raw, f"{doc}#{frag}", doc, lineno, line.strip(),
-                column=m.start(1),
+                column=column,
             )
             continue
         if not target or not _path_shaped(target):
@@ -311,10 +326,10 @@ def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
         if frag:
             yield DocReference(
                 DriftKind.ANCHOR, raw, f"{target}#{frag}", doc, lineno, line.strip(),
-                column=m.start(1),
+                column=column,
             )
         yield DocReference(
-            DriftKind.LINK, raw, target, doc, lineno, line.strip(), column=m.start(1)
+            DriftKind.LINK, raw, target, doc, lineno, line.strip(), column=column
         )
 
 
