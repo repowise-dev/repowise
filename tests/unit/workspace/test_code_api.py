@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.external_systems import maven_model
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
@@ -790,3 +791,11 @@ class TestJvmModules:
         packages, counts = find_published_packages("r", tmp_path)
         assert {p.name: p.manifest for p in packages} == published
         assert counts == ({counted: 1} if counted else {})
+
+    def test_each_pom_is_parsed_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        _write(tmp_path, {"pom.xml": _pom("a", DEPLOYS), "b/pom.xml": _pom("b", SKIPS, "a")})
+        parsed: list[Path] = []
+        real = maven_model.parse_with_lines
+        monkeypatch.setattr(maven_model, "parse_with_lines", lambda p: parsed.append(p) or real(p))
+        find_published_packages("r", tmp_path)
+        assert sorted(parsed) == [tmp_path.resolve() / "b/pom.xml", tmp_path.resolve() / "pom.xml"]

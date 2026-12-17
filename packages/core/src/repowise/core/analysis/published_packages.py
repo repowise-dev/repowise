@@ -57,9 +57,12 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.fsutils import repo_relative
+
+if TYPE_CHECKING:
+    from repowise.core.ingestion.external_systems.maven_model import MavenReactor
 
 #: The public-API analyzer's baseline file, beside the project or in a folder
 #: of its own (``.PublicAPI/``).
@@ -89,6 +92,14 @@ class BuildFacts:
             if rel is not None:
                 out["" if rel == "." else rel] = frozenset(filenames)
         return out
+
+    @cached_property
+    def maven_reactor(self) -> MavenReactor:
+        """The Maven model of every ``pom.xml`` in the tree."""
+        from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
+
+        root = Path(self.repo_root or ".")
+        return load_maven_reactor(root, [root / d / "pom.xml" for d in _dirs_with(self, "pom.xml")])
 
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
@@ -775,14 +786,10 @@ def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]
 
 
 def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, None]:
-    from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
-
     if not any(build.names_deploy for build in poms.values()):
         return {}
-    root = Path(facts.repo_root or ".")
-    projects = load_maven_reactor(root, [root / d / "pom.xml" for d in poms]).projects
     # The model also loads parents that are no module here: in an output dir, or under another name.
-    skipping = {p.manifest for p in projects if p.skips_deploy}
+    skipping = {p.manifest for p in facts.maven_reactor.projects if p.skips_deploy}
     return {d: None for d in poms if _join(d, "pom.xml") in skipping}
 
 
