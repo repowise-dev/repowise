@@ -1661,7 +1661,143 @@
         "origin": "method_param"
       }
     ],
-    "type_mentions": [],
+    "type_mentions": [
+      {
+        "name": "Task",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 19,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "HttpClient",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "u",
+        "line": 27,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 35,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 41,
+        "kind": "type"
+      },
+      {
+        "name": "p",
+        "line": 43,
+        "kind": "variable"
+      },
+      {
+        "name": "DbContext",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 51,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 57,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 60,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 69,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 75,
+        "kind": "type"
+      },
+      {
+        "name": "x",
+        "line": 78,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 84,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 84,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 86,
+        "kind": "variable"
+      }
+    ],
     "local_refs": [],
     "registrars": [],
     "references": [],
