@@ -8,7 +8,8 @@ Four kinds of file have no caller in source and are used all the same:
   ``[EfCoreConverter<T>]`` class is the generator's input);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
   ``[Generator]``, ``[DiagnosticAnalyzer]`` or code fix, an MSBuild task a
-  project's ``<UsingTask>`` names, an Apple ``[Register]`` class, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
+  project's ``<UsingTask>`` names, an Apple ``[Register]`` class, an Android
+  ``[Activity]``, ``[Application]``, ``[Service]`` or receiver, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
   Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
   ``.svc`` file or ``web.config`` names it, never a C# source);
@@ -68,10 +69,9 @@ _GENERATOR_MARKER_ATTRIBUTES: dict[str, frozenset[str]] = {
 #: Attributes whose class a host finds by reflection: PowerShell creates a
 #: ``[Cmdlet]`` class when its verb-noun runs, the compiler loads a Roslyn
 #: ``[Generator]`` (an ``ISourceGenerator`` or ``IIncrementalGenerator``) and
-#: ``[DiagnosticAnalyzer]`` from an analyzer project, the IDE its code fixes and
-#: refactorings, and the Objective-C runtime of iOS and Mac Catalyst a
-#: ``[Register("Name")]`` class (a ``SceneDelegate`` that ``Info.plist`` names).
-#: Matched by bare name, with or without the ``Attribute`` suffix.
+#: ``[DiagnosticAnalyzer]`` from an analyzer project, and the IDE its code fixes
+#: and refactorings. Matched by bare name, with or without the ``Attribute``
+#: suffix.
 _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
     _LANGUAGE: frozenset(
         {
@@ -80,9 +80,20 @@ _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
             "DiagnosticAnalyzer",
             "ExportCodeFixProvider",
             "ExportCodeRefactoringProvider",
-            "Register",
         }
     )
+}
+
+#: The same for attributes whose bare name is too common to trust alone, keyed
+#: by the namespace a file must import for them: the Objective-C runtime of iOS
+#: and Mac Catalyst creates a ``[Register("Name")]`` class (a ``SceneDelegate``
+#: that ``Info.plist`` names), and Android one its manifest lists, which the
+#: build writes from ``[Activity]``, ``[Application]``, ``[Service]``,
+#: ``[BroadcastReceiver]`` and ``[ContentProvider]``.
+_NAMESPACE_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
+    "Foundation": frozenset({"Register"}),
+    "Android.App": frozenset({"Activity", "Application", "Service"}),
+    "Android.Content": frozenset({"BroadcastReceiver", "ContentProvider"}),
 }
 
 #: BenchmarkDotNet runs every class that has a method carrying one of these.
@@ -258,6 +269,7 @@ def _is_consumed(
     symbols: list[Any],
     services: set[str],
     hosted: frozenset[str] = frozenset(),
+    imported_attributes: frozenset[str] = frozenset(),
 ) -> bool:
     namespace = _namespace_of(sym, modules)
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
@@ -266,7 +278,7 @@ def _is_consumed(
     markers = _GENERATOR_MARKER_ATTRIBUTES[_LANGUAGE]
     if any(bare_type_name(d) in markers for d in sym.decorators):
         return True
-    loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE]
+    loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE] | imported_attributes
     if any(_attribute_name(d) in loaded for d in sym.decorators):
         return True
     if sym.name in services or (
@@ -311,7 +323,12 @@ def _is_consumed_file(
             for s in types
             if s.kind == "class" and s.name.endswith(_CONTROLLER_SUFFIX)
         }
-    return all(_is_consumed(s, modules, parsed.symbols, services, hosted) for s in types)
+    attributes = frozenset().union(
+        *(_NAMESPACE_LOADED_ATTRIBUTES.get(imp.module_path, ()) for imp in parsed.imports)
+    )
+    return all(
+        _is_consumed(s, modules, parsed.symbols, services, hosted, attributes) for s in types
+    )
 
 
 def consumed_files(

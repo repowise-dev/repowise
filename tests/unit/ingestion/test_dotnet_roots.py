@@ -341,9 +341,8 @@ def test_a_directive_that_names_no_class_roots_nothing(tmp_path: Path) -> None:
         "DiagnosticAnalyzer(LanguageNames.CSharp)",
         "ExportCodeFixProvider(LanguageNames.CSharp)",
         "ExportCodeRefactoringProvider(LanguageNames.CSharp)",
-        'Register("SceneDelegate")',
     ],
-    ids=["analyzer", "code-fix", "refactoring", "apple-register"],
+    ids=["analyzer", "code-fix", "refactoring"],
 )
 def test_class_a_compiler_ide_or_runtime_loads_is_a_root(tmp_path: Path, attribute: str) -> None:
     text = f"namespace App;\n[{attribute}]\npublic sealed class Loaded {{ }}\n"
@@ -373,3 +372,23 @@ def test_msbuild_task_no_project_names_is_not_a_root(tmp_path: Path) -> None:
     project = '<Project>\n  <UsingTask TaskName="Build.Tasks.OtherTask" AssemblyFile="t.dll" />\n</Project>\n'
     roots = _roots(tmp_path, {"Directory.Build.targets": project, "EmojiDataTask.cs": TASK_CS})
     assert "EmojiDataTask.cs" not in roots
+
+
+@pytest.mark.parametrize(
+    ("using", "attribute"),
+    [
+        ("Foundation", 'Register("SceneDelegate")'),
+        ("Android.App", "Activity(MainLauncher = true)"),
+        ("Android.App", "Application"),
+        ("Android.Content", "BroadcastReceiver(Enabled = true)"),
+    ],
+    ids=["apple-register", "android-activity", "android-application", "android-receiver"],
+)
+def test_class_a_mobile_runtime_creates_is_a_root(tmp_path: Path, using: str, attribute: str) -> None:
+    text = f"using {using};\nnamespace App;\n[{attribute}]\npublic class Loaded {{ }}\n"
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+def test_a_common_attribute_name_without_its_platform_import_is_not_a_root(tmp_path: Path) -> None:
+    text = "namespace App;\n[Service]\npublic class Loaded { }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
