@@ -89,7 +89,7 @@ async def open_repo_db(repo_path: Path) -> tuple[Any, async_sessionmaker[AsyncSe
     return engine, async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
-def _repository_sessions(engine: Any, repository_id: str) -> async_sessionmaker[AsyncSession]:
+def repository_sessions(engine: Any, repository_id: str) -> async_sessionmaker[AsyncSession]:
     """Sessions over a store whose default repository is *repository_id*."""
     return async_sessionmaker(
         engine,
@@ -122,7 +122,7 @@ def embedded_context(
     return RepoContext(
         alias=alias,
         path=None,
-        session_factory=_repository_sessions(engine, repository_id),
+        session_factory=repository_sessions(engine, repository_id),
         fts=fts,
         vector_store=vector_store,
         decision_store=vector_store,  # decisions share the page store, as in a workspace
@@ -204,7 +204,7 @@ async def open_store(db_path: str | Path, repository_id: str) -> ReadOnlyStore:
         _log.warning("page_fts is %s in %s: full-text search answers empty", state.value, path)
     return ReadOnlyStore(
         engine=engine,
-        session_factory=_repository_sessions(engine, repository_id),
+        session_factory=repository_sessions(engine, repository_id),
         fts=FullTextSearch(engine, repository_id=repository_id, page_fts=state),
         repository_id=repository_id,
         page_fts=state,
@@ -579,7 +579,7 @@ class RepoRegistry:
                     f"No repositories found at {repo_path} in the configured database. "
                     f"Run 'repowise init' in {repo_path} first."
                 )
-            session_factory = _repository_sessions(engine, repository_id)
+            session_factory = repository_sessions(engine, repository_id)
             fts = FullTextSearch(engine, repository_id=repository_id)
             owned_engine = None  # shared: disposed by close(), never per context
         else:

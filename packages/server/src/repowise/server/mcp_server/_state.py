@@ -221,6 +221,35 @@ def init_tool_state(
         _repo_path = repo_path
 
 
+def visible_enricher() -> Any:
+    """The cross-repo data this call may use: all of it, or ``None``.
+
+    Its rows join repositories, so a caller who may not read every member gets
+    none of them. Ceiling: links between two members the caller may read go too;
+    filtering row by row is the upgrade path.
+    """
+    if _cross_repo_enricher is None or caller_visibility() is not None:
+        return None
+    return _cross_repo_enricher
+
+
+def caller_visibility() -> str | None:
+    """``None`` for a caller who may read every repository served here, else a
+    key naming what it may read, for a cache shared between callers."""
+    from repowise.server.auth import current_principal
+    from repowise.server.mcp_server._workspace_routing import allowed_aliases
+
+    principal = current_principal.get()
+    if principal is None:
+        return None
+    allowed = allowed_aliases()
+    if allowed is None:
+        return None if principal.repo_scope is None else "scoped"
+    if allowed.issuperset(_registry.get_all_aliases()):
+        return None
+    return "scoped:" + ",".join(sorted(allowed))
+
+
 async def publish_served_repo_id(session_factory: Any) -> None:
     """Set :data:`_served_repo_id` for the checkout at :data:`_repo_path`.
 
