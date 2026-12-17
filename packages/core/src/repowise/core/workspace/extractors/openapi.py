@@ -818,6 +818,27 @@ class OpenApiExtractor:
         return contracts
 
 
+def _code_routes(
+    providers: Mapping[tuple[str, str], list[Any]],
+    repo: str,
+    normalized_id: str,
+    spec_path: str | None,
+) -> list[Any]:
+    """The code routes an operation describes, by its served path, else by the path it spells.
+
+    The second covers a route declared without the server's base path, which
+    a framework setting (a servlet context path) adds at run time.
+    """
+    from repowise.core.workspace.contracts import normalize_contract_id
+
+    targets = providers.get((repo, normalized_id), [])
+    if targets or not spec_path:
+        return targets
+    method = normalized_id.split("::")[1]
+    bare = normalize_contract_id(f"http::{method}::{normalize_http_path(spec_path)}")
+    return providers.get((repo, bare), [])
+
+
 def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list[Any]:
     """Attach each unambiguous spec schema to one matching code provider."""
     from repowise.core.workspace.contracts import normalize_contract_id
@@ -866,14 +887,7 @@ def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list
                 _record_reason(stats, "openapi_duplicate_operation_conflict")
 
         repo, service, normalized_id = group_key
-        targets = providers.get((repo, normalized_id), [])
-        spec_path = selected.meta.get(_SPEC_PATH_KEY)
-        if not targets and spec_path:
-            # A code route declared without the server's base path, which a
-            # framework setting (a servlet context path) adds at run time.
-            method = normalized_id.split("::")[1]
-            bare = normalize_contract_id(f"http::{method}::{normalize_http_path(spec_path)}")
-            targets = providers.get((repo, bare), [])
+        targets = _code_routes(providers, repo, normalized_id, selected.meta.get(_SPEC_PATH_KEY))
         if service is not None:
             targets = [target for target in targets if target.service == service]
         if not targets:
