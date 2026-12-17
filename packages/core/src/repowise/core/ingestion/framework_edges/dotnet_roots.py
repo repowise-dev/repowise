@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.fs_walk import glob_via
 
 from ..decorator_names import decorator_base
-from ..type_names import bare_type_name
+from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 from .base import DetectionContext, FrameworkHandler, read_text
 
 if TYPE_CHECKING:
@@ -204,11 +204,11 @@ def _is_platform_attribute(decorator: str, imported: frozenset[str]) -> bool:
     *imported* holds ``Namespace.Name`` pairs. An attribute spelled with another
     qualifier (``[Company.Register]``) is that namespace's, not the platform's.
     """
-    qualifier, _, _name = decorator_base(decorator).rpartition(".")
+    qualifier = type_qualifier(decorator_base(decorator))
     name = _attribute_name(decorator)
     if qualifier:
         return f"{qualifier}.{name}" in imported
-    return any(pair.rsplit(".", 1)[1] == name for pair in imported)
+    return any(bare_type_name(pair) == name for pair in imported)
 
 
 def _is_host_run(method: Any) -> bool:
@@ -319,7 +319,7 @@ def _is_consumed(
         return True
     # MSBuild matches a task name, short or partly qualified, against the end
     # of the class's full name.
-    parts = qualified.split(".")
+    parts = dotted_type_segments(qualified)
     if any(_ANY_NAMESPACE + ".".join(parts[i:]) in hosted for i in range(len(parts))):
         return True
     markers = _GENERATOR_MARKER_ATTRIBUTES[_LANGUAGE]
@@ -421,7 +421,7 @@ def _own_generator_markers(parsed_files: dict[str, Any]) -> frozenset[str]:
         if not any(_attribute_name(d) == "Generator" for sym in parsed.symbols for d in sym.decorators):
             continue
         for literal in _ATTRIBUTE_NAME_LITERAL.findall(read_text(parsed, encoding="utf-8-sig")):
-            names.add(literal.rsplit(".", 1)[-1])
+            names.add(bare_type_name(literal))
     return frozenset(name.removesuffix("Attribute") for name in names & declared)
 
 
