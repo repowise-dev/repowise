@@ -1,8 +1,12 @@
 # Quickstart
 
 Index your repository, have your coding agent answer from that index, then
-open the dashboard and add what pays off next. The default run needs no API
-key, makes no model calls and sends nothing off your machine.
+open the dashboard and add what pays off next. The default run indexes your
+code locally, needs no API key and makes no model calls.
+
+Anonymous usage telemetry is enabled by default. To opt out before indexing,
+run `repowise telemetry disable`. See [Telemetry](../reference/TELEMETRY.md)
+for what's collected and how to opt out through an environment variable.
 
 > Looking for one command's flags? See the
 > [CLI Reference](../reference/CLI_REFERENCE.md). For how the pieces fit
@@ -139,7 +143,8 @@ repowise serve
 The API starts on port 7337 and the dashboard on port 3000, or the next free
 port, and it opens in your browser (`--no-open` skips that). The dashboard
 needs Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
-`~/.repowise/web/`). `--no-ui` starts the API alone, and the
+`~/.repowise/web/`, or taken from `REPOWISE_WEB_BUNDLE` on an offline
+machine). `--no-ui` starts the API alone, and the
 [Docker image](../../docker/README.md) avoids installing Node. View by view:
 [Dashboard](DASHBOARD.md).
 

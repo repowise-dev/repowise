@@ -26,7 +26,17 @@ _INPUT_TOO_LONG_RETRIES = 4
 @click.option(
     "--embedder",
     type=click.Choice(
-        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock", "auto"]
+        [
+            "gemini",
+            "openai",
+            "openrouter",
+            "ollama",
+            "fastembed",
+            "edenai",
+            "litellm",
+            "mock",
+            "auto",
+        ]
     ),
     default="auto",
     help="Embedder to use. 'auto' keeps the repo's embedder, or detects one from env keys "
@@ -608,7 +618,11 @@ async def _embed_one_with_input_recovery(
     from repowise.core.persistence.vector_store import cap_embed_text
 
     page_id, text, metadata = item
-    candidate = cap_embed_text(page_id, text)
+    candidate = cap_embed_text(
+        page_id,
+        text,
+        embedder=getattr(vector_store, "_embedder", None),
+    )
     for attempt in range(_INPUT_TOO_LONG_RETRIES + 1):
         try:
             await vector_store.embed_and_upsert(page_id, candidate, metadata)  # type: ignore[attr-defined]

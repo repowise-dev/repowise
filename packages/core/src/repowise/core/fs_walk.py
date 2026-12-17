@@ -56,6 +56,7 @@ __all__ = [
     "PRUNED_DIRS_DERIVED",
     "PYTHON_ENV_DIRS",
     "WalkSnapshot",
+    "iter_files",
     "iter_glob",
     "walk_repo",
 ]
@@ -504,6 +505,25 @@ class WalkSnapshot:
                 if any(_matches(prefix + name, name, p) for p in pats):
                     yield dirpath / name
 
+    def iter_files(self, root: Path | str) -> Iterator[Path]:
+        query_root = Path(root)
+        try:
+            sub_rel = (
+                "" if query_root == self.root else query_root.relative_to(self.root).as_posix()
+            )
+        except ValueError:
+            yield from iter_files(
+                query_root,
+                prune_dirs=self._prune_dirs,
+                prune_nested_git=self._prune_nested_git,
+                prune=self._prune,
+            )
+            return
+        for dirpath, rel_dir, _dirnames, filenames in self._entries:
+            if not sub_rel or rel_dir == sub_rel or rel_dir.startswith(sub_rel + "/"):
+                for name in filenames:
+                    yield dirpath / name
+
 
 def glob_via(
     snapshot: WalkSnapshot | None,
@@ -555,3 +575,17 @@ def iter_glob(
         for name in dirnames:
             if any(_matches(prefix + name, name, p) for p in pats):
                 yield dirpath / name
+
+
+def iter_files(
+    root: Path | str,
+    *,
+    prune_dirs: frozenset[str] = PRUNED_DIRS,
+    prune_nested_git: bool = True,
+    prune: Callable[[Path], bool] | None = None,
+) -> Iterator[Path]:
+    for dirpath, _dirnames, filenames in walk_repo(
+        root, prune_dirs=prune_dirs, prune_nested_git=prune_nested_git, prune=prune
+    ):
+        for name in filenames:
+            yield dirpath / name

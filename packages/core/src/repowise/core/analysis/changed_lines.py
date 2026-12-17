@@ -496,6 +496,12 @@ def change_diff(
     diffs = parse_unified_diff(
         _diff(repo_path, ["diff", "--unified=0", "-M", *DIFF_ARGS, base, head])
     )
+    renames, deleted = renamed_and_deleted(repo_path, base, head)
+    return diffs, renames, deleted
+
+
+def renamed_and_deleted(repo_path: str, base: str, head: str) -> tuple[dict[str, str], set[str]]:
+    """``({old path: new path}, deleted paths)`` from commit *base* to *head*, as git names them."""
     fields = _diff(repo_path, ["diff", "--name-status", "-z", "-M", base, head]).split("\0")
     renames: dict[str, str] = {}
     deleted: set[str] = set()
@@ -510,13 +516,16 @@ def change_diff(
         if status == "D":
             deleted.add(fields[i + 1])
         i += 2
-    return diffs, renames, deleted
+    return renames, deleted
 
 
 def _diff(repo_path: str, args: list[str]) -> str:
-    """Run a diff, turning git's refusal (e.g. no merge-base) into ``ValueError``."""
+    """Run a diff, turning git's refusal (e.g. no merge-base) into ``ValueError``.
+
+    Paths are always named from git's top level, whatever the user's ``diff.relative``.
+    """
     try:
-        return _git(args, repo_path)
+        return _git(["-c", "diff.relative=false", *args], repo_path)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip().splitlines()
         for line in detail:

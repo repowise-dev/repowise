@@ -224,7 +224,7 @@ def test_implementing_an_interface_without_service_contract_is_not_a_root(
 
 def test_trigger_after_another_attribute_in_one_bracket_counts(tmp_path: Path) -> None:
     text = (
-        "namespace App;\npublic class Resize\n{\n    [Function(\"Resize\")]\n"
+        'namespace App;\npublic class Resize\n{\n    [Function("Resize")]\n'
         '    public void Run([Blob("out"), BlobTrigger("in/{name}")] string blob) { }\n}\n'
     )
     assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
@@ -333,3 +333,43 @@ def test_a_directive_that_names_no_class_roots_nothing(tmp_path: Path) -> None:
     markup = '<%@ Application Language="C#" %>\n'
     roots = _roots(tmp_path, {"Global.asax": markup, "Global.asax.cs": GLOBAL_ASAX_CS})
     assert "Global.asax.cs" not in roots
+
+
+EF_MIGRATION = (
+    "using Microsoft.EntityFrameworkCore.Migrations;\n"
+    "namespace App.Migrations\n{\n"
+    "    public partial class AddCategories : Migration\n    {\n"
+    "        protected override void Up(MigrationBuilder b) { }\n    }\n}\n"
+)
+
+
+def test_ef_migration_is_a_root(tmp_path: Path) -> None:
+    # The ``[Migration("id")]`` half is the generated ``.Designer.cs``.
+    assert _roots(tmp_path, {"A.cs": EF_MIGRATION}) == {"A.cs"}
+
+
+def test_ef_model_snapshot_is_a_root(tmp_path: Path) -> None:
+    text = (
+        "using Microsoft.EntityFrameworkCore.Infrastructure;\nnamespace App;\n"
+        "partial class AppDbContextModelSnapshot : ModelSnapshot { }\n"
+    )
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+def test_migration_base_from_another_namespace_is_not_a_root(tmp_path: Path) -> None:
+    # The repository's own ``Migration`` class, not EF's.
+    text = "using App.Data;\nnamespace App;\npublic class Init : Migration { }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_dead_sibling_of_an_ef_migration_keeps_the_file_judged(tmp_path: Path) -> None:
+    text = EF_MIGRATION + "namespace App { public class Leftover { } }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_an_abstract_migration_base_is_not_a_root(tmp_path: Path) -> None:
+    text = (
+        "using Microsoft.EntityFrameworkCore.Migrations;\nnamespace App;\n"
+        "public abstract class OldBase : Migration { }\n"
+    )
+    assert _roots(tmp_path, {"A.cs": text}) == set()
