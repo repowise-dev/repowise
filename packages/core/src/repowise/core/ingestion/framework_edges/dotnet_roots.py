@@ -8,9 +8,10 @@ Four kinds of file have no caller in source and are used all the same:
   ``[EfCoreConverter<T>]`` class is the generator's input);
 * a class a host loads by reflection: a PowerShell ``[Cmdlet]``, a Roslyn
   ``[Generator]``, ``[DiagnosticAnalyzer]`` or code fix, an MSBuild task a
-  project's ``<UsingTask>`` names, a class a project property names by full name, an Apple ``[Register]`` class, an Android
-  ``[Activity]``, ``[Application]``, ``[Service]`` or receiver, a BenchmarkDotNet class with a ``[Benchmark]`` method, an
-  Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
+  project's ``<UsingTask>`` names, a class a project property names by full
+  name, an Apple ``[Register]`` class, an Android ``[Activity]``,
+  ``[Application]``, ``[Service]`` or receiver, a BenchmarkDotNet class with a
+  ``[Benchmark]`` method, an Azure Functions class with a ``[Function]`` or ``[FunctionName]`` method, or a
   WCF service class implementing a ``[ServiceContract]`` interface (an IIS
   ``.svc`` file or ``web.config`` names it, never a C# source);
 * a file-based app, started by ``dotnet run <file>``: it opens with ``#:``
