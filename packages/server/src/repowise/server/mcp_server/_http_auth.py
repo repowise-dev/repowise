@@ -11,8 +11,10 @@ authenticator therefore plugs in by listing its ``authorization_servers``.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
+import logging
 import os
 import re
 import time
@@ -44,6 +46,8 @@ from repowise.server.auth import (
     get_authorizer,
     is_action_aware,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Lists repos rather than reading one; it filters its own output to the scope.
 _SELF_SCOPED_TOOLS = frozenset({"list_repos"})
@@ -324,13 +328,27 @@ def _scope_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 async def may_read_workspace(principal: Principal) -> bool:
-    """Whether *principal* may read every repo of the served workspace."""
+    """Whether *principal* may read every repo of the served workspace.
+
+    Decided on every call: it also counts a member added to the workspace file
+    since the server started, and one removed that the cross-repo data still names.
+    """
     from repowise.server.mcp_server import _state
 
-    if _state._registry is None:
+    registry = _state._registry
+    if registry is None:
         return not checks_repo_access(principal)
-    await _state._registry.ensure_repo_ids()
-    return all(authorize_repo(principal, ids) for ids in _call_targets({"repo": "all"}))
+    await registry.ensure_repo_ids()
+    members = _call_targets({"repo": "all"})
+    try:
+        members += await asyncio.to_thread(registry.unloaded_members)
+    except Exception:  # an unreadable member list covers nobody
+        logger.warning("workspace_members_unreadable", exc_info=True)
+        return False
+    enricher = _state._cross_repo_enricher
+    if enricher is not None:
+        members += [(alias,) for alias in enricher.repos - {ids[-1] for ids in members}]
+    return all(authorize_repo(principal, ids) for ids in members)
 
 
 def reads_every_repo(tool: str, arguments: dict[str, Any]) -> bool:
