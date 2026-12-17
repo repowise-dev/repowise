@@ -215,10 +215,6 @@ def _add_using(project: MSBuildProject, elem: ET.Element) -> None:
         project.static_usings.add(include)
 
 
-def _child_text(elem: ET.Element, tag: str) -> str | None:
-    return next((child.text for child in elem if _local(child.tag) == tag and child.text), None)
-
-
 #: A version a condition decides. Read as a property nothing sets, so it
 #: expands to None, and unlike None it never falls back to the central version.
 _SET_BY_CONDITION = "$(set_by_condition)"
