@@ -113,7 +113,9 @@ with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
 An OpenAPI operation that no code route declares (a controller implementing a
 generated `OwnersApi` interface carries no route annotations) names its
 `operationId` as its handler. `bind_symbol_ids` binds it to the one method in the
-repo with that name, and leaves it unbound when two methods share the name.
+repo with that name. When several share it, the one in a file importing the
+interface the generator names after the operation's first tag (`OwnersApi`) wins, and
+else the operation stays unbound.
 
 ### Matching
 
