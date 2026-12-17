@@ -10,12 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
-
-### Fixed
-
-- The time to read the public API of JavaScript and TypeScript files that re-export each other in a cycle no longer multiplies with each added file, and names lost in such a cycle are now found. A name two files export is still listed for both.
-
 ## [0.64.1] - 2026-12-11
 
 repowise 0.64.1 makes the security scanner quieter and gives you two ways to answer a finding: turn a kind off for the repository, or dismiss one finding with a reason that is committed with the code. Stored scans rescan on the next `repowise update`.

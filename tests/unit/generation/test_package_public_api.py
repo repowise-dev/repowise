@@ -528,6 +528,21 @@ def test_a_long_line_of_files_that_re_export_their_neighbours_is_followed_to_its
             id="a re-export by name takes the source's own export before its stars",
         ),
         pytest.param(
+            {
+                "entry.js": "export { x as chosen } from './r.js';\n",
+                "r.js": (
+                    "export * from './b.js';\nexport { y } from './c.js';\n"
+                    "export { x } from './d.js';\n"
+                ),
+                "b.js": "export { y as x } from './r.js';\n",
+                "c.js": "export const y = 1;\n",
+                "d.js": "export const x = 2;\n",
+            },
+            "entry.js",
+            [("chosen", "d.js::x")],
+            id="a file outside the cycle takes the name the cycle file exports itself",
+        ),
+        pytest.param(
             {"f.ts": "export const y = 1;\nexport * from './f';\nexport { y as z } from './f';\n"},
             "f.ts",
             [("y", "f.ts::y"), ("z", "f.ts::y")],

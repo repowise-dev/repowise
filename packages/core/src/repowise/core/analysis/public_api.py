@@ -269,7 +269,13 @@ class _Resolver:
             if name is None:
                 out += self.exported(source)
             elif isinstance(target, str):
-                hit = next((r for r in self.published(source) if r[0] == target), None)
+                if source in self._cyclic:
+                    # A file in a cycle answers by name in ES order: its own
+                    # exports first, then its stars.
+                    found = self._resolved_in_cycle(source, target)
+                    hit = (target, *found) if found is not None else None
+                else:
+                    hit = next((r for r in self.published(source) if r[0] == target), None)
                 if hit is not None:
                     out.append((name, hit[1], hit[2]))
             else:
@@ -363,14 +369,17 @@ class _Resolver:
                     pending += reversed(self._exports(source))
                 continue
             if isinstance(target, str):
-                if (source, target) not in self._resolved:
-                    self._resolved[source, target] = self._resolve(source, target)
-                hit = self._resolved[source, target]
+                hit = self._resolved_in_cycle(source, target)
             else:
                 hit = (target, source)
             if hit is not None:
                 out.append((name, *hit))
         return out
+
+    def _resolved_in_cycle(self, path: str, name: str) -> tuple[Any, str] | None:
+        if (path, name) not in self._resolved:
+            self._resolved[path, name] = self._resolve(path, name)
+        return self._resolved[path, name]
 
     def _resolve(self, path: str, name: str) -> tuple[Any, str] | None:
         # ES ``ResolveExport``, but the first star that gives *name* wins, ``default`` included.
