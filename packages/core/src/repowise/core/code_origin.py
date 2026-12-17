@@ -849,17 +849,36 @@ def _copied_library_scope(name: str, dirs: list[str], project: str | None) -> st
     return "script" if project and lowered.endswith(_SCRIPT_SUFFIXES) else None
 
 
-# Any other script counts as a copy only when it opens with its own release
-# banner: the first comment line starts with the file's name and carries a
+# Any other script counts as a copy only when it opens with a release banner.
+# Either the first comment line starts with the file's name and carries a
 # three-part release, and the comments hold an ``@license`` tag (lunr's
-# ``lunr - http://lunrjs.com - ... - 2.3.9`` over ``@license MIT``). A
-# repository's own script is not titled with a release under a license tag, and
-# one that is names the project, which keeps it production.
+# ``lunr - http://lunrjs.com - ... - 2.3.9`` over ``@license MIT``). Or the file
+# opens with a preserved banner (``/*!``, the comment a minifier keeps, by
+# convention a library's license) that carries a three-part release and a
+# license or copyright line: ``/*! @license DOMPurify 3.4.14 | (c) Cure53 ...``,
+# ``/*!\n * Start Bootstrap - Agency v7.0.12 ...\n * Copyright 2013-2023 ...``.
+# A repository's own script is not titled with a release under a license tag,
+# its license header opens with ``/*`` or ``//`` and names no release, and a
+# banner that names the project keeps it production.
 _RELEASE_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
 _LICENSE_TAG = "@license"
+_PRESERVED_BANNER = "/*!"
 
 
 def _titled_release(name: str, header: str, project: str) -> bool:
+    return _named_release_title(name, header, project) or _preserved_release_banner(
+        name, header, project
+    )
+
+
+def _preserved_release_banner(name: str, header: str, project: str) -> bool:
+    if not header.lstrip("\ufeff \t\r\n").startswith(_PRESERVED_BANNER):
+        return False
+    comments = _LICENSE_VERSION_RE.sub(" ", "\n".join(_comment_lines(header)))
+    return bool(_RELEASE_RE.search(comments)) and _third_party_header(name, header, project)
+
+
+def _named_release_title(name: str, header: str, project: str) -> bool:
     lines = [line for line in _comment_lines(header) if line.strip("/*! ")]
     if not lines or _LICENSE_TAG not in "\n".join(lines).lower():
         return False
@@ -950,6 +969,29 @@ def _has_banner(
     if allow_homepage:
         return len(stem) >= _MIN_SELF_NAME and _homepage_names(stem, comments)
     return bool(_BANNER_RE.search(_LICENSE_VERSION_RE.sub(" ", comments)))
+
+
+# Apex libraries copied in whole, by the class-name prefix they keep wherever a
+# consumer shelves them: FinancialForce's Apex Enterprise Patterns (apex-common,
+# apex-mocks) and the extensions built on them name every class ``fflib_*``
+# (``force-app/infrastructure/apex-common/``, ``dlrs/libs/fflib-common/``). The
+# library's own repositories are named for it (``fflib-apex-common``,
+# ``fflib-apex-mocks``) and keep their classes production. Needs *project*, so
+# a path-only caller keeps the path rules' answer. Ceiling: a consumer's own
+# class named with the prefix reads as vendored.
+_VENDORED_APEX_PREFIX = "fflib_"
+_APEX_LIBRARY_PROJECT = "fflibapex"
+
+
+def _vendored_apex_library(name: str, project: str | None) -> bool:
+    if not project:
+        return False
+    lowered = name.lower()
+    return (
+        lowered.endswith(".cls")
+        and lowered.startswith(_VENDORED_APEX_PREFIX)
+        and not _squash(project).startswith(_APEX_LIBRARY_PROJECT)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1604,6 +1646,7 @@ def _is_vendored(
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
+        or _vendored_apex_library(name, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
@@ -1747,6 +1790,32 @@ def _is_go_tooling_content(name: str, header: str) -> bool:
     return "ignore" in constraints or _go_body_is_only_blank_imports(body_lines)
 
 
+# Robot Framework loads keyword libraries, page objects and variable files
+# from Python files beside its suites and resource files, by path (``Library
+# resources/NPSP.py``), with no package around them: such a folder is a test
+# harness wherever it sits (CumulusCI projects keep one in
+# ``robot/<Project>/resources/``). A Robot library a project ships is a Python
+# package (``cumulusci/robotframework/`` has its ``__init__.py``), so a package
+# folder stays as the other rules read it. Needs the checkout, like the license
+# rules. Ceiling: a harness whose suites sit in another folder stays production.
+_ROBOT_SUITE_SUFFIXES = (".robot", ".resource")
+_PACKAGE_INIT = "__init__.py"
+
+
+def _beside_robot_suites(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
+    if repo_root is None or not normalized.lower().endswith(".py"):
+        return False
+    parts = PurePosixPath(normalized).parts[:-1]
+    return _is_robot_harness_dir(os.path.join(os.fspath(repo_root), *parts))
+
+
+# Memoised per folder for the process, with ``_is_docs_site``'s ceiling.
+@lru_cache(maxsize=4096)
+def _is_robot_harness_dir(folder: str) -> bool:
+    names = _entry_names(folder)[0]
+    return _PACKAGE_INIT not in names and any(n.endswith(_ROBOT_SUITE_SUFFIXES) for n in names)
+
+
 def _maintained_origin(
     normalized: str,
     name: str,
@@ -1767,6 +1836,8 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
+    if _beside_robot_suites(normalized, repo_root):
+        return "test"
     if _is_tooling(normalized, name, dirs) or _is_go_tooling_content(name, header):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):

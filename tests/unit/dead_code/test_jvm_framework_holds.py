@@ -23,7 +23,9 @@ def _dead(root: Path, files: dict[str, str]) -> set[str]:
         source_map[info.path] = Path(info.abs_path).read_bytes()
         builder.add_file(parser.parse_file(info, source_map[info.path]))
     builder.set_source_map(source_map)
-    report = DeadCodeAnalyzer(builder.build(), source_map=source_map, repo_root=root).analyze(
+    graph = builder.build()
+    builder.add_framework_edges()
+    report = DeadCodeAnalyzer(graph, source_map=source_map, repo_root=root).analyze(
         {"min_confidence": 0.0}
     )
     return {f"{f.file_path}::{f.symbol_name}" if f.symbol_name else f.file_path for f in report.findings}
@@ -76,3 +78,16 @@ def test_a_java_meta_annotation_registers_what_it_annotates(tmp_path: Path) -> N
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
     assert f"{_SRC}/app/pay/SendMoney.java" not in dead
     assert f"{_SRC}/other/Plain.java" in dead
+
+
+def test_a_nested_service_provider_keeps_its_outer_class(tmp_path: Path) -> None:
+    files = {
+        "src/main/resources/META-INF/services/org.acme.op.Factory": "org.acme.op.CheckId$CheckIdFactory\n",
+        f"{_SRC}/op/Factory.java": "package org.acme.op;\npublic interface Factory {}\n",
+        f"{_SRC}/op/CheckId.java": (
+            "package org.acme.op;\npublic class CheckId {\n"
+            "  public static final class CheckIdFactory implements Factory {}\n}\n"
+        ),
+    }
+    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
+    assert f"{_SRC}/op/CheckId.java" not in dead
