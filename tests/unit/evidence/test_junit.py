@@ -153,6 +153,10 @@ def test_a_case_that_names_its_file_gets_a_path_id() -> None:
 
     assert entry["test_id"] == "tests/test_cart.py::TestCart::test_adds"
     assert entry["test_file"] == "tests/test_cart.py"
+    assert entry["location"] == {
+        "path": "tests/test_cart.py", "function": "TestCart::test_adds", "line": None, "exact": True,
+    }
+    assert entry["classname"] is None
 
 
 def test_root_suite_file_matches_wrapped_suite_and_keeps_specific_overrides() -> None:
@@ -174,10 +178,6 @@ def test_root_suite_file_matches_wrapped_suite_and_keeps_specific_overrides() ->
     assert [(e["test_id"], e["test_file"]) for e in wrapped] == [
         (e["test_id"], e["test_file"]) for e in standalone
     ]
-    assert entry["location"] == {
-        "path": "tests/test_cart.py", "function": "TestCart::test_adds", "line": None, "exact": True,
-    }
-    assert entry["classname"] is None
 
 
 def test_a_path_classname_is_the_file() -> None:
