@@ -24,7 +24,9 @@ What counts as published, per ecosystem:
   ``publish = false``.
 - Java/Kotlin: a Maven module whose pom, or an enclosing pom, deploys
   (``distributionManagement``, a release-signing or central-publishing plugin,
-  an OSS release parent); a Gradle module that applies a publishing plugin.
+  an OSS release parent); a Gradle module that applies a publishing plugin,
+  itself or through a convention plugin of the build (``buildSrc``,
+  ``build-logic``) that applies one.
   A war, a Spring Boot or an ``application`` module is an app.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
@@ -325,7 +327,7 @@ _MAVEN_NO_LIBRARY_RE = re.compile(
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
-_GRADLE_APPS = frozenset({"application", "org.springframework.boot", "com.android.application"})
+_GRADLE_APPS = frozenset({"application", "war", "org.springframework.boot", "com.android.application"})
 #: A module the repository deploys, which no other module depends on: a war or
 #: ear a server runs, or a runnable application its build packages.
 _MAVEN_RUNS_RE = re.compile(
@@ -343,6 +345,9 @@ class _Build:
     app: bool
     #: Is itself deployed (see ``_MAVEN_RUNS_RE``), so nothing need depend on it.
     deployed: bool = False
+    #: Publishes through a convention plugin, which covers this module only:
+    #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
+    publishes_itself: bool = False
 
 
 def _pom(text: str) -> _Build:
@@ -367,17 +372,153 @@ def _pom(text: str) -> _Build:
     )
 
 
-def _gradle(facts: BuildFacts, rel_dir: str) -> _Build:
+_GRADLE_BUILD_FILES = frozenset({"build.gradle", "build.gradle.kts"})
+#: Where Gradle compiles precompiled script plugins from. A script's file name,
+#: less ``.gradle(.kts)``, is the id of the plugin it defines.
+_GRADLE_SCRIPT_PLUGIN_DIRS = ("src/main/kotlin", "src/main/groovy")
+_GRADLE_SCRIPT_PLUGIN_RE = re.compile(r"^(.+)\.gradle(?:\.kts)?$")
+_GRADLE_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+#: A ``gradlePlugin { plugins { x { id = ...; implementationClass = ... } } }``
+#: entry: one innermost block, its two keys in either order.
+_GRADLE_INNER_BLOCK_RE = re.compile(r"\{[^{}]*\}")
+_GRADLE_PLUGIN_ID_RE = re.compile(r"""\bid\s*(?:=|\.set\s*\()\s*["']([^"'$]+)["']""")
+_GRADLE_IMPLEMENTATION_RE = re.compile(r"""\bimplementationClass\s*(?:=|\.set\s*\()\s*["']([\w.]+)["']""")
+#: What a binary plugin class applies: ``apply("id")``, ``apply(X.class)``,
+#: ``apply(X::class.java)`` or ``apply<X>()``. A mere mention (``withType(X)``)
+#: reacts to a plugin and applies nothing.
+_GRADLE_APPLY_ID_RE = re.compile(r"""\bapply\s*\(\s*["']([^"']+)["']\s*\)""")
+_GRADLE_APPLY_CLASS_RE = re.compile(
+    r"\bapply\s*(?:\(\s*(?:[\w]+\.)*(\w+)\s*(?:\.class|::class)|<\s*(?:[\w]+\.)*(\w+)\s*>)"
+)
+#: Gradle's own plugin classes, by the id a script applies them under.
+_GRADLE_PLUGIN_CLASSES = {
+    "MavenPublishPlugin": "maven-publish",
+    "JavaLibraryPlugin": "java-library",
+    "ApplicationPlugin": "application",
+    "WarPlugin": "war",
+    "SpringBootPlugin": "org.springframework.boot",
+}
+#: Where a convention plugin's source may sit: a build's own build logic, never
+#: a test fixture, a sample or a vendored copy (see :mod:`repowise.core.code_origin`).
+_BUILD_LOGIC_ORIGINS = frozenset({"production", "tooling", "build"})
+_JVM_SOURCE_DIRS = ("src/main/java", "src/main/kotlin", "src/main/groovy")
+_JVM_SOURCE_SUFFIXES = (".java", ".kt", ".groovy")
+
+
+def _gradle(facts: BuildFacts, rel_dir: str, conventions: Mapping[str, frozenset[str]]) -> _Build:
     from repowise.core.ingestion.resolvers.jvm_gradle import detect_gradle_plugins
 
     root = Path(facts.repo_root or ".")
-    plugins = detect_gradle_plugins(root / rel_dir)
+    declared = detect_gradle_plugins(root / rel_dir)
+    plugins = _with_conventions(declared, conventions)
     return _Build(
         name=PurePosixPath(rel_dir).name or root.name,
-        deploys=any(p.startswith(_GRADLE_PUBLISHES) for p in plugins),
+        deploys=_gradle_publishes(declared),
         app=bool(plugins & _GRADLE_APPS),
         deployed=bool(plugins & _GRADLE_DEPLOYED),
+        publishes_itself=_gradle_publishes(plugins),
     )
+
+
+def _gradle_publishes(plugins: frozenset[str]) -> bool:
+    return any(p.startswith(_GRADLE_PUBLISHES) for p in plugins)
+
+
+def _with_conventions(plugins: frozenset[str], conventions: Mapping[str, frozenset[str]]) -> frozenset[str]:
+    """*plugins* and every plugin the build's own convention plugins among them apply."""
+    seen = set(plugins)
+    todo = list(plugins)
+    while todo:
+        for applied in conventions.get(todo.pop(), ()):
+            if applied not in seen:
+                seen.add(applied)
+                todo.append(applied)
+    return frozenset(seen)
+
+
+def _gradle_conventions(facts: BuildFacts) -> dict[str, frozenset[str]]:
+    """``{plugin id: the plugin ids it applies}`` for the convention plugins the
+    repository defines (``buildSrc``, an included ``build-logic`` build).
+
+    A module that applies ``build-logic.published-library`` publishes when that
+    script applies ``maven-publish``, which its own build script never names.
+    Ceiling: a binary plugin is read for the plugins its class applies by id or
+    by Gradle's plugin class, not through another of the build's classes.
+    """
+    out: dict[str, frozenset[str]] = {}
+    for rel_dir, names in sorted(facts.tree.items()):
+        if not _build_logic(rel_dir):
+            continue
+        if any(f"/{d}/" in f"/{rel_dir}/" for d in _GRADLE_SCRIPT_PLUGIN_DIRS):
+            _merge(out, _script_plugins(facts, rel_dir, names))
+        for name in names & _GRADLE_BUILD_FILES:
+            _merge(out, _binary_plugins(facts, rel_dir, facts.read(rel_dir, name) or ""))
+    return out
+
+
+def _merge(out: dict[str, frozenset[str]], found: Mapping[str, frozenset[str]]) -> None:
+    """Add *found* to *out*. Two builds defining one id (a fixture beside the real
+    build logic) agree only on what both apply, so neither can claim a publish alone."""
+    for plugin_id, applied in found.items():
+        out[plugin_id] = out[plugin_id] & applied if plugin_id in out else applied
+
+
+def _build_logic(rel_dir: str) -> bool:
+    """Whether a source file in *rel_dir* is first-party code by its origin."""
+    # Deferred: code_origin reads the language registry, which imports analysis.
+    from repowise.core.code_origin import path_origin
+
+    return path_origin(_join(rel_dir, "Plugin.kt")) in _BUILD_LOGIC_ORIGINS
+
+
+def _script_plugins(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> dict[str, frozenset[str]]:
+    """The precompiled script plugins in *rel_dir*, each mapped to the plugins it applies."""
+    from repowise.core.ingestion.resolvers.jvm_gradle import plugins_in_script, strip_gradle_comments
+
+    out: dict[str, frozenset[str]] = {}
+    for name in names:
+        plugin = _GRADLE_SCRIPT_PLUGIN_RE.match(name)
+        text = facts.read(rel_dir, name) if plugin else None
+        if plugin is None or text is None:
+            continue
+        code = strip_gradle_comments(text)
+        package = _GRADLE_PACKAGE_RE.search(code)
+        plugin_id = f"{package.group(1)}.{plugin.group(1)}" if package else plugin.group(1)
+        out[plugin_id] = plugins_in_script(text)
+    return out
+
+
+def _binary_plugins(facts: BuildFacts, rel_dir: str, script: str) -> dict[str, frozenset[str]]:
+    """The plugins a ``gradlePlugin`` block in *rel_dir*'s build script declares,
+    each mapped to what its implementation class applies."""
+    from repowise.core.ingestion.resolvers.jvm_gradle import strip_gradle_comments
+
+    out: dict[str, frozenset[str]] = {}
+    for block in _GRADLE_INNER_BLOCK_RE.findall(strip_gradle_comments(script)):
+        plugin_id = _GRADLE_PLUGIN_ID_RE.search(block)
+        class_name = _GRADLE_IMPLEMENTATION_RE.search(block)
+        source = _class_source(facts, rel_dir, class_name.group(1)) if plugin_id and class_name else None
+        if source is None:
+            continue
+        source = strip_gradle_comments(source)
+        applied = set(_GRADLE_APPLY_ID_RE.findall(source))
+        for by_paren, by_generic in _GRADLE_APPLY_CLASS_RE.findall(source):
+            known = _GRADLE_PLUGIN_CLASSES.get(by_paren or by_generic)
+            if known:
+                applied.add(known)
+        out[plugin_id.group(1)] = frozenset(applied)
+    return out
+
+
+def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | None:
+    package, _, simple = class_name.rpartition(".")
+    for source_dir in _JVM_SOURCE_DIRS:
+        folder = _join(rel_dir, source_dir)
+        folder = _join(folder, package.replace(".", "/")) if package else folder
+        for suffix in _JVM_SOURCE_SUFFIXES:
+            if simple + suffix in facts.tree.get(folder, ()):
+                return facts.read(folder, simple + suffix)
+    return None
 
 
 def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
@@ -385,7 +526,8 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
     (a parent pom, a root ``subprojects`` block), deploys."""
     return {
         d: build.name
-        if not build.app and any(builds[k].deploys for k in _self_and_parents(d) if k in builds)
+        if not build.app
+        and (build.publishes_itself or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
         else None
         for d, build in builds.items()
     }
@@ -394,11 +536,9 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
 def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
-    gradle = {
-        d: _gradle(facts, d)
-        for d, names in facts.tree.items()
-        if d not in poms and names & {"build.gradle", "build.gradle.kts"}
-    }
+    gradle_dirs = [d for d, names in facts.tree.items() if d not in poms and names & _GRADLE_BUILD_FILES]
+    conventions = _gradle_conventions(facts) if gradle_dirs else {}
+    gradle = {d: _gradle(facts, d, conventions) for d in gradle_dirs}
     return gradle, poms
 
 
