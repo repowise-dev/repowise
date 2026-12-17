@@ -125,7 +125,8 @@ def to_v1(data: bytes) -> dict[str, Any]:
     root_by_binary = _is_nextest_root(root)
     seen_classes: set[str] = set()
     tests: list[dict[str, Any]] = []
-    for case, suite_file, by_binary in _cases(root, by_binary=root_by_binary):
+    root_file = root.get("file") if root.tag == "testsuite" else None
+    for case, suite_file, by_binary in _cases(root, root_file, root_by_binary):
         classname = (case.get("classname") or "").strip()
         entry = _entry(case, classname, suite_file)
         if by_binary:

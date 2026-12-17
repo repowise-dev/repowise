@@ -220,6 +220,27 @@ def test_a_case_that_names_its_file_gets_a_path_id() -> None:
     assert entry["classname"] is None
 
 
+def test_root_suite_file_matches_wrapped_suite_and_keeps_specific_overrides() -> None:
+    suite = b'''<testsuite file="test/cart.test.ts">
+      <testcase name="adds" classname="cart suite" time="1"/>
+      <testsuite file="test/nested.test.ts">
+        <testcase name="nested" classname="nested suite" time="2"/>
+        <testcase name="explicit" classname="nested suite" file="test/other.test.ts" time="3"/>
+      </testsuite>
+    </testsuite>'''
+    standalone = _doc(suite).entries
+    wrapped = _doc(b"<testsuites>" + suite + b"</testsuites>").entries
+
+    assert [(e["test_id"], e["test_file"]) for e in standalone] == [
+        ("test/cart.test.ts::adds", "test/cart.test.ts"),
+        ("test/nested.test.ts::nested", "test/nested.test.ts"),
+        ("test/other.test.ts::explicit", "test/other.test.ts"),
+    ]
+    assert [(e["test_id"], e["test_file"]) for e in wrapped] == [
+        (e["test_id"], e["test_file"]) for e in standalone
+    ]
+
+
 def test_a_path_classname_is_the_file() -> None:
     (entry,) = _doc(VITEST).entries
 
