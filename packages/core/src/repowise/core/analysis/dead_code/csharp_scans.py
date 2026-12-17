@@ -120,6 +120,10 @@ _CREATED_AS = re.compile(
     r"|\b(?:Activator|ActivatorUtilities)\s*\.\s*CreateInstance\s*\((?!\s*typeof\b)([^;]{0,400}?)\)\s+as\s+"
     r"([A-Za-z_][\w.]*)"
 )
+#: ``CreateInstance(item.GetType(), ...)``: another instance of a type already
+#: created, which scans for nothing.
+#: The cast spelling's arguments stop at the first parenthesis (``x.GetType``).
+_COPIED_TYPE = re.compile(r"[^,]*\.\s*GetType\b\s*(?:\(\s*\)\s*)?(?:,|$)")
 #: ``t = typeof(Foo<>)...``: a variable holding a type the code spells out.
 _TYPEOF_ASSIGNED = re.compile(r"\b(\w+)\s*=\s*typeof\s*\(")
 _WORD = re.compile(r"\b\w+\b")
@@ -364,7 +368,8 @@ def _created_types(source: _Source) -> Iterator[str]:
             continue
         spelled = set(_TYPEOF_ASSIGNED.findall(code))
         for cast, cast_args, as_args, as_type in _CREATED_AS.findall(code):
-            if spelled.isdisjoint(_WORD.findall(cast_args or as_args)):
+            arguments = cast_args or as_args
+            if spelled.isdisjoint(_WORD.findall(arguments)) and not _COPIED_TYPE.match(arguments):
                 yield cast or as_type
 
 

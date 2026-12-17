@@ -453,6 +453,13 @@ def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> No
     assert _scans("M void L(Type t) { var p = Activator.CreateInstance(t, a) as IJob; }") == {
         "IJob"
     }
+    # Another instance of a type already created scans for nothing.
+    copied = "(ICompression)Activator.CreateInstance(m_interfaces[ext].GetType(), stream, mode)"
+    assert _scans(f"M ICompression L(string ext) {{ return {copied}; }}") == set()
+    assert (
+        _scans("M void L(object o) { var p = Activator.CreateInstance(o.GetType()) as IJob; }")
+        == set()
+    )
     # A named class is a use of its name, and a cast to object loads nothing.
     assert _scans("M void L() { var p = (IPlugin)Activator.CreateInstance(typeof(Pdf)); }") == set()
     assert _scans("M void L(Type t) { var p = (object)Activator.CreateInstance(t); }") == set()
