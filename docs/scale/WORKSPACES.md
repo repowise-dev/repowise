@@ -106,7 +106,7 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 
 | Language | Providers (routes served) | Consumers (calls made) |
 |----------|---------------------------|------------------------|
-| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers |
+| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
 | Python | FastAPI, Flask, Django, Django REST framework, aiohttp | requests, httpx, aiohttp (through wrappers), Locust |
 | PHP | Laravel | Guzzle, Laravel `Http` |
 | Java / Kotlin | Spring, JAX-RS, Micronaut, Ktor, Javalin | Feign, Spring `@HttpExchange`, `WebClient`, `RestClient`, `RestTemplate`, `java.net.http`, Apache HttpClient, MicroProfile REST Client, Ktor |
@@ -117,6 +117,8 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
 | Any | OpenAPI 3.x documents | |
+
+A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: `get: url => superagent.get(`${API_ROOT}${url}`)`, `request(method, path)` calling `fetch(`${API_URL}/${path}`, { method })`, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
 **Database tables:**
 

@@ -583,13 +583,16 @@ def _encoded(wrapper: Wrapper, imports: list[tuple[str, str]]) -> list[object]:
     return [*wrapper.encode(), bases] if bases else wrapper.encode()
 
 
-def _read(ctx: ScanContext, sinks: bool) -> _File:
-    """The file's functions and the wrappers among them; with no *sinks*, only imported ones."""
+def _read(ctx: ScanContext, sinks: bool, code: str | None = None) -> _File:
+    """The file's functions and the wrappers among them; with no *sinks*, only imported ones.
+
+    *code* is the file with strings and comments blanked, when already made.
+    """
     from .node_clients import file_client_names
 
     strings = FileStrings(ctx.content, JS_SYNTAX)
     wrappers = _imported(ctx, strings)
-    code = mask_source(ctx.content, ctx.suffix, strings=True)
+    code = code if code is not None else mask_source(ctx.content, ctx.suffix, strings=True)
     clients = file_client_names(ctx) if sinks else frozenset()
     file = _File(ctx.content, code, strings, clients, _functions(code), wrappers)
     if sinks or wrappers:
@@ -597,11 +600,14 @@ def _read(ctx: ScanContext, sinks: bool) -> _File:
     return file
 
 
+_FETCH_CALL_RE = re.compile(r"(?<![\w$.])fetch\s*\(")
+
+
 def _has_sink(ctx: ScanContext) -> bool:
     """Whether *ctx* can make a request itself: it calls ``fetch`` or names a client library."""
     from .node_clients import _should_scan_clients
 
-    return "fetch" in ctx.content or _should_scan_clients(ctx.content, ctx)
+    return _FETCH_CALL_RE.search(ctx.content) is not None or _should_scan_clients(ctx.content, ctx)
 
 
 def _imports_wrapper(ctx: ScanContext) -> bool:
@@ -630,18 +636,18 @@ def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
     if "export" not in ctx.content:
         return {}
     module = _module_path(ctx.rel_path)
-    out = _constant_mounts(ctx, module)
+    code = mask_source(ctx.content, ctx.suffix, strings=True)
+    out = _constant_mounts(ctx, module, code)
     if _has_sink(ctx):
-        out.update(_wrapper_mounts(ctx, module))
+        out.update(_wrapper_mounts(ctx, module, code))
     if out:
         out[_ANY] = ""
     return out
 
 
-def _constant_mounts(ctx: ScanContext, module: str) -> dict[str, str]:
+def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
     """``export const API = 'https://...'`` as mount entries, for a wrapper's base."""
     strings = FileStrings(ctx.content, JS_SYNTAX)
-    code = mask_source(ctx.content, ctx.suffix, strings=True)
     out: dict[str, str] = {}
     for m in _EXPORT_CONST_RE.finditer(ctx.content):
         text = _exported_constant(ctx.content[m.end() : _expression_end(code, m.end())], strings)
@@ -650,9 +656,9 @@ def _constant_mounts(ctx: ScanContext, module: str) -> dict[str, str]:
     return out
 
 
-def _wrapper_mounts(ctx: ScanContext, module: str) -> dict[str, str]:
+def _wrapper_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
     """The exported wrappers of *ctx*, one entry per exported name (``default`` too)."""
-    file = _read(ctx, sinks=True)
+    file = _read(ctx, sinks=True, code=code)
     imports = _import_keys(ctx)
     default = _EXPORT_DEFAULT_NAME_RE.search(ctx.content)
     by_export: dict[str, dict[str, list[object]]] = {}
@@ -696,6 +702,8 @@ def _call_contract(
 ) -> Contract | None:
     """The consumer contract of one call to a wrapper, ``None`` for a layer passing its path on."""
     scope = _enclosing_params(file, offset)
+    if callee.split(".")[0] in scope:
+        return None  # a parameter of the same name, not the wrapper
     request = substitute(file.wrappers[callee], args, scope, file.strings)
     if request is None:
         return None

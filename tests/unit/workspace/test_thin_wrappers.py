@@ -143,3 +143,12 @@ def test_stacked_wrappers_travel_to_the_files_importing_them(tmp_path: Path) -> 
         ("src/store/auth.js", 3, "POST", "/api/users/login"),
         ("src/store/auth.js", 6, "PUT", "/api/articles/{param}"),
     }
+
+
+def test_a_parameter_shadowing_a_wrapper_is_not_it(tmp_path: Path) -> None:
+    text = (
+        "const api = { get: url => fetch(`/api${url}`) };\n"
+        "function load(api) { return api.get('/users'); }\n"
+        "api.get('/orders');\n"
+    )
+    assert _calls(_write(tmp_path, {"a.js": text})) == {("a.js", 3, "GET", "/api/orders")}
