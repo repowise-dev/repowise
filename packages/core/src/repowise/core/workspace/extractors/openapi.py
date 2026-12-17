@@ -73,6 +73,8 @@ _HIDDEN_ON_SIDE = {"request": "readOnly", "response": "writeOnly"}
 _ANNOTATION_KEYS = frozenset(
     {"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "default"}
 )
+# What the schema beside a single-member ``allOf`` adds to that member.
+_CARRIED_KEYS = frozenset({"nullable", "readOnly", "writeOnly"})
 
 
 class _Refusal(Exception):  # noqa: N818 - domain outcome, not a surfaced error
@@ -288,9 +290,7 @@ def _object_children(
         if not isinstance(child_name, str):
             raise _Refusal("openapi_property_name_invalid", "unresolved", pointer)
         child_pointer = _child_pointer(_child_pointer(pointer, "properties"), child_name)
-        if hidden and _resolve_object(document, child_schema, child_pointer, seen_refs, depth)[
-            0
-        ].get(hidden) is True:
+        if hidden and _marked(document, child_schema, child_pointer, seen_refs, depth, hidden):
             continue
         children.append(
             _parse_schema_node(
@@ -307,6 +307,23 @@ def _object_children(
             )
         )
     return children
+
+
+def _marked(
+    document: Mapping[str, Any],
+    value: Any,
+    pointer: str,
+    seen_refs: frozenset[str],
+    depth: int,
+    keyword: str,
+) -> bool:
+    """Whether the schema at *value* sets *keyword* (``readOnly``), through a ``$ref`` or an ``allOf``."""
+    schema, resolved_pointer, seen_refs, depth = _resolve_object(
+        document, value, pointer, seen_refs, depth
+    )
+    if "allOf" in schema:
+        schema = _merge_all_of(document, schema, resolved_pointer, seen_refs, depth)
+    return schema.get(keyword) is True
 
 
 def _all_of_members(
@@ -350,16 +367,21 @@ def _merge_all_of(
     differently, cannot be, and refuse the side.
     """
     members = _all_of_members(document, schema, pointer, seen_refs, depth)
-    if len(members) == 2 and not set(members[1][0]).difference(_ANNOTATION_KEYS | {"nullable"}):
-        # ``allOf: [$ref]`` beside a description or ``nullable``: the one member is the shape.
+    own = members[-1][0]
+    if len(members) == 2 and not set(own).difference(_ANNOTATION_KEYS | _CARRIED_KEYS):
+        # ``allOf: [$ref]`` beside a description, ``nullable`` or ``readOnly``:
+        # the one member is the shape, whatever its type.
         merged = dict(members[0][0])
-        merged.update({k: v for k, v in members[1][0].items() if k == "nullable"})
+        merged.update({k: v for k, v in own.items() if k in _CARRIED_KEYS})
         return merged
     merged: dict[str, Any] = {"type": "object"}
     properties: dict[str, Any] = {}
     required: list[str] = []
     for member, member_pointer in members:
         _fold_member(member, member_pointer, merged, properties, required)
+    # Every member's rules hold at once: null passes only if each member lets it.
+    if all(member.get("nullable") is True for member, _ in members):
+        merged["nullable"] = True
     merged["properties"] = properties
     merged["required"] = list(dict.fromkeys(required))
     return merged
@@ -372,9 +394,20 @@ def _fold_member(
     properties: dict[str, Any],
     required: list[Any],
 ) -> None:
-    """Add one ``allOf`` member's properties, requirements and other keywords to *merged*."""
+    """Add one ``allOf`` member's properties, requirements and other keywords to *merged*.
+
+    Ceiling: a 3.1 member typed ``[object, "null"]`` is not an object here and refuses.
+    """
     if member.get("type", "object") != "object":
         raise _Refusal("openapi_composition_unsupported", "unsupported", pointer, "allOf")
+    refused = sorted((_COMPOSITION_KEYS | _UNSUPPORTED_SCHEMA_KEYS).intersection(member))
+    if refused:
+        code = (
+            "openapi_composition_unsupported"
+            if refused[0] in _COMPOSITION_KEYS
+            else "openapi_schema_keyword_unsupported"
+        )
+        raise _Refusal(code, "unsupported", _child_pointer(pointer, refused[0]), refused[0])
     for key, value in member.items():
         if key == "properties" and isinstance(value, Mapping):
             for prop, prop_schema in value.items():
@@ -388,9 +421,8 @@ def _fold_member(
                 properties[prop] = prop_schema
         elif key == "required" and isinstance(value, list):
             required.extend(value)
-        elif key not in _ANNOTATION_KEYS and key != "type":
-            # Anything else (``nullable``, an unsupported keyword) is checked on the merged shape.
-            merged[key] = value
+        elif key in _HIDDEN_ON_SIDE.values() and value is True:
+            merged[key] = True  # one member marking it read-only makes the whole so
 
 
 def _parse_schema_node(

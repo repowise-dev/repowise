@@ -519,6 +519,60 @@ def test_all_of_refuses_what_a_field_union_cannot_hold(owner: str, code: str) ->
     assert {issue.code for issue in row.schema.issues} == {code}
 
 
+def test_read_only_reached_through_all_of_or_beside_a_reference_is_read() -> None:
+    row = _owners(
+        """    Id: {type: integer, readOnly: true}
+    Status: {type: string, enum: [new, done]}
+    Audit: {type: object, readOnly: true, properties: {at: {type: string}}}
+    Owner:
+      type: object
+      properties:
+        id: {allOf: [{$ref: '#/components/schemas/Id'}]}
+        status:
+          readOnly: true
+          allOf: [{$ref: '#/components/schemas/Status'}]
+        audit:
+          allOf:
+            - $ref: '#/components/schemas/Audit'
+            - {properties: {by: {type: string}}}
+        name: {type: string}
+"""
+    )
+
+    schema = row.schema
+    assert schema is not None
+    assert schema.request_state == schema.response_state == "complete"
+    assert _names(schema.request_fields) == {"name": False}
+    assert set(_names(schema.response_fields)) == {"id", "status", "audit", "name"}
+
+
+@pytest.mark.parametrize(("first", "second"), [("true", "false"), ("false", "true")])
+def test_all_of_is_nullable_only_when_every_member_is(first: str, second: str) -> None:
+    row = _owners(
+        f"""    Owner:
+      allOf:
+        - {{type: object, nullable: {first}, properties: {{a: {{type: string}}}}}}
+        - {{type: object, nullable: {second}, properties: {{b: {{type: string}}}}}}
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is False
+
+
+def test_a_refused_keyword_in_an_all_of_member_points_at_that_member() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + "    Owner:\n      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+        "        - {discriminator: {propertyName: kind}}\n"
+    )
+
+    assert row.schema is not None
+    issue = row.schema.issues[0]
+    assert issue.code == "openapi_schema_keyword_unsupported"
+    assert issue.source_pointer == "#/components/schemas/Owner/allOf/1/discriminator"
+
+
 def test_a_no_content_response_is_complete_and_empty() -> None:
     text = (
         "openapi: 3.0.3\npaths:\n  /owners/{id}:\n    delete:\n"
