@@ -876,3 +876,29 @@ def test_a_separator_inside_quotes_does_not_cut_the_pack_command(tmp_path: Path)
     lib = _export("src/Lib/Retry.cs", "Retry")
     _demote(tmp_path, lib)
     assert lib.confidence == PUBLISHED_API_CONFIDENCE
+
+
+def test_a_packed_solution_holds_no_web_or_worker_app(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack --configuration Release")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    apps = {"Classic": "MSBuild.SDK.SystemWeb/4.0.97", "Worker": "Microsoft.NET.Sdk.Worker"}
+    for name, sdk in apps.items():
+        (tmp_path / "sandbox" / name).mkdir(parents=True)
+        (tmp_path / "sandbox" / name / f"{name}.csproj").write_text(
+            f'<Project Sdk="{sdk}"></Project>'
+        )
+    _solution(
+        tmp_path,
+        "All.sln",
+        "src\\Lib\\Lib.csproj",
+        "sandbox\\Classic\\Classic.csproj",
+        "sandbox\\Worker\\Worker.csproj",
+    )
+    lib, classic, worker = (
+        _export("src/Lib/Api.cs", "Api"),
+        _export("sandbox/Classic/Models.cs", "FactorViewModel"),
+        _export("sandbox/Worker/Job.cs", "Job"),
+    )
+    _demote(tmp_path, lib, classic, worker)
+    assert lib.confidence == PUBLISHED_API_CONFIDENCE
+    assert classic.confidence == 0.6 and worker.confidence == 0.6

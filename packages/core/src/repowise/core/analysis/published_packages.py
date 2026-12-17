@@ -217,8 +217,9 @@ _PACK_VALUE_OPTIONS = frozenset(
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
-#: SDKs whose projects are apps, not libraries: a web app or a worker service.
-_UNPACKED_SDKS = ("microsoft.net.sdk.web", "microsoft.net.sdk.worker")
+#: SDKs whose projects are apps, not libraries: a web app (also a classic
+#: ASP.NET one on ``MSBuild.SDK.SystemWeb``) or a worker service.
+_UNPACKED_SDKS = ("microsoft.net.sdk.web", "msbuild.sdk.systemweb", "microsoft.net.sdk.worker")
 
 
 def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Path]:
