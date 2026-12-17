@@ -354,7 +354,7 @@ def resolve_csharp_same_namespace_refs(
     count = 0
     scan_texts: dict[str, str] = {}
     for path in paths:
-        own, explicit, project, aliases = usings[path]
+        _own, explicit, project, aliases = usings[path]
         imported = aliases.union(*(ns_types[ns] for ns in [*explicit, *project]))
         found, scan_texts[path] = _qualified_refs(path, cs_texts[path], qualified, imported)
         count += add_hint_edges(graph, path, found)

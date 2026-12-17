@@ -261,7 +261,7 @@ class TestExplicitUsingTier:
 class TestQualifiedNames:
     """A dotted name is looked up from each namespace around it, innermost first."""
 
-    _LOADER = {
+    _LOADER: ClassVar[dict[str, str]] = {
         "proprietary/LoaderHelper/BackendModules.cs": (
             "namespace Acme.Proprietary.LoaderHelper;\n"
             "public static class BackendModules { public static int[] Licensed = {}; }\n"
