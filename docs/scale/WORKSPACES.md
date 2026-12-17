@@ -116,7 +116,9 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Rust | Axum, Actix, Rocket | reqwest |
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
-| Any | OpenAPI 3.x documents | |
+| Any | OpenAPI 3.x and Swagger 2.0 documents | |
+
+An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
 
 **Database tables:**
 
