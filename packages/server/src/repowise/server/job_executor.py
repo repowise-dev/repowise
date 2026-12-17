@@ -899,13 +899,8 @@ async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
     try:
         enricher = getattr(app_state, "cross_repo_enricher", None)
         if enricher is not None and hasattr(enricher, "reload"):
-            enricher.reload()
-            # Workspace only. The contract map and the test-impact indexes
-            # change together, so reloading one invalidates both.
-            from repowise.server.mcp_server._test_impact import (
-                close_test_impact_indexes,
-            )
+            from repowise.server.mcp_server._enrichment import reload_enricher
 
-            await close_test_impact_indexes()
+            await reload_enricher(enricher)
     except Exception:
         logger.debug("enricher_reload_failed", job_id=job_id, exc_info=True)

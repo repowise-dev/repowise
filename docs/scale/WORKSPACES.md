@@ -475,6 +475,8 @@ repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
 repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
 ```
 
+A running `repowise serve` or MCP server reads the cross-repo files under `.repowise-workspace/` again when another process rewrites them, for example `repowise update --workspace` run by a worker in another container. It checks them on workspace requests and tool calls, at most once every 2 seconds. It reloads them only while `.repowise-workspace.yaml` lists the members the server started with, so a repository added to the workspace reaches users after the server restarts.
+
 Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`. Answers about `app` leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. The server checks the member list on each workspace page, `GET /api/workspace` or workspace chat request, so adding a repository closes them to a token that does not list it. After a member is removed, they stay closed to a token that does not list it until the cross-repo data is rebuilt without it. Syncing or removing a member through `/api/workspace` needs a token without `repos`.
 
 ---

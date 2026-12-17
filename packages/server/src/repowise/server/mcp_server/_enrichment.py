@@ -1,14 +1,17 @@
 """Cross-repo enrichment for MCP tool responses.
 
-Loaded once at MCP lifespan start from ``.repowise-workspace/cross_repo_edges.json``,
-or built with :meth:`CrossRepoEnricher.from_data` from payloads already parsed.
-Lookups are O(1) in memory and never block or slow MCP queries.
+Loaded at server start from ``.repowise-workspace/cross_repo_edges.json`` and the
+other workspace artifacts, and reloaded when they change on disk (see
+:func:`reload_if_changed`), or built with :meth:`CrossRepoEnricher.from_data` from
+payloads already parsed. Lookups are O(1) in memory and never block or slow MCP queries.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,10 @@ _log = logging.getLogger("repowise.mcp.enrichment")
 # Sentinels from _read_artifact: a parsed JSON ``null`` is a real payload.
 _ABSENT = object()
 _UNREADABLE = object()
+
+#: Seconds between two looks at the artifacts on disk, so a request costs at most
+#: one stat call per artifact in that window.
+_DISK_CHECK_SECONDS = 2.0
 
 
 def _read_artifact(path: Path, missing: str, unparsable: str) -> Any:
@@ -195,7 +202,43 @@ class CrossRepoEnricher:
             enricher._ingest_conformance(conformance)
         return enricher
 
+    def _artifact_paths(self) -> list[Path]:
+        paths = (
+            self._data_path,
+            self._contracts_path,
+            self._system_graph_path,
+            self._breaking_changes_path,
+            self._conformance_path,
+        )
+        return [path for path in paths if path is not None]
+
+    def _disk_signature(self) -> tuple:
+        """Modification time and size of each artifact, None for one that is missing."""
+        signature = []
+        for path in self._artifact_paths():
+            try:
+                stat = path.stat()
+            except OSError:
+                signature.append(None)
+            else:
+                signature.append((stat.st_mtime_ns, stat.st_size))
+        return tuple(signature)
+
+    def changed_on_disk(self) -> bool:
+        """Whether an artifact changed on disk since the last load.
+
+        Looks at most once every ``_DISK_CHECK_SECONDS``, and answers False between.
+        """
+        now = time.monotonic()
+        if now - self._checked_at < _DISK_CHECK_SECONDS:
+            return False
+        self._checked_at = now
+        return self._disk_signature() != self._loaded_signature
+
     def _load_all(self) -> None:
+        # Taken before reading, so a file rewritten mid-read reads as changed.
+        self._loaded_signature = self._disk_signature()
+        self._checked_at = time.monotonic()
         if self._data_path is not None:
             self._load(self._data_path)
         if self._contracts_path is not None:
@@ -841,3 +884,34 @@ class CrossRepoEnricher:
             "total_links": len(self._contract_links),
             "by_type": dict(by_type),
         }
+
+
+async def reload_enricher(enricher: CrossRepoEnricher) -> None:
+    """Re-read *enricher*'s artifacts, and drop the test-impact indexes built
+    against the contract map they replace."""
+    enricher.reload()
+    from repowise.server.mcp_server._test_impact import close_test_impact_indexes
+
+    await close_test_impact_indexes()
+
+
+async def reload_if_changed(enricher: CrossRepoEnricher | None, registry: Any) -> None:
+    """Reload *enricher* when its artifacts changed on disk, as when a worker in
+    another container rebuilds them, while the workspace file lists exactly the
+    members *registry* loaded.
+
+    A member added since start is taken in by a restart, never here, so data
+    about it never reaches a caller whose access was checked against the old list.
+    """
+    if enricher is None or registry is None or not enricher.changed_on_disk():
+        return
+    try:
+        # Reads the workspace file, off the event loop.
+        unchanged = await asyncio.to_thread(registry.lists_loaded_members)
+    except Exception:  # an unreadable member list reloads nothing
+        _log.warning("workspace_members_unreadable", exc_info=True)
+        return
+    if not unchanged:
+        _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
+        return
+    await reload_enricher(enricher)
