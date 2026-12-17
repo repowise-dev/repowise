@@ -170,6 +170,8 @@ def _annotates_field(lines: list[str], i: int) -> bool:
         if not _ANNOTATION_LINE.match(line):
             return bool(_JVM_FIELD.match(line))
     return False
+
+
 # A declaration head whose parameter list is still open where the block ends: a
 # clone window can stop at the last parameter two signatures share, before the
 # closing `) -> T:` line. Only the parameters themselves may follow the `(`.
