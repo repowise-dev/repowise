@@ -138,3 +138,16 @@ def test_a_wicket_resource_reference_reads_the_file_beside_its_class(tmp_path: P
     (src / "panel.js").write_text("")
     edges = JvmDynamicHints().extract(tmp_path)
     assert {e.target for e in edges} == {"core/src/main/java/org/acme/ui/panel.js"}
+
+
+def test_a_root_module_reads_its_own_classpath_copy(tmp_path: Path) -> None:
+    files = {
+        "src/main/java/a/View.java": 'package a;\nclass View { Object o = new ClassPathResource("app.js"); }\n',
+        "src/main/resources/app.js": "",
+        "lib/src/main/resources/app.js": "",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    edges = JvmDynamicHints().extract(tmp_path)
+    assert {e.target for e in edges} == {"src/main/resources/app.js"}

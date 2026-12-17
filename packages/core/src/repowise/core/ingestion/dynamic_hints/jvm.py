@@ -201,6 +201,11 @@ class JvmDynamicHints(DynamicHintExtractor):
         return edges
 
 
+def _module_of(path: str) -> str:
+    """The module folder above *path*'s ``src/``, ``""`` for the root module."""
+    return path.partition("/src/")[0] if "/src/" in path else ""
+
+
 def _resources_read(root: Path, sources: list[tuple[Path, str, str]]) -> list[tuple[str, str]]:
     """``(source, resource as written)`` for each literal classpath read."""
     read: list[tuple[str, str]] = []
@@ -222,6 +227,6 @@ def _resource_files(source: str, name: str, on_classpath: dict[str, list[str]]) 
     if package and not name.startswith("/"):
         tries.insert(0, posixpath.normpath(f"{package}/{name}"))
     files = next((on_classpath[t] for t in tries if t in on_classpath), [])
-    module = source.partition("/src/")[0]
-    own = [f for f in files if f.partition("/src/")[0] == module]
+    module = _module_of(source)
+    own = [f for f in files if _module_of(f) == module]
     return own or files
