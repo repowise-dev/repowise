@@ -338,17 +338,26 @@ def _build_code_packed(root: Path) -> set[Path]:
     through a variable assigned elsewhere packs nothing that can be checked.
     """
     out: set[Path] = set()
+    nuke_packs = False
     for path in _listdir(root) + _build_dir_files(root):
-        if path.suffix.lower() not in (".cs", ".cake"):
-            continue
-        text = _read(path)
-        for target in _BUILD_TARGET.split(text):
-            if _CODE_PACK.search(target):
-                for literal in _PATH_LITERAL.findall(target):
-                    out |= _pack_target_projects(literal, root)
-        if _NUKE_PACK.search(text):
-            out |= _pack_target_projects(_nuke_solution(root), root)
+        if path.suffix.lower() in (".cs", ".cake"):
+            text = _read(path)
+            out |= _named_by_pack_targets(text, root)
+            nuke_packs = nuke_packs or _NUKE_PACK.search(text) is not None
+    if nuke_packs:
+        out |= _pack_target_projects(_nuke_solution(root), root)
     return out
+
+
+def _named_by_pack_targets(text: str, root: Path) -> set[Path]:
+    """The project files the string literals of each pack target in *text* name."""
+    return {
+        project
+        for target in _BUILD_TARGET.split(text)
+        if _CODE_PACK.search(target)
+        for literal in _PATH_LITERAL.findall(target)
+        for project in _pack_target_projects(literal, root)
+    }
 
 
 def _nuke_solution(root: Path) -> str | None:
@@ -412,18 +421,22 @@ def _pack_target_projects(target: str | None, root: Path) -> set[Path]:
     if target is None:
         solutions = [p for p in _listdir(root) if p.suffix.lower() in _SOLUTION_SUFFIXES]
         return _solution_projects(solutions[0]) if len(solutions) == 1 else set()
-    path = (root / target.replace("\\", "/")).resolve()
-    if path.is_dir():
-        # ``dotnet pack src/Lib`` packs the one project or solution in that folder.
-        inside = [
-            p for p in _listdir(path) if p.suffix.lower() in _PROJECT_SUFFIXES + _SOLUTION_SUFFIXES
-        ]
-        path = inside[0] if len(inside) == 1 else path
+    path = _folder_build_file((root / target.replace("\\", "/")).resolve())
     if path.suffix.lower() in _PROJECT_SUFFIXES:
         return {path} if path.is_file() else set()
     if path.suffix.lower() in _SOLUTION_SUFFIXES:
         return _solution_projects(path)
     return set()
+
+
+def _folder_build_file(path: Path) -> Path:
+    """``dotnet pack src/Lib`` packs the one project or solution in that folder."""
+    if not path.is_dir():
+        return path
+    inside = [
+        p for p in _listdir(path) if p.suffix.lower() in _PROJECT_SUFFIXES + _SOLUTION_SUFFIXES
+    ]
+    return inside[0] if len(inside) == 1 else path
 
 
 def _solution_projects(solution: Path) -> set[Path]:
