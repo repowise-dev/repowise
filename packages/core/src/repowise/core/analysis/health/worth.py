@@ -358,6 +358,8 @@ def _size_reason(shape: Mapping[str, int]) -> LowPriority | None:
     simple = shape.get("ccn", 0) < SIZE_CCN[0] and shape.get("max_nesting", 0) < SIZE_NESTING[0]
     if size >= WORTH_MAGNITUDE and simple:
         return "straight"
+    if size >= EXTREME_MAGNITUDE and dispatch_shaped(shape):
+        return None  # a dispatch that big has arms worth splitting out, flat or not
     if size >= WORTH_MAGNITUDE and _flat(shape):
         return "flat"
     if size >= EXTREME_MAGNITUDE:

@@ -53,6 +53,9 @@ def test_health_module_imports_cleanly_in_fresh_interpreter(module: str) -> None
         ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 3, "cognitive": 116}, None),
         ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 4, "cognitive": 110}, None),
         ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2, "cognitive": 120}, "flat"),
+        # A dispatch that big leads, flat or not: its arms are worth splitting out.
+        ("complex_method", {"ccn": 100, "nloc": 420, "max_nesting": 1, "cognitive": 3,
+                            "dispatch_pct": 95}, None),
         ("brain_method", {"ccn": 41, "nloc": 207, "max_nesting": 2, "cognitive": 43}, "flat"),
         ("complex_method", {"ccn": 114, "nloc": 595, "cognitive": 120}, None),
         ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2}, None),
