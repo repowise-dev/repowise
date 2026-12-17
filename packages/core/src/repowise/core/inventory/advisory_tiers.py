@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from repowise.core.ingestion.external_calls import ExternalCallSite
+from repowise.core.ingestion.external_calls import CALL_KINDS, ExternalCallSite
 from repowise.core.inventory.advisories import (
     Advisory,
     PackageAdvisories,
@@ -336,6 +336,7 @@ async def load_reach_facts(
             repository_id,
             external_nodes=None if external_nodes is None else sorted(external_nodes),
             file_paths=None if file_paths is None else sorted(file_paths),
+            kinds=CALL_KINDS,
         )
         if external_nodes is None or external_nodes
         else []
@@ -415,7 +416,8 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     """:func:`~.vuln_reach.tier_advisory` for every joined advisory, with *calls* as call evidence."""
     out: list[TieredAdvisory] = []
     for p in joined.packages:
-        pkg_calls = [c for c in calls if c.external_node in p.nodes]
+        # A type an on-demand import may supply is not proof enough for a call.
+        pkg_calls = [c for c in calls if c.external_node in p.nodes and c.binding != "wildcard"]
         known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(
@@ -476,7 +478,9 @@ async def called_advisories_in_files(
     wanted = sorted(set(files))
     if not wanted:
         return {}
-    if not await list_external_call_sites(session, repository_id, file_paths=wanted):
+    if not await list_external_call_sites(
+        session, repository_id, file_paths=wanted, kinds=CALL_KINDS
+    ):
         return {}
     # An incomplete table proves no call, so nothing here could be "called".
     if not await external_call_sites_complete(session, repository_id):

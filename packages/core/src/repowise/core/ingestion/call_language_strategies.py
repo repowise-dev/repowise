@@ -402,7 +402,7 @@ def _type_argument_count(line: str, at: int) -> int:
 class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
-    def _init_workspace_indexes(self, repo_path: str | None) -> None:
+    def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
         # Rust cross-crate resolution
         self._repo_path = repo_path
         self._rust_crate_src: dict[str, str] | None = None  # lazy
@@ -422,9 +422,10 @@ class LanguageStrategiesMixin:
         # {Dart class id: the named constructors its body declares}
         self._dart_constructors: dict[str, frozenset[str]] = {}
 
-        # JVM same-package resolution (lazy JvmWorkspaceIndex)
-        self._jvm_index: Any = None
-        self._jvm_index_built = False
+        # JVM same-package resolution: the JvmWorkspaceIndex the build's warmup
+        # made over these files, else one built here on first use.
+        self._jvm_index: Any = jvm_index
+        self._jvm_index_built = jvm_index is not None
 
         # Apex project namespaces (lazy ApexNamespaces)
         self._apex_namespaces: Any = None

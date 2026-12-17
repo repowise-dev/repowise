@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from repowise.core.providers._litellm import gateway_url
 from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, DEFAULT_EMBEDDER
 from repowise.core.providers.llm.registry import EnvLookup
 from repowise.core.providers.llm.resolve import (
@@ -364,8 +365,7 @@ def _width_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
 def _litellm_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     kwargs = _width_kwargs(repo_path)
     lookup = repo_getenv(repo_path)
-    api_base = lookup("LITELLM_API_BASE") or lookup("LITELLM_BASE_URL")
-    if api_base:
+    if api_base := gateway_url(getenv=lookup):
         kwargs["api_base"] = api_base
     if api_key := lookup("LITELLM_API_KEY"):
         kwargs["api_key"] = api_key

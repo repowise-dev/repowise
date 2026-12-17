@@ -111,7 +111,7 @@ def _breaking_change_directive(
     try:
         if not _is_workspace_mode():
             return out, 0
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         if enricher is None or not getattr(enricher, "has_breaking_changes", False):
             return out, 0
         for change in enricher.get_breaking_changes_for_repo(repo_alias):
@@ -200,7 +200,7 @@ def _conformance_directive(
     try:
         if not _is_workspace_mode():
             return violations, cycles
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         if enricher is None or not getattr(enricher, "has_conformance", False):
             return violations, cycles
         scoped = enricher.get_conformance_for_repo(repo_alias)
@@ -257,7 +257,7 @@ def _cross_repo_relationships(
     try:
         if not _is_workspace_mode():
             return unavailable
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         raw_graph = enricher.get_system_graph() if enricher is not None else None
         if not raw_graph:
             return unavailable

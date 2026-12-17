@@ -13,14 +13,21 @@ Handles:
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..external_calls import BoundType
+from ..models import Import
+from ..type_names import dotted_type_segments
 from .jvm_gradle import resolve_via_jvm_gradle_index
-from .jvm_workspace import classify_jvm_import, get_or_build_jvm_index
+from .jvm_workspace import JAVA_LANG_IMPLICIT_TYPES, classify_jvm_import, get_or_build_jvm_index
 
 if TYPE_CHECKING:
     from .context import ResolverContext
+
+_STATIC_IMPORT = re.compile(r"\s*import\s+static\b")
 
 
 def resolve_java_import(
@@ -119,3 +126,130 @@ def resolve_java_import_all(
 
     # External
     return (ctx.add_external_node(module_path),)
+
+
+# ---------------------------------------------------------------------------
+# External type names (``external_call_sites``)
+# ---------------------------------------------------------------------------
+
+
+def java_package_of(fqn: str) -> str:
+    """The package of a dotted Java name: its leading lower-case segments
+    (``java.util`` of ``java.util.Map.Entry``). Ceiling: a package segment
+    written with a capital is read as a type."""
+    parts = fqn.split(".")
+    package = []
+    for part in parts:
+        if not part[:1].islower():
+            break
+        package.append(part)
+    return ".".join(package)
+
+
+def _outside_repo(imp: Import) -> str | None:
+    """The ``external:`` node an import of no repo file made, ``""`` for a JDK
+    import (no node), None for an import of repo files."""
+    resolved = imp.resolved_file
+    if resolved and resolved.startswith("external:"):
+        return resolved
+    if resolved is None and classify_jvm_import(imp.module_path) == "stdlib":
+        return ""
+    return None
+
+
+@dataclass(frozen=True)
+class JavaImports:
+    """What a Java file's imports of non-repo code bind, by the name the file writes."""
+
+    #: Single-type imports: simple name to the type.
+    types: dict[str, BoundType]
+    #: Single static imports: member name to ``(declaring type, member)``.
+    members: dict[str, tuple[BoundType, str]]
+    #: On-demand type imports (``p.*``, ``p.Type.*``), each as a
+    #: :class:`BoundType` of what precedes the ``*``.
+    wildcards: tuple[BoundType, ...]
+    #: Whether a static on-demand import (``import static p.Type.*``) is there:
+    #: it brings in member types too, so a wildcard's name is not proven.
+    static_wildcard: bool
+    #: One row per import statement: ``(line, local name, target, member)``.
+    rows: tuple[tuple[int, str, BoundType, str], ...]
+
+
+def java_imports(imports: list[Import]) -> JavaImports:
+    """The non-repo imports of a Java file, read off its parsed statements.
+
+    A name two static imports of different types bind is left out of
+    ``members``: overload resolution, not read here, picks between them. A
+    ``java.lang.*`` import adds nothing to the implicit one.
+    """
+    types: dict[str, BoundType] = {}
+    statics: dict[str, set[BoundType]] = {}
+    wildcards: list[BoundType] = []
+    static_wildcard = False
+    rows: list[tuple[int, str, BoundType, str]] = []
+    for imp in imports:
+        node = _outside_repo(imp)
+        if node is None or imp.line is None:
+            continue
+        static = _is_static(imp)
+        target, name, member = _import_target(imp.module_path, static, node)
+        rows.append((imp.line, name, target, member))
+        if member:
+            statics.setdefault(member, set()).add(target)
+        elif name != "*":
+            types[name] = target
+        elif static:
+            static_wildcard = True
+        elif target.fqn != "java.lang":
+            wildcards.append(target)
+    members = {name: (next(iter(t)), name) for name, t in statics.items() if len(t) == 1}
+    return JavaImports(types, members, tuple(wildcards), static_wildcard, tuple(rows))
+
+
+def _is_static(imp: Import) -> bool:
+    """Whether the statement is ``import static``. A single one's binding says so."""
+    return any(b.member_of for b in imp.bindings) or bool(_STATIC_IMPORT.match(imp.raw_statement))
+
+
+def _import_target(path: str, static: bool, node: str) -> tuple[BoundType, str, str]:
+    """``(target, local name, static member)`` of an imported *path*: the type,
+    the static member's declaring type, or what an on-demand ``*`` opens."""
+    owner, _, name = path.rpartition(".")
+    if name == "*":
+        return BoundType(owner, java_package_of(owner), "wildcard", node), name, ""
+    fqn, member = (owner, name) if static else (path, "")
+    return BoundType(fqn, java_package_of(fqn), "explicit", node), name, member
+
+
+def bind_java_type_name(written: str, imports: JavaImports) -> BoundType | None:
+    """The non-repo type a Java file means by *written*, or None.
+
+    Bound, in Java's order, through a single-type import, ``java.lang``, or the
+    one on-demand import of a non-repo package (two leave it ambiguous). A name
+    written in full (``javax.persistence.Query``) is its own name. The caller
+    has already ruled out a repo type of the name in scope, which wins over
+    all of these. ``Map.Entry`` binds ``Map`` and keeps the rest. An
+    all-capitals name a static import binds is a constant, never a type.
+    Ceiling: a capitalised static method (``import static Expect.That``) reads
+    as the member type its name could be, and a type no indexed file declares (a
+    generated one, or a package's own from another artifact) reads as the
+    wildcard's. A type named in lower case reads as a package.
+    """
+    head = dotted_type_segments(written)[0]
+    if head[:1].islower():
+        package = java_package_of(written)
+        return BoundType(written, package, "qualified", "") if package != written else None
+    found = imports.types.get(head)
+    if found is not None:
+        return found._replace(fqn=found.fqn + written[len(head) :])
+    # ``import static java.util.Map.Entry`` imports the member type too.
+    member = imports.members.get(head)
+    if member is not None:
+        type_like = head[:1].isupper() and not head.isupper()
+        return member[0]._replace(fqn=f"{member[0].fqn}.{written}") if type_like else None
+    if head in JAVA_LANG_IMPLICIT_TYPES:
+        return BoundType(f"java.lang.{written}", "java.lang", "implicit", "")
+    if len(imports.wildcards) == 1 and not imports.static_wildcard:
+        package = imports.wildcards[0]
+        return package._replace(fqn=f"{package.fqn}.{written}")
+    return None
