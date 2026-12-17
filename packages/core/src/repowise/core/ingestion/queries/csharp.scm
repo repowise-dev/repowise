@@ -347,3 +347,35 @@
 ; field, so it uses the same extraction and resolution path.
 (typeof_expression
   type: (_) @param.type)
+
+; ---------------------------------------------------------------------------
+; Type mentions: every other position that names a type, read unfiltered by the
+; C# extractor in lang_helpers/type_heads.py into ``ParsedFile.type_mentions``.
+; No edge comes from these. ``@type.param`` is a type parameter the file
+; declares, ``@type.head`` the first name of a member path (``HttpContext`` in
+; ``HttpContext.Current.Request``), ``@type.var`` a name a body declares.
+; ---------------------------------------------------------------------------
+(_ type: (_) @type.mention)
+(_ returns: (_) @type.mention)
+(as_expression right: (_) @type.mention)
+(base_list (_) @type.mention)
+(attribute name: (_) @type.mention)
+(explicit_interface_specifier (_) @type.mention)
+(constant_pattern (identifier) @type.mention)
+(type_parameter name: (identifier) @type.param)
+(member_access_expression expression: [(identifier) (alias_qualified_name)] @type.head)
+(variable_declarator name: (identifier) @type.var)
+(tuple_pattern name: (identifier) @type.var)
+(parameter name: (identifier) @type.var)
+(implicit_parameter) @type.var
+(foreach_statement left: (identifier) @type.var)
+(declaration_pattern name: (identifier) @type.var)
+(recursive_pattern name: (identifier) @type.var)
+(declaration_expression name: (identifier) @type.var)
+(catch_declaration name: (identifier) @type.var)
+(from_clause name: (identifier) @type.var)
+(let_clause . (identifier) @type.var)
+(join_clause . (identifier) @type.var)
+(join_into_clause (identifier) @type.var)
+(query_expression (identifier) @type.var)
+(local_function_statement name: (identifier) @type.var)

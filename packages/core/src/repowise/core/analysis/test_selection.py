@@ -152,6 +152,8 @@ _FULL_RUN_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "jest.config.*",
             "vitest.config.*",
             "vite.config.*",
+            "pytest.toml",
+            ".pytest.toml",
             "pytest.ini",
             "tox.ini",
             "noxfile.py",

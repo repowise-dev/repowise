@@ -417,9 +417,9 @@ async def _security_facts(session: Any, repository_id: str) -> dict[str, Any]:
     one the code's origin does not explain away. The key is
     :func:`~repowise.core.analysis.security.fingerprint.fingerprint_of` over the
     masked snippet without the matched text, which stored rows do not keep.
-    Ceiling: a different key pasted over an identical masked line keeps its key,
-    and a file moved with a finding in it reads as the finding introduced at
-    the new path. Upgrade path: follow git renames between the two runs.
+    Ceiling: a different key pasted over an identical masked line keeps its key.
+    The last value is the same fingerprint without the path, which pairs a
+    finding with itself when its file is renamed (``diff._new_findings``).
     """
     from repowise.core.analysis.security.fingerprint import fingerprint_of
     from repowise.core.analysis.security.patterns import SECURITY_SCANNER_VERSION
@@ -438,8 +438,10 @@ async def _security_facts(session: Any, repository_id: str) -> dict[str, Any]:
     )
 
     def keyed(r: Any) -> tuple[str, list[Any]]:
-        key = fingerprint_of(r.file_path, r.kind, r.snippet or "")
-        return key, [r.kind, r.severity, r.file_path, r.line_number]
+        snippet = r.snippet or ""
+        content = fingerprint_of("", r.kind, snippet)
+        key = fingerprint_of(r.file_path, r.kind, snippet)
+        return key, [r.kind, r.severity, r.file_path, r.line_number, content]
 
     return await _tracked(session, query, keyed, SECURITY_SCANNER_VERSION)
 

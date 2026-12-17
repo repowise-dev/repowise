@@ -172,6 +172,34 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
+    import os
+    import time
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    backup = wt / ".repowise.bak.20261210"
+    stale_seed = wt / ".repowise-seed-old"
+    backup.mkdir()
+    stale_seed.mkdir()
+    three_days_ago = time.time() - 3 * 86400
+    os.utime(stale_seed, (three_days_ago, three_days_ago))
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False, dry_run=True
+    )
+    assert backup.is_dir()
+    assert stale_seed.is_dir()
+    assert not (wt / ".repowise").exists()
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert not backup.exists()
+    assert not stale_seed.exists()
+
+
 def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) -> None:
     import repowise.cli.worktree as worktree
     from repowise.cli.commands.update_cmd.command import _prepare_repo

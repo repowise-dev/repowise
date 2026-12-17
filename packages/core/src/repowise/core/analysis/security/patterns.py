@@ -22,7 +22,11 @@ import re
 # 10 (0.64.1): a tagged SQL template, a secret that is a shell or CI variable
 # reference and a hand-written provider key are not reported (#7339), and the
 # ignore marker covers every line a finding spans plus a next-line form (#7340).
-SECURITY_SCANNER_VERSION = 10
+#
+# 11 (0.65): a keyword secret whose value is an identifier, a URI or a message is
+# not reported or rates low, a JVM ``eval`` counts only where a script engine is
+# in reach, and an ``exec_call`` of a constant command or in a build file is low.
+SECURITY_SCANNER_VERSION = 11
 
 
 def security_scanner_changed(state: dict) -> bool:

@@ -483,6 +483,14 @@ def test_web_bundle_env_missing_file_fails_without_network(
         ("https://mirror.example/repowise/", "https://mirror.example/repowise/repowise-web.tar.gz"),
         ("https://mirror.example/web-0.1.tar.gz", "https://mirror.example/web-0.1.tar.gz"),
         ("https://mirror.example/web.tar.gz?sig=abc", "https://mirror.example/web.tar.gz?sig=abc"),
+        (
+            "https://mirror.example/web?ref=main",
+            "https://mirror.example/web/repowise-web.tar.gz?ref=main",
+        ),
+        (
+            "https://mirror.example/web/?ref=main",
+            "https://mirror.example/web/repowise-web.tar.gz?ref=main",
+        ),
     ],
 )
 def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, override, url) -> None:

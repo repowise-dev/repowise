@@ -391,7 +391,9 @@ An `event-sink` receives each event as CloudEvents JSON. Its `type` is
 `dev.repowise.<subject>.<predicate>.0.1.0` and `data["repowise.kind"]` names
 the kind: the component kinds, plus `security_finding_introduced`,
 `health_regression` and `new_error_group`, each with the file or function in
-`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)).
+`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)). A band
+drop fires `health_regression` at Needs work or worse unless the repository
+sets [`events.health_regression_band`](CONFIG.md#the-events-block).
 
 "Propagates" means the command, request or chat turn fails with the
 exception. `get(name)` with an unknown name raises `KeyError` listing the

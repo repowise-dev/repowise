@@ -61,7 +61,7 @@ from ..pytest_roots import (
     pytest_options,
     pytest_roots,
 )
-from ..support_paths import is_doc_or_config_path
+from ..support_paths import TEMPLATE_EXTENSIONS, is_doc_or_config_path
 from ..test_paths import is_test_related_path
 from .cobol.source import is_cobol_dclgen
 from .languages.registry import REGISTRY as _LANG_REGISTRY
@@ -202,6 +202,13 @@ class TraversalStats:
     workers would name a different subset on every run.
     """
 
+    template_files: list[str] = field(default_factory=list)
+    """Page and text templates no grammar reads (``_TEMPLATE_EXTENSIONS``).
+
+    Uncapped, for the reason ``generated_files`` is, and kept out of the capped
+    list above, which a repo full of ``.xml`` or ``.properties`` fills.
+    """
+
     def unindexed_source_files(self) -> list[tuple[str, str]]:
         """``(path, reason)`` for each dropped file the dead-code analyzer reads.
 
@@ -209,9 +216,11 @@ class TraversalStats:
         never read" (#1237). Generated files count too: they are skipped for
         being generated, not for naming nothing, so a header function called
         only from a jnigen ``.c`` is used. Sorted, so a read budget that runs
-        out skips the same files every run.
+        out skips the same files every run. Templates come first, so that
+        budget never runs out before them.
         """
         return [
+            *((path, TEMPLATE_REASON) for path in sorted(self.template_files)),
             *(
                 (s.path, s.reason)
                 for s in sorted(
@@ -227,6 +236,9 @@ log = structlog.get_logger(__name__)
 
 #: The root/per-directory ignore file, gitignore syntax.
 REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
+
+#: The :meth:`TraversalStats.unindexed_source_files` reason of a template.
+TEMPLATE_REASON = "template"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
@@ -252,6 +264,35 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".xml",
     }
 )
+
+#: Page and text templates no grammar reads. One names the scripts, exports and
+#: classes it uses (``import { start } from "${url}/js/login.js"``), so it is
+#: reference-bearing too. HTML, Razor, PHP and Vue have language specs and are
+#: read as source.
+_TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
+    ".eex",
+    ".erb",
+    ".ftl",
+    ".ftlh",
+    ".gohtml",
+    ".gsp",
+    ".haml",
+    ".handlebars",
+    ".heex",
+    ".jade",
+    ".jsp",
+    ".jspf",
+    ".jspx",
+    ".jte",
+    ".leex",
+    ".liquid",
+    ".phtml",
+    ".pug",
+    ".slim",
+    ".tag",
+    ".twig",
+    ".vm",
+}
 
 # ---------------------------------------------------------------------------
 # Blocklists
@@ -975,7 +1016,10 @@ class FileTraverser:
             self.stats.skipped_unknown_language += 1
             # Dead-code analysis reads these to see whether a symbol is named
             # in a file nothing parses. The graph is untouched either way.
-            if abs_path.suffix.lower() in _REFERENCE_BEARING_EXTENSIONS and (
+            suffix = abs_path.suffix.lower()
+            if suffix in _TEMPLATE_EXTENSIONS:
+                self.stats.template_files.append(rel_str)
+            elif suffix in _REFERENCE_BEARING_EXTENSIONS and (
                 not self._record_skipped_source(
                     self.stats.unknown_language_files,
                     _MAX_UNKNOWN_LANGUAGE_PATHS,

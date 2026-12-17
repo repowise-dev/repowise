@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from rich.markup import escape
 
@@ -207,9 +207,10 @@ def web_bundle_source(version: str) -> str:
     if not override:
         return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
     if "://" in override:
-        if urlsplit(override).path.endswith(".tar.gz"):
+        parts = urlsplit(override)
+        if parts.path.endswith(".tar.gz"):
             return override
-        return f"{override.rstrip('/')}/{WEB_TARBALL}"
+        return urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}/{WEB_TARBALL}"))
     path = Path(override).expanduser()
     return str(path / WEB_TARBALL if path.is_dir() else path)
 

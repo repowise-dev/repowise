@@ -202,6 +202,8 @@
   "errors": {
     "workspaceErrorTitle": "无法加载工作区",
     "workspaceErrorFallback": "无法加载工作区数据，后端可能不可用。",
+    "workspaceAccessTitle": "你无法打开此工作区",
+    "workspaceAccessBody": "工作区页面汇总了工作区中的所有仓库，而你的登录凭据未覆盖全部仓库。请联系管理员获取其余仓库的权限。你可以读取的仓库在仪表盘中。",
     "settingsErrorTitle": "无法加载设置",
     "settingsErrorFallback": "无法加载设置，后端可能不可用。",
     "notFoundTitle": "页面不存在",
