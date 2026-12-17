@@ -49,7 +49,6 @@ from ..calls import FileStrings
 from ..langs import JS_EXTENSION_RE
 from ..strings import (
     JS_SYNTAX,
-    NAME_RE,
     Arg,
     call_arguments,
     match_paren,
