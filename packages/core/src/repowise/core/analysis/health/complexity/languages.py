@@ -151,6 +151,12 @@ class LanguageNodeMap:
     # whose methods routinely touch one field or none: Rust setters, getters
     # and ``match self`` arms, and ``new()`` with no ``self`` at all.
     cohesion_counts_state_only: bool = False
+    # Whether a class node extends another class (implementing interfaces does
+    # not count). Its methods may use inherited members this pass cannot see
+    # (an MVC controller's ``ModelState``, a web component's ``this.template``),
+    # so its cohesion groups are not a class of their own. ``None`` where the
+    # heritage syntax is not read.
+    extends_class: Callable[[Node], bool] | None = None
 
     # ------------------------------------------------------------------
     # Assertion detection (test-quality smells). Both fields default to
@@ -518,7 +524,78 @@ _PY = LanguageNodeMap(
     decorated_definition_kinds=frozenset({"decorated_definition"}),
 )
 
+def _has_child(node: Node, kind: str) -> bool:
+    return any(c.type == kind for c in node.children)
+
+
+def _jvm_extends_class(node: Node) -> bool:
+    """Java and Apex: a ``superclass`` clause (``extends B``)."""
+    return _has_child(node, "superclass")
+
+
+def _ecma_extends_class(node: Node) -> bool:
+    """TypeScript ``extends_clause`` or JavaScript ``extends`` in ``class_heritage``."""
+    return any(
+        _has_child(h, "extends_clause") or _has_child(h, "extends")
+        for h in node.children
+        if h.type == "class_heritage"
+    )
+
+
+#: The .NET naming convention for an interface (``IRepository<T>``). C# lists a
+#: base class and its interfaces in one ``base_list``, so the name is the tell.
+#: ``IOBase`` reads as a class: when in doubt the class keeps no split.
+_DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z][a-z]")
+
+
+def _csharp_type_name(node: Node) -> str:
+    """The bare name a C# type node spells: ``N.Outer<int>.IFoo`` is ``IFoo``."""
+    if node.type == "qualified_name" and node.named_children:
+        return _csharp_type_name(node.named_children[-1])
+    if node.type == "generic_name" and node.named_children:
+        return _csharp_type_name(node.named_children[0])
+    return (node.text or b"").decode("utf-8", "replace").lstrip("@")
+
+
+def _csharp_extends_class(node: Node) -> bool:
+    """A record's ``: Base(x)``, or a ``base_list`` entry not named like an
+    interface. A struct inherits no class."""
+    if node.type == "struct_declaration" or _has_child(node, "struct"):
+        return False
+    bases = [
+        b
+        for c in node.children
+        if c.type == "base_list"
+        for b in c.named_children
+        if b.type != "comment"
+    ]
+    if any(b.type == "primary_constructor_base_type" for b in bases):
+        return True
+    return any(not _DOTNET_INTERFACE_NAME.match(_csharp_type_name(b)) for b in bases)
+
+
+def _kotlin_extends_class(node: Node) -> bool:
+    """A delegation specifier that calls a constructor (``: Base()``), or a
+    secondary constructor that delegates to ``super(...)``."""
+    if any(
+        _has_child(spec, "constructor_invocation")
+        for c in node.children
+        if c.type == "delegation_specifiers"
+        for spec in c.children
+    ):
+        return True
+    return any(
+        call.type == "constructor_delegation_call" and _has_child(call, "super")
+        for body in node.children
+        if body.type == "class_body"
+        for member in body.children
+        if member.type == "secondary_constructor"
+        for call in member.children
+    )
+
+
 _TS = LanguageNodeMap(
+    extends_class=_ecma_extends_class,
     ctor_names=frozenset({"constructor"}),
     fixed_signature_markers=frozenset({"override"}),
     scalar_type_names=frozenset({"string", "number", "boolean", "bigint"}),
@@ -639,6 +716,7 @@ def _no_body_field(node: Node) -> object:
 
 
 _JAVA = LanguageNodeMap(
+    extends_class=_jvm_extends_class,
     bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
     # Dagger ``@Provides`` and Spring ``@Bean``: the container calls the
@@ -730,6 +808,7 @@ def _apex_auto_property(node: Node) -> object:
 # Apex is Java-shaped. A trigger is a unit, and so is a property whose get/set
 # holds code (one unit per property); inline SOQL/SOSL and DML join ``call_kinds``.
 _APEX = LanguageNodeMap(
+    extends_class=_jvm_extends_class,
     ctor_kinds=frozenset({"constructor_declaration"}),
     fixed_signature_markers=frozenset({"override"}),
     function_kinds=frozenset(
@@ -856,6 +935,7 @@ _RUST = LanguageNodeMap(
 
 
 _KOTLIN = LanguageNodeMap(
+    extends_class=_kotlin_extends_class,
     # ``abstract fun``, an interface ``fun`` and ``external fun`` have no ``function_body``.
     bodyless=lambda node: not any(c.type == "function_body" for c in node.children),
     ctor_kinds=frozenset({"secondary_constructor"}),
@@ -1118,6 +1198,7 @@ _C = LanguageNodeMap(
 )
 
 _CSHARP = LanguageNodeMap(
+    extends_class=_csharp_extends_class,
     bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
     # ``override`` modifier and data-driven tests, whose arguments the runner

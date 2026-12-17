@@ -284,6 +284,9 @@ class ClassComplexity:
     # a Ruby ``module`` is never instantiated, so it is a mixin or a function
     # bag, not a class.
     kind: str = ""
+    # The class extends another class (``LanguageNodeMap.extends_class``), so
+    # its methods may use inherited members the cohesion graph cannot see.
+    extends_class: bool = False
 
 
 @dataclass(frozen=True)
