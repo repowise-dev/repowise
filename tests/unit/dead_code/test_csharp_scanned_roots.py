@@ -631,7 +631,7 @@ def test_a_container_registering_by_interface_reaches_every_implementation(tmp_p
         "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
         "Startup.cs": (
             "namespace App;\npublic class Startup {\n"
-            "    public void Add(IContainer c, Assembly[] all) { c.RegisterMany(all, reuse: Reuse.Singleton); }\n}\n"
+            "    public void Add(IContainer c, Assembly[] assemblies) { c.RegisterMany(assemblies, reuse: Reuse.Singleton); }\n}\n"
         ),
         "IJoinProxy.cs": "namespace App;\npublic interface IJoinProxy { }\n",
         "JoinProxy.cs": "namespace App;\npublic class JoinProxy : IJoinProxy { }\n",
@@ -646,3 +646,22 @@ def test_registering_one_type_by_interface_reaches_nothing_else() -> None:
     graph.add_node("S.cs")
     source = "class S { void M(IContainer c) { c.RegisterMany<Foo>(); } }"
     assert not read_scans(graph, {"S.cs": source.encode()}).by_interface
+
+
+def test_only_an_assembly_registration_by_interface_counts() -> None:
+    def by_interface(code: str) -> bool:
+        graph = nx.DiGraph()
+        graph.add_node("S.cs")
+        return read_scans(
+            graph, {"S.cs": f"class S {{ void M() {{ {code} }} }}".encode()}
+        ).by_interface
+
+    assert by_interface("b.RegisterAssemblyTypes(asm).AsImplementedInterfaces();")
+    assert by_interface("s.Scan(x => x.FromAssemblies(a).AddClasses().AsImplementedInterfaces());")
+    assert not by_interface("b.RegisterType<Foo>().AsImplementedInterfaces();")
+
+
+def test_a_lambda_making_a_registration_call_registers() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    assert "Profile" in registered_bases("Action register = () => AddMaps(assembly);\n")

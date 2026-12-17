@@ -100,9 +100,13 @@ _SUFFIX_CALL = re.compile(r"\bName\s*\.\s*EndsWith\s*\(")
 _SUFFIX_FILTER = re.compile(r"""\bName\s*\.\s*EndsWith\s*\(\s*"(\w+)\"""")
 _TYPE_REGISTRATION = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses)\b")
 #: A registration of an assembly's classes under the interfaces they implement:
-#: Autofac and Scrutor ``.AsImplementedInterfaces()``, and DryIoc
-#: ``container.RegisterMany(assemblies, ...)`` (``RegisterMany<T>()`` is one type).
-_INTERFACE_REGISTRATION = re.compile(r"\bAsImplementedInterfaces\s*\(|\bRegisterMany\s*\((?!\s*\))")
+#: Autofac ``RegisterAssemblyTypes(asm).AsImplementedInterfaces()``, Scrutor
+#: ``AddClasses().AsImplementedInterfaces()`` and DryIoc
+#: ``RegisterMany(assemblies, ...)``. ``RegisterType<Foo>().AsImplementedInterfaces()``
+#: and ``RegisterMany<Foo>()`` register one class, so they are not this.
+_AS_INTERFACES = re.compile(r"\bAsImplementedInterfaces\s*\(")
+_ASSEMBLY_TYPES = re.compile(r"\b(?:RegisterAssemblyTypes|AddClasses|FromAssembl\w*)\s*\(")
+_REGISTER_MANY_ASSEMBLIES = re.compile(r"\bRegisterMany\s*\([^;]*?[Aa]ssembl")
 _INTERFACE_HINT = re.compile(rb"AsImplementedInterfaces|RegisterMany")
 #: An instance created from a type held in a variable and cast to the contract
 #: it must meet: ``(IPlugin)Activator.CreateInstance(type)`` or ``... as
@@ -229,9 +233,7 @@ def read_scans(graph: Any, source_map: Mapping[str, bytes]) -> Scans:
         types.add(TAG_HELPER_CONTRACT)
     suffixes = {suffix for source in sources for suffix in _registered_suffixes(source)}
     by_interface = any(
-        _INTERFACE_REGISTRATION.search(source.code)
-        for source in sources
-        if _INTERFACE_HINT.search(source.blob)
+        _registers_by_interface(source) for source in sources if _INTERFACE_HINT.search(source.blob)
     )
     return Scans(frozenset(types), tuple(sorted(suffixes)), by_interface)
 
@@ -335,6 +337,16 @@ _COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*(?:.*?\*/|.*)', re.DOTAL
 def _code_without_comments(text: str) -> str:
     """*text* with comments blanked and string literals kept."""
     return _COMMENT.sub(lambda m: m.group() if m.group().startswith('"') else " ", text)
+
+
+def _registers_by_interface(source: _Source) -> bool:
+    """Whether *source* registers an assembly's classes under their interfaces."""
+    for statement in source.code.split(";"):
+        if _REGISTER_MANY_ASSEMBLIES.search(statement):
+            return True
+        if _AS_INTERFACES.search(statement) and _ASSEMBLY_TYPES.search(statement):
+            return True
+    return False
 
 
 def _created_types(source: _Source) -> Iterator[str]:

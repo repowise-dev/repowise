@@ -240,7 +240,7 @@ _CALL_RE = re.compile(
 #: What a declaration puts before the name: a type (``void``, ``List<T>``,
 #: ``Foo[]``, ``Foo?``). A keyword that leads an expression does not count.
 _DECLARING_TAIL = re.compile(r"[\w>\]?]\s*$")
-_EXPRESSION_KEYWORD = re.compile(r"\b(?:new|return|await)\s*$")
+_EXPRESSION_KEYWORD = re.compile(r"(?:\b(?:new|return|await)|=>)\s*$")
 
 #: A comment or a string literal, blanked so a call written in one is not read
 #: as the registration. Read from the text rather than the parsed call sites,

@@ -47,6 +47,7 @@ import posixpath
 import re
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -79,7 +80,7 @@ _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
 #: the markup extension ``TextExtension``.
 _MARKUP_EXTENSION = re.compile(rb"\{[ \t]*(?:[A-Za-z_]\w*:)?([A-Za-z_]\w*)")
 #: ``Component.InvokeAsync("CategoryMenu")``, the call form of a view component.
-_VIEW_COMPONENT_CALL = re.compile(rb"\bInvokeAsync\s*\(\s*\"(\w+)\"")
+_VIEW_COMPONENT_CALL = re.compile(rb"\bComponent\s*\.\s*InvokeAsync\s*\(\s*\"(\w+)\"")
 _MARKUP_SUFFIXES: tuple[str, ...] = (".xaml", ".axaml")
 #: An extension method's first parameter; a long signature wraps after ``(``.
 _THIS_PARAM = re.compile(r"\(\s*this\s")
@@ -647,6 +648,14 @@ class _NameIndex:
         self.declarers: dict[bytes, set[str]] = {}
         self._scope: dict[str, tuple[frozenset[str], frozenset[str] | None]] = {}
 
+    @cached_property
+    def _by_lower_name(self) -> dict[bytes, list[tuple[str, Any]]]:
+        """:attr:`types` keyed by lower-cased name, read once all names are added."""
+        out: dict[bytes, list[tuple[str, Any]]] = {}
+        for name, owners in self.types.items():
+            out.setdefault(name.lower(), []).extend(owners)
+        return out
+
     def add(self, path: str, types: Mapping[bytes, Any], extensions: Mapping[bytes, Any]) -> None:
         """Register *path*'s names, each mapped to the owner a match marks."""
         for name, owner in types.items():
@@ -695,8 +704,9 @@ class _NameIndex:
         if path.endswith(VIEW_SUFFIXES):
             # MVC finds a view component in every loaded assembly, so a view
             # invokes one from a module its project does not reference.
+            # MVC matches the name without regard to case.
             for name in _view_components(blob):
-                owners = self.types.get(name + _VIEW_COMPONENT, [])
+                owners = self._by_lower_name.get((name + _VIEW_COMPONENT).lower(), [])
                 found.update(self._visible(owners, path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():

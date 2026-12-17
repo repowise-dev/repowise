@@ -512,7 +512,10 @@ def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
         "namespace Lib;\npublic class MenuViewComponent {}\n",
         types=("MenuViewComponent",),
     )
-    view = '@await Component.InvokeAsync("Menu")\n<p>@Widget Sidebar</p>\n'
+    view = (
+        '@await Component.InvokeAsync("menu")\n@await Email.InvokeAsync("Sidebar")\n'
+        "<p>@Widget Sidebar</p>\n"
+    )
     (tmp_path / "App/Views").mkdir(parents=True)
     (tmp_path / "App/Views/Home.cshtml").write_text(view)
     repo.source_map["App/Views/Home.cshtml"] = view.encode()
@@ -523,6 +526,7 @@ def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
     )
     named = repo.named()
     assert "Lib/MenuViewComponent.cs" in named
-    # Plain text in the view is no invocation, and other names keep the scope.
+    # Matched without case; another object's InvokeAsync and plain text are no
+    # invocation, and other names keep the scope.
     assert "Lib/SidebarViewComponent.cs" not in named
     assert "Lib/Widget.cs" not in named
