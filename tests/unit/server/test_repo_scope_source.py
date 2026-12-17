@@ -355,6 +355,16 @@ async def test_an_unreadable_member_list_covers_nobody(call_as, tmp_path) -> Non
     assert await call_as({ALPHA, BETA}) == 403
 
 
+async def test_a_workspace_with_no_member_is_covered_by_no_limited_token(
+    served_workspace, call_as, tmp_path
+) -> None:
+    config = served_workspace.state.workspace_config
+    for alias in ("alpha", "beta"):
+        config.remove_repo(alias)
+    config.save(tmp_path)
+    assert await call_as({ALPHA, BETA}) == 403
+
+
 async def test_the_body_names_the_repo_a_tool_surface_update_writes(
     workspace_app, as_scoped, tmp_path
 ) -> None:

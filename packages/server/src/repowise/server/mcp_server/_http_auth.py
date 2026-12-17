@@ -353,7 +353,8 @@ async def may_read_workspace(principal: Principal) -> bool:
     enricher = _state._cross_repo_enricher
     if enricher is not None:
         members += [(alias,) for alias in enricher.repos - {ids[-1] for ids in members}]
-    return all(authorize_repo(principal, ids) for ids in members)
+    # A workspace with no member has nothing a limited token covers.
+    return bool(members) and all(authorize_repo(principal, ids) for ids in members)
 
 
 def reads_every_repo(tool: str, arguments: dict[str, Any]) -> bool:

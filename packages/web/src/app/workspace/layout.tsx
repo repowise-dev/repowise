@@ -18,8 +18,9 @@ export default async function WorkspaceLayout({
     const ws = await getWorkspace({ cache: "no-store" });
     isWorkspace = ws.is_workspace;
   } catch (err) {
-    // Refused is an answer; anything else means the API is unavailable.
-    refused = err instanceof ApiClientError && (err.status === 401 || err.status === 403);
+    // A refusal is an answer. An unauthenticated caller gets the root layout's
+    // sign-in message, and anything else means the API is unavailable.
+    refused = err instanceof ApiClientError && err.status === 403;
   }
 
   if (shouldRedirectFromWorkspace(isWorkspace)) {

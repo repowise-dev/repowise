@@ -25,13 +25,16 @@ describe("a workspace page", () => {
     expect(screen.queryByText("the map")).toBeNull();
   });
 
-  it("is shown when the API answers, and left to say so when it is down", async () => {
+  it("is shown when the API answers, and left to the shell when unauthenticated or down", async () => {
     api.getWorkspace.mockResolvedValue({ is_workspace: true });
     const { unmount } = await page();
     expect(screen.getByText("the map")).toBeTruthy();
     unmount();
-    api.getWorkspace.mockRejectedValue(new ApiClientError(503, "down"));
-    await page();
-    expect(screen.getByText("the map")).toBeTruthy();
+    for (const status of [401, 503]) {
+      api.getWorkspace.mockRejectedValue(new ApiClientError(status, "no"));
+      const { unmount: done } = await page();
+      expect(screen.getByText("the map")).toBeTruthy();
+      done();
+    }
   });
 });
