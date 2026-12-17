@@ -36,8 +36,7 @@ class ZombiePackagePass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
-        self._roots: BuildRoots | None = None
-        self._deployed: frozenset[str] | None = None
+        self._used_by_builds: frozenset[str] | None = None
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -182,31 +181,26 @@ class ZombiePackagePass:
         application or a war is what the repository deploys, so nothing
         depends on it.
         """
-        if any(_within(module, pkg) for module in self._deployed_modules()):
-            return True
-        units = self.ctx._build_units
-        if units is not None:
-            inside = [u.id for u in units.units.values() if _within(u.root, pkg)]
-            if any(not _within(d.root, pkg) for uid in inside for d in units.dependents(uid)):
-                return True
-        return self._build_roots().composed_by_another(pkg)
+        if self._used_by_builds is None:
+            self._used_by_builds = self._packages_builds_use()
+        return pkg in self._used_by_builds
 
-    def _deployed_modules(self) -> frozenset[str]:
-        if self._deployed is None:
-            root = self.ctx._repo_root
-            self._deployed = jvm_deployed_modules(BuildFacts(repo_root=Path(root) if root else None))
-        return self._deployed
-
-    def _build_roots(self) -> BuildRoots:
-        if self._roots is None:
-            paths = (
-                str(n)
-                for n, data in self.graph.nodes(data=True)
-                if data.get("node_type") != "symbol" and not _is_synthetic_node(str(n))
-            )
-            repo = str(self.ctx._repo_root) if self.ctx._repo_root is not None else None
-            self._roots = BuildRoots(repo, paths)
-        return self._roots
+    def _packages_builds_use(self) -> frozenset[str]:
+        """Every top-level package :meth:`_build_uses` is true for, found in one pass."""
+        repo = Path(self.ctx._repo_root) if self.ctx._repo_root is not None else None
+        used = {_top(module) for module in jvm_deployed_modules(BuildFacts(repo_root=repo))}
+        index = self.ctx._build_units
+        for unit in index.units.values() if index is not None else ():
+            deps = (index.unit(dep) for dep in unit.deps)
+            used |= {_top(d.root) for d in deps if d is not None} - {_top(unit.root)}
+        paths = (
+            str(n)
+            for n, data in self.graph.nodes(data=True)
+            if data.get("node_type") != "symbol" and not _is_synthetic_node(str(n))
+        )
+        roots = BuildRoots(str(repo) if repo is not None else None, paths)
+        used |= {_top(other) for root, other in roots.compositions() if _top(root) != _top(other)}
+        return frozenset(used - {""})
 
     def _package_git_activity(self, files: list[str]) -> dict[str, Any]:
         """Latest commit, 90-day commits, most common owner and age across *files*."""
@@ -239,6 +233,6 @@ class ZombiePackagePass:
         }
 
 
-def _within(path: str, pkg: str) -> bool:
-    """Whether repo-relative *path* is *pkg* or lies under it."""
-    return path == pkg or path.startswith(f"{pkg}/")
+def _top(path: str) -> str:
+    """The top-level directory of repo-relative *path*, ``""`` for the root."""
+    return path.partition("/")[0]

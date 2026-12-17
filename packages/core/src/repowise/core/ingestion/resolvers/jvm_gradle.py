@@ -71,7 +71,7 @@ _ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*([^)]+)\s*\)")
 _PLUGINS_BLOCK_RE = re.compile(r"plugins\s*\{([^}]+)\}", re.DOTALL)
 _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
-    r"^\s*(application|java-library|maven-publish|java)\s*$", re.MULTILINE
+    r"^\s*(application|java-library|maven-publish|java|war|ear)\s*$", re.MULTILINE
 )
 _GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")

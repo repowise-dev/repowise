@@ -328,7 +328,11 @@ _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
 _GRADLE_APPS = frozenset({"application", "org.springframework.boot", "com.android.application"})
 #: A module the repository deploys, which no other module depends on: a war or
 #: ear a server runs, or a runnable application its build packages.
-_MAVEN_RUNS_RE = re.compile(r"<artifactId>\s*(?:spring-boot|quarkus)-maven-plugin\s*</artifactId>")
+_MAVEN_RUNS_RE = re.compile(
+    r"<plugin>\s*(?:<groupId>[^<]*</groupId>\s*)?"
+    r"<artifactId>\s*(?:spring-boot|quarkus)-maven-plugin\s*</artifactId>"
+)
+_POM_MANAGED_PLUGINS_RE = re.compile(r"<pluginManagement>.*?</pluginManagement>", re.DOTALL)
 _GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {"io.quarkus"}
 
 
@@ -356,7 +360,10 @@ def _pom(text: str) -> _Build:
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
         or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
-        or (packaging != "pom" and _MAVEN_RUNS_RE.search(own) is not None),
+        or (
+            packaging != "pom"
+            and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
+        ),
     )
 
 
@@ -402,8 +409,19 @@ def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
 
 
 def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
-    """Every Maven or Gradle module dir whose build packages an application or a war."""
-    return frozenset(d for builds in _jvm_builds(facts) for d, b in builds.items() if b.deployed)
+    """Every Maven or Gradle module dir whose build packages an application or a war.
+
+    A fixture or example module is left out: it is not what the repository ships.
+    """
+    # Deferred: code_origin reads the language registry, which imports analysis.
+    from repowise.core.code_origin import path_origin
+
+    return frozenset(
+        d
+        for builds in _jvm_builds(facts)
+        for d, build in builds.items()
+        if build.deployed and path_origin(f"{d}/Module") == "production"
+    )
 
 
 # --- Python -----------------------------------------------------------------

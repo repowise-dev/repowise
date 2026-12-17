@@ -168,7 +168,7 @@ scripts are run, not imported. A package is used, and never reported, when a
 build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
 `project(':x')` at any configuration, Maven dependencies at any scope, Maven
 plugins and what they load), when another Gradle build composes it in with
-`includeBuild` or `buildSrc` (`BuildRoots.composed_by_another`), or when one of
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
 its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
 through `published_api.py` like an unused export and is held at `0.30`.
 

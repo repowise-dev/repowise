@@ -224,17 +224,25 @@ def _dependencies(element: ET.Element | None, lines: dict[ET.Element, int]) -> l
 
 
 def _build_tools(root: ET.Element) -> list[tuple[str, str]]:
-    """(groupId, artifactId) of every ``<plugin>`` in this POM and of its ``<dependencies>``.
+    """(groupId, artifactId) of every ``<plugin>`` this POM runs and of what each loads.
 
-    Read wherever the POM configures one: ``<build>``, ``<pluginManagement>``,
-    ``<reporting>`` or a ``<profile>``. Maven builds such a module of the
-    reactor first, as it does a dependency.
+    Read wherever the POM configures one: ``<build>``, ``<reporting>`` or a
+    ``<profile>``. Maven builds such a module of the reactor first, as it does
+    a dependency. A plugin only ``<pluginManagement>`` names runs nowhere by
+    that, but its ``<dependencies>`` load wherever a module applies it.
     """
     tools: list[tuple[str, str]] = []
+    managed = {
+        plugin
+        for element in root.iter()
+        if _strip_ns(element.tag) == "pluginManagement"
+        for plugin in element.iter()
+    }
     for plugin in root.iter():
         if _strip_ns(plugin.tag) != "plugin":
             continue
-        tools.append((_find_text(plugin, "groupId"), _find_text(plugin, "artifactId")))
+        if plugin not in managed:
+            tools.append((_find_text(plugin, "groupId"), _find_text(plugin, "artifactId")))
         tools.extend((dep.group_id, dep.artifact_id) for dep in _dependencies(plugin, {}))
     return tools
 

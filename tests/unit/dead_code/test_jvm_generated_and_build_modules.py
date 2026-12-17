@@ -149,7 +149,9 @@ def test_maven_plugin_modules_and_deployed_apps_are_no_zombies(tmp_path: Path) -
         "pom.xml": _POM.format(
             "<groupId>org.sample</groupId><artifactId>root</artifactId><version>1</version>"
             "<packaging>pom</packaging><modules><module>rules</module><module>web</module>"
-            "<module>svc</module><module>orphan</module></modules><profiles><profile><build><plugins><plugin>"
+            "<module>svc</module><module>unapplied</module><module>orphan</module></modules><build><pluginManagement><plugins><plugin>"
+            "<groupId>org.sample</groupId><artifactId>unapplied</artifactId></plugin>"
+            "</plugins></pluginManagement></build><profiles><profile><build><plugins><plugin>"
             "<artifactId>maven-checkstyle-plugin</artifactId><dependencies><dependency>"
             "<groupId>org.sample</groupId><artifactId>rules</artifactId></dependency>"
             "</dependencies></plugin></plugins></build></profile></profiles>"
@@ -164,7 +166,31 @@ def test_maven_plugin_modules_and_deployed_apps_are_no_zombies(tmp_path: Path) -
             "</plugins></build>",
         ),
         f"svc/{_JAVA}/svc/Orders.java": "package org.sample.svc;\npublic class Orders {}\n",
+        # Only managed, so no module runs it, and its own managed plugin deploys nothing.
+        "unapplied/pom.xml": module(
+            "unapplied",
+            "<build><pluginManagement><plugins><plugin>"
+            "<artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins>"
+            "</pluginManagement></build>",
+        ),
+        f"unapplied/{_JAVA}/unapplied/Plug.java": (
+            "package org.sample.unapplied;\npublic class Plug {}\n"
+        ),
         "orphan/pom.xml": module("orphan"),
+        # A fixture war inside a module does not make the module a deployed one.
+        "orphan/src/test/fixtures/web/pom.xml": module("fixture", "<packaging>war</packaging>"),
         f"orphan/{_JAVA}/orphan/Old.java": "package org.sample.orphan;\npublic class Old {}\n",
     }
-    assert set(_zombies(_analyze(tmp_path, files))) == {"orphan"}
+    assert set(_zombies(_analyze(tmp_path, files))) == {"orphan", "unapplied"}
+
+
+def test_a_gradle_build_composed_from_a_subfolder_is_no_zombie(tmp_path: Path) -> None:
+    files = {
+        "settings.gradle": "includeBuild('tooling/conventions')\ninclude ':app'\n",
+        "app/build.gradle": "plugins {\n    id 'java-library'\n}\n",
+        f"app/{_JAVA}/app/App.java": "package org.sample.app;\npublic class App {}\n",
+        "tooling/build.gradle": "plugins {\n    id 'java-library'\n}\n",
+        "tooling/conventions/settings.gradle": "rootProject.name = 'conventions'\n",
+        f"tooling/conventions/{_JAVA}/c/Rules.java": "package org.sample.c;\npublic class Rules {}\n",
+    }
+    assert set(_zombies(_analyze(tmp_path, files))) == {"app"}
