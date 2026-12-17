@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -52,7 +53,7 @@ def offline_group() -> None:
     "--platform",
     "platform_tag",
     default=None,
-    help="pip --platform for the wheelhouse, e.g. manylinux2014_x86_64. Default: this machine.",
+    help="Target platform for the wheelhouse, e.g. manylinux_2_34_x86_64. Default: this machine.",
 )
 @click.option(
     "--python-version",
@@ -173,8 +174,8 @@ def _stage_wheels(
     spec = f"repowise[{extras}]=={__version__}" if extras else f"repowise=={__version__}"
     cmd = [sys.executable, "-m", "pip", "download", spec, "-d", str(target)]
     cmd.append("--only-binary=:all:")
-    if platform_tag:
-        cmd += ["--platform", platform_tag]
+    for tag in _pip_platforms(platform_tag):
+        cmd += ["--platform", tag]
     if python_version:
         cmd += ["--python-version", python_version]
     # pip's own progress shows: a full resolve takes minutes.
@@ -190,6 +191,26 @@ def _stage_wheels(
         # pip evaluates dependency markers (python_version < ...) on this interpreter.
         detail += f". Dependency markers were read for this Python, so run with {python_version}"
     return _Step("wheels", "OK", detail)
+
+
+def _pip_platforms(tag: str | None) -> list[str]:
+    """*tag*, plus the older glibc tags a ``manylinux_2_N`` machine also installs.
+
+    pip matches only the tags it is given, and the wheels repowise needs are
+    built for different glibc versions, so one tag never resolves them all.
+    """
+    if not tag:
+        return []
+    match = re.fullmatch(r"manylinux_2_(\d+)_(\w+)", tag)
+    if match is None:
+        return [tag]
+    newest, arch = int(match[1]), match[2]
+    # x86 wheels go back to glibc 2.5, every other architecture starts at 2.17.
+    oldest = 5 if arch in ("x86_64", "i686") else 17
+    tags = [tag] + [f"manylinux_2_{n}_{arch}" for n in range(newest - 1, oldest - 1, -1)]
+    if newest >= 17:
+        tags.append(f"manylinux2014_{arch}")  # pip adds manylinux2010 and manylinux1 to it
+    return tags
 
 
 def write_manifest(directory: Path) -> int:

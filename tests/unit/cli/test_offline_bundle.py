@@ -157,6 +157,30 @@ def test_wheels_runs_pip_download_for_this_version_and_platform(
     assert "repowise[local-embed]" in result.output
 
 
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_a_glibc_platform_also_takes_wheels_for_older_glibc(arch: str) -> None:
+    """tree-sitter-language-pack ships only 2_34 wheels, most others 2014."""
+    tags = offline_cmd._pip_platforms(f"manylinux_2_34_{arch}")
+
+    assert tags[0] == f"manylinux_2_34_{arch}"
+    assert {f"manylinux_2_28_{arch}", f"manylinux_2_17_{arch}", f"manylinux2014_{arch}"} <= set(
+        tags
+    )
+    assert f"manylinux_2_35_{arch}" not in tags
+
+
+def test_a_glibc_older_than_2014_never_takes_2014_wheels() -> None:
+    assert "manylinux2014_x86_64" not in offline_cmd._pip_platforms("manylinux_2_12_x86_64")
+    assert "manylinux_2_5_x86_64" in offline_cmd._pip_platforms("manylinux_2_12_x86_64")
+    assert "manylinux_2_16_aarch64" not in offline_cmd._pip_platforms("manylinux_2_34_aarch64")
+
+
+def test_other_platforms_are_passed_as_given() -> None:
+    assert offline_cmd._pip_platforms("") == []
+    assert offline_cmd._pip_platforms("win_amd64") == ["win_amd64"]
+    assert offline_cmd._pip_platforms(None) == []
+
+
 def test_rebundling_from_the_bundle_itself_keeps_the_tarball(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
