@@ -363,9 +363,11 @@ def test_a_nuke_pack_target_packs_only_the_projects_it_names(tmp_path: Path) -> 
     for name in ("Lib", "Lib.Extras", "Helpers"):
         _project(tmp_path, f"src/{name}/{name}.csproj")
     _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj", "src\\Helpers\\Helpers.csproj")
-    assert _held(
-        tmp_path, "src/Lib/Api.cs", "src/Lib.Extras/Api.cs", "src/Helpers/Api.cs"
-    ) == [True, True, False]
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Lib.Extras/Api.cs", "src/Helpers/Api.cs") == [
+        True,
+        True,
+        False,
+    ]
 
 
 def test_a_cake_pack_task_packs_the_project_it_names(tmp_path: Path) -> None:
@@ -421,8 +423,8 @@ def test_a_variable_holds_the_value_assigned_above_the_command(tmp_path: Path) -
         tmp_path,
         {
             "build.sh": (
-                "PROJECT=src/Cli/Cli.csproj\ndotnet pack \"$PROJECT\"\n"
-                "PROJECT=src/Lib/Lib.csproj\ndotnet build \"$PROJECT\"\n"
+                'PROJECT=src/Cli/Cli.csproj\ndotnet pack "$PROJECT"\n'
+                'PROJECT=src/Lib/Lib.csproj\ndotnet build "$PROJECT"\n'
             )
         },
     )
@@ -450,11 +452,11 @@ def test_a_tool_nuspec_ships_no_library(tmp_path: Path) -> None:
         tmp_path,
         {
             "Tool.nuspec": (
-                '<package><metadata><id>Acme.Tool</id></metadata><files>'
+                "<package><metadata><id>Acme.Tool</id></metadata><files>"
                 '<file src="bin/Internal.dll" target="tools/net8.0/any" /></files></package>'
             ),
             "Cli.nuspec": (
-                '<package><metadata><id>Internal</id><packageTypes>'
+                "<package><metadata><id>Internal</id><packageTypes>"
                 '<packageType name="DotnetTool" /></packageTypes></metadata></package>'
             ),
         },
@@ -805,3 +807,64 @@ def test_every_pack_on_a_line_and_its_framework_option_are_read(tmp_path: Path) 
     assert a.confidence == PUBLISHED_API_CONFIDENCE
     assert b.confidence == PUBLISHED_API_CONFIDENCE
     assert c.confidence == 0.6
+
+
+def test_narrow_publishing_evidence_holds_no_app_or_fixture(tmp_path: Path) -> None:
+    """A worker service, a project opting out of a shared GeneratePackageOnBuild, a
+    fixture nuspec, a path built in the pack target, an IPack outside a Nuke build."""
+    _write(
+        tmp_path,
+        {
+            "Directory.Build.props": (
+                "<Project><PropertyGroup><GeneratePackageOnBuild>true</GeneratePackageOnBuild>"
+                "</PropertyGroup></Project>"
+            ),
+            "tests/fixtures/Fixture.nuspec": "<package><metadata><id>Fixture</id></metadata></package>",
+            "build/build.cs": (
+                "class Build : NukeBuild\n{\n    Target Pack => _ => _\n        .Executes(() =>\n        {\n"
+                '            DotNetBuild(s => s.SetProjectFile("src/Built/Built.csproj"));\n'
+                '            DotNetPack(s => s.SetProject("src/Lib/Lib.csproj"));\n'
+                "        });\n}\n"
+            ),
+            "src/Handler.cs": "class Handler : IPack { }\n",
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(
+        tmp_path, "src/Off/Off.csproj", "<GeneratePackageOnBuild>false</GeneratePackageOnBuild>"
+    )
+    (tmp_path / "src/Worker").mkdir(parents=True)
+    (tmp_path / "src/Worker/Worker.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>'
+    )
+    for name in ("Fixture", "Built"):
+        _project(tmp_path, f"src/{name}/{name}.csproj", "<IsPackable>false</IsPackable>")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj", "src\\Built\\Built.csproj")
+    held = _held(
+        tmp_path,
+        "src/Lib/Api.cs",
+        "src/Off/Api.cs",
+        "src/Worker/Api.cs",
+        "src/Fixture/Api.cs",
+        "src/Built/Api.cs",
+    )
+    assert held == [True, False, False, False, False]
+
+
+def test_a_reassigned_variable_forgets_its_older_literal(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.sh": (
+                "PROJECT=src/Internal/Internal.csproj\nPROJECT=$(choose_release_project)\n"
+                'dotnet pack "$PROJECT"\n'
+            ),
+            "Single.nuspec": (
+                "<package><metadata><id>Other</id></metadata><files>"
+                "<file src='bin/Single.dll' target='lib/net8.0' /></files></package>"
+            ),
+        },
+    )
+    _project(tmp_path, "src/Internal/Internal.csproj")
+    _project(tmp_path, "src/Single/Single.csproj")
+    assert _held(tmp_path, "src/Internal/Api.cs", "src/Single/Api.cs") == [False, True]

@@ -144,8 +144,9 @@ def _ships(project: Any, rel: str, root: Path, packed: frozenset[Path], shared: 
     if keeps_api_baseline(project.project_dir):
         return True
     props = _shared_build_file(project, root, shared, _BUILD_PROPS)
-    opted_in = props is not None and any(
-        props.properties.get(key, "").lower() == "true"
+    properties = {**(props.properties if props is not None else {}), **project.properties}
+    opted_in = any(
+        properties.get(key, "").lower() == "true"
         for key in ("ispackable", "generatepackageonbuild")
     )
     if not opted_in and project.path.resolve() not in packed:
@@ -216,8 +217,8 @@ _PACK_VALUE_OPTIONS = frozenset(
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
-#: SDKs whose projects are not packable unless they say so: a web app.
-_UNPACKED_SDKS = ("microsoft.net.sdk.web",)
+#: SDKs whose projects are apps, not libraries: a web app or a worker service.
+_UNPACKED_SDKS = ("microsoft.net.sdk.web", "microsoft.net.sdk.worker")
 
 
 def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Path]:
@@ -263,8 +264,8 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     for text in _build_scripts(root):
         lines = _CONTINUATION.sub(" ", text).splitlines()
         assignments = [_literal_assignment(line) for line in lines]
-        later = dict(a for a in assignments if a is not None)
-        held: dict[str, str] = {}
+        later = {a[0]: a[1] for a in assignments if a is not None and a[1] is not None}
+        held: dict[str, str | None] = {}
         for line, assignment in zip(lines, assignments, strict=True):
             if assignment is not None:
                 held[assignment[0]] = assignment[1]
@@ -276,22 +277,26 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
                 yield _bind(match.group(1), ChainMap(held, later))
 
 
-def _literal_assignment(line: str) -> tuple[str, str] | None:
-    """``(name, value)`` when *line* assigns a variable one literal word, else None."""
+def _literal_assignment(line: str) -> tuple[str, str | None] | None:
+    """``(name, value)`` when *line* assigns a variable, else None.
+
+    The value is None when it is not one literal word (``$(choose)``), so a
+    later reference does not bind to an older literal.
+    """
     match = _ASSIGNMENT.match(line)
     if match is None:
         return None
     quoted = _QUOTED.findall(match.group(2))
     word = (quoted[-1][0] or quoted[-1][1]) if quoted else match.group(2)
     if not word or re.search(r"[\s$%]", word):
-        return None
+        return match.group(1).casefold(), None
     return match.group(1).casefold(), word
 
 
-def _bind(arguments: str, variables: Mapping[str, str]) -> str:
+def _bind(arguments: str, variables: Mapping[str, str | None]) -> str:
     def value(match: re.Match[str]) -> str:
         name = next(group for group in match.groups() if group)
-        return variables.get(name.casefold(), match.group(0))
+        return variables.get(name.casefold()) or match.group(0)
 
     return _REFERENCE.sub(value, arguments)
 
@@ -340,10 +345,13 @@ def _subdirs(folder: Path) -> list[Path]:
 
 #: A Nuke build that takes the packing component, which packs the build's solution.
 _NUKE_PACK = re.compile(r"\bclass\s+\w+\s*:[^{;]*\bIPack\b")
-#: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
-_CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
+_NUKE_BUILD = re.compile(r"\bNukeBuild\b")
 #: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
 _BUILD_TARGET = re.compile(r"^\s*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
+#: A ``DotNet*`` call other than a pack: ``DotNetBuild(``, ``DotNetTest(``.
+_OTHER_DOTNET_CALL = re.compile(r"\bDotNet(?:Core)?(?!Pack\b)\w+\s*\(")
+#: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
+_CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
 #: A C# string literal holding a relative path (``"./src/Lib"``) or a project or solution file.
 _PATH_LITERAL = re.compile(
     r"\"((?:\.{1,2}[/\\])*[\w-][\w.-]*[/\\][\w./\\-]*|[\w.-]+\.(?:sln|slnx|csproj|vbproj|fsproj))\""
@@ -365,21 +373,48 @@ def _build_code_packed(root: Path) -> set[Path]:
         if path.suffix.lower() in (".cs", ".cake"):
             text = _read(path)
             out |= _named_by_pack_targets(text, root)
-            nuke_packs = nuke_packs or _NUKE_PACK.search(text) is not None
+            nuke_packs = nuke_packs or (
+                _NUKE_BUILD.search(text) is not None and _NUKE_PACK.search(text) is not None
+            )
     if nuke_packs:
         out |= _pack_target_projects(_nuke_solution(root), root)
     return out
 
 
 def _named_by_pack_targets(text: str, root: Path) -> set[Path]:
-    """The project files the string literals of each pack target in *text* name."""
+    """The project files the string literals of each pack target in *text* name.
+
+    Literals inside another ``DotNet*`` call of the target (``DotNetBuild``,
+    ``DotNetTest``) name what that call builds, not what is packed.
+    """
     return {
         project
         for target in _BUILD_TARGET.split(text)
         if _CODE_PACK.search(target)
-        for literal in _PATH_LITERAL.findall(target)
+        for literal in _PATH_LITERAL.findall(_without_other_calls(target))
         for project in _pack_target_projects(literal, root)
     }
+
+
+def _without_other_calls(target: str) -> str:
+    """*target* with the argument text of each non-pack ``DotNet*`` call cut out."""
+    kept, start = [], 0
+    for call in _OTHER_DOTNET_CALL.finditer(target):
+        if call.start() < start:
+            continue
+        kept.append(target[start : call.end()])
+        start = _closing_paren(target, call.end())
+    return "".join(kept) + target[start:]
+
+
+def _closing_paren(text: str, start: int) -> int:
+    """The index just past the parenthesis closing the one before *start*."""
+    depth = 1
+    for end in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[end], 0)
+        if depth == 0:
+            return end + 1
+    return len(text)
 
 
 def _nuke_solution(root: Path) -> str | None:
@@ -393,17 +428,25 @@ def _nuke_solution(root: Path) -> str | None:
 
 _NUSPEC_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>", re.IGNORECASE)
 _NUSPEC_FILE = re.compile(r"<file\b[^>]*>", re.IGNORECASE)
-_NUSPEC_ATTRIBUTE = re.compile(r"\b(src|target)\s*=\s*\"([^\"]*)\"", re.IGNORECASE)
+_NUSPEC_ATTRIBUTE = re.compile(r"\b(src|target)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
 #: A tool or template package: what it ships is a program or project templates, not an API.
 _NUSPEC_NOT_LIBRARY = re.compile(
-    r"<packageType\b[^>]*\bname\s*=\s*\"(?:DotnetTool|Template)\"", re.IGNORECASE
+    r"<packageType\b[^>]*\bname\s*=\s*[\"'](?:DotnetTool|Template)[\"']", re.IGNORECASE
 )
+
+
+#: Where a ``.nuspec`` is a fixture or an example, not the repository's package.
+_NOT_SHIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored"})
 
 
 def _nuspec_names(facts: BuildFacts) -> set[str]:
     """The package ids and library assembly names the repository's ``.nuspec`` files ship, casefolded."""
+    from repowise.core.code_origin import path_origin
+
     names: set[str] = set()
     for rel_dir, files in facts.tree.items():
+        if path_origin(_join(rel_dir, "x.cs")) in _NOT_SHIPPED_ORIGINS:
+            continue
         for name in files:
             if name.lower().endswith(".nuspec"):
                 names |= _nuspec_ships(name[: -len(".nuspec")], facts.read(rel_dir, name) or "")
@@ -417,7 +460,8 @@ def _nuspec_ships(stem: str, text: str) -> set[str]:
     names = {stem.casefold(), *(found.casefold() for found in _NUSPEC_ID.findall(text))}
     for element in _NUSPEC_FILE.findall(text):
         attributes = {
-            k.lower(): v.replace("\\", "/") for k, v in _NUSPEC_ATTRIBUTE.findall(element)
+            k.lower(): (double or single).replace("\\", "/")
+            for k, double, single in _NUSPEC_ATTRIBUTE.findall(element)
         }
         source, target = attributes.get("src", ""), attributes.get("target", "lib")
         if source.lower().endswith(".dll") and target.lower().startswith(("lib", "ref")):
