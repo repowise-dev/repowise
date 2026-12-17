@@ -1,0 +1,229 @@
+"""A file a page, a markup file or a document loads by path is used.
+
+The import graph has no edge for it (see
+:mod:`repowise.core.ingestion.languages.text_loads`), so the file reads as
+unreachable and every export of it as unused. Each match drops the finding: the
+path is how the file is loaded, and deleting it breaks the page or the
+documentation build.
+
+A written path matches an indexed file by its trailing segments, since a server
+maps the start of a URL to a folder, and the copy nearest the loading file wins:
+a theme's page means its own ``js/login.js``, and falls back to its parent
+theme's. A bare name means only the file beside the loading one. A leading
+segment that names no folder (``/static/js/app.js`` served
+from ``public/js/``) is dropped while two segments remain.
+
+A script whose name is computed (``js/${key}.js``) loads the files of that
+folder whose name another file writes, which is where the key comes from. A
+script nothing names stays reported.
+
+An export of a loaded script is used when a page loading it writes its name.
+Documentation includes a whole class file, so all of it is used.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path, PurePosixPath
+
+from ...ingestion.languages.text_loads import (
+    ASCIIDOC_SUFFIXES,
+    PAGE_SUFFIXES,
+    ComputedLoad,
+    TextLoads,
+    asciidoc_loads,
+    config_class_loads,
+    page_loads,
+)
+from .models import DeadCodeFindingData, DeadCodeKind
+from .name_occurrences import JS_IDENTIFIER_RE
+from .risk_factors import BROWSER_SCRIPT_SUFFIXES
+
+#: Markup no grammar reads that names the scripts an application serves.
+_UNREAD_MARKUP_SUFFIXES = (".xml", ".properties", ".tld")
+_JUDGED_KINDS = (DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT)
+
+
+def drop_text_loaded(
+    findings: list[DeadCodeFindingData],
+    source_map: Mapping[str, bytes],
+    unread: Callable[[], Iterable[tuple[str, bytes, bool]]],
+    repo_root: Path | None = None,
+) -> list[DeadCodeFindingData]:
+    """Drop unreachable files and unused exports of files a text loads by path.
+
+    *unread* yields ``(path, text, is_template)`` for each file ingestion did
+    not parse. It is called only when there is a script to judge.
+    """
+    judged = {f.file_path for f in findings if f.kind in _JUDGED_KINDS}
+    if not judged or not source_map:
+        return findings
+    index = _PathIndex(source_map, judged, repo_root)
+    documented: set[str] = set()
+    for path, text in source_map.items():
+        if path.endswith(ASCIIDOC_SUFFIXES):
+            documented |= index.loaded_by(path, asciidoc_loads(text))
+    unread_texts = list(unread())
+    for path, text, is_template in unread_texts:
+        if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
+            # A bean, servlet, filter or plugin class a config file names, or
+            # a JSP's ``<jsp:useBean class>``.
+            documented |= index.loaded_by(path, config_class_loads(text))
+
+    scripts = {p for p in judged if p.lower().endswith(BROWSER_SCRIPT_SUFFIXES)}
+    # script -> the text of each page that loads it
+    pages: dict[str, list[bytes]] = {}
+    if scripts:
+        texts = [(p, t) for p, t in source_map.items() if p.lower().endswith(PAGE_SUFFIXES)]
+        texts += [
+            (path, text)
+            for path, text, is_template in unread_texts
+            if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES + PAGE_SUFFIXES)
+        ]
+        for path, text in texts:
+            for script in index.loaded_by(path, page_loads(text)) & scripts:
+                pages.setdefault(script, []).append(text)
+    if not documented and not pages:
+        return findings
+    used_names = {script: _identifiers(texts) for script, texts in pages.items()}
+
+    def is_used(finding: DeadCodeFindingData) -> bool:
+        path = finding.file_path
+        if finding.kind not in _JUDGED_KINDS:
+            return False
+        if path in documented:
+            return True
+        if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+            return path in pages
+        return (finding.symbol_name or "").encode() in used_names.get(path, ())
+
+    return [f for f in findings if not is_used(f)]
+
+
+def _identifiers(texts: list[bytes]) -> set[bytes]:
+    return {name for text in texts for name in JS_IDENTIFIER_RE.findall(text)}
+
+
+class _PathIndex:
+    """The indexed files a written path can mean, when one of them is judged."""
+
+    def __init__(
+        self, source_map: Mapping[str, bytes], judged: set[str], repo_root: Path | None = None
+    ) -> None:
+        self._source_map = source_map
+        self._repo_root = repo_root
+        names = {posixpath.basename(p) for p in judged}
+        stems = {PurePosixPath(p).stem for p in judged}
+        self._by_name: dict[str, list[str]] = {}
+        self._by_stem: dict[str, list[str]] = {}
+        for path in source_map:
+            pure = PurePosixPath(path)
+            if pure.name in names:
+                self._by_name.setdefault(pure.name, []).append(path)
+            if pure.stem in stems:
+                self._by_stem.setdefault(pure.stem, []).append(path)
+        self._judged = judged
+        self._named: dict[str, bool] = {}
+
+    def loaded_by(self, loader: str, loads: TextLoads) -> set[str]:
+        """The indexed files *loads*, written in *loader*, resolve to."""
+        found: set[str] = set()
+        for written in loads.paths:
+            found.update(self._at(loader, written))
+        for written in loads.urls:
+            found.update(self._at(loader, written, bare_ok=True))
+        for name in loads.classes:
+            found.update(self._by_suffixless(name))
+        for computed in loads.computed:
+            found.update(self._in_folder(loader, computed))
+        for candidates in loads.sections:
+            found.update(next(filter(None, map(self._by_suffixless, candidates)), ()))
+        return found
+
+    def _at(self, loader: str, written: str, bare_ok: bool = False) -> list[str]:
+        beside = posixpath.normpath(posixpath.join(posixpath.dirname(loader), written))
+        if beside in self._source_map:
+            return [beside]
+        parts = [p for p in written.split("/") if p not in ("", ".", "..")]
+        if not parts:
+            return []
+        files = list(self._by_name.get(parts[-1], ()))
+        source = parts[-1].replace(".min.", ".")
+        if source != parts[-1]:
+            # A page in production loads the minified build of a script kept
+            # beside it, unless that build is in the repository itself.
+            files += [p for p in self._by_name.get(source, ()) if not self._has_beside(p, parts[-1])]
+        if len(parts) == 1:
+            # A bare file name means the file beside the page, checked above,
+            # or, after a computed URL prefix, the one file of that name. A
+            # lint suppression or a list of names is no load.
+            return files if bare_ok and len(files) == 1 else []
+        for start in range(len(parts) - 1):
+            folder = "/".join(parts[start:-1])
+            hits = [p for p in files if _is_dir_tail(posixpath.dirname(p), folder)]
+            if hits:
+                return _nearest(hits, loader)
+        return []
+
+    def _has_beside(self, path: str, name: str) -> bool:
+        if self._repo_root is None:
+            return False
+        return (self._repo_root / posixpath.dirname(path) / name).is_file()
+
+    def _in_folder(self, loader: str, load: ComputedLoad) -> list[str]:
+        def matches(path: str) -> bool:
+            folder, name = posixpath.split(path)
+            return (
+                len(name) > len(load.prefix) + len(load.suffix)
+                and name.startswith(load.prefix)
+                and name.endswith(load.suffix)
+                and _is_dir_tail(folder, load.folder)
+            )
+
+        hits = [p for p in self._judged if matches(p)]
+        return [p for p in _nearest(hits, loader) if self._is_named(p, load)]
+
+    def _is_named(self, path: str, load: ComputedLoad) -> bool:
+        """Whether another file writes the computed part of *path*'s name."""
+        if path not in self._named:
+            name = posixpath.basename(path)
+            key = name[len(load.prefix) : len(name) - len(load.suffix)].encode()
+            whole = re.compile(rb"(?<![\w-])" + re.escape(key) + rb"(?![\w-])")
+            self._named[path] = any(
+                key in text and whole.search(text) is not None
+                for other, text in self._source_map.items()
+                if other != path
+            )
+        return self._named[path]
+
+    def _by_suffixless(self, written: str) -> list[str]:
+        """The files at *written*, in every language the page shows a tab for."""
+        folder, stem = posixpath.split(written)
+        return [
+            p
+            for p in self._by_stem.get(stem, ())
+            if _is_dir_tail(posixpath.dirname(p), folder) or (not folder and _in_default_package(p))
+        ]
+
+
+def _in_default_package(path: str) -> bool:
+    """A JVM class in no package: directly under a source root (``WEB-INF/classes/X.java``)."""
+    folder = posixpath.basename(posixpath.dirname(path))
+    return folder in ("java", "kotlin", "classes", "src", "")
+
+
+def _is_dir_tail(directory: str, tail: str) -> bool:
+    return directory == tail or directory.endswith(f"/{tail}")
+
+
+def _nearest(paths: list[str], loader: str) -> list[str]:
+    """The *paths* sharing the most leading directories with *loader*, every one on a tie."""
+
+    def shared(path: str) -> int:
+        common = posixpath.commonpath([posixpath.dirname(path) or ".", posixpath.dirname(loader) or "."])
+        return len(common.split("/")) if common else 0
+
+    best = max(map(shared, paths), default=0)
+    return [p for p in paths if shared(p) == best]

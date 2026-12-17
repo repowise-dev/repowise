@@ -15,6 +15,10 @@ This module covers the JVM patterns that aren't Spring-bound:
   X.class)`` / ``new Gson().fromJson(json, X.class)`` produce weak edges
   to X's defining file so a class that is only ever deserialised from JSON
   is not flagged as dead.
+- **Classpath resources** — ``X.class.getResourceAsStream("view.js")``,
+  ``new ClassPathResource("db/init.sql")``, a Wicket
+  ``new JavaScriptResourceReference(X.class, "x.js")`` and a ``"classpath:..."`` string
+  read a file the build copied from a resource or source root.
 
 The detection gate is *any* ``.java`` or ``.kt`` file in the repo (the
 patterns are JVM-wide, not Spring-only), keeping the scan free for
@@ -23,6 +27,7 @@ non-JVM repos.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 
@@ -61,6 +66,18 @@ _JSON_READ_RE = re.compile(
 _REFLECTION_INVOKE_RE = re.compile(
     r"\.getDeclared(?:Method|Field|Constructor)\s*\(\s*[\"'](\w+)[\"']"
 )
+
+
+# A literal classpath resource. The name starts at the classpath root, or, with
+# no leading slash, at the package of the class it is read through.
+_RESOURCE_RE = re.compile(
+    r"\b(?:getResource(?:AsStream|s)?|ClassPathResource|\w*ResourceReference)\s*\("
+    r"\s*(?:[\w.]+\.class\s*,\s*)?\"([^\"\n]+)\""
+    r"|\"classpath\*?:([^\"\n*]+)\""
+)
+#: What a build copies onto the classpath as it is: ``src/main/resources/`` and
+#: the files kept beside the classes.
+_CLASSPATH_ROOT_RE = re.compile(r"^(?:.*/)?src/\w+/(?:resources|java|kotlin)/")
 
 
 class JvmDynamicHints(DynamicHintExtractor):
@@ -143,4 +160,53 @@ class JvmDynamicHints(DynamicHintExtractor):
             for match in _JSON_READ_RE.finditer(text):
                 _emit(rel, type_to_file.get(match.group(1)), "jackson_readvalue")
 
+        edges.extend(self._resource_edges(repo_root, sources))
         return edges
+
+    def _resource_edges(
+        self, repo_root: Path, sources: list[tuple[Path, str, str]]
+    ) -> list[DynamicEdge]:
+        """An edge from each source to the classpath file it loads by a literal name."""
+        root = repo_root.resolve()
+        read: list[tuple[str, str]] = []  # (source, resource as written)
+        for src, text, _lang in sources:
+            if "esource" not in text and "classpath" not in text:
+                continue
+            rel = src.resolve().relative_to(root).as_posix()
+            read += [(rel, m.group(1) or m.group(2)) for m in _RESOURCE_RE.finditer(text)]
+        if not read:
+            return []
+        names = {name.rpartition("/")[2] for _, name in read}
+        on_classpath: dict[str, list[str]] = {}
+        for path in self._rglob(repo_root, "*"):
+            if path.name not in names or not path.is_file():
+                continue
+            rel = path.resolve().relative_to(root).as_posix()
+            if at_root := _CLASSPATH_ROOT_RE.match(rel):
+                on_classpath.setdefault(rel[at_root.end() :], []).append(rel)
+        edges = []
+        for rel, name in read:
+            for target in _resource_files(rel, name, on_classpath):
+                if target != rel:
+                    edges.append(
+                        DynamicEdge(
+                            source=rel,
+                            target=target,
+                            edge_type="dynamic_uses",
+                            hint_source=f"{self.name}:classpath_resource",
+                        )
+                    )
+        return edges
+
+
+def _resource_files(source: str, name: str, on_classpath: dict[str, list[str]]) -> list[str]:
+    """The files *name*, read in *source*, can mean: its own module's when it has one."""
+    at_root = _CLASSPATH_ROOT_RE.match(source)
+    package = source[at_root.end() :].rpartition("/")[0] if at_root else ""
+    tries = [name.lstrip("/")]
+    if package and not name.startswith("/"):
+        tries.insert(0, posixpath.normpath(f"{package}/{name}"))
+    files = next((on_classpath[t] for t in tries if t in on_classpath), [])
+    module = source.partition("/src/")[0]
+    own = [f for f in files if f.partition("/src/")[0] == module]
+    return own or files
