@@ -131,6 +131,20 @@ class TestPartialClassEdges:
         split = graph.graph["split_partial_types"]
         assert sorted(split["a.cs"]) == sorted(split["b.cs"]) == ["Invoice", "Order"]
 
+    def test_a_designer_part_outside_the_graph_still_makes_the_type_split(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "Form1.cs").write_text(
+            "namespace A;\npublic partial class Form1 { void Load() { } }\n"
+        )
+        (tmp_path / "Form1.Designer.cs").write_text(
+            "namespace A;\npublic partial class Form1 { private int button1; }\n"
+        )
+        (tmp_path / "Plain.cs").write_text("namespace A;\npublic partial class Plain { }\n")
+        split = _build(tmp_path).graph["split_partial_types"]
+        assert split.get("Form1.cs") == ["Form1"]
+        assert "Plain.cs" not in split
+
     def test_non_partial_same_names_not_linked(self, tmp_path: Path) -> None:
         (tmp_path / "a.cs").write_text("namespace A;\npublic class Order {}\n")
         (tmp_path / "b.cs").write_text("namespace B;\npublic class Order {}\n")

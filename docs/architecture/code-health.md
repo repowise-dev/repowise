@@ -299,7 +299,8 @@ Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kot
 connected components of the class's methods, linked by a shared instance field or a call,
 found via `self`/`this`/`$this` member access. A C# `partial` class is measured from its
 part and cleared when the repository holds another part of the same type (the .NET index
-links them), when two parts share a file, when a source generator completes it (a `partial`
+links them, a designer or generated part included), when no .NET index was built (a check
+over a change's files alone), when two parts share a file, when a source generator completes it (a `partial`
 member or an attributed field), or when it is markup code-behind (`.xaml.cs`, `.axaml.cs`,
 `.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a

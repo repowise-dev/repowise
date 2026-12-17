@@ -220,19 +220,22 @@ def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
 
 
 def clear_split_partials(
-    classes: list[ClassComplexity], split_names: frozenset[str]
+    classes: list[ClassComplexity], split_names: frozenset[str] | None
 ) -> list[ClassComplexity]:
     """*classes* with the cohesion score cleared on each ``partial`` type the
     repository also declares elsewhere: in this file (two parts side by side)
     or in another (*split_names*, from the .NET index). One part alone does not
-    show the fields and calls the other parts share."""
+    show the fields and calls the other parts share. *split_names* ``None``
+    means nothing says which types are split (a pass over a change's files
+    alone), so every ``partial`` type is cleared."""
     counts: dict[str, int] = {}
     for cls in classes:
         if cls.partial:
             counts[cls.name] = counts.get(cls.name, 0) + 1
     return [
         replace(cls, lcom4=1, field_count=0, components=[], tcc=1.0)
-        if cls.partial and (cls.name in split_names or counts[cls.name] > 1)
+        if cls.partial
+        and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
         else cls
         for cls in classes
     ]

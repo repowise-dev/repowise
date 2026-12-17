@@ -442,6 +442,11 @@ class ResolveMixin:
         try:
             index = get_or_build_index(ctx)
             added = 0
+            # Present (even empty) once the index has said which types are
+            # split, so health can tell "not split" from "not known".
+            split: dict[str, list[str]] | None = None
+            if index is not None:
+                split = self._graph.graph["split_partial_types"] = {}  # a rebuild starts over
             if index is not None and index.partial_types:
                 repo = index.repo_path
                 for fqn, files in sorted(index.partial_types.items()):
@@ -466,16 +471,18 @@ class ResolveMixin:
                         self._partial_fragments[key] = (
                             () if key in self._partial_fragments else fragments
                         )
-                    if len(rels) < 2:
-                        continue
                     # One edge per file pair holds one name, and a pair that
                     # already had an edge gets none, so the split names are
                     # kept on the graph as well (``build_split_partial_types``).
-                    split = self._graph.graph.setdefault("split_partial_types", {})
-                    for rel in rels:
-                        names = split.setdefault(rel, [])  # a list: to_json dumps it
-                        if local_name not in names:
-                            names.append(local_name)
+                    # A part outside the graph (``Form1.Designer.cs``, ``.g.cs``)
+                    # still makes the type split.
+                    if split is not None and len(files) >= 2:
+                        for rel in rels:
+                            names = split.setdefault(rel, [])  # a list: to_json dumps it
+                            if local_name not in names:
+                                names.append(local_name)
+                    if len(rels) < 2:
+                        continue
                     for a in rels:
                         for b in rels:
                             if a == b or self._graph.has_edge(a, b):

@@ -171,6 +171,8 @@ def test_partial_type_with_another_part_is_cleared():
     two = clear_split_partials([window, window], frozenset())
     assert [c.lcom4 for c in two] == [1, 1]
     assert clear_split_partials([window], frozenset()) == [window]
+    # Nothing says which types are split (a change's files alone): cleared.
+    assert clear_split_partials([window], None)[0].components == []
 
 
 CPP = """

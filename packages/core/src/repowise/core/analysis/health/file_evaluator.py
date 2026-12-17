@@ -308,7 +308,10 @@ class FileEvaluator:
         """The file's metric and findings, and what :meth:`suggest` reads next."""
         file_path = pf.file_info.path
         fcx.classes = clear_split_partials(
-            fcx.classes, (self.split_partial_types or {}).get(file_path, frozenset())
+            fcx.classes,
+            None
+            if self.split_partial_types is None
+            else self.split_partial_types.get(file_path, frozenset()),
         )
         clones, dup_pct = self.analyzer._without_kit_clones(
             file_path,

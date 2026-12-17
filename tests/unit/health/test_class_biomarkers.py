@@ -273,7 +273,8 @@ def test_split_partial_types_reads_partial_class_edges():
         "A.cs": frozenset({"A"}),
         "A.Jobs.cs": frozenset({"A"}),
     }
-    assert build_split_partial_types(None) == {}
+    assert build_split_partial_types(None) is None
+    assert build_split_partial_types(nx.DiGraph()) is None  # no .NET index: not known
 
 
 def test_split_partial_types_reads_the_names_a_shared_edge_drops():
