@@ -35,7 +35,15 @@ _JVM_LANGUAGES = frozenset({"java", "kotlin"})
 _JVM_INTERNAL_MARK = re.compile(
     r"@(?:[\w.]+\.)?(?:Internal|Internal\w*Api|InternalAPI)\b"
     r"|@(?:[\w.]+\.)?API\s*\([^)]*\bINTERNAL\b"
-    r"|@(?:[\w.]+\.)?Restricted\s*\(\s*(?:[\w.]+\.)?NoExternalUse\b"
+    r"|@(?:[\w.]+\.)?Restricted\s*\([^)]*\b(?:NoExternalUse|DoNotUse)\b"
+)
+_PARENTHESISED = re.compile(r"\((?:[^()]|\([^()]*\))*\)")
+#: The annotations and modifiers written straight before a declaration: an
+#: annotation with arguments one parenthesis deep, or a modifier keyword.
+_JVM_DECLARATION_PREFIX = re.compile(
+    r"(?:@[\w.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*"
+    r"|(?:public|protected|private|internal|abstract|final|open|sealed|non-sealed|static|strictfp"
+    r"|data|value|inner|annotation|enum)\s+)*\Z"
 )
 
 
@@ -106,8 +114,12 @@ def _marked_internal(finding: DeadCodeFindingData, facts: BuildFacts) -> bool:
     )
     if declaration is None:
         return False
-    # The annotations and modifiers since the previous statement or block.
-    # Ceiling: an annotation argument holding a brace or semicolon cuts the
-    # header there, so a mark written before it is missed and the type stays held.
-    start = max(code.rfind(c, 0, declaration.start()) for c in ";{}")
-    return _JVM_INTERNAL_MARK.search(code, start + 1, declaration.start()) is not None
+    # Only what is written straight before it: since the previous statement or
+    # block, then the unbroken run of annotations and modifiers, so a marked
+    # Kotlin ``fun`` above an unmarked class never lends it its mark.
+    # Parenthesised text is blanked first, so an annotation argument holding a
+    # brace (``@Restricted(value = {NoExternalUse.class})``) cuts nothing.
+    masked = _PARENTHESISED.sub(lambda m: " " * len(m.group(0)), code)
+    start = max(masked.rfind(c, 0, declaration.start()) for c in ";{}") + 1
+    prefix = _JVM_DECLARATION_PREFIX.search(code, start, declaration.start())
+    return prefix is not None and _JVM_INTERNAL_MARK.search(prefix.group(0)) is not None

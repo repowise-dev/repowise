@@ -721,6 +721,9 @@ def test_installing_locally_or_printing_a_publish_task_releases_nothing(tmp_path
             ".github/workflows/ci.yml": (
                 "    steps:\n      - name: ./gradlew publish\n"
                 "        run: ./gradlew build publishToMavenLocal\n      - run: echo ./gradlew publish\n"
+                "      - run: ./gradlew build -x publish publishMavenPublicationToMavenLocal\n"
+                "      - run: ./gradlew :client:publish\n"
+                "      - uses: gradle/actions/setup-gradle@v4 # publish\n"
             )
         },
     )
@@ -734,10 +737,33 @@ def test_a_release_plugin_in_the_build_logic_releases_the_build(tmp_path: Path) 
         ('dependencies { implementation("com.vanniktech:gradle-maven-publish-plugin:0.30.0") }\n', True),
         ("plugins { id 'signing' }\n", True),
         ("// implementation libs.io.github.gradle.nexus.publish.plugin\n", False),
+        ("repositories { maven { url 'https://nexus-staging.example.com/repo' } }\n", False),
     ):
         root = tmp_path / str(len(list(tmp_path.iterdir())))
         _releasing_build(root, {"buildSrc/build.gradle": build_logic})
         assert _demoted(root, "java", _RELEASED[0]) == [released]
+
+
+def test_an_app_that_signs_its_own_jar_releases_no_sibling(tmp_path: Path) -> None:
+    """A module's own script is not the build's release setup."""
+    _releasing_build(tmp_path, {"app/build.gradle": "plugins { id 'application'\n id 'signing' }\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
+def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:
+    """Spring Boot by catalog alias, Ktor, or a script naming the class it runs."""
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/workflows/release.yml": "      - run: ./gradlew publish\n",
+            "boot/build.gradle.kts": "plugins { alias(libs.plugins.spring.boot) }\n",
+            "ktor/build.gradle.kts": 'plugins { id("io.ktor.plugin") }\n',
+            "cli/build.gradle.kts": 'plugins { id("org.acme.library") }\nkotlin { mainClass.set("acme.Main") }\n',
+        },
+    )
+    assert _demoted(
+        tmp_path, "kotlin", _RELEASED[0], "boot/src/main/kotlin/A.kt", "ktor/src/main/kotlin/A.kt", "cli/src/main/kotlin/A.kt"
+    ) == [True, False, False, False]
 
 
 def test_a_single_project_build_that_releases_publishes_its_root(tmp_path: Path) -> None:
@@ -787,15 +813,17 @@ def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> Non
             f"{sources}/Jenkins.java": "package org.acme;\n@Restricted(NoExternalUse.class)\npublic class Jenkins {}\n",
             f"{sources}/Shipped.java": "package org.acme;\n// @Internal\n@Experimental\npublic class Shipped {}\n",
             f"{sources}/Holder.java": "package org.acme;\n@Internal\nclass Helper {}\npublic class Holder {}\n",
+            f"{sources}/Kept.java": "package org.acme\nimport a.Internal\n@Internal fun helper() = 1\nclass Kept\n",
+            f"{sources}/Plugin.java": "package org.acme;\n@Restricted(value = {NoExternalUse.class})\npublic class Plugin {}\n",
         },
     )
     findings = [
         _export(f"{sources}/{name}.java", name)
-        for name in ("Hidden", "Guarded", "Marked", "Jenkins", "Shipped", "Holder")
+        for name in ("Hidden", "Guarded", "Marked", "Jenkins", "Shipped", "Holder", "Kept", "Plugin")
     ]
     findings.append(_export(f"{sources}/Hidden.java", None))
     findings[-1].kind = DeadCodeKind.UNREACHABLE_FILE
     demote_published_api(findings, {f.file_path: "java" for f in findings}, BuildFacts(repo_root=tmp_path))
     assert [f.confidence == PUBLISHED_API_CONFIDENCE for f in findings] == [
-        False, False, False, False, True, True, False,
+        False, False, False, False, True, True, True, False, False,
     ]
