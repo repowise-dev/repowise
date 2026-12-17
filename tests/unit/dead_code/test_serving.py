@@ -452,7 +452,7 @@ def test_exempt_languages_are_named_not_judged_with_their_file_count() -> None:
     from repowise.core.ingestion.languages.registry import REGISTRY
 
     # Read from the registry's exemption, not a list kept here.
-    assert NOT_JUDGED_LANGUAGES == REGISTRY.dead_code_exempt_languages() & REGISTRY.code_languages()
+    assert REGISTRY.dead_code_exempt_languages() & REGISTRY.code_languages() == NOT_JUDGED_LANGUAGES
     exempt = sorted(NOT_JUDGED_LANGUAGES)[0]
     assert judged_split({exempt: 118, "yaml": 4}) == ([], {exempt: 118})
     only = coverage_line({exempt: 118}, private_listed=False, private_opt_in=None)

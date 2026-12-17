@@ -19,10 +19,10 @@ from typing import Any
 from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
 from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
-from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.analysis.health.rows import field
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.analysis.ownership_concentration import owned_files, truck_factor
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 _TOP_HOTSPOTS = 5
 #: Below this many owned files a truck factor is an anecdote, not a measure.
