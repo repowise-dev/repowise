@@ -356,7 +356,9 @@ TASK_CS = (
 
 
 @pytest.mark.parametrize(
-    "task_name", ["EmojiDataTask", "Build.Tasks.EmojiDataTask"], ids=["short", "qualified"]
+    "task_name",
+    ["EmojiDataTask", "Tasks.EmojiDataTask", "Build.Tasks.EmojiDataTask"],
+    ids=["short", "partly-qualified", "qualified"],
 )
 def test_msbuild_task_a_project_uses_is_a_root(tmp_path: Path, task_name: str) -> None:
     project = (

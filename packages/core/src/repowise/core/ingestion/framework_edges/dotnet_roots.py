@@ -142,7 +142,7 @@ _MARKUP_CLASS_RE = re.compile(
 )
 #: MSBuild files, and the ``<UsingTask TaskName="...">`` that loads a task class
 #: from a built assembly, by short or fully qualified name.
-_PROJECT_FILES = ("*.csproj", "*.vbproj", "*.props", "*.targets")
+_PROJECT_FILES = ("*.csproj", "*.vbproj", "*.fsproj", "*.proj", "*.props", "*.targets")
 _USING_TASK_RE = re.compile(
     r"""<UsingTask\b(?:[^>"']|"[^"]*"|'[^']*')*?\bTaskName\s*=\s*["']([\w.]+)["']"""
 )
@@ -154,7 +154,7 @@ _HOST_NAMING_FILES: tuple[tuple[tuple[str, ...], re.Pattern[str], bool], ...] = 
     (_MARKUP_FILES, _MARKUP_CLASS_RE, False),
     (_PROJECT_FILES, _USING_TASK_RE, True),
 )
-#: Prefix of a hosted name that matches a class of that name in any namespace.
+#: Prefix of a hosted name that matches a class whose qualified name ends in it.
 _ANY_NAMESPACE = "*."
 #: Controllers the System.Web routing discovers by name.
 _CLASSIC_CONTROLLER_NAMESPACES = ("System.Web.Mvc", "System.Web.Http")
@@ -256,8 +256,8 @@ def _wcf_services(parsed: Any, contracts: frozenset[str]) -> set[str]:
 def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
     """Classes the repository's System.Web markup and MSBuild ``<UsingTask>`` name.
 
-    Markup names a class fully qualified; a task is named either way, and a
-    short task name is kept under :data:`_ANY_NAMESPACE`. Commented-out
+    Markup names a class fully qualified. A task name, short, partly or fully
+    qualified, is kept under :data:`_ANY_NAMESPACE`. Commented-out
     elements name nothing.
     """
     if ctx.repo_path is None:
@@ -266,7 +266,7 @@ def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
     for patterns, naming, any_namespace in _HOST_NAMING_FILES:
         for text in _read_all(ctx, patterns):
             for name in naming.findall(_XML_COMMENT.sub(" ", text)):
-                names.add(_ANY_NAMESPACE + name if any_namespace and "." not in name else name)
+                names.add(_ANY_NAMESPACE + name if any_namespace else name)
     return frozenset(names)
 
 
@@ -304,7 +304,10 @@ def _is_consumed(
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
     if qualified in _COMPILER_CONSUMED_TYPES[_LANGUAGE] or qualified in hosted:
         return True
-    if _ANY_NAMESPACE + sym.name in hosted:
+    # MSBuild matches a task name, short or partly qualified, against the end
+    # of the class's full name.
+    parts = qualified.split(".")
+    if any(_ANY_NAMESPACE + ".".join(parts[i:]) in hosted for i in range(len(parts))):
         return True
     markers = _GENERATOR_MARKER_ATTRIBUTES[_LANGUAGE]
     if any(bare_type_name(d) in markers for d in sym.decorators):
