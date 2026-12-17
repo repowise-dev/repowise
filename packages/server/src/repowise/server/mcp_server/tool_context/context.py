@@ -492,7 +492,7 @@ def _attach_cross_repo(response: dict[str, Any], alias: Any) -> None:
     """Workspace mode: co-change partners and contract links in other repos."""
     from repowise.server.mcp_server._helpers import _is_workspace_mode
 
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if not (enricher is not None and enricher.has_data and _is_workspace_mode()):
         return
     for target_key, target_data in response["targets"].items():

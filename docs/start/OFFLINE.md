@@ -81,19 +81,25 @@ instead.
    (`repowise[local-embed]` for semantic search). With no mirror, use the
    wheelhouse from step 2 and run
    `python -m pip install --no-index --find-links bundle/wheels "repowise[local-embed]"`.
+   On Linux (glibc), macOS 15 or newer and Windows this brings the COBOL,
+   Apex, Perl, Tcl, SOQL and SOSL grammars too, in the `repowise-grammars`
+   wheel. On another platform they come from the bundle. `repowise doctor`
+   reports where each grammar the repo needs loads from.
 2. On a machine with network access (or the mirror), stage the rest in one
    folder:
 
    ```bash
-   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
+   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
    ```
 
-   It holds the grammars that download on first use (COBOL, Apex, Perl, Tcl,
-   and the SOQL and SOSL grammars Apex reads string-literal queries with),
-   the fastembed model when the `local-embed` extra is installed, the web
+   It holds the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, the fastembed
+   model when the `local-embed` extra is installed, the web
    UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
-   when the mirror serves packages. Run it with the target's Python
-   version, since pip reads dependency markers for the Python it runs on.
+   when the mirror serves packages. Run it on a machine with the target's
+   operating system, architecture and Python version, since pip reads
+   dependency markers for the machine it runs on. On Linux x86_64 and ARM64
+   the wheels need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04). `--platform` names the target's glibc, and older
+   `manylinux` wheels are picked up too.
 3. Copy the folder across and set the variables the command prints, for
    example:
 
@@ -109,11 +115,16 @@ instead.
    decision sync, repowise.dev account calls, dashboard feedback, the web UI
    download and runtime grammar downloads. It also keeps fastembed, litellm
    and Next.js from fetching anything. A grammar that is not staged is
-   reported with the fix, and its files are indexed without symbols.
+   reported with the fix, and its files are indexed without symbols. If the
+   `repowise-grammars` wheel and the installed `tree-sitter-language-pack`
+   are different releases, the report and `repowise doctor` name both and
+   the install command that matches them.
 
    With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` has to be a local file
    or folder. Without it, the variable also takes the tarball's URL on an
    internal mirror, which must serve the tarball for the installed version.
+   A token in that URL (user info or query) is left out of what `serve` and
+   `offline bundle` print.
    A bundle folder names its version in `web/VERSION`, and `serve` refuses
    a bundle made for another version.
 4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
@@ -130,7 +141,7 @@ instead.
 
 The [Docker image](../../docker/README.md) carries the grammars and the web
 UI. Build it with `--build-arg OFFLINE=1` to set `REPOWISE_OFFLINE=1` too.
-That build fails if a grammar cannot be staged, so no language is left to
+That build fails if a grammar does not load, so no language is left to
 download on the offline host.
 
 Every variable: [Config](../reference/CONFIG.md).

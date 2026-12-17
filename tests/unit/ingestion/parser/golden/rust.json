@@ -105,6 +105,7 @@
     "parse_errors": [],
     "content_hash": "7dbce8d308c5c223f5f47520bb7f5fc4e1fc1ec9610d956db5c7784267157c75",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -214,6 +215,7 @@
     "parse_errors": [],
     "content_hash": "b83c4127399f7f23e336ebba80bbf6c4ec8a0e61427197c193239da4bae8be7f",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -298,6 +300,7 @@
     "parse_errors": [],
     "content_hash": "51ed1194d6d80798cb70fb15af0134de5e484d0e25dcc809cae9231b5e5b1121",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -600,7 +603,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       }
     ],
     "exports": [],
@@ -858,6 +862,7 @@
         "origin": "method_param"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [

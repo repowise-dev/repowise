@@ -82,15 +82,18 @@ nothing names and nothing falls through into, at low confidence and never
 deletion-ready. Apex dead-code findings are review-only, since the platform
 also reaches classes by name.
 
-The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use. Apex
-reads queries passed as string literals (`Database.query`, `Search.query`) with
-the SOQL and SOSL grammars. Offline, set
-`REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
-<dir>` stages that cache on a machine with network access, and you copy `<dir>`
-to the offline machine. `repowise offline bundle <dir>` stages it together
-with the embedding model and the web UI. With `REPOWISE_OFFLINE` set, a
-grammar that is not cached fails at once with that fix and is never
-downloaded. `repowise doctor` reports whether each grammar is cached.
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise, so nothing downloads at
+runtime. Apex reads queries passed as string literals (`Database.query`,
+`Search.query`) with the SOQL and SOSL grammars. Wheels cover Linux (x86_64 and
+aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform the grammars download on first use.
+To use them there offline, run `repowise grammars fetch <dir>` on a machine
+with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI. With `REPOWISE_OFFLINE` set, a grammar that is neither in the
+wheel nor staged is never downloaded, and the run reports it with the fix.
+`repowise doctor` reports where each grammar loads from.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
@@ -151,6 +154,31 @@ or Kotlin `external` method binds to its JNI `Java_*` export, so a native
 function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
+## References into packages
+
+References from repo code into packages and the standard library are kept in
+the `external_call_sites` table, beside the graph, so no graph node, edge or
+metric depends on them. Each row has a file, line, enclosing symbol, the package
+it reaches, and a `kind`.
+
+| Language | Recorded | Bound by |
+|----------|----------|----------|
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
+| JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+
+Java rows carry the fully qualified type (`java.lang.Thread`,
+`javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
+`<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
+package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
 
 ## Beyond code files
 

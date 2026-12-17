@@ -212,6 +212,8 @@
     "repoCodeHealth": "Code health",
     "repoDocs": "Docs",
     "backToDashboard": "Back to dashboard",
+    "accessTitle": "You don't have access",
+    "accessBody": "Your sign-in is not accepted for the repositories on this server. Sign in again, or ask an administrator for access.",
     "errorTitle": "Something went wrong",
     "errorFallback": "An unexpected error occurred. Please try again.",
     "digest": "Digest",

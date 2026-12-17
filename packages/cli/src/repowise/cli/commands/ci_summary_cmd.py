@@ -78,13 +78,32 @@ def post_gitlab_note(
 
     def run():
         with GitLabClient(api_url, token, transport=transport) as client:
-            existing = find_note(client, project, int(iid), comment_marker(key))
+            mr_iid = int(iid)
+            marker = comment_marker(key)
+            existing = find_note(client, project, mr_iid, marker)
             previous = existing.get("body") if existing else None
             body = render_comment(rows, previous=previous, key=key)
-            note, created = upsert_note(client, project, int(iid), body, existing=existing)
-        return note["id"], created
+            note, created = upsert_note(client, project, mr_iid, body, existing=existing)
+            if created:
+                return _reconcile_posted_note(client, project, mr_iid, marker, note)
+        return note["id"], "Updated"
 
     _report("merge-request note", run)
+
+
+def _reconcile_posted_note(client, project: str, mr_iid: int, marker: str, note: dict):
+    from repowise.core.forges.gitlab_api import GitLabError, reconcile_created_note
+
+    note_id = note["id"]
+    try:
+        kept_id = reconcile_created_note(client, project, mr_iid, marker, note)["id"]
+    except (GitLabError, LookupError, TypeError, AttributeError) as exc:
+        click.echo(
+            f"Could not clean up duplicate notes for merge-request note {note_id}. {exc}",
+            err=True,
+        )
+        return note_id, "Posted"
+    return kept_id, "Posted" if kept_id == note_id else "Updated"
 
 
 #: A personal access token that posts the pull-request thread; else the
@@ -150,7 +169,7 @@ def post_azure_thread(
                 previous=lambda found: found[1].get("content"),
                 not_ours=NOT_OURS,
             )
-        return answer["id"], created
+        return answer["id"], "Posted" if created else "Updated"
 
     _report("pull-request thread", run)
 
@@ -245,7 +264,7 @@ def post_bitbucket_comment(
                 previous=lambda found: current_text(client, pr, found, marker),
                 not_ours=NOT_OURS,
             )
-        return answer["id"], created
+        return answer["id"], "Posted" if created else "Updated"
 
     _report("pull-request comment", run)
 
@@ -280,12 +299,12 @@ def _post_with_reference_markers(key, candidates, rows, *, edit, post, previous,
 
 
 def _report(what: str, run) -> None:
-    """Run *run* (returning the comment id and whether it was created) and say
+    """Run *run* (returning the comment id and action) and say
     on stderr what happened. Never raises."""
     from repowise.core.forges.rest import ForgeApiError
 
     try:
-        comment_id, created = run()
+        comment_id, action = run()
         comment_id = int(comment_id)  # the host's answer, printed below
     except ForgeApiError as exc:
         click.echo(f"Could not post the {what}. {exc}", err=True)
@@ -294,7 +313,7 @@ def _report(what: str, run) -> None:
         # A proxy or a page that is not the API can answer in the wrong shape.
         click.echo(f"Could not post the {what}: unexpected answer ({exc!r}).", err=True)
         return
-    click.echo(f"{'Posted' if created else 'Updated'} {what} {comment_id}.", err=True)
+    click.echo(f"{action} {what} {comment_id}.", err=True)
 
 
 @dataclass(frozen=True, slots=True)
