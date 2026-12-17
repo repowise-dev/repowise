@@ -397,6 +397,68 @@ def test_merge_matches_a_code_route_declared_without_the_servers_base() -> None:
     assert code.schema == spec.schema
 
 
+@pytest.mark.parametrize(("operation_id", "handler"), [("listOwners", "listOwners"), ("list-owners", None)])
+def test_an_operation_id_fit_to_be_a_method_name_is_the_handler(
+    operation_id: str, handler: str | None
+) -> None:
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners:\n    get:\n"
+        f"      operationId: {operation_id}\n"
+        "      responses:\n        '204': {description: ok}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+
+    assert rows[0].meta.get("handler") == handler
+
+
+async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_id(
+    tmp_path: Path,
+) -> None:
+    from repowise.core.ingestion.models import Symbol
+    from repowise.core.workspace.contracts import bind_symbol_ids
+
+    from ._repo_index import make_repo_index
+
+    def method(name: str, path: str) -> Symbol:
+        return Symbol(
+            id=f"{path}::OwnerRestController::{name}",
+            name=name,
+            qualified_name=f"OwnerRestController.{name}",
+            kind="method",
+            signature=f"ResponseEntity {name}()",
+            start_line=10,
+            end_line=20,
+            docstring=None,
+            visibility="public",
+        )
+
+    controller = "src/main/java/OwnerRestController.java"
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners:\n    get:\n      operationId: listOwners\n"
+        "      responses:\n        '204': {description: ok}\n"
+        "    post:\n      operationId: addOwner\n"
+        "      responses:\n        '204': {description: ok}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+    index = await make_repo_index(
+        tmp_path,
+        {
+            controller: [method("listOwners", controller)],
+            "src/main/java/Other.java": [
+                method("addOwner", "src/main/java/Other.java"),
+                method("addOwner", "src/main/java/Again.java"),
+            ],
+        },
+    )
+    try:
+        bind_symbol_ids(rows, index)
+    finally:
+        await index.close()
+
+    by_method = {row.contract_id.split("::")[1]: row.symbol_id for row in rows}
+    assert by_method == {"GET": f"{controller}::OwnerRestController::listOwners", "POST": None}
+
+
 def test_malformed_union_and_excessive_parse_depth_become_diagnostics() -> None:
     malformed_union = """
 openapi: 3.1.0

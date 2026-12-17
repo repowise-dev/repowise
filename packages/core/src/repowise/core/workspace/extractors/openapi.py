@@ -45,6 +45,7 @@ _VERSION_RE = re.compile(r"^3\.(0|1|2)\.\d+(?:[-+].*)?$")
 _SUCCESS_STATUS_RE = re.compile(r"^2\d\d$")
 _MAX_SCHEMA_DEPTH = 32
 _SERVER_VARIABLE_RE = re.compile(r"\{([^{}]+)\}")
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
 _COMPOSITION_KEYS = frozenset({"allOf", "oneOf", "anyOf", "not"})
 _UNSUPPORTED_SCHEMA_KEYS = frozenset(
@@ -601,6 +602,21 @@ def _capture_side(
     return result, "complete", []
 
 
+def _handler(operation: Mapping[str, Any]) -> dict[str, str]:
+    """``{"handler": operationId}`` when the operation names one fit to be a method name.
+
+    Generated server stubs (openapi-generator's Spring, ASP.NET and others)
+    declare each operation as a method named after its ``operationId``, which
+    the hand-written controller implements. The spec carries no code, so the
+    name is how the route reaches the method serving it; the binder takes it
+    only when one symbol in the repo has that name.
+    """
+    operation_id = operation.get("operationId")
+    if isinstance(operation_id, str) and _IDENTIFIER_RE.fullmatch(operation_id):
+        return {"handler": operation_id}
+    return {}
+
+
 def _operation_contract(
     document: Mapping[str, Any],
     version: str,
@@ -649,6 +665,7 @@ def _operation_contract(
             "schema_operation_pointer": operation_pointer,
             # The path as ``paths`` spells it, kept when a base path prefixes it.
             **({_SPEC_PATH_KEY: raw_path} if effective_path != raw_path else {}),
+            **_handler(operation),
         },
         schema=ContractSchema(
             source=OPENAPI_SCHEMA_SOURCE,
