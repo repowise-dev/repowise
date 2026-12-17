@@ -22,6 +22,7 @@ from typing import Any
 import structlog
 
 from ...code_origin import code_origin
+from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
@@ -408,7 +409,9 @@ class DeadCodeAnalyzer:
         # And Pascal, scoped to the unit and the units that ``uses`` it.
         findings = drop_pascal_name_uses(findings, self._source_map, self.graph)
         # And a script a page loads by URL, or a class a document includes.
-        findings = drop_text_loaded(findings, self._source_map, self._unread_texts)
+        findings = drop_text_loaded(
+            findings, self._source_map, lambda: self._unread_texts(pages_too=True), self._repo_root
+        )
         # Before the confidence filter, not after: a finding an unread importer
         # could explain must be able to fall *below* min_confidence and drop
         # out entirely, rather than being reported at a number it no longer
@@ -578,8 +581,12 @@ class DeadCodeAnalyzer:
         self._unindexed_tokens = tokens
         return self._unindexed_tokens
 
-    def _unread_texts(self) -> Iterator[tuple[str, bytes, bool]]:
-        """``(path, text, is_template)`` of each skipped file, within the read budget."""
+    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
+        """``(path, text, is_template)`` of each skipped file, within the read budget.
+
+        *pages_too* also reads a page skipped as minified (one long inline
+        script line), whose script tags still load files.
+        """
         if self._repo_root is None:
             return
         budget = _UNINDEXED_SCAN_TOTAL_BYTES
@@ -588,7 +595,7 @@ class DeadCodeAnalyzer:
             # It is machine-packed and carries its whole dependency tree
             # inlined, so a single 700 KB vendor bundle contributes tens of
             # thousands of identifiers and would clamp most of the report.
-            if reason == "minified":
+            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
                 continue
             if budget <= 0:
                 break

@@ -258,12 +258,18 @@ The code decides. Read the named modules when a list here disagrees.
   literal end of the path is matched against indexed files by trailing
   segments (a leading segment no folder has, such as `/static/`, is dropped
   while two remain), and the copy nearest the page wins, every one on a tie.
-  A `.min.js` path also matches the `.js` beside it. Comments do not count,
+  A bare file name counts only beside the page, or after a computed URL prefix
+  (`${base}/utils.js`) when one file has that name. A `.min.js` path also
+  matches the `.js` beside it, unless the minified file is in the repository
+  too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
+  view loads `lib/form/link/link.js`. Comments do not count,
   except IE conditional comments. A computed name (`js/${key}.js`) loads the
   files of that folder whose name another indexed file writes. An export of a
   loaded script is used when a page loading it writes its name. An AsciiDoc
   `include::` path and Spring's `include-code::` (the enclosing section id as a
   package path, in every language present) make the whole included file used.
+  A class an unread `.xml` or `.properties` file names by its full name (a
+  Spring `<bean class>`, a `<filter-class>`, `key=org.acme.Type`) is used.
   A classpath resource a Java or Kotlin file reads by a literal name
   (`getResourceAsStream`, `ClassPathResource`, `classpath:`) gets a
   `dynamic_uses` edge from the JVM dynamic hints.

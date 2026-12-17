@@ -37,6 +37,15 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
     (b"}", (b"${", b"#{", b"{{")),
 )
 
+#: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
+_ADJUNCT_RE = re.compile(rb"""<st:adjunct\s+includes\s*=\s*["']([\w.,\s$-]+)["']""")
+#: A fully qualified class name standing alone in a config value
+#: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
+_CLASS_NAME_RE = re.compile(
+    rb"""(?<=["'>=,\s])((?:[a-z_][\w]*\.)+[A-Z][\w]*)(?:\$[\w$]+)?(?=["'<,;\s]|$)""",
+    re.MULTILINE,
+)
+
 _INCLUDE_RE = re.compile(
     rb"^\[\[(?P<anchor>[\w.-]+)[^\]\n]*\]\]"
     rb"|^\[#(?P<id>[\w.-]+)[^\]\n]*\]"
@@ -64,12 +73,17 @@ class TextLoads:
     computed: set[ComputedLoad] = field(default_factory=set)
     #: ``include-code`` paths without extension, nearest enclosing section first.
     sections: list[tuple[str, ...]] = field(default_factory=list)
+    #: Paths of classes named in config, without extension (``org/acme/Chat``).
+    classes: set[str] = field(default_factory=set)
+    #: Literal path ends written after a computed part (``${base}/utils.js``):
+    #: a URL, so a bare file name there still names a file.
+    urls: set[str] = field(default_factory=set)
 
 
 def page_loads(text: bytes) -> TextLoads:
     """The browser scripts a page or markup file names."""
     loads = TextLoads()
-    if b"js" not in text:
+    if b"js" not in text and b"adjunct" not in text:
         return loads
     text = _COMMENT_RE.sub(b" ", text)
     for match in _SCRIPT_END_RE.finditer(text):
@@ -77,11 +91,24 @@ def page_loads(text: bytes) -> TextLoads:
         head = before.rstrip(_PATH_BYTES)
         tail = before[len(head) :].decode("ascii")
         computed = None if "/" in tail else _computed(head, tail + match.group().decode("ascii"))
+        written = tail + match.group().decode("ascii")
         if computed is not None:
             loads.computed.add(computed)
         elif tail.strip("./") and not (tail.startswith("//") and not _is_computed(head)):
             # ``//cdn.example.com/x.js`` after a scheme or a quote is another host.
-            loads.paths.add(tail + match.group().decode("ascii"))
+            (loads.urls if _is_computed(head) else loads.paths).add(written)
+    for match in _ADJUNCT_RE.finditer(text):
+        for name in re.split(rb"[,\s]+", match.group(1)):
+            if name:
+                loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
+    return loads
+
+
+def config_class_loads(text: bytes) -> TextLoads:
+    """The classes an XML or properties file names by their full name."""
+    loads = TextLoads()
+    for match in _CLASS_NAME_RE.finditer(text):
+        loads.classes.add(match.group(1).decode("ascii").replace(".", "/"))
     return loads
 
 

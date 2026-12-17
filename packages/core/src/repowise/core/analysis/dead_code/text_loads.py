@@ -26,7 +26,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from ...ingestion.languages.text_loads import (
     ASCIIDOC_SUFFIXES,
@@ -34,6 +34,7 @@ from ...ingestion.languages.text_loads import (
     ComputedLoad,
     TextLoads,
     asciidoc_loads,
+    config_class_loads,
     page_loads,
 )
 from .models import DeadCodeFindingData, DeadCodeKind
@@ -49,6 +50,7 @@ def drop_text_loaded(
     findings: list[DeadCodeFindingData],
     source_map: Mapping[str, bytes],
     unread: Callable[[], Iterable[tuple[str, bytes, bool]]],
+    repo_root: Path | None = None,
 ) -> list[DeadCodeFindingData]:
     """Drop unreachable files and unused exports of files a text loads by path.
 
@@ -58,11 +60,16 @@ def drop_text_loaded(
     judged = {f.file_path for f in findings if f.kind in _JUDGED_KINDS}
     if not judged or not source_map:
         return findings
-    index = _PathIndex(source_map, judged)
+    index = _PathIndex(source_map, judged, repo_root)
     documented: set[str] = set()
     for path, text in source_map.items():
         if path.endswith(ASCIIDOC_SUFFIXES):
             documented |= index.loaded_by(path, asciidoc_loads(text))
+    unread_texts = list(unread())
+    for path, text, _ in unread_texts:
+        if path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
+            # A bean, servlet, filter or plugin class a config file names.
+            documented |= index.loaded_by(path, config_class_loads(text))
 
     scripts = {p for p in judged if p.lower().endswith(BROWSER_SCRIPT_SUFFIXES)}
     # script -> the text of each page that loads it
@@ -71,8 +78,8 @@ def drop_text_loaded(
         texts = [(p, t) for p, t in source_map.items() if p.lower().endswith(PAGE_SUFFIXES)]
         texts += [
             (path, text)
-            for path, text, is_template in unread()
-            if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES)
+            for path, text, is_template in unread_texts
+            if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES + PAGE_SUFFIXES)
         ]
         for path, text in texts:
             for script in index.loaded_by(path, page_loads(text)) & scripts:
@@ -101,8 +108,11 @@ def _identifiers(texts: list[bytes]) -> set[bytes]:
 class _PathIndex:
     """The indexed files a written path can mean, when one of them is judged."""
 
-    def __init__(self, source_map: Mapping[str, bytes], judged: set[str]) -> None:
+    def __init__(
+        self, source_map: Mapping[str, bytes], judged: set[str], repo_root: Path | None = None
+    ) -> None:
         self._source_map = source_map
+        self._repo_root = repo_root
         names = {posixpath.basename(p) for p in judged}
         stems = {PurePosixPath(p).stem for p in judged}
         self._by_name: dict[str, list[str]] = {}
@@ -121,32 +131,45 @@ class _PathIndex:
         found: set[str] = set()
         for written in loads.paths:
             found.update(self._at(loader, written))
+        for written in loads.urls:
+            found.update(self._at(loader, written, bare_ok=True))
+        for name in loads.classes:
+            found.update(self._by_suffixless(name))
         for computed in loads.computed:
             found.update(self._in_folder(loader, computed))
         for candidates in loads.sections:
             found.update(next(filter(None, map(self._by_suffixless, candidates)), ()))
         return found
 
-    def _at(self, loader: str, written: str) -> list[str]:
+    def _at(self, loader: str, written: str, bare_ok: bool = False) -> list[str]:
         beside = posixpath.normpath(posixpath.join(posixpath.dirname(loader), written))
         if beside in self._source_map:
             return [beside]
         parts = [p for p in written.split("/") if p not in ("", ".", "..")]
         if not parts:
             return []
-        # A page in production loads the minified build of a script kept beside it.
-        names = dict.fromkeys((parts[-1], parts[-1].replace(".min.", ".")))
-        files = [p for name in names for p in self._by_name.get(name, ())]
+        files = list(self._by_name.get(parts[-1], ()))
+        source = parts[-1].replace(".min.", ".")
+        if source != parts[-1]:
+            # A page in production loads the minified build of a script kept
+            # beside it, unless that build is in the repository itself.
+            files += [p for p in self._by_name.get(source, ()) if not self._has_beside(p, parts[-1])]
         if len(parts) == 1:
-            # A bare file name means the file beside the page, checked above. A
+            # A bare file name means the file beside the page, checked above,
+            # or, after a computed URL prefix, the one file of that name. A
             # lint suppression or a list of names is no load.
-            return []
+            return files if bare_ok and len(files) == 1 else []
         for start in range(len(parts) - 1):
             folder = "/".join(parts[start:-1])
             hits = [p for p in files if _is_dir_tail(posixpath.dirname(p), folder)]
             if hits:
                 return _nearest(hits, loader)
         return []
+
+    def _has_beside(self, path: str, name: str) -> bool:
+        if self._repo_root is None:
+            return False
+        return (self._repo_root / posixpath.dirname(path) / name).is_file()
 
     def _in_folder(self, loader: str, load: ComputedLoad) -> list[str]:
         def matches(path: str) -> bool:

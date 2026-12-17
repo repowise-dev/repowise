@@ -121,3 +121,54 @@ def test_a_class_a_document_includes_is_used(tmp_path: Path) -> None:
 
 def test_a_long_run_of_path_characters_is_read_in_linear_time() -> None:
     assert page_loads(b"js" + b"a/" * 500_000).paths == set()
+
+
+def test_a_stapler_adjunct_loads_its_script(tmp_path: Path) -> None:
+    files = {
+        "core/src/main/resources/lib/form/link.jelly": '<st:adjunct includes="lib.form.link.link"/>',
+        "core/src/main/resources/lib/form/link/link.js": _SCRIPT,
+    }
+    assert "core/src/main/resources/lib/form/link/link.js" not in _dead(tmp_path, files)
+
+
+def test_a_bare_name_after_a_computed_prefix_is_a_url(tmp_path: Path) -> None:
+    files = {
+        "core/src/main/resources/template/simple/head.ftl": (
+            '<@s.script src="${base}${attributes.staticContentPath}/utils.js" />'
+        ),
+        "core/src/main/resources/static/utils.js": _SCRIPT,
+    }
+    assert "core/src/main/resources/static/utils.js" not in _dead(tmp_path, files)
+
+
+def test_the_source_of_a_minified_build_kept_in_the_repo_is_not_loaded(tmp_path: Path) -> None:
+    folder = "src/main/resources/static/libs"
+    files = {
+        "src/main/resources/templates/page.html": '<script src="/libs/suggest.min.js"></script>',
+        f"{folder}/suggest.js": _SCRIPT,
+        f"{folder}/suggest.min.js": "var a=1;",
+        f"{folder}/picker.js": _SCRIPT,
+        "src/main/resources/templates/other.html": '<script src="/libs/picker.min.js"></script>',
+    }
+    dead = _dead(tmp_path, files)
+    assert f"{folder}/suggest.js" in dead
+    assert f"{folder}/picker.js" not in dead
+
+
+def test_a_class_a_config_file_names_is_used(tmp_path: Path) -> None:
+    java = "src/main/java/org/acme/chat"
+
+    def cls(name: str) -> str:
+        return f"package org.acme.chat;\npublic class {name} {{}}\n"
+
+    files = {
+        "src/main/webapp/WEB-INF/applicationContext.xml": (
+            '<beans><bean id="rooms" class="org.acme.chat.RoomsAction" scope="prototype"/></beans>'
+        ),
+        "src/main/resources/app.properties": "filter.class=org.acme.chat.AuthFilter\n",
+        f"{java}/RoomsAction.java": cls("RoomsAction"),
+        f"{java}/AuthFilter.java": cls("AuthFilter"),
+        f"{java}/Leftover.java": cls("Leftover"),
+    }
+    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
+    assert dead == {f"{java}/Leftover.java"}

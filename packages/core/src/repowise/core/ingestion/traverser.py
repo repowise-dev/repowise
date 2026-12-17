@@ -280,6 +280,7 @@ _TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
     ".handlebars",
     ".heex",
     ".jade",
+    ".jelly",
     ".jsp",
     ".jspf",
     ".jspx",
