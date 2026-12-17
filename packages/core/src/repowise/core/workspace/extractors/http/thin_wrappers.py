@@ -134,7 +134,8 @@ class Wrapper:
     @classmethod
     def decode(cls, value: list[object]) -> Wrapper:
         params, method, template, lead = value[:4]
-        return cls(tuple(params), str(method), str(template), str(lead))  # type: ignore[arg-type]
+        names = params if isinstance(params, list) else []
+        return cls(tuple(str(p) for p in names), str(method), str(template), str(lead))
 
 
 @dataclass(frozen=True)
@@ -267,7 +268,9 @@ def _functions(code: str) -> list[_Function]:
     for m in _FUNCTION_RE.finditer(code):
         found = _definition(code, m.end() - 1, None, m.end())
         if found:
-            out.append(_Function("", m.group("name"), *found, m.start(), _exported(code, m.start())))
+            out.append(
+                _Function("", m.group("name"), *found, m.start("name"), _exported(code, m.start()))
+            )
     for m in _ARROW_RE.finditer(code):
         paren = m.start("paren") if m.group("paren") else None
         found = _definition(code, paren, m.group("bare"), m.end())
@@ -423,7 +426,10 @@ def _calls(file: _File, start: int, end: int) -> list[tuple[int, str, list[str]]
     return out
 
 
-def _requests(file: _File, fn: _Function) -> list[tuple[str, str, str | None]]:
+_Request = tuple[str, str, "str | None"]
+
+
+def _requests(file: _File, fn: _Function) -> list[_Request]:
     """``(method, url, lead)`` of each request *fn*'s body makes, in terms of its parameters.
 
     *lead* names the parameter the URL's path starts with, ``None`` when it
@@ -431,29 +437,43 @@ def _requests(file: _File, fn: _Function) -> list[tuple[str, str, str | None]]:
     fold in: ``${API_URL}/${path}`` starts its path with ``path`` whatever
     ``API_URL`` holds, where ``/articles/${slug}`` does not.
     """
-    local = _locals(file, fn)
-    out: list[tuple[str, str, str | None]] = []
     if fn.body_start not in file.body_calls:
         file.body_calls[fn.body_start] = _calls(file, fn.body_start, fn.body_end)
+    local = _locals(file, fn)
+    out: list[_Request] = []
     for _offset, callee, args in file.body_calls[fn.body_start]:
         if callee in file.wrappers and callee != _qualified(fn):
-            via = substitute(file.wrappers[callee], args, fn.params, file.strings)
-            if via is not None:
-                out.append((via[0], via[1], _scope_lead(via[2], fn.params)))
-            continue
-        if not args:
-            continue
-        method: str | None = None
-        if callee == "fetch":
-            method = _method(args[1] if len(args) > 1 else None, fn.params, local)
-        elif "." in callee:
-            receiver, verb = callee.rsplit(".", 1)
-            if receiver in file.clients and verb in _VERBS:
-                method = "DELETE" if verb == "del" else verb.upper()
-        url = _value(args[0], fn.params, file.strings) if method is not None else None
-        if url is not None:
-            out.append((method, url, _written_lead(args[0], fn.params)))  # type: ignore[arg-type]
+            request = _layered_request(file, fn, callee, args)
+        else:
+            request = _sink_request(file, fn, callee, args, local)
+        if request is not None:
+            out.append(request)
     return out
+
+
+def _layered_request(file: _File, fn: _Function, callee: str, args: list[str]) -> _Request | None:
+    """The request a call to another wrapper makes, its lead one of *fn*'s parameters or none."""
+    via = substitute(file.wrappers[callee], args, fn.params, file.strings)
+    return (via[0], via[1], _scope_lead(via[2], fn.params)) if via is not None else None
+
+
+def _sink_request(
+    file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
+) -> _Request | None:
+    """The request a ``fetch`` or client-verb call makes, else ``None``."""
+    if not args:
+        return None
+    method: str | None = None
+    if callee == "fetch":
+        method = _method(args[1] if len(args) > 1 else None, fn.params, local)
+    elif "." in callee:
+        receiver, verb = callee.rsplit(".", 1)
+        if receiver in file.clients and verb in _VERBS:
+            method = "DELETE" if verb == "del" else verb.upper()
+    url = _value(args[0], fn.params, file.strings) if method is not None else None
+    if method is None or url is None:
+        return None
+    return method, url, _written_lead(args[0], fn.params)
 
 
 def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
@@ -486,10 +506,10 @@ def _derive_wrappers(file: _File) -> None:
             name = _qualified(fn)
             if name in file.wrappers:
                 continue
-            found = {request for request in _requests(file, fn) if request[2] is not None}
+            found = {(m, url, lead) for m, url, lead in _requests(file, fn) if lead is not None}
             if len(found) == 1:
                 method, url, lead = found.pop()
-                file.wrappers[name] = Wrapper(fn.params, method, url, lead)  # type: ignore[arg-type]
+                file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
         if not added:
             return
@@ -606,37 +626,47 @@ def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
     if "export" not in ctx.content:
         return {}
     module = _module_path(ctx.rel_path)
-    strings = FileStrings(ctx.content, JS_SYNTAX)
-    out: dict[str, str] = {}
-    for m in _EXPORT_CONST_RE.finditer(ctx.content):
-        end = _expression_end(mask_source(ctx.content, ctx.suffix, strings=True), m.end())
-        text = _exported_constant(ctx.content[m.end() : end], strings)
-        if text is not None and is_rooted_url(text):
-            out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
+    out = _constant_mounts(ctx, module)
     if _has_sink(ctx):
-        file = _read(ctx, sinks=True)
-        imports = _import_keys(ctx)
-        by_owner: dict[str, dict[str, list[object]]] = {}
-        for fn in file.functions:
-            wrapper = file.wrappers.get(_qualified(fn))
-            if wrapper is not None and fn.exported:
-                by_owner.setdefault(fn.owner or fn.name, {})[fn.name if fn.owner else ""] = _encoded(
-                    wrapper, imports
-                )
-        default = _EXPORT_DEFAULT_NAME_RE.search(ctx.content)
-        for owner, members in by_owner.items():
-            out[f"{_WRAPPER_KEY}{module}:{owner}"] = json.dumps(members, sort_keys=True)
-        if default is not None:
-            members = {
-                (fn.name if fn.owner else ""): _encoded(file.wrappers[_qualified(fn)], imports)
-                for fn in file.functions
-                if (fn.owner or fn.name) == default.group("name") and _qualified(fn) in file.wrappers
-            }
-            if members:
-                out[f"{_WRAPPER_KEY}{module}:default"] = json.dumps(members, sort_keys=True)
+        out.update(_wrapper_mounts(ctx, module))
     if out:
         out[_ANY] = ""
     return out
+
+
+def _constant_mounts(ctx: ScanContext, module: str) -> dict[str, str]:
+    """``export const API = 'https://...'`` as mount entries, for a wrapper's base."""
+    strings = FileStrings(ctx.content, JS_SYNTAX)
+    code = mask_source(ctx.content, ctx.suffix, strings=True)
+    out: dict[str, str] = {}
+    for m in _EXPORT_CONST_RE.finditer(ctx.content):
+        text = _exported_constant(ctx.content[m.end() : _expression_end(code, m.end())], strings)
+        if text is not None and is_rooted_url(text):
+            out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
+    return out
+
+
+def _wrapper_mounts(ctx: ScanContext, module: str) -> dict[str, str]:
+    """The exported wrappers of *ctx*, one entry per exported name (``default`` too)."""
+    file = _read(ctx, sinks=True)
+    imports = _import_keys(ctx)
+    default = _EXPORT_DEFAULT_NAME_RE.search(ctx.content)
+    by_export: dict[str, dict[str, list[object]]] = {}
+    for fn in file.functions:
+        wrapper = file.wrappers.get(_qualified(fn))
+        if wrapper is None:
+            continue
+        top = fn.owner or fn.name
+        member = fn.name if fn.owner else ""
+        exports = ([top] if fn.exported else []) + (
+            ["default"] if default is not None and default.group("name") == top else []
+        )
+        for name in exports:
+            by_export.setdefault(name, {})[member] = _encoded(wrapper, imports)
+    return {
+        f"{_WRAPPER_KEY}{module}:{name}": json.dumps(members, sort_keys=True)
+        for name, members in by_export.items()
+    }
 
 
 def thin_wrapper_calls(ctx: ScanContext) -> list[Contract]:
@@ -650,30 +680,35 @@ def thin_wrapper_calls(ctx: ScanContext) -> list[Contract]:
     heads = {fn.head for fn in file.functions}
     out: list[Contract] = []
     for offset, callee, args in _calls(file, 0, len(file.code)):
-        wrapper = file.wrappers.get(callee)
-        if wrapper is None or offset in heads or ctx.in_comment(offset):
-            continue
-        scope = _enclosing_params(file, offset)
-        request = substitute(wrapper, args, scope, file.strings)
-        if request is None:
-            continue
-        method, url, lead = request
-        if method.startswith("${") or _scope_lead(lead, scope) is not None:
-            continue  # a layer passing its own parameters on: its callers are the calls
-        if not is_rooted_url(url):
-            continue  # a relative path on a base this file does not show
-        contract = build_consumer_contract(
-            ctx,
-            method=method or "GET",
-            url=url,
-            client=callee,
-            line=line_at(ctx.content, offset),
-            origin=ContractOrigin.TYPED_CLIENT,
-            offset=offset,
-        )
-        if contract is not None:
-            out.append(contract)
+        if callee in file.wrappers and offset not in heads and not ctx.in_comment(offset):
+            contract = _call_contract(ctx, file, offset, callee, args)
+            if contract is not None:
+                out.append(contract)
     return out
+
+
+def _call_contract(
+    ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str]
+) -> Contract | None:
+    """The consumer contract of one call to a wrapper, ``None`` for a layer passing its path on."""
+    scope = _enclosing_params(file, offset)
+    request = substitute(file.wrappers[callee], args, scope, file.strings)
+    if request is None:
+        return None
+    method, url, lead = request
+    if method.startswith("${") or _scope_lead(lead, scope) is not None:
+        return None  # a layer passing its own parameters on: its callers are the calls
+    if not is_rooted_url(url):
+        return None  # a relative path on a base this file does not show
+    return build_consumer_contract(
+        ctx,
+        method=method or "GET",
+        url=url,
+        client=callee,
+        line=line_at(ctx.content, offset),
+        origin=ContractOrigin.TYPED_CLIENT,
+        offset=offset,
+    )
 
 
 def _enclosing_params(file: _File, offset: int) -> tuple[str, ...]:
