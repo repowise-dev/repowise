@@ -266,6 +266,21 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("apps/web/src/features/test-suite/List.tsx", None, ""),
     ("docs/test-suites/overview.md", None, ""),
     ("conformance/test-suite/run.py", None, ""),
+    # a folder of test projects named for the kind of test, as a build module:
+    # spring-boot's smoke-test sample apps
+    ("smoke-test/spring-boot-smoke-test-jetty/src/main/java/smoketest/jetty/App.java", None, "test"),
+    ("integration-test/app-it/src/main/java/x/Stub.java", None, "test"),
+    # ...but not without a `src` root below, nor a compound or published starter
+    ("tools/smoke-test/run.py", None, ""),
+    ("assets_smoke_test/src/main.rs", None, ""),
+    ("starter/spring-boot-starter-integration-test/src/main/java/x/A.java", None, ""),
+    # a Gradle source set spelt with a separator, as `src/integrationTest` is
+    ("config/src/integration-test/java/x/LdapConfigs.java", None, "test"),
+    ("ldap/src/integration-test/resources/test-server.ldif", None, "test"),
+    ("app/src/functional-test/kotlin/x/Flow.kt", None, "test"),
+    # ...only above a JVM source root, so a product folder under src stays
+    ("src/ab-test/index.ts", None, ""),
+    ("src/smoke-test/index.ts", None, ""),
     # ...so a word that merely contains a test token, or a compound that is
     # *about* testing, is not a test tree
     ("src/latest-release/api.py", None, ""),

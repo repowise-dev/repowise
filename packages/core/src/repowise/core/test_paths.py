@@ -101,6 +101,13 @@ _TEST_DIR_HEAD_PAIRS: frozenset[tuple[str, str]] = frozenset(
     {("test", "suite"), ("test", "suites")}
 )
 
+# Whole folders of test projects named for the kind of test, held to the same
+# build-module shape: spring-boot keeps its smoke-test sample apps in
+# ``smoke-test/<app>/src/main/java``, which exist only for that suite. Exact
+# names only, so ``assets_smoke_test/`` (an example project) and a published
+# ``spring-boot-starter-integration-test`` stay as they are.
+_TEST_MODULE_CONTAINERS: frozenset[str] = frozenset({"integration-test", "smoke-test"})
+
 # The same head written in PascalCase or camelCase, one word with no separator:
 # ``UnitTests/``, ``UITests/``, ``FuzzTests/``, ``AdvancedPaste.UnitTests/``.
 # Plural only, for the reason above (``HitTest/`` is a UI feature), and matched
@@ -625,6 +632,7 @@ def _has_test_layout(
     return (
         _in_test_project(segments)
         or _in_test_suite_module(segments)
+        or _in_separated_test_source_set(segments)
         or any(_contains_run(segments, needle) for needle in rules.dir_paths)
         or any(
             _has_wildcard_pair(segments, original, prefix_seg, camel_suffix)
@@ -645,8 +653,23 @@ def _in_test_project(segments: list[str]) -> bool:
 
 def _in_test_suite_module(segments: list[str]) -> bool:
     return any(
-        tuple(_words(seg)[-2:]) in _TEST_DIR_HEAD_PAIRS and "src" in segments[i + 1 :]
+        (tuple(_words(seg)[-2:]) in _TEST_DIR_HEAD_PAIRS or seg in _TEST_MODULE_CONTAINERS)
+        and "src" in segments[i + 1 :]
         for i, seg in enumerate(segments)
+    )
+
+
+def _in_separated_test_source_set(segments: list[str]) -> bool:
+    """``src/integration-test/java``: a Gradle source set whose name ends in the
+    word test, spelt with a separator. The camel form (``src/integrationTest``)
+    is the registry's ``src/*Test`` wildcard; the JVM source root below keeps a
+    product folder such as ``src/ab-test/`` out."""
+    return any(
+        segments[i] == "src"
+        and len(words := _words(segments[i + 1])) > 1
+        and words[-1] in ("test", "tests")
+        and segments[i + 2] in _JVM_SOURCE_ROOTS
+        for i in range(len(segments) - 2)
     )
 
 
