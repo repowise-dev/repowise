@@ -907,15 +907,25 @@ async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
     """Re-read *enricher*'s artifacts off the event loop and serve them, then drop
     the test-impact indexes built against the contract map they replace.
 
-    Keeps the data it has when the new data names a repository that is neither
-    a member *registry* loaded nor one the current data names, so a member added
-    since start is taken in by a restart, never here. That also holds when the
-    workspace file lists the old members again but the files still name the new one.
+    Keeps the data it has while the workspace file lists other members than
+    *registry* loaded, or when the new data names a repository that is neither
+    a loaded member nor one the current data names. A member added since start
+    is taken in by a restart, never here, so data about it never reaches a
+    caller whose access was checked against the old list.
     """
     if registry is None:
         return
+    try:
+        # Reads the workspace file, off the event loop.
+        unchanged = await asyncio.to_thread(registry.lists_loaded_members)
+    except Exception:  # an unreadable member list reloads nothing
+        _log.warning("workspace_members_unreadable", exc_info=True)
+        return
+    if not unchanged:
+        _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
+        return
     fresh = await asyncio.to_thread(enricher.read_again)
-    unloaded = fresh.repos - set(registry.get_all_aliases()) - enricher.repos
+    unloaded = _named_repos(fresh) - set(registry.get_all_aliases()) - _named_repos(enricher)
     if unloaded:
         _log.info(
             "Cross-repo data names repositories this server did not load (%s); "
@@ -928,23 +938,30 @@ async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
     enricher.adopt(fresh)
     from repowise.server.mcp_server._test_impact import close_test_impact_indexes
 
-    await close_test_impact_indexes()
+    # Shielded: a cancelled request must not leave indexes built on the old map.
+    await asyncio.shield(close_test_impact_indexes())
+
+
+def _named_repos(enricher: CrossRepoEnricher) -> set[str]:
+    """Every repository alias a row of *enricher*'s data names."""
+    named = set(enricher.repos)
+    for rows, keys in (
+        (enricher._co_changes, ("source_repo", "target_repo")),
+        (enricher._package_deps, ("source_repo", "target_repo")),
+        (enricher._contracts, ("repo",)),
+        (enricher._contract_links, ("provider_repo", "consumer_repo")),
+        (enricher._service_links, ("provider_repo", "consumer_repo")),
+        ((enricher._breaking_changes or {}).get("changes", []), ("provider_repo",)),
+    ):
+        named.update(
+            row[key] for row in rows if isinstance(row, dict) for key in keys if row.get(key)
+        )
+    return named
 
 
 async def reload_if_changed(enricher: CrossRepoEnricher | None, registry: Any) -> None:
-    """Reload *enricher* when its artifacts changed on disk, as when a worker in
-    another container rebuilds them, while the workspace file lists exactly the
-    members *registry* loaded (see :func:`reload_enricher`).
-    """
+    """Reload *enricher* (see :func:`reload_enricher`) when its artifacts changed
+    on disk, as when a worker in another container rebuilds them."""
     if enricher is None or registry is None or not enricher.changed_on_disk():
-        return
-    try:
-        # Reads the workspace file, off the event loop.
-        unchanged = await asyncio.to_thread(registry.lists_loaded_members)
-    except Exception:  # an unreadable member list reloads nothing
-        _log.warning("workspace_members_unreadable", exc_info=True)
-        return
-    if not unchanged:
-        _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
         return
     await reload_enricher(enricher, registry)
