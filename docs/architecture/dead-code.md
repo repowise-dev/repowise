@@ -64,12 +64,12 @@ rows are checked in the order shown and the first match wins:
 
 | Condition | Confidence |
 |-----------|-----------|
-| No git row at all — git has no history for the file, e.g. not yet committed | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
-| Commits in the last 90 days — including a new file's creating commit, so a newly committed file starts here | `0.40` |
+| No git row at all, because git has no history for the file (for example, not yet committed) | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
+| Commits in the last 90 days, including a new file's creating commit, so a newly committed file starts here | `0.40` |
 | No commits in 90 days, last commit 365+ days ago | `1.00` |
 | ... 180+ days ago | `0.90` |
 | ... 90+ days ago | `0.80` |
-| No counted commit in the last 90 days and file under 30 days old — only when the creating commit was not counted, e.g. the boundary commit of a shallow clone | `0.55` |
+| No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk

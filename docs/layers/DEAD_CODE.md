@@ -56,7 +56,7 @@ deadness is. It starts from a base value per kind and can only be lowered.
 
 - **Unreachable files** are scored from git activity, first matching rule
   wins. A file untouched for a year starts at `1.00`. One with a commit in
-  the last 90 days starts at `0.40` — including a newly committed file,
+  the last 90 days starts at `0.40`. That includes a newly committed file,
   whose creating commit already counts, so being under 30 days old does not
   raise it to `0.55`. A file git has no history for, such as one not yet
   committed, starts at `0.50`. The `0.55` start is only for a file under
