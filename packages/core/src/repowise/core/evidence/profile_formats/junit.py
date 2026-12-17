@@ -22,8 +22,8 @@ case (an ``it`` callback, no symbol of its own) names the file's module
 
 Timing is not exact evidence: a test's time includes its fixtures. A
 fixture shared by a class or module runs once, inside the first test that
-needs it, so the first case of each ``classname`` is marked
-``first_in_class`` (and every other case is not): its time may carry the
+needs it, so the first case of each ``classname`` that ran is marked
+``first_in_class`` (a skipped case and every later one is not): its time may carry the
 whole class's setup.
 
 The file carries no commit; ``evidence add`` needs ``--commit``. Properties,
@@ -131,8 +131,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
         entry = _entry(case, classname, suite_file)
         if by_binary:
             entry.pop("classname", None)
-        entry["first_in_class"] = classname not in seen_classes
-        seen_classes.add(classname)
+        ran = entry["outcome"] != "skipped"
+        entry["first_in_class"] = ran and classname not in seen_classes
+        if ran:
+            seen_classes.add(classname)
         tests.append(entry)
     return {
         "format": EVIDENCE_FORMAT,

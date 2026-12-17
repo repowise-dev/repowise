@@ -833,7 +833,7 @@ migration.
 - A single report that declares a document type is refused.
 - Timing is not exact evidence: a test's time includes its fixtures. A fixture
   shared by a class or module runs inside the first test that needs it, so the
-  first test of each `classname` is stored with `first_in_class`. A test run
+  first test of each `classname` that ran is stored with `first_in_class`. A test run
   again in one report (a rerun plugin) keeps its first attempt; the rest are
   counted as `duplicate`.
 - `--commit` is required; the report records none. Captured output,

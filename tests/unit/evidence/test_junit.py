@@ -150,7 +150,21 @@ def test_pytest_cases_keep_their_classname_until_placed() -> None:
         ("tests.test_cart::test_errors", "error", 0.003),
     ]
     # Class or module fixtures run inside the first test of each classname.
-    assert [e["first_in_class"] for e in doc.entries] == [True, False, True, False]
+    assert [e["first_in_class"] for e in doc.entries] == [True, False, False, True]
+
+
+def test_skipped_cases_do_not_consume_first_in_class_marker() -> None:
+    data = b'''<testsuite>
+      <testcase classname="CartTest" name="skip" time="0"><skipped/></testcase>
+      <testcase classname="CartTest" name="runs" time="1"/>
+      <testcase classname="CartTest" name="runs_again" time="2"/>
+      <testcase classname="OnlySkipped" name="skip" time="0"><skipped/></testcase>
+    </testsuite>'''
+
+    entries = _doc(data).entries
+    assert [e["outcome"] for e in entries] == ["skipped", "passed", "passed", "skipped"]
+    assert [e["duration_s"] for e in entries] == [0.0, 1.0, 2.0, 0.0]
+    assert [e["first_in_class"] for e in entries] == [False, True, False, False]
 
 
 def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
