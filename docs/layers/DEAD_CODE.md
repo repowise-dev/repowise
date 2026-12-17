@@ -152,7 +152,9 @@ reported, since no source declares it.
 A package another package's build depends on (a Gradle `project(':x')` in any
 configuration, a Maven dependency at any scope, test scope included) or that
 another Gradle build composes in with `includeBuild` or `buildSrc` is never a
-zombie, because deleting it breaks that build.
+zombie, because deleting it breaks that build. Neither is a Maven module that a
+POM runs as a plugin or loads into one (a Checkstyle rules jar), nor a module
+that builds a deployed application (a war, an ear, a Spring Boot or Quarkus app).
 The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).
 
 ### Production code only

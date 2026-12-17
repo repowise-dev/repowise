@@ -12,6 +12,7 @@ from ....code_origin import is_build_file
 from ....entry_candidacy import is_reachability_root
 from ....ingestion.build_roots import BuildRoots
 from ....ingestion.package_roots import package_manifest_names
+from ...published_packages import BuildFacts, jvm_deployed_modules
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NEVER_PACKAGE_DIRS,
@@ -36,6 +37,7 @@ class ZombiePackagePass:
         self.ctx = ctx
         self.graph = ctx.graph
         self._roots: BuildRoots | None = None
+        self._deployed: frozenset[str] | None = None
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -176,14 +178,24 @@ class ZombiePackagePass:
         ``testImplementation project(':pkg')``, a Maven ``test``-scope
         dependency), or another Gradle build composes *pkg* in (``includeBuild``,
         ``buildSrc``), which is how a build loads the plugins it applies.
-        Deleting *pkg* breaks that build either way.
+        Deleting *pkg* breaks that build either way. A module that builds an
+        application or a war is what the repository deploys, so nothing
+        depends on it.
         """
+        if any(_within(module, pkg) for module in self._deployed_modules()):
+            return True
         units = self.ctx._build_units
         if units is not None:
             inside = [u.id for u in units.units.values() if _within(u.root, pkg)]
             if any(not _within(d.root, pkg) for uid in inside for d in units.dependents(uid)):
                 return True
         return self._build_roots().composed_by_another(pkg)
+
+    def _deployed_modules(self) -> frozenset[str]:
+        if self._deployed is None:
+            root = self.ctx._repo_root
+            self._deployed = jvm_deployed_modules(BuildFacts(repo_root=Path(root) if root else None))
+        return self._deployed
 
     def _build_roots(self) -> BuildRoots:
         if self._roots is None:

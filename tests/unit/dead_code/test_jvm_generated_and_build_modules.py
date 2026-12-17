@@ -72,8 +72,11 @@ _FILES = {
 
 @pytest.fixture(scope="module")
 def report(tmp_path_factory: pytest.TempPathFactory):
-    root = tmp_path_factory.mktemp("jvm_generated")
-    for rel, text in _FILES.items():
+    return _analyze(tmp_path_factory.mktemp("jvm_generated"), _FILES)
+
+
+def _analyze(root: Path, files: dict[str, str]):
+    for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -130,3 +133,38 @@ def test_a_published_module_is_kept_below_the_floor(report) -> None:
 
 def test_a_module_nothing_uses_is_still_a_zombie(report) -> None:
     assert _zombies(report).get("orphan") == 0.5
+
+
+_POM = "<project><modelVersion>4.0.0</modelVersion>{}</project>"
+_CHILD = (
+    "<parent><groupId>org.sample</groupId><artifactId>root</artifactId><version>1</version></parent>"
+)
+
+
+def test_maven_plugin_modules_and_deployed_apps_are_no_zombies(tmp_path: Path) -> None:
+    def module(name: str, extra: str = "") -> str:
+        return _POM.format(f"{_CHILD}<artifactId>{name}</artifactId>{extra}")
+
+    files = {
+        "pom.xml": _POM.format(
+            "<groupId>org.sample</groupId><artifactId>root</artifactId><version>1</version>"
+            "<packaging>pom</packaging><modules><module>rules</module><module>web</module>"
+            "<module>svc</module><module>orphan</module></modules><profiles><profile><build><plugins><plugin>"
+            "<artifactId>maven-checkstyle-plugin</artifactId><dependencies><dependency>"
+            "<groupId>org.sample</groupId><artifactId>rules</artifactId></dependency>"
+            "</dependencies></plugin></plugins></build></profile></profiles>"
+        ),
+        "rules/pom.xml": module("rules"),
+        f"rules/{_JAVA}/rules/NoTabs.java": "package org.sample.rules;\npublic class NoTabs {}\n",
+        "web/pom.xml": module("web", "<packaging>war</packaging>"),
+        f"web/{_JAVA}/web/Login.java": "package org.sample.web;\npublic class Login {}\n",
+        "svc/pom.xml": module(
+            "svc",
+            "<build><plugins><plugin><artifactId>quarkus-maven-plugin</artifactId></plugin>"
+            "</plugins></build>",
+        ),
+        f"svc/{_JAVA}/svc/Orders.java": "package org.sample.svc;\npublic class Orders {}\n",
+        "orphan/pom.xml": module("orphan"),
+        f"orphan/{_JAVA}/orphan/Old.java": "package org.sample.orphan;\npublic class Old {}\n",
+    }
+    assert set(_zombies(_analyze(tmp_path, files))) == {"orphan"}
