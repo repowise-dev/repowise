@@ -258,16 +258,10 @@ def _enum_values(
     return list(raw)
 
 
-def _object_children(
-    document: Mapping[str, Any],
-    schema: Mapping[str, Any],
-    pointer: str,
-    version_family: str,
-    seen_refs: frozenset[str],
-    depth: int,
-    side: str | None,
-) -> list[SchemaField]:
-    """The fields of an object schema, less those its ``readOnly``/``writeOnly`` keep off *side*."""
+def _object_keywords(
+    schema: Mapping[str, Any], pointer: str
+) -> tuple[Mapping[str, Any], list[str]]:
+    """An object schema's ``properties`` and ``required``, checked to name each other."""
     properties = schema.get("properties", {})
     required_names = schema.get("required", [])
     if not isinstance(properties, Mapping):
@@ -284,6 +278,20 @@ def _object_children(
             pointer,
             sorted(unknown_required)[0],
         )
+    return properties, required_names
+
+
+def _object_children(
+    document: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    pointer: str,
+    version_family: str,
+    seen_refs: frozenset[str],
+    depth: int,
+    side: str | None,
+) -> list[SchemaField]:
+    """The fields of an object schema, less those its ``readOnly``/``writeOnly`` keep off *side*."""
+    properties, required_names = _object_keywords(schema, pointer)
     hidden = _HIDDEN_ON_SIDE.get(side or "")
     children: list[SchemaField] = []
     for child_name, child_schema in properties.items():
