@@ -134,8 +134,10 @@ a seam built from a repowise class, such as `Section`, it checks the type. The
 checks never call your methods, so they need no service or credentials.
 
 A failure shows the rule that broke and how to fix it. The command exits 1 if
-any check fails or any plugin fails to load. `cli-command` and `mcp-tool`
-registrations show as `skipped`, since they are validated when they register.
+any check fails or any plugin fails to load. `cli-command` registrations
+show as `skipped`, since they are validated when they register. An `mcp-tool`
+must be an `async def` with a docstring, which is the description an agent
+reads.
 
 ```json
 {
@@ -241,6 +243,56 @@ Register a plugin MCP tool with `default=False` (opt-in). Users enable it with
 `repowise mcp --tools "+your_tool"` or `mcp: {tools: ["+your_tool"]}` in
 `.repowise/config.yaml`. A tool registered with `default=True` joins every
 default surface, which costs every agent context.
+
+This tool reads an internal service whose address comes from a destination
+setting (`repowise plugins new mcp-tool` writes it). It returns an error as
+data, so the agent reads what went wrong:
+
+```python
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from repowise.core.registry import mcp_tool_registry
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "catalog", "url", "str", None, "Internal service base URL.", destination=True
+)
+
+
+async def catalog_lookup(name: str) -> dict:
+    """What the internal catalog knows about one service: its owner, tier and status.
+
+    Args:
+        name: The service name, as the catalog spells it.
+    """
+    base = os.environ.get(URL.key)
+    if not base:
+        return {"error": f"{URL.key} is not set where repowise runs"}
+    url = f"{base}/api/services/{urllib.parse.quote(name, safe='')}"
+    try:
+        return await asyncio.to_thread(_get, url)
+    except urllib.error.HTTPError as exc:
+        return {"error": f"the catalog answered {exc.code}"}
+    except OSError:
+        return {"error": "the catalog did not answer"}
+    except ValueError:
+        return {"error": "the catalog did not answer with JSON"}
+
+
+def _get(url):
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        return json.load(resp)
+
+
+def register():
+    register_settings(URL)
+    mcp_tool_registry.register(default=False)(catalog_lookup)
+```
 
 Phase names a hook can target include `traverse`, `parse`, `graph.metrics`,
 `git`, `co_change`, `dead_code`, `decisions`, `health`, `doc_drift`,
@@ -351,6 +403,92 @@ registry, for example `EventSink.deliver` in `events/sinks.py`, `Section` and
 Read that protocol before you write an implementation. The
 `chat-dataset` and `chat-view` seams have decorators,
 `register_dataset(...)` and `register_view_builder(...)`, in the same modules.
+
+An event sink posts each delivery as a CloudEvents batch. It raises on a
+failure, and the events stay in the store (`repowise plugins new event-sink`
+writes this one):
+
+```python
+import asyncio
+import json
+import os
+import urllib.request
+
+from repowise.core.events import to_cloudevent
+from repowise.core.events.sinks import event_sinks
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "alerts", "url", "str", None, "Where events are posted.", destination=True
+)
+
+
+class PostSink:
+    async def deliver(self, events, *, repo_root):
+        url = os.environ.get(URL.key)
+        if not url:
+            raise RuntimeError(f"set {URL.key} to deliver events")
+        body = json.dumps([to_cloudevent(e) for e in events]).encode()
+        await asyncio.to_thread(self._post, url, body)
+
+    def _post(self, url, body):
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/cloudevents-batch+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+
+
+def register():
+    register_settings(URL)
+    event_sinks.register("alerts", PostSink())
+```
+
+A repository turns it on with `events: {sinks: [jsonl, "alerts"]}` in
+`.repowise/config.yaml`.
+
+A report section returns its items built with `check()`, or `None` when it
+does not apply. `collect` is an `async def` (`repowise plugins new
+report-section` writes this one):
+
+```python
+from pathlib import Path
+
+from repowise.core.report.model import Section, check, report_sections
+
+REQUIRED = ("SECURITY.md", "CODEOWNERS")
+PLACES = ("", ".github", "docs")
+
+
+async def collect(ctx):
+    root = Path(ctx.repo_root)
+    missing = [
+        name for name in REQUIRED if not any((root / d / name).is_file() for d in PLACES)
+    ]
+    return [
+        check(
+            "policy:required-files",
+            reason=f"missing {', '.join(missing)}" if missing else "every required file is there",
+            method=f"looks for {', '.join(REQUIRED)} at the root, in .github and in docs",
+            basis="measured",
+            score=10 * (len(REQUIRED) - len(missing)) / len(REQUIRED),
+            details=missing,
+        )
+    ]
+
+
+def register():
+    report_sections.register(
+        "policy",
+        Section(
+            title="Policy files",
+            summary="Whether the repository has the files our policy requires.",
+            collect=collect,
+            order=900,
+        ),
+    )
+```
 
 ### Writing an evidence source
 
@@ -768,9 +906,9 @@ name no repo. One that does not is called without `action`, and asked about
 repos only for a principal with a `repo_scope`. Both satisfy the `Authorizer`
 protocol.
 
-On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
-other principal, an action-aware authorizer must allow every repo it expands
-to.
+On MCP, `repo="all"` needs access to every repo it expands to. In a workspace, a tool with no `repo` parameter counts as `repo="all"`, so
+give a tool that reads one repository a `repo` parameter. A REST route declares
+its repository as `repo_id`, in the path or the query.
 
 A read-only role, with repos chosen by id:
 

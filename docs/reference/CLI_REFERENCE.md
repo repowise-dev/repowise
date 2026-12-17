@@ -548,7 +548,8 @@ repowise next --horizon quarter --all
 ### `repowise mark ID STATUS`
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
-`repowise report --format json`. `STATUS` is `done`, `ack`, `false-positive` or `snooze`.
+`repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
+`done`, `ack`, `false-positive` or `snooze`.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
@@ -2213,8 +2214,9 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL) into `DIR`, printing each with its cache
-state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
+Download the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars into `DIR`, printing each with its cache state. Exits 1
+if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it. Only a platform with no
+`repowise-grammars` wheel needs this: everywhere else the wheel ships these grammars.
 
 ```bash
 repowise grammars fetch ./grammars
@@ -2226,12 +2228,13 @@ Stage everything an air-gapped machine needs into `DIR`: the grammars that downl
 model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
 its version in `web/VERSION`).
 `--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
-`PIP_INDEX_URL` (run it with the target's Python version, since pip reads dependency markers for its own). It
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
 writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
 any part fails.
 
 ```bash
-repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`
@@ -2281,7 +2284,7 @@ repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write
 | `--format` | `table` or `json`. | `table` |
 
 - `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It exits 1 if a check fails or a plugin fails to load. See the [plugin reference](PLUGINS_REFERENCE.md#check-the-contracts).
-- `new` writes an installable plugin package for `issue-source`, `evidence-source` or `authorizer` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
+- `new` writes an installable plugin package for `authorizer`, `event-sink`, `evidence-source`, `issue-source`, `mcp-tool` or `report-section` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
 
 #### `repowise plugins add <id>`
 

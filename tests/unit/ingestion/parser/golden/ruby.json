@@ -119,7 +119,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 1
       }
     ],
     "exports": [
@@ -273,6 +274,7 @@
         "origin": "extends"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -636,6 +638,7 @@
     "parse_errors": [],
     "content_hash": "2459413217a77560c5c4756876d47247eb62cf81f609dfc3c816d1c03233a3fd",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1092,6 +1095,7 @@
         "origin": "constant"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1444,7 +1448,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 4
       }
     ],
     "exports": [
@@ -2058,6 +2063,7 @@
         "origin": "constant"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

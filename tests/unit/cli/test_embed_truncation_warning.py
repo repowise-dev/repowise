@@ -17,13 +17,11 @@ from repowise.core.persistence.vector_store import (
     cap_embed_text,
     reset_truncated_embed_count,
 )
-from repowise.core.providers.embedding.base import KeylessEmbedder, MockEmbedder
+from repowise.core.providers.embedding.base import MockEmbedder
 
 
 def test_truncated_embed_warning_formats_singular_and_plural() -> None:
     assert truncated_embed_warning(0) is None
-    assert truncated_embed_warning(1, embedder=KeylessEmbedder()) is None
-    assert truncated_embed_warning(1, embedder=MockEmbedder()) is not None
     assert truncated_embed_warning(1) == (
         "1 page was longer than the 16,000-character embedding input "
         "and was embedded from its start. Run with -v to list it."

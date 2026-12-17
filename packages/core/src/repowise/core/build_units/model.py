@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
+from repowise.core.ingestion.declared_versions import DeclaredVersion
 from repowise.core.ingestion.languages.registry import REGISTRY
 
 # Languages that are no code: config, markup, data and ``unknown``. Every
@@ -17,6 +18,31 @@ def path_language(path: str) -> str:
     name = path.rpartition("/")[2]
     ext = name[name.rfind(".") :].lower() if "." in name else ""
     return REGISTRY.from_filename(name) or REGISTRY.from_extension(ext)
+
+
+@dataclass(frozen=True)
+class UnitFacts:
+    """The runtime and framework versions a unit's build files declare, each with its file and line.
+
+    ``runtimes`` holds one entry per runtime the unit targets: one Java
+    level, one ``requires-python``, one ``engines.node``, or one per .NET
+    target framework (``net48;net8.0`` gives a ``dotnet-framework`` and a
+    ``dotnet`` entry). ``frameworks`` holds ``spring-boot`` and
+    ``spring-framework``. ``sdk`` is the ``global.json`` SDK pin above a
+    .NET project, and ``project_style`` is ``sdk`` or ``legacy`` for one.
+    Every value is as declared; nothing is inferred from a default.
+    """
+
+    runtimes: tuple[DeclaredVersion, ...] = ()
+    frameworks: tuple[DeclaredVersion, ...] = ()
+    sdk: DeclaredVersion | None = None
+    project_style: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.runtimes or self.frameworks or self.sdk or self.project_style)
+
+
+NO_FACTS = UnitFacts()
 
 
 @dataclass(frozen=True)
@@ -33,7 +59,8 @@ class BuildUnit:
     ``root`` and ``manifest`` are repo-relative POSIX paths, ``root`` is ``""``
     at the repo root. ``deps`` are the ids of the in-repo units this one
     depends on, sorted; third-party dependencies are not units. ``source``
-    names the reader that produced the unit.
+    names the reader that produced the unit. ``facts`` are the runtime and
+    framework versions its build files declare (:class:`UnitFacts`).
     """
 
     id: str
@@ -43,6 +70,7 @@ class BuildUnit:
     manifest: str
     source: str
     deps: tuple[str, ...] = ()
+    facts: UnitFacts = NO_FACTS
 
 
 def build_file_languages(unit: BuildUnit) -> frozenset[str]:

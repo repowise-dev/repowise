@@ -458,6 +458,7 @@ class CallResolver(
         csharp_project_usings: dict[str, frozenset[str]] | None = None,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
         source_map: dict[str, bytes] | None = None,
     ) -> None:
         # {repo path: bytes} of the revision under analysis, when it is not the
@@ -674,7 +675,7 @@ class CallResolver(
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
 
-        self._init_workspace_indexes(repo_path)
+        self._init_workspace_indexes(repo_path, jvm_index)
         if cpp_index is not None:
             # The C/C++ workspace index the build's warmup already made over
             # these files; without it one is built here on first use.
