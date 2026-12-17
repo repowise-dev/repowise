@@ -327,12 +327,51 @@ def test_openapi_3_paths_sit_under_the_servers_base_path(servers: str, expected:
     assert "openapi_reason_servers_base_ambiguous" not in stats
 
 
-def test_servers_that_disagree_leave_paths_at_the_root() -> None:
-    servers = "servers:\n  - url: https://a.example.com/v1\n  - url: https://b.example.com/v2\n"
+@pytest.mark.parametrize(
+    "servers",
+    [
+        "servers:\n  - url: https://a.example.com/v1\n  - url: https://b.example.com/v2\n",
+        "servers:\n  - url: https://a.example.com/v1\n  - url: https://b.example.com\n",
+        "servers:\n  - url: https://a.example.com/{base}\n",
+    ],
+)
+def test_servers_that_disagree_leave_paths_at_the_root(servers: str) -> None:
     rows, stats = _extract_text("openapi: 3.0.3\n" + servers + _PING)
 
     assert rows[0].contract_id == "http::GET::/owners"
     assert stats["openapi_reason_servers_base_ambiguous"] == 1
+
+
+def _code_route(path: str) -> Contract:
+    return Contract(
+        repo="api",
+        contract_id=f"http::GET::{path}",
+        contract_type="http",
+        role="provider",
+        file_path="src/owners.py",
+        symbol_name="list_owners",
+        confidence=0.9,
+    )
+
+
+@pytest.mark.parametrize("declared", ["/petclinic/api/owners", "/api/owners", "/owners"])
+def test_merge_matches_a_code_route_declared_under_part_of_the_servers_base(
+    declared: str,
+) -> None:
+    text = "openapi: 3.0.3\nservers:\n  - url: http://localhost/petclinic/api\n" + _PING
+    spec = _extract_text(text)[0][0]
+    code = _code_route(declared)
+
+    assert merge_openapi_providers([code, spec], {}) == [code]
+    assert code.schema == spec.schema
+
+
+def test_merge_prefers_the_code_route_at_the_served_path() -> None:
+    spec = _extract_text("openapi: 3.0.3\nservers:\n  - url: /api\n" + _PING)[0][0]
+    served, bare = _code_route("/api/owners"), _code_route("/owners")
+
+    assert merge_openapi_providers([served, bare, spec], {}) == [served, bare]
+    assert served.schema == spec.schema and bare.schema is None
 
 
 def test_merge_matches_a_code_route_declared_without_the_servers_base() -> None:

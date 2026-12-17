@@ -824,19 +824,25 @@ def _code_routes(
     normalized_id: str,
     spec_path: str | None,
 ) -> list[Any]:
-    """The code routes an operation describes, by its served path, else by the path it spells.
+    """The code routes an operation describes: by its served path, else by a shorter tail of it.
 
-    The second covers a route declared without the server's base path, which
-    a framework setting (a servlet context path) adds at run time.
+    A code route may be declared without part of the server's base path,
+    which a framework setting adds at run time: under ``/petclinic/api`` the
+    controller says ``/api/owners`` and the servlet context path adds
+    ``/petclinic``. Each tail down to the path ``paths`` spells is tried,
+    longest first.
     """
-    from repowise.core.workspace.contracts import normalize_contract_id
-
     targets = providers.get((repo, normalized_id), [])
     if targets or not spec_path:
         return targets
-    method = normalized_id.split("::")[1]
-    bare = normalize_contract_id(f"http::{method}::{normalize_http_path(spec_path)}")
-    return providers.get((repo, bare), [])
+    _, method, served = normalized_id.split("::", 2)
+    segments = served.strip("/").split("/")
+    shortest = len(normalize_http_path(spec_path).strip("/").split("/"))
+    for keep in range(len(segments) - 1, shortest - 1, -1):
+        targets = providers.get((repo, f"http::{method}::/" + "/".join(segments[-keep:])), [])
+        if targets:
+            return targets
+    return []
 
 
 def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list[Any]:
