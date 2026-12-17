@@ -307,6 +307,19 @@ def test_a_csv_row_with_no_finite_count_is_skipped_and_a_backwards_window_droppe
     assert (doc.window_start, doc.window_end) == (None, None)
 
 
+def test_a_skipped_row_with_unreadable_calls_marks_its_merged_rows_unknown() -> None:
+    data = (
+        b"queryid,query,calls,total_exec_time,rows\n"
+        b"4,select $3,2,4.0,10\n"
+        b"4,select $3,bad,2.0,5\n"
+    )
+    doc = parse_evidence(json.dumps(profile_formats.get("pg-stat-statements").to_v1(data)))
+    (entry,) = doc.entries
+    assert doc.skipped == {"unreadable_row": 1}
+    assert entry["calls"] == 2
+    assert entry["rows"] is None
+
+
 @pytest.mark.parametrize(
     "route", ["/users/12345/orders", "/users/alice@example.com", "/f/3fa85f64-5717-4562-b3fc"]
 )

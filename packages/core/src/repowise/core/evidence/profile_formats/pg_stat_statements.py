@@ -178,11 +178,11 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     return True
 
 
-def _finished(entry: dict[str, Any]) -> dict[str, Any]:
+def _finished(entry: dict[str, Any], *, force_incomplete_rows: bool = False) -> dict[str, Any]:
     """*entry* with its mean: the export's own for one row, else the summed
     time over the calls it covers (rows of several users and databases)."""
     parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
-    if not entry.pop("_rows_complete"):
+    if not entry.pop("_rows_complete") or force_incomplete_rows:
         entry["rows"] = None
     if parts > 1 or mean is None:
         total = entry["total_ms"]
@@ -208,6 +208,7 @@ def _window(starts: list[str], ends: list[str]) -> dict[str, Any] | None:
 def to_v1(data: bytes) -> dict[str, Any]:
     """The whole export as a v1 ``statement_stats`` document; entries are checked by the v1 parser."""
     totals: dict[str, dict[str, Any]] = {}
+    incomplete_fps: set[str] = set()
     skipped = 0
     starts: list[str] = []
     ends: list[str] = []
@@ -215,6 +216,8 @@ def to_v1(data: bytes) -> dict[str, Any]:
         for row in _reader(data):
             if not _add_row(totals, row):
                 skipped += 1
+                if (fp := _fingerprint(row)) is not None:
+                    incomplete_fps.add(fp)
                 continue
             if since := _instant(row.get("stats_since")):
                 starts.append(since)
@@ -231,7 +234,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
         "format": EVIDENCE_FORMAT,
         "kind": "statement_stats",
         "tool": {"name": "pg_stat_statements"},
-        "statements": [_finished(entry) for entry in totals.values()],
+        "statements": [
+            _finished(entry, force_incomplete_rows=entry["statement_fp"] in incomplete_fps)
+            for entry in totals.values()
+        ],
     }
     if skipped:
         document["skipped"] = {"unreadable_row": skipped}
