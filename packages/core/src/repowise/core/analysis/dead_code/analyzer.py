@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ...code_origin import code_origin
+from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
@@ -135,6 +136,7 @@ from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _non_importable_kinds,
 )
 from .template_scripts import clamp_template_scripts
+from .text_loads import drop_text_loaded
 from .token_cache import token_cache
 
 if TYPE_CHECKING:
@@ -432,6 +434,10 @@ class DeadCodeAnalyzer:
         findings = drop_go_package_uses(findings, self._source_map, self.graph)
         # And Pascal, scoped to the unit and the units that ``uses`` it.
         findings = drop_pascal_name_uses(findings, self._source_map, self.graph)
+        # And a script a page loads by URL, or a class a document includes.
+        findings = drop_text_loaded(
+            findings, self._source_map, lambda: self._unread_texts(pages_too=True), self._repo_root
+        )
         # Before the confidence filter, not after: a finding an unread importer
         # could explain must be able to fall *below* min_confidence and drop
         # out entirely, rather than being reported at a number it no longer
@@ -598,26 +604,11 @@ class DeadCodeAnalyzer:
             return self._unindexed_tokens
 
         tokens: dict[str, str] = {}
-        budget = _UNINDEXED_SCAN_TOTAL_BYTES
-        for rel_path, reason in self._unindexed_source_files:
-            # A minified bundle is the one skipped file that must NOT feed this
-            # set. It is machine-packed and carries its whole dependency tree
-            # inlined, so a single 700 KB vendor bundle contributes tens of
-            # thousands of identifiers and would clamp most of the report.
-            if reason == "minified":
-                continue
-            if budget <= 0:
-                break
-            try:
-                with open(self._repo_root / rel_path, "rb") as handle:
-                    blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
-            except OSError:
-                continue
-            budget -= len(blob)
+        for rel_path, blob, is_template in self._unread_texts():
             # ``finditer`` rather than ``findall``: the latter materialises
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
             file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
-            if reason == TEMPLATE_REASON:
+            if is_template:
                 # A script's name may hold ``$``, which the plain shape splits.
                 file_tokens |= {m.decode("ascii") for m in JS_IDENTIFIER_RE.findall(blob)}
             tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
@@ -630,6 +621,32 @@ class DeadCodeAnalyzer:
             self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
         self._unindexed_tokens = tokens
         return self._unindexed_tokens
+
+    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
+        """``(path, text, is_template)`` of each skipped file, within the read budget.
+
+        *pages_too* also reads a page skipped as minified (one long inline
+        script line), whose script tags still load files.
+        """
+        if self._repo_root is None:
+            return
+        budget = _UNINDEXED_SCAN_TOTAL_BYTES
+        for rel_path, reason in self._unindexed_source_files:
+            # A minified bundle is the one skipped file that must NOT be read.
+            # It is machine-packed and carries its whole dependency tree
+            # inlined, so a single 700 KB vendor bundle contributes tens of
+            # thousands of identifiers and would clamp most of the report.
+            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
+                continue
+            if budget <= 0:
+                break
+            try:
+                with open(self._repo_root / rel_path, "rb") as handle:
+                    blob = handle.read(min(_UNINDEXED_SCAN_PER_FILE_BYTES, budget))
+            except OSError:
+                continue
+            budget -= len(blob)
+            yield rel_path, blob, reason == TEMPLATE_REASON
 
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]

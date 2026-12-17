@@ -136,6 +136,14 @@ export with strong evidence".
 - **Weak resolution for the language in this repository:** its import support
   is not full, or more than half of its call edges are name matches.
 
+A file loaded by path is not reported at all: a script a page, template or
+web descriptor names by URL (the literal end of the path, so
+`${url.resourcesPath}/js/login.js` counts), a script loaded under a computed
+name that another file writes, a source file an AsciiDoc page includes
+(`include::` or Spring's `include-code::`), a class an XML or properties file
+names by its full name (a Spring bean, a servlet filter), and a classpath
+resource Java or Kotlin code reads by name.
+
 ### Code a run saw
 
 When stored [runtime evidence](RUNTIME_EVIDENCE.md) shows the code running,
