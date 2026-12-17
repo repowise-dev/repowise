@@ -418,3 +418,43 @@ class TestSamePackageBuildUnits:
         graph, index, texts = _setup(tmp_path, self.FILES)
         added = resolve_jvm_same_package_refs(graph, index, texts, build_units=units)
         assert added == 2
+
+
+class TestTypeDeclaredInTwoSourceRoots:
+    """One compilation holds one type of a name, so a twin is in another root."""
+
+    _DOCS = "docs/src/main"
+
+    def _twins(self, tmp_path: Path, extra: dict[str, str] | None = None):
+        files = {
+            f"{self._DOCS}/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            f"{self._DOCS}/kotlin/a/Repo.kt": "package a\nclass Repo\n",
+            f"{self._DOCS}/java/a/Tests.java": "package a;\nclass Tests {\n  Repo repo;\n}\n",
+            f"{self._DOCS}/kotlin/a/Tests.kt": "package a\nclass Tests(val repo: Repo)\n",
+            **(extra or {}),
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        return graph
+
+    def test_each_file_means_the_twin_in_its_own_source_root(self, tmp_path: Path) -> None:
+        graph = self._twins(tmp_path)
+        assert graph.has_edge(f"{self._DOCS}/java/a/Tests.java", f"{self._DOCS}/java/a/Repo.java")
+        assert graph.has_edge(f"{self._DOCS}/kotlin/a/Tests.kt", f"{self._DOCS}/kotlin/a/Repo.kt")
+        assert not graph.has_edge(f"{self._DOCS}/java/a/Tests.java", f"{self._DOCS}/kotlin/a/Repo.kt")
+
+    def test_a_file_in_neither_root_of_its_module_links_to_neither(self, tmp_path: Path) -> None:
+        user = "docs/src/test/java/a/UseTest.java"
+        graph = self._twins(tmp_path, {user: "package a;\nclass UseTest {\n  Repo repo;\n}\n"})
+        assert not any(graph.has_edge(user, t) for t in graph.nodes if str(t).endswith(("Repo.java", "Repo.kt")))
+
+    def test_a_file_in_another_module_means_its_own_modules_twin(self, tmp_path: Path) -> None:
+        files = {
+            "app/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "lib/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "app/src/test/java/a/RepoTest.java": "package a;\nclass RepoTest {\n  Repo repo;\n}\n",
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        assert graph.has_edge("app/src/test/java/a/RepoTest.java", "app/src/main/java/a/Repo.java")
+        assert not graph.has_edge("app/src/test/java/a/RepoTest.java", "lib/src/main/java/a/Repo.java")

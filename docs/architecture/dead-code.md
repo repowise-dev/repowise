@@ -187,6 +187,17 @@ They are anchored to a `framework:` node from the `package.json` that depends
 on the framework (`ingestion/framework_facts/`), so a `page.tsx` or
 `middleware.ts` in a package without Next.js can still be reported.
 
+A JVM type a framework finds by annotation is never reported:
+`JVM_REGISTERING_TYPE_ANNOTATIONS` in `constants.py` is the one table both the
+export pass and the file pass (`jvm_reachability.py`) read (Spring and Spring
+Boot stereotypes, Jackson and gRPC components, Jakarta EE, Quarkus, Micronaut,
+Log4j and PF4J plugins, Quartz jobs). So is a class declaring a method listed
+in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
+jobs) or taking an `@Observes` parameter, and a type nested in a class marked
+by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
+or Java `@interface` carrying one of these annotations counts as one
+(`meta_annotations.py`).
+
 ## Serving
 
 `TIER_FLOORS` in `serving.py` is `{"high": 0.7, "medium": 0.4, "low": 0.0}`,

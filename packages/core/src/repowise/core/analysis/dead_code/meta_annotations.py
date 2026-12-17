@@ -1,10 +1,11 @@
-"""Kotlin annotation classes that carry a framework-registering annotation.
+"""Kotlin and Java annotation classes that carry a framework-registering annotation.
 
 A Compose multipreview (``@Preview(...) @Preview(...) annotation class
 ThemePreviews``) or a Spring meta-annotation (``@Component annotation class
-UseCase``) makes every declaration it annotates framework-loaded. The Kotlin
-grammar parses an annotated ``annotation class`` as an expression, so the
-class never reaches the graph and its own annotations are read from source.
+UseCase``, ``@Service public @interface UseCase``) makes every declaration it
+annotates framework-loaded. The Kotlin grammar parses an annotated
+``annotation class`` as an expression, so the class never reaches the graph,
+and both languages' declarations are read from source.
 """
 
 from __future__ import annotations
@@ -22,6 +23,15 @@ _ANNOTATION_CLASS = re.compile(
     rb"(?:(?:public|internal|private)\s+)?annotation\s+class\s+(\w+)"
 )
 _ANY_ANNOTATION_CLASS = re.compile(rb"\bannotation\s+class\s+(\w+)")
+_JAVA_ANNOTATION_TYPE = re.compile(
+    rb"((?:" + _ANNOTATION + rb"\s*)+)(?:(?:public|protected|private|abstract)\s+)*@interface\s+(\w+)"
+)
+_ANY_JAVA_ANNOTATION_TYPE = re.compile(rb"@interface\s+(\w+)")
+#: Per language: (an annotated declaration, any declaration, a marker to skip a file).
+_DECLARATIONS = {
+    ".kt": (_ANNOTATION_CLASS, _ANY_ANNOTATION_CLASS, b"annotation class"),
+    ".java": (_JAVA_ANNOTATION_TYPE, _ANY_JAVA_ANNOTATION_TYPE, b"@interface"),
+}
 _PACKAGE = re.compile(rb"^[ \t]*package[ \t]+([\w.]+)", re.MULTILINE)
 _IMPORT = re.compile(
     rb"^[ \t]*import[ \t]+([\w.]+?)(\.\*)?(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?\r?$", re.MULTILINE
@@ -54,8 +64,9 @@ class MetaAnnotations:
     another multipreview counts too; each round adds a class or stops, which
     bounds the loop by the number of annotation classes.
 
-    Ceiling: reads Kotlin sources only. Java ``@interface`` meta-annotations are
-    not resolved.
+    Ceiling: one level of the JVM's own meta-annotations is read from source;
+    a framework annotation that is itself meta-annotated (Spring's
+    ``@Service``) is matched by name, never followed into the library.
     """
 
     def __init__(self, source_map: Mapping[str, bytes], registers: Registers) -> None:
@@ -76,16 +87,18 @@ class MetaAnnotations:
 
     def _scan(self, path: str, source: bytes) -> list[_Declared]:
         """The annotated annotation classes *path* declares; counts every one's name."""
-        if not path.endswith(".kt") or b"annotation class" not in source:
+        declarations = _DECLARATIONS.get(path[path.rfind(".") :])
+        if declarations is None or declarations[2] not in source:
             return []
+        annotated, any_declared, _ = declarations
         # Every annotation class counts toward a name's ambiguity, annotated or not.
-        self._name_count.update(name.decode("ascii") for name in _ANY_ANNOTATION_CLASS.findall(source))
+        self._name_count.update(name.decode("ascii") for name in any_declared.findall(source))
         package = self._scope(path).package
         return [
             _Declared(
                 package, match.group(2).decode("ascii"), path, match.group(1).decode("utf-8", "replace")
             )
-            for match in _ANNOTATION_CLASS.finditer(source)
+            for match in annotated.finditer(source)
         ]
 
     def _resolve(self, declared: list[_Declared], registers: Registers) -> None:
@@ -123,7 +136,7 @@ class MetaAnnotations:
     def _scope(self, path: str) -> _Scope:
         scope = self._scopes.get(path)
         if scope is None:
-            source = self._source_map.get(path, b"") if path.endswith(".kt") else b""
+            source = self._source_map.get(path, b"") if path.endswith((".kt", ".java")) else b""
             scope = self._scopes[path] = _parse_scope(source)
         return scope
 

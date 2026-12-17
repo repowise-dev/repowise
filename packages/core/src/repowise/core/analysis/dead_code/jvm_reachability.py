@@ -40,67 +40,16 @@ from typing import Any
 from ...entry_candidacy import is_reachability_root
 from ...ingestion.decorator_names import decorator_base
 from ..execution_graph import is_reliable_call_edge
+from .constants import (
+    JVM_HANDLER_ANNOTATIONS,
+    JVM_OBSERVER_PARAMETER_ANNOTATIONS,
+    JVM_REGISTERING_TYPE_ANNOTATIONS,
+)
 from .entry_shape import defines_main_function
 
-# Class-level annotation names (without the leading ``@``) that mark the
-# bearing class as runtime-instantiated. Kept compact; full Spring
-# stereotype recognition + meta-annotation resolution lands in Phase 4
-# framework_edges. Anything matched here is "the runtime will load this".
-_STEREOTYPE_ANNOTATIONS: frozenset[str] = frozenset({
-    "Component",
-    "Service",
-    "Repository",
-    "Controller",
-    "RestController",
-    "Configuration",
-    "ControllerAdvice",
-    "RestControllerAdvice",
-    "SpringBootApplication",
-    "SpringBootConfiguration",
-    "EnableAutoConfiguration",
-    "Mapper",                   # MapStruct + MyBatis
-    "Entity",
-    "MappedSuperclass",
-    "Embeddable",
-    "Converter",
-    "QuarkusMain",
-    "QuarkusTest",
-    "QuarkusIntegrationTest",
-    "MicronautApplication",
-    "MicronautTest",
-    "WebMvcTest",
-    "DataJpaTest",
-    "WebServlet",
-    "WebFilter",
-    "WebListener",
-    "WebService",               # JAX-WS
-    "WebServiceProvider",
-    "Path",                     # JAX-RS
-    "Provider",
-    "ApplicationScoped",
-    "RequestScoped",
-    "SessionScoped",
-    "Singleton",
-    "Stateless",
-    "Stateful",
-    "Dependent",
-    "Factory",
-    "Endpoint",
-    "RestControllerEndpoint",
-    "RegisterForReflection",
-    "Module",                   # Dagger / Hilt
-    "ContributesBinding",       # Metro / Anvil
-    "ContributesTo",
-    "ContributesIntoSet",
-    "ContributesIntoMap",
-    "ContributesMultibinding",
-    "BindingContainer",
-    "GlideModule",              # Glide annotation processor
-    # JMH runs these by reflection; ``Benchmark`` sits on the methods.
-    "State",
-    "BenchmarkMode",
-    "Benchmark",
-})
+# Class-level annotation names that mark the bearing class as
+# runtime-instantiated, and method annotations a framework dispatches to.
+_STEREOTYPE_ANNOTATIONS = JVM_REGISTERING_TYPE_ANNOTATIONS
 
 
 def _pkg_dir(node: str) -> str:
@@ -165,10 +114,10 @@ def _is_main_method(is_java: bool, sym: dict[str, Any]) -> bool:
         return bool(_JAVA_MAIN_PARAMS.match(sym.get("signature") or ""))
     # Kotlin: a ``@JvmStatic`` main in an object. A class member ``fun main()``
     # is an ordinary method.
-    return "JvmStatic" in _annotation_names(sym)
+    return "JvmStatic" in annotation_names(sym)
 
 
-def _annotation_names(sym: dict[str, Any]) -> set[str]:
+def annotation_names(sym: dict[str, Any]) -> set[str]:
     # One modifiers blob holds every annotation of the declaration.
     return {
         _annotation_base(token)
@@ -203,15 +152,26 @@ def defines_main(graph: Any, file_node: str) -> bool:
 
 
 def _file_defines_entry_class(graph: Any, file_node: str) -> bool:
-    """True if *file_node* defines a class with a stereotype annotation
-    or a ``main`` method.
+    """True if *file_node* defines a class with a stereotype annotation, a
+    class with a method a framework dispatches to, or a ``main`` method.
     """
-    if any(
-        not _STEREOTYPE_ANNOTATIONS.isdisjoint(_annotation_names(sym))
-        for sym in _defined_symbols(graph, file_node)
-    ):
+    symbols = list(_defined_symbols(graph, file_node))
+    if any(not _STEREOTYPE_ANNOTATIONS.isdisjoint(annotation_names(sym)) for sym in symbols):
+        return True
+    classes = {sym.get("name") for sym in symbols if sym.get("kind") == "class"}
+    if any(is_framework_handler(sym) and sym.get("parent_name") in classes for sym in symbols):
         return True
     return defines_main(graph, file_node)
+
+
+def is_framework_handler(sym: dict[str, Any]) -> bool:
+    """Whether a framework dispatches to method *sym* (a route, a listener, an observer)."""
+    if sym.get("kind") != "method":
+        return False
+    signature = sym.get("signature") or ""
+    return not JVM_HANDLER_ANNOTATIONS.isdisjoint(annotation_names(sym)) or any(
+        marker in signature for marker in JVM_OBSERVER_PARAMETER_ANNOTATIONS
+    )
 
 
 def _symbol_called_from_another_file(graph: Any, file_node: str) -> bool:

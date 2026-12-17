@@ -143,7 +143,8 @@ wrong tool for them. These are entry points and programs (`__main__.py`,
 path, test files, generated code, vendored trees, files a JS framework loads
 from where they sit, and symbols registered by a framework decorator or
 annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
-stereotypes and similar). Names that follow dynamic-dispatch conventions
+stereotypes, Jackson components, CDI observers and similar, including a
+repository's own annotation that carries one). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).
 
