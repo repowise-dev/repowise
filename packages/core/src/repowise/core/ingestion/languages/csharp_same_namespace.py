@@ -287,12 +287,13 @@ def _qualified_refs(
 
     Blanking keeps the bare-name scan from reading a bound name's last segment
     as a type of the file's own scope. A name two files declare binds but
-    links to neither, as in the other tiers. A type of the file's own
-    namespace keeps the same-namespace hint, so the edge stays cohesion.
+    links to neither, as in the other tiers. A type of a namespace the file
+    declares keeps the same-namespace hint, so the edge stays cohesion.
     """
     code = _without_comments(text)
     positions = namespace_positions(code)
     starts = [start for start, _ in positions]
+    declared = {name for _, name in positions}
     top, inner = _imports_by_level(code, starts[0] if starts else len(code), project)
     found: dict[str, tuple[list[str], str]] = {}
     spans: list[tuple[int, int]] = []
@@ -310,7 +311,7 @@ def _qualified_refs(
             continue
         namespace, name, used = bound
         spans.append((match.start(2), match.start(2) + len(".".join(segments[:used]))))
-        hint = SAME_NAMESPACE_HINT if namespace == own else _QUALIFIED_HINT
+        hint = SAME_NAMESPACE_HINT if namespace in declared else _QUALIFIED_HINT
         _record(found, path, names.declarers(namespace, name), name, hint)
     return found, _blank(text, spans)
 
