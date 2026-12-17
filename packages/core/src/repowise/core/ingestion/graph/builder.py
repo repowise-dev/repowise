@@ -755,6 +755,7 @@ class GraphBuilder(
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
             jvm_index=getattr(ctx, JVM_INDEX_KEY, None),
+            dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves
 

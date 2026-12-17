@@ -461,6 +461,12 @@ class CrossRepoEnricher:
         )
 
     @property
+    def repos(self) -> set[str]:
+        """Aliases this data was built from. A member removed since is still one."""
+        nodes = (self._system_graph or {}).get("nodes", [])
+        return {*self._repo_summaries, *(n["repo"] for n in nodes if n.get("repo"))}
+
+    @property
     def has_data(self) -> bool:
         """True if any cross-repo signals are available."""
         return bool(

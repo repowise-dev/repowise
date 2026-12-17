@@ -49,7 +49,8 @@ such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
 heuristic secret kinds and every code kind. A provider key format
 (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
 keeps its severity wherever it sits. A non-secret finding in a script, tool,
-benchmark or migration is `low` too. A `google_api_key` in an app's client
+build file, benchmark or migration is `low` too, and so is an `exec_call` whose
+command is written out in full. A `google_api_key` in an app's client
 config or client code (a Firebase config, mobile or page source, a Maps
 JavaScript URL) is `low`, because such a key ships to every user of the app by
 design. Restrict it by app or referrer rather than rotating it. The full list
@@ -58,7 +59,7 @@ of exceptions is in
 
 | Kind | Severity | Matches |
 |------|----------|---------|
-| `eval_call` | high | `eval(...)`. In compiled languages only a free or namespace-qualified call |
+| `eval_call` | high | `eval(...)`. In compiled languages only a free or namespace-qualified call, in Java, Kotlin and Scala only a script engine's |
 | `exec_call` | high | `exec(...)`, the Python builtin, or a `child_process` `exec`/`execSync` |
 | `pickle_loads` | high | `pickle.loads` |
 | `subprocess_shell_true` | high | `subprocess.*` with `shell=True` |
@@ -75,7 +76,7 @@ of exceptions is in
 | `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`) |
 | `private_key_pem` | high | a `-----BEGIN ... PRIVATE KEY-----` header followed by a key body |
 | `public_env_secret` | high | `API_KEY`/`SECRET`/`TOKEN`/`PASSWORD` behind `NEXT_PUBLIC_` or `VITE_` |
-| `new_function_call` | high | `new Function(...)`, outside Python and the compiled languages |
+| `new_function_call` | high | `new Function(...)`, outside Python, the compiled and the JVM languages |
 | `fstring_sql` | med | a Python f-string query that interpolates a value (`WHERE id = {uid}`) |
 | `concat_sql` | med | `.execute("SELECT ... +` |
 | `template_literal_sql` | med | a JS/TS template literal with `SELECT`+`FROM` or `UPDATE`+`SET` and an interpolation |
@@ -99,6 +100,8 @@ source with comments and strings masked out, so text describing a call does not
 fire. Vendor key shapes match anywhere, comments included, because a real key in
 a comment is still a leak. Prose, generated and vendored files are scanned for the secret
 kinds only, and placeholder values (`<your key>`, `changeme`, `${}`) are skipped.
+So are values that name a setting, a message or a format
+(`"invalidPasswordMessage"`, `"db.password"`, a URN).
 The full rules per kind are in
 [architecture/security.md](../architecture/security.md#matching-rules).
 

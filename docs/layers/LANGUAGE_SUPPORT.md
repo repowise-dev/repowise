@@ -80,7 +80,9 @@ definitions outside the repo and dynamic program calls are entry paths the
 repository graph cannot observe. The one COBOL claim is a paragraph that
 nothing names and nothing falls through into, at low confidence and never
 deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name.
+also reaches classes by name. Apex methods are judged too: a method is
+reported when no live Apex file, markup, flow, metadata record or project
+config names it.
 
 The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
 `repowise-grammars` wheel that installs with repowise, so nothing downloads at
@@ -167,6 +169,7 @@ it reaches, and a `kind`.
 | Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
 | JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
 | Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
 
 Java rows carry the fully qualified type (`java.lang.Thread`,
 `javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
@@ -179,6 +182,36 @@ are not read for these references.
 Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
 `annotation` and `extends` rows name it, so a reader that counts calls filters on
 `kind`.
+
+A C# `using` names a namespace, so a packaged catalog says which types each
+namespace holds. It covers .NET Framework 4.8, .NET Standard 2.0 and 2.1, .NET,
+ASP.NET Core and Windows desktop 6 to 11, EF Core 6 to 11 and EF 6, read from
+Microsoft's MIT-licensed reference packages, which the header of
+`ingestion/resolvers/dotnet/_data/types.json.gz` lists with their versions.
+
+- A generic type is written with its arity, as the CLR spells it
+  (`System.Collections.Generic.List`1`), since `Task` and `Task<T>` are two
+  types. An attribute keeps its full name (`[Authorize]` is
+  `AuthorizeAttribute`), and a nested type its outer one
+  (`System.Environment.SpecialFolder`).
+- `package` is the type's namespace. `external_node` is the node of the `using`
+  that brought it in (`external:nuget:Microsoft.EntityFrameworkCore` when a
+  `<PackageReference>` matches), empty where no `using` did.
+- An instance call is recorded only when the type or a base below
+  `System.Object` declares a method of that name taking that many arguments, so
+  an extension method (`list.Where(...)`) is not shown as the type's own. One
+  with the same name and argument count as a method of the type is.
+- A variable with no type written (`var x = Get()`, `x => ...`) has no
+  instance-call rows. `var x = new X()` is typed.
+- A name two imported namespaces hold, and a name from a package outside the
+  catalog, gets no row. A package type binds through an alias, `using static` or
+  its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web
+  API 2 are such packages.
+- Receivers typed `Task`, `Type`, `Uri`, `Guid`, `DateTime`, `Stream` and a few
+  other framework types have no instance-call rows, nor do C# keyword types
+  (`string.Join`), `new()` with no type name, field paths (`this.x.M()`) and
+  calls through `global::`.
+- Razor and Blazor files (`.cshtml`, `.razor`), VB.NET and F# are not read.
 
 ## Beyond code files
 
@@ -362,7 +395,8 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
 ### Known gaps
 
 - Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
+  Thymeleaf) yield no import edges. Dead code still counts a name one of them
+  writes as a possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
 - Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
   unused-export pass is off for both.
 - Razor has no import edges.

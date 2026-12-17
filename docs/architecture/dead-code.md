@@ -19,6 +19,7 @@ a path says otherwise.
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
+| `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
@@ -93,7 +94,11 @@ Filename split on `. _ -`; directory segments matched whole.
 | `bootstrap` | `bootstrap`, `startup`, `entrypoint` | `bootstrap` |
 | `database` | `database`, `db`, `schema`, `seed`, `seeds`, `migration`, `migrations`, `datastore`, `sqlite` | `database`, `db`, `migrations` |
 | `script` | none | `scripts`, `bin`, `tasks` |
-| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `www` |
+| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `_static`, `www`, `wwwroot`, `webcontent`, `staticresources` |
+
+A `.js` or `.mjs` file under `src/main/resources/` or `src/main/webapp/` (or a
+Kotlin Multiplatform `src/<target>Main/resources/`) is an `asset` too: the
+build copies it into the jar or war as it is.
 
 Excluded on purpose: broad names (`app`, `main`, `index`, `core`, `base`,
 `util`) would cap ordinary modules, and `assets` is the bundled-source
@@ -248,6 +253,16 @@ The code decides. Read the named modules when a list here disagrees.
   index imports by path (a generated registry index, for example) is capped at
   `0.30` with an evidence line naming the import. Its unused exports keep their
   own confidence.
+- **Templates no grammar reads** (`.ftl`, `.jsp`, `.erb`, `.haml`, `.twig`,
+  `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
+  `ingestion/traverser.py`). Their identifiers count as names in an unindexed
+  file, so an export one of them writes is capped at `0.40` with that file in
+  the evidence. They are listed without a cap and read before the other
+  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
+  names it, unless every importer leaves out the file extension, which only a
+  bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
+  indexed, so the name-occurrence search covers the names they write.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,

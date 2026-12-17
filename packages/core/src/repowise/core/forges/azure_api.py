@@ -18,13 +18,14 @@ from urllib.parse import quote
 
 import httpx
 
+from . import rest
 from .rest import ForgeApi, ForgeApiError
 
 #: Azure refuses an edit of another account's comment. The status it uses is
 #: not documented, so 400 counts too. Ceiling: a 400 for another reason would
 #: post a second thread, and the comment's size (a capped list of findings)
 #: stays far below the one limit Azure checks.
-NOT_OURS = frozenset({400, 403, 404})
+NOT_OURS = rest.NOT_OURS | {400}
 #: A thread posted closed never holds up a "check for comment resolution" policy.
 _CLOSED = 4
 _TEXT = 1

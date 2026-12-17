@@ -782,7 +782,7 @@ migration.
 |---|---|---|
 | `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
 
-| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
+| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds. A test run more than once is one entry, failed when any attempt failed, with the median duration of the attempts that ran; subtests are inside their parent's time and are not stored |
 | `jest-json` | `jest --json --outputFile=jest.json`, `vitest run --reporter=json --outputFile=vitest.json` | each test's `ancestorTitles` and `title`, its `duration` in milliseconds and its `status`; a `pending`, `todo` or `skipped` test is stored as skipped with no duration |
 
 - A Maven or Gradle report directory, one file per test class, is one run:
@@ -833,7 +833,7 @@ migration.
 - A single report that declares a document type is refused.
 - Timing is not exact evidence: a test's time includes its fixtures. A fixture
   shared by a class or module runs inside the first test that needs it, so the
-  first test of each `classname` is stored with `first_in_class`. A test run
+  first test of each `classname` that ran is stored with `first_in_class`. A test run
   again in one report (a rerun plugin) keeps its first attempt; the rest are
   counted as `duplicate`.
 - `--commit` is required; the report records none. Captured output,
@@ -1214,7 +1214,8 @@ and its rows never rank against code changed since.
 - The statement's id is `queryid` as 16 hex digits, or a digest of the text
   when the export leaves `queryid` out. Rows of one statement for several
   users or databases add up to one entry; their mean is the summed time over
-  the summed calls. Planning time is not read.
+  the summed calls, and `rows` is unknown when any of them has no readable
+  count. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored up to 4 KB (4,096 characters, enough to read a

@@ -41,8 +41,13 @@ def test_the_new_kinds_are_on_by_default_with_versioned_types():
 
 
 def test_a_new_security_finding_is_introduced_once():
-    before = _repo({"k1": ["aws_key", "high", "a.py", 3]})
-    after = _repo({"k1": ["aws_key", "high", "a.py", 9], "k2": ["eval_call", "high", "b.py", 4]})
+    before = _repo({"k1": ["aws_key", "high", "a.py", 3, "c-aws_key"]})
+    after = _repo(
+        {
+            "k1": ["aws_key", "high", "a.py", 9, "c-aws_key"],
+            "k2": ["eval_call", "high", "b.py", 4, "c-eval_call"],
+        }
+    )
     found = repo_occurrences(before, after)
     assert found == [
         (
@@ -65,7 +70,7 @@ def test_a_new_security_finding_is_introduced_once():
 
 def test_a_scanner_bump_or_a_capped_set_is_not_findings_appearing():
     before = _repo({})
-    after = _repo({"k2": ["eval_call", "high", "b.py", 4]})
+    after = _repo({"k2": ["eval_call", "high", "b.py", 4, "c-eval_call"]})
     bumped = {**after, "security": {**after["security"], "version": 11}}
     assert repo_occurrences(before, bumped) == []
     capped = {**before, "security": {"basis": "capped", "version": 10}}
@@ -81,8 +86,35 @@ def test_a_new_high_health_finding_is_a_regression_with_its_function():
 
 
 def test_component_rules_never_read_the_repository_row():
-    after = _repo({"k2": ["eval_call", "high", "b.py", 4]})
+    after = _repo({"k2": ["eval_call", "high", "b.py", 4, "c-eval_call"]})
     assert diff_snapshots({REPO_ROW: _repo()}, {REPO_ROW: after}) == []
+
+
+def test_a_finding_that_moved_with_its_file_is_not_new():
+    before = _repo(
+        {"k1": ["eval_call", "high", "a.py", 3, "c1"]},
+        {"hf_1": ["complexity", "high", "a.py", "handle"]},
+    )
+    after = _repo(
+        {
+            "k2": ["eval_call", "high", "b.py", 3, "c1"],
+            "k3": ["eval_call", "high", "b.py", 9, "c2"],
+        },
+        {
+            "hf_2": ["complexity", "high", "b.py", "handle"],
+            "hf_3": ["complexity", "high", "b.py", "other"],
+        },
+    )
+    # What the edit added to the moved file still fires.
+    moved = repo_occurrences(before, after, {"a.py": "b.py"})
+    assert [subject for _k, _c, subject, _ev in moved] == ["k3", "finding:hf_3"]
+    # With no rename between the two, or the original still there (a copy), all are new.
+    assert len(repo_occurrences(before, after)) == 4
+    kept = _repo(
+        {**before["security"]["findings"], **after["security"]["findings"]},
+        {**before["health"]["findings"], **after["health"]["findings"]},
+    )
+    assert len(repo_occurrences(before, kept, {"a.py": "b.py"})) == 4
 
 
 def test_band_drops_only_out_of_the_green_and_only_in_production():
@@ -96,13 +128,40 @@ def test_band_drops_only_out_of_the_green_and_only_in_production():
         "new.py": 2.0,
     }
     origins = {p: "production" for p in current} | {"t/test_a.py": "test"}
-    found = {s: ev for _k, _c, s, ev in band_drops(previous, current, origins)}
+    found = {s: ev for _k, _c, s, ev in band_drops(previous, current, origins, "fair")}
     # good -> fair fires; excellent -> good stays green; a test file, an
     # improvement and a file new since the earlier scores do not.
     assert set(found) == {"band:a.py", "band:c.py"}
     assert found["band:a.py"]["previous_band"] == "good" and found["band:a.py"]["band"] == "fair"
     assert found["band:a.py"]["severity"] == "low"
     assert found["band:c.py"]["band"] == "at_risk" and found["band:c.py"]["severity"] == "high"
+
+
+def test_a_band_drop_fires_at_needs_work_or_worse_by_default():
+    previous = {"fair.py": 8.0, "needs.py": 8.0, "risk.py": 8.0, "slid.py": 6.0}
+    current = {"fair.py": 6.0, "needs.py": 5.0, "risk.py": 3.0, "slid.py": 5.0}
+    origins = dict.fromkeys(current, "production")
+
+    def fired(*threshold):
+        return [ev["file"] for _k, _c, _s, ev in band_drops(previous, current, origins, *threshold)]
+
+    # A file that slid to Fair unannounced still fires when it reaches Needs work.
+    assert fired() == ["needs.py", "risk.py", "slid.py"]
+    assert fired("fair") == ["fair.py", "needs.py", "risk.py", "slid.py"]
+    assert fired("at_risk") == ["risk.py"]
+
+
+@pytest.mark.parametrize("value", ["good", "Fair", "", 5, ["fair"], True])
+def test_an_unknown_regression_band_keeps_the_default_and_is_named(tmp_path, value):
+    from repowise.core.events.store import load_event_settings
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        json.dumps({"events": {"health_regression_band": value}}), encoding="utf-8"
+    )
+    settings = load_event_settings(tmp_path)
+    assert settings.health_regression_band == "needs_work"
+    assert [e.split(":")[0] for e in settings.errors] == ["events.health_regression_band"]
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +425,125 @@ async def test_a_kind_switched_off_stores_nothing(repo_db, monkeypatch):
     assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
     await _seed(factory, [_security(repo_id, "app/cfg.py", "eval_call", "high", 7, "eval(y)")])
     assert await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=1)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("config", "bands"),
+    [("", []), ("events:\n  health_regression_band: fair\n", ["fair"])],
+)
+async def test_the_configured_band_decides_what_is_stored(repo_db, monkeypatch, config, bands):
+    factory, repo_id, root = repo_db
+    (root / ".repowise" / "config.yaml").write_text(config, encoding="utf-8")
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/a.py", "production"),
+            _health_snapshot(repo_id, {"app/a.py": 8.0}, t0),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, "a" * 40, monkeypatch, t0) == []
+    await _seed(factory, [_health_snapshot(repo_id, {"app/a.py": 6.0}, t0 + timedelta(hours=1))])
+    events = await _snapshot(factory, repo_id, "b" * 40, monkeypatch, t0 + timedelta(hours=2))
+    assert [e.evidence["band"] for e in events] == bands
+
+
+def _renamed_in_git(root, top):
+    """The commits before and after ``app/old.py`` is renamed ``app/new.py``, in a repo at *top*."""
+    import subprocess
+
+    def git(*args):
+        ident = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        done = subprocess.run(
+            ["git", *ident, *args], cwd=top, check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    def commit():
+        git("add", "--", str(root / "app"))
+        git("commit", "-qm", "change")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    git("config", "diff.relative", "true")  # a user's setting never changes the answer
+    (root / "app").mkdir()
+    (root / "app" / "old.py").write_text("def run(x):\n    return eval(x)\n", encoding="utf-8")
+    first = commit()
+    (root / "app" / "old.py").rename(root / "app" / "new.py")
+    return first, commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("score", "severity", "fired"),
+    [
+        (8.0, "critical", []),
+        (5.0, "critical", [("band_drop", "app/new.py", "good", "needs_work")]),
+        # No tracked finding moved, so the score alone has to look the rename up.
+        (5.0, "low", [("band_drop", "app/new.py", "good", "needs_work")]),
+    ],
+)
+async def test_a_renamed_file_regresses_only_when_its_health_fell(
+    repo_db, monkeypatch, score, severity, fired
+):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import HealthFinding
+
+    factory, repo_id, root = repo_db
+    first, second = _renamed_in_git(root, root)
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    await _seed(
+        factory,
+        [
+            _health_file(repo_id, "app/old.py", "production"),
+            _health_file(repo_id, "app/new.py", "production"),
+            _health_snapshot(repo_id, {"app/old.py": 7.5}, t0),
+            _health_finding(repo_id, "hf_old", "app/old.py", severity),
+        ],
+    )
+    assert await _snapshot(factory, repo_id, first, monkeypatch, t0) == []
+
+    async with get_session(factory) as session:
+        await session.execute(
+            update(HealthFinding).values(file_path="app/new.py", public_id="hf_new")
+        )
+    later = t0 + timedelta(hours=1)
+    await _seed(factory, [_health_snapshot(repo_id, {"app/new.py": score}, later)])
+    events = await _snapshot(factory, repo_id, second, monkeypatch, later)
+    got = [
+        (e.evidence["reason"], e.evidence["file"], e.evidence["previous_band"], e.evidence["band"])
+        for e in events
+    ]
+    assert got == fired
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("below_top_level", [False, True])
+async def test_a_git_rename_does_not_introduce_its_finding_again(
+    repo_db, monkeypatch, below_top_level
+):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import SecurityFinding
+
+    factory, repo_id, root = repo_db
+    first, second = _renamed_in_git(root, root.parent if below_top_level else root)
+    await _seed(factory, [_security(repo_id, "app/old.py", "eval_call", "high", 2, "eval(x)")])
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    assert await _snapshot(factory, repo_id, first, monkeypatch, t0) == []
+
+    async with get_session(factory) as session:
+        await session.execute(update(SecurityFinding).values(file_path="app/new.py"))
+    assert await _snapshot(factory, repo_id, second, monkeypatch, t0 + timedelta(hours=1)) == []
+
+    # The next run reads the moved finding as the one it already held.
+    await _seed(factory, [_security(repo_id, "app/new.py", "eval_call", "high", 9, "eval(y)")])
+    later = await _snapshot(factory, repo_id, "c" * 40, monkeypatch, t0 + timedelta(hours=2))
+    assert [(e.kind, e.evidence["line"]) for e in later] == [("security_finding_introduced", 9)]
 
 
 # ---------------------------------------------------------------------------

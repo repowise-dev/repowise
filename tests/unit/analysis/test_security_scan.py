@@ -2529,3 +2529,201 @@ class TestPlaceholderProviderKeys:
     def test_a_random_key_keeps_its_severity_in_a_test_file(self, key: str) -> None:
         found = scan_source("tests/test_billing.py", f'KEY = "{key}"\n')
         assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "high")]
+
+
+class TestValueNamesSomething:
+    """A keyword's value that names a message, a setting or a format is no credential."""
+
+    @staticmethod
+    def _found(source: str, path: str = "src/main/java/com/x/C.java") -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # The constant's own words, in a message key, an element or a header name.
+            'static final String INVALID_PASSWORD = "invalidPasswordMessage";\n',
+            'static final String NOTMATCH_PASSWORD = "notMatchPasswordMessage";\n',
+            'static final String COULD_NOT_OBTAIN_TOKEN = "couldNotObtainTokenMessage";\n',
+            'static final String RESPONSE_TOKEN = "SpnegoResponseToken";\n',
+            'String REQUESTED_TOKEN = "RequestedSecurityToken";\n',
+            'public const string IsApiKey = "Acme-IsApiKey";\n',
+            # A settings path.
+            'static final String DB_PASSWORD = "db.password";\n',
+            'static final String STORE_PASSWORD = "config.source.keystore.kc-default.password";\n',
+            'static final String INCLUDE_IN_ACCESS_TOKEN = "lightweight.claim";\n',
+            'String accessKey = "management.endpoint.%s.access".formatted(id);\n',
+            # A type, a format id, a URI.
+            'static final String TOKEN_TYPE_LOGOUT_TOKEN = "logout+jwt";\n',
+            'static final String FORMAT_ID_TOKEN = "http://openid.net/specs/connect-core-1_0.html#IDToken";\n',
+            'static final String SUBJECT_TOKEN = "urn:ietf:params:oauth:token-type:access_token";\n',
+            'public const string ResetPassword = "Acme.Users.ResetPassword";\n',
+            'public const string AuthToken = "Twilio.AuthToken";\n',
+            'private const string DisplayToken = "_Display";\n',
+            "const DATA_API_KEY = '.data-api';\n",
+            "const PANEL_ACCESS_KEY = 'acme-free-panel-access-v1';\n",
+            # A value the page fills in, or shows in a secret's place.
+            '<script data-client-token="@Model.Script.ClientToken"></script>\n',
+            '<div data-antiforgery-token="@tokenSet.RequestToken"></div>\n',
+            '<form asp-route-token="@Context.Request.Query["token"]">\n',
+            'var accentToken = "var(--accent, #61a8ff)";\n',
+            "const REDACTED_LINK_TOKEN = '[link removed]';\n",
+            'private const string IdToken = "[GTM_ID]";\n',
+            'builder.Password = "(removed)";\n',
+            'const string CacheBusterToken = "%CACHE_BUSTER%";\n',
+            'String password = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";\n',
+            'private const string PrivateDataToken = "PrivateData";\n',
+            'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',
+            'static final String THIRD_PARAM_TOKEN = "&client_secret=";\n',
+            'String token = "license-provenance-" + id + ".json";\n',
+            'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
+            "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
+            'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
+            # A message and a slot a tool fills in.
+            'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
+            'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
+            '<replacefilter token="#version#" value="1"/>\n',
+            '<replacefilter token="&lt;!-- Insert resources here --&gt;" value="1"/>\n',
+        ],
+    )
+    def test_a_name_is_not_reported(self, source: str) -> None:
+        assert self._found(source) == []
+
+    @pytest.mark.parametrize("path", ["src/C.java", "src/app.py", "src/app.js", "src/App.cs"])
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'KEY_PASSWORD = "jgroups-password".toCharArray()\n',
+            'PASSWORD = "Password1!"\n',
+            'DEFAULT_PASSWORD = "correctHorseBattery"\n',
+            'STORE_PASSWORD = "mysuperstrongstorepassword"\n',
+            'password = "hunter.two.three"\n',
+            'password = "my secret horse battery staple pony"\n',
+            'API_TOKEN = "KqZmXvPlTrWnBc"\n',
+            'API_TOKEN = "correctHorseBattery"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/T0Zq8RkT2/mWx9pL4vN7bY3"\n',
+            'CLAIM_TOKEN = "Zq8RkT2mWx9pL4v"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/7f3a/92e1/4b6d/8c20"\n',
+            'PASSWORD = "oak and river cloud amber stone 8Qv2#N4r"\n',
+            'PASSWORD = "p9!{salt}!q5"\n',
+            'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
+            'PASSWORD = "correct horse and battery staple pony"\n',
+            'API_TOKEN = "yirvkqzarvwtqkmwncxz+gqtmvrxzypqkdjcxmnpw"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/93570482/41862753"\n',
+            'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
+        ],
+    )
+    def test_a_credential_stays_high(self, source: str, path: str) -> None:
+        assert [severity for _kind, severity in self._found(source, path)] == ["high"]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'ADMIN_USER_PASSWORD = "myAdminUserPassword"\n',
+            'newPassword = "newPasswordString"\n',
+            'USER_PROPERTY_CHANGE_PASSWORD = "forcePassword"\n',
+            'API_TOKEN = "productionAccessKey"\n',
+            'PM27086_ResetInputPassword = "pm-27086-reset-input-password"\n',
+            'ClientHashedPassword = "password_hash_b64"\n',
+            'OPTION_PASSWORD = "send-mail-password"\n',
+            'SESSIONCONFIGTOKEN = "sessionconfigurationdata"\n',
+            'COOKIE_SECRET = "OceanBisonCactusSunset"\n',
+            # A vendor's public client key.
+            'POSTHOG_API_KEY = "phc_' + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo" + '"\n',
+        ],
+    )
+    def test_a_value_that_could_be_either_rates_low(self, source: str) -> None:
+        assert [severity for _kind, severity in self._found(source)] == ["low"]
+
+
+    def test_a_password_read_from_a_command_is_not_one(self) -> None:
+        source = """DB_PASSWORD="$(grep -oP 'PASSWORD=["]?\\K' .env)"\n"""
+        assert self._found(source, "setup.sh") == []
+
+    @pytest.mark.parametrize(("name", "severity"), [("TEST_FAKE_KEY", "low"), ("SIGNING_KEY", "high")])
+    def test_a_pem_key_named_as_a_fake_rates_low(self, name: str, severity: str) -> None:
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+        source = f'const {name}: &str = "-----BEGIN PRIVATE ' + f'KEY-----\n{body}\n";\n'
+        assert self._found(source, "src/keys.rs") == [("private_key_pem", severity)]
+
+    def test_a_password_in_a_markup_comment_is_an_example(self) -> None:
+        user = '<User name="a" password="Tr0ub4dor&amp;3x"/>\n'
+        assert self._found(f"<!-- {user}{user}-->\n", "data/users.xml") == []
+        assert self._found(f"<!-- demo -->\n{user}", "data/users.xml") == [
+            ("hardcoded_password", "high")
+        ]
+
+    def test_a_comment_marker_in_a_string_hides_nothing(self) -> None:
+        source = 'const a = "<!--";\nconst API_TOKEN = "q2Yv2HX3Qe0kz7grP4x9fVBM";\nconst b = "-->";\n'
+        assert self._found(source, "src/App.vue") == [("hardcoded_secret", "high")]
+
+    def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
+        # A nested repeat over letters made this take seconds.
+        assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
+
+
+class TestConstantCommands:
+    """A command written out in full is listed low: nothing from outside reaches it."""
+
+    _IMPORT = 'import { execSync } from "child_process";\n'
+
+    def _severities(self, call: str, path: str = "src/run.ts") -> list[str]:
+        return [f["severity"] for f in scan_source(path, self._IMPORT + call)]
+
+    @pytest.mark.parametrize(
+        "call",
+        ["execSync('ps x');\n", 'execSync(\n  "yarn build",\n  { cwd });\n', "execSync(`git status`);\n",
+         "execSync(/* routine */ 'git status');\n"],
+    )
+    def test_a_constant_command_is_low(self, call: str) -> None:
+        assert self._severities(call) == ["low"]
+
+    def test_many_comments_before_a_variable_are_read_in_linear_time(self) -> None:
+        assert self._severities("execSync(" + "/*a*/" * 200 + "cmd);\n") == ["high"]
+
+    @pytest.mark.parametrize(
+        "call",
+        ["require('child_process').execSync(cmd);\n", "execSync(cmd);\n", "execSync('ls ' + dir);\n",
+         "execSync('ls $DIR');\n", "execSync(`ls ${dir}`);\n"]
+    )
+    def test_a_built_command_stays_high(self, call: str) -> None:
+        assert self._severities(call) == ["high"]
+
+
+class TestJvmCalls:
+    """Java, Kotlin and Scala run source text only through a script engine."""
+
+    @staticmethod
+    def _lines(source: str, kind: str, path: str = "src/Run.java") -> list[int]:
+        return [f["line"] for f in scan_source(path, source) if f["kind"] == kind]
+
+    def test_script_engine_eval_is_reported_and_its_declarations_are_not(self) -> None:
+        source = (
+            "import javax.script.*;\n"
+            "class Run {\n"
+            "  @Override public Object eval(Bindings b) { return engine.eval(code, b); }\n"
+            "  Object run() { return eval(bindings); }\n"
+            "}\n"
+        )
+        assert self._lines(source, "eval_call") == [3, 4]
+        wrapped = "claim = script.eval(bindings);\nGroovyUtil.eval(code);\n"
+        assert self._lines(wrapped, "eval_call") == [1, 2]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [("src/C.kt", "fun eval(x: Int) = x\n"), ("src/C.scala", "def eval(x: Int): Int = x\n")],
+    )
+    def test_a_function_below_an_import_is_a_declaration(self, path: str, line: str) -> None:
+        assert self._lines("import javax.script.ScriptEngine\n" + line, "eval_call", path) == []
+
+    @pytest.mark.parametrize("path", ["src/Calc.java", "src/Calc.kt", "src/Calc.scala"])
+    def test_another_types_eval_is_not_a_script(self, path: str) -> None:
+        source = "Result r = redis.eval(script, keys);\npublic Result eval(int id);\neval(x);\n"
+        assert self._lines(source, "eval_call", path) == []
+
+    def test_new_function_is_the_projects_own_type(self) -> None:
+        assert self._lines("Function f = new Function();\n", "new_function_call") == []
+
+    def test_a_weak_hash_helper_is_reported_where_it_is_used(self) -> None:
+        source = "private static String md5(final String s) {\n  return null;\n}\nvar h = md5(s);\n"
+        assert self._lines(source, "weak_hash") == [4]

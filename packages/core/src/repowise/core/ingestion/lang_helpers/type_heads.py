@@ -9,7 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import fsharp_type_name, node_text
 from ..language_data import get_builtin_types
-from ..models import TypeMention
+from ..models import TypeMention, TypeMentionKind
 from ..type_names import is_resolvable_type_name, scoped_type_segments
 
 _PARAM_ORIGIN_BY_ANCESTOR: dict[str, str] = {
@@ -848,9 +848,128 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# C# type mentions (unfiltered, for ``ParsedFile.type_mentions``)
+# ---------------------------------------------------------------------------
+
+_CSHARP_MENTION_KINDS: dict[str, TypeMentionKind] = {
+    "object_creation_expression": "new",
+    "attribute": "annotation",
+    "base_list": "extends",
+    "primary_constructor_base_type": "extends",
+}
+
+
+def _csharp_written_type(type_node: Node, src: str) -> str | None:
+    """The type a C# type expression names, as written with each generic arity:
+    ``List`1`` for ``List<int>[]``, ``A.B`1.C`` for ``A.B<T>.C``. None for a
+    keyword type, ``var``, a tuple or a function pointer."""
+    node = _csharp_unwrap_modifiers(type_node)
+    if node is None:
+        return None
+    kind = node.type
+    if kind == "identifier":
+        return node_text(node, src)
+    if kind == "generic_name":
+        name, arguments = node.children[0], node.children[-1]
+        # ``typeof(Dictionary<,>)`` lists no argument, only the commas.
+        count = sum(1 for c in arguments.children if c.type == ",") + 1
+        return f"{node_text(name, src)}`{count}"
+    if kind == "alias_qualified_name":  # ``global::System``, ``Alias::Type``
+        name = node.child_by_field_name("name")
+        written = _csharp_written_type(name, src) if name is not None else None
+        return f"{node_text(node.children[0], src)}::{written}" if written else None
+    if kind != "qualified_name":
+        return None
+    parts = (node.child_by_field_name("qualifier"), node.child_by_field_name("name"))
+    written = [_csharp_written_type(part, src) if part is not None else None for part in parts]
+    return None if None in written else ".".join(filter(None, written))
+
+
+def _csharp_member_path(head: Node, src: str) -> str | None:
+    """The dotted path *head* starts (``HttpContext.Current`` in
+    ``HttpContext.Current.Clear()``), None when only a call follows the head:
+    the call site records that one."""
+    names = [node_text(head, src)]
+    if not names[0].removeprefix("global::")[:1].isupper():
+        return None
+    parent = head.parent
+    while parent is not None and parent.type == "member_access_expression":
+        name = parent.child_by_field_name("name")
+        names.append(node_text(name, src) if name is not None else "")
+        parent = parent.parent
+    # An argument's parent is an ``argument``, so this is the called path.
+    if parent is not None and parent.type == "invocation_expression":
+        names.pop()
+    plain = all(n.isidentifier() for n in (names[0].replace("::", ""), *names[1:]))
+    return ".".join(names) if len(names) > 1 and plain else None
+
+
+def _csharp_hides_a_type(node: Node, src: str) -> bool:
+    """Whether the variable *node* declares must not be read as a type, or as
+    typed: it writes no type, or is spelled as a type other than its own could be.
+
+    A field is a symbol and left out. ``var x = new X()`` writes its type.
+    """
+    owner = node.parent
+    if owner is None or owner.type == "local_function_statement":
+        return True
+    holder = owner
+    if owner.type == "variable_declarator" and owner.parent is not None:
+        holder = owner.parent
+        if holder.parent is not None and holder.parent.type.endswith("field_declaration"):
+            return False
+    written = _csharp_declared_type(owner, holder)
+    if written is None:
+        return True
+    name = node_text(node, src)
+    return name[:1].isupper() and _csharp_written_type(written, src) != name
+
+
+def _csharp_declared_type(declarator: Node, holder: Node) -> Node | None:
+    """The type *holder* writes for *declarator*, for ``var`` the one its ``new X()`` builds."""
+    written = holder.child_by_field_name("type")
+    if written is None or written.type != "implicit_type":
+        return written
+    built = next((c for c in declarator.children if c.type == "object_creation_expression"), None)
+    return built.child_by_field_name("type") if built is not None else None
+
+
+def csharp_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
+    """Every type a C# file names, each type parameter it declares
+    (``parameter``), each member path starting with a capital (``member``) and
+    each local name a type could be misread from (``variable``)."""
+    captured = (
+        (node, capture)
+        for match in matches
+        for capture in ("param.type", "type.mention", "type.param", "type.head", "type.var")
+        for node in match.get(capture, ())
+    )
+    read = (_csharp_mention(node, capture, src) for node, capture in captured)
+    return list(dict.fromkeys(mention for mention in read if mention is not None))
+
+
+def _csharp_mention(node: Node, capture: str, src: str) -> TypeMention | None:
+    line = node.start_point[0] + 1
+    if capture == "type.param":
+        return TypeMention(node_text(node, src), line, "parameter")
+    if capture == "type.var":
+        hides = _csharp_hides_a_type(node, src)
+        return TypeMention(node_text(node, src), line, "variable") if hides else None
+    if capture == "type.head":
+        path = _csharp_member_path(node, src)
+        return TypeMention(path, line, "member") if path else None
+    name = _csharp_written_type(node, src)
+    parent = node.parent.type if node.parent is not None else ""
+    if parent == "constant_pattern":  # ``x is Uri``: a type or a constant
+        return TypeMention(name, line, "member") if name else None
+    return TypeMention(name, line, _CSHARP_MENTION_KINDS.get(parent, "type")) if name else None
+
+
 #: Per-language extractor of ``ParsedFile.type_mentions``; a language absent
 #: here records none.
 TYPE_MENTION_EXTRACTORS: dict[str, Callable[[list[dict], str], list[TypeMention]]] = {
+    "csharp": csharp_type_mentions,
     "java": java_type_mentions,
 }
 

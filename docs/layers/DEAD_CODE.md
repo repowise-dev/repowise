@@ -44,7 +44,8 @@ In the dashboard, open the **Dead code** view of a repository.
 | `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
 
 Methods, fields, properties and enum members are never reported as unused
-exports, because they are reached through their container. `unused_internal`
+exports, because they are reached through their container. Apex methods are
+the exception, see [Salesforce Apex](#salesforce-apex). `unused_internal`
 is withheld from the dashboard and default MCP responses because its precision
 is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
 for it with `--include-internals` or `include_internals=True`.
@@ -65,8 +66,10 @@ deadness is. It starts from a base value per kind and can only be lowered.
 
 Caps then pull a finding down to the review tier (`0.40`) when there is a
 runtime loader in the same directory, a path that looks like config or
-bootstrap code, the export's name written somewhere else in the repository, or
-the name in a file Repowise could not index. An unreachable file stays at
+bootstrap code, the export's name written somewhere else in the repository,
+the name in a file Repowise could not index (a JSP, FreeMarker, ERB, Twig or
+Handlebars template, for example), or a browser script kept with server
+templates. An unreachable file stays at
 `0.50` or below when production code writes its name, or when its language
 resolves some imports to no file (see
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps)). Each cap adds an
@@ -100,15 +103,24 @@ tier unless you ask for it.
 ### `safe_to_delete`
 
 A finding is deletion-ready (the CLI's "Ready?" column) only when none of the
-blockers below applies. Each blocker that fires adds an evidence line, and
-none changes confidence or tier. In practice `safe_to_delete` means "an unused
+blockers below applies. Each blocker adds an evidence line. The path and
+template blockers also cap confidence at `0.40`, and the others leave
+confidence and tier as they are. In practice `safe_to_delete` means "an unused
 export with strong evidence".
 
 - **Kind:** unreachable files, zombie packages and unused internals are never
   deletion-ready.
 - **Confidence** below `0.7`.
 - **Runtime-load path:** config, environment, bootstrap, database, script,
-  served-asset or Salesforce Aura bundle paths.
+  served-asset or Salesforce Aura bundle paths. Served assets are files under
+  `public/`, `static/`, `_static/`, `www/`, `wwwroot/`, `WebContent/` or
+  `staticresources/`, and `.js` and `.mjs` files under `src/main/resources/` or `src/main/webapp/`.
+- **Loaded by a template:** a server template names the export, or the file is
+  a browser script in or below a folder that holds a template, as in a theme.
+  A page can load such a script by URL. A browser script is a `.js` or `.mjs`
+  file that a module imports by its full name (`./auth.js`). TypeScript, JSX
+  and scripts imported as `./auth` go through a build that reads every use, so
+  this rule leaves them alone.
 - **Docs or example code:** a docs build can include a file by path.
 - **Export only:** the symbol's own file uses it, so only the `export` is
   unneeded.
@@ -259,11 +271,44 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   matches.
 - Rust private items are never reported, because rustc's `dead_code` lint
   covers them.
-- Public methods and fields are not judged by any pass. Outside TypeScript and
-  JavaScript the same holds for public constants. `get_dead_code` says so in
-  `coverage`, and `repowise dead-code` prints the same line.
+- Public methods and fields are not judged by any pass, except Apex methods.
+  Outside TypeScript and JavaScript the same holds for public constants.
+  `get_dead_code` says so in `coverage`, and `repowise dead-code` prints the
+  same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
+
+### Salesforce Apex
+
+Apex has no imports, so a class is reached by name. Triggers, test classes,
+`global` and `webservice` members, entry annotations (`@AuraEnabled`,
+`@InvocableMethod`, `@RemoteAction`, `@future`, `@RestResource` and the `@Http`
+methods) and platform interfaces (`Schedulable`, `Queueable`,
+`Database.Batchable` and the like) are roots. A class is live when a live Apex
+file names it, any case, or when markup, a flow, a custom metadata record or a
+project config does (Visualforce, Aura, LWC `@salesforce/apex` imports,
+`Type.forName` strings). Access grants and package manifests are not uses.
+
+Apex calls a method by its written name, so methods are judged by the same
+name search. A public method is an unused export when no live file, metadata or
+config writes its name outside its declaration and no resolved call reaches it.
+A private method is an unused internal when its own file never writes its name.
+A Visualforce `{!total}` counts as a use of `getTotal()`.
+
+These methods are never judged:
+
+- constructors, `override` and `abstract` members, interface methods, `equals`,
+  `hashCode` and `toString`
+- functions of an anonymous-Apex script, and members with `@TestVisible`
+- non-private methods of a class with a platform ancestor, which may implement
+  that contract
+- non-private methods of a Visualforce controller no markup in the repository
+  names, since its page lives elsewhere
+
+A name a test writes is a use, so a method only tests call is not reported. The
+methods of a class file nothing live reaches are left to the class's finding. A
+callback name built at run time (`continuationMethod`) is not seen. No Apex
+finding is deletion-ready.
 
 For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 
