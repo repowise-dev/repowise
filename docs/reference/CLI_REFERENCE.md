@@ -1558,10 +1558,11 @@ repowise events --since 7d --kind bus_factor_drop
 | Kind | Fires when | Evidence |
 |------|------------|----------|
 | `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
-| `health_regression` | A production file drops a band into Fair, Needs work or At risk, or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `health_regression` | A production file drops a band into Needs work or At risk (`events.health_regression_band` sets the mildest band that fires), or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
 | `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
 
 - Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- A finding in a file that git reports as renamed between the two runs is not a new one, and the file's score is compared with the one at its old path.
 - Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
 - `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.

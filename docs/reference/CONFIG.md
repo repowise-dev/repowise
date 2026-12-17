@@ -48,6 +48,13 @@ whether it or the file wins.
 > file. `repowise doctor --repair` resets bad values to their defaults (except
 > under `decisions:` and the provider selection, where it names the command).
 
+> **Git Bash on Windows.** The shell rewrites a POSIX path argument such as
+> `/app` into a path under the Git install (`C:/Program Files/Git/app`) before
+> repowise starts, so the file keeps a path nobody typed. `config set` prints
+> a one-line warning naming the fix when it sees one; run the command as
+> `MSYS_NO_PATHCONV=1 repowise config set ...`, or from PowerShell or cmd, to
+> store the path as typed.
+
 ```yaml
 provider: anthropic
 model: claude-haiku-5-5
@@ -834,8 +841,9 @@ agent_provenance:
 | `kinds.dead_code_growth` | `true` |  | Record when dead code grows. |
 | `kinds.test_reach_drop` | `true` |  | Record when test reach drops. |
 | `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
-| `kinds.health_regression` | `true` |  | Record when a production file falls below good health or gains a high finding. |
+| `kinds.health_regression` | `true` |  | Record when a production file falls in health or gains a high finding. |
 | `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
+| `health_regression_band` | `needs_work` | `fair`, `needs_work`, `at_risk` | The mildest band a file's score must fall into to record health_regression. New high findings record it in any band. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 

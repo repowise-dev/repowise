@@ -55,7 +55,7 @@ _READ_NAMES = frozenset(
         # traversal: ignore rules, submodules, console scripts, test roots.
         # ``.gitattributes`` is not here: no graph step opens it.
         ".gitignore", ".gitmodules", ".repowiseignore",
-        "pytest.ini", "tox.ini",
+        "pytest.toml", ".pytest.toml", "pytest.ini", "tox.ini",
         "phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist", "ProjectVersion.txt",
         # JS / TS workspaces, entries, aliases, tool configs
         "plugin.json", "jsconfig.json", "pnpm-workspace.yaml",

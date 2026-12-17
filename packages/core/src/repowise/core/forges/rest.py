@@ -240,11 +240,12 @@ def edit_own_or_post(
 ) -> tuple[Any, bool]:
     """Edit the first of *candidates* this token may edit, or post a new comment.
 
-    The host decides which comment is ours, so no call has to name the
-    token's own account: only a comment's author may edit it, and an edit
-    refused with a status in *not_ours* moves on to the next candidate.
-    Anyone can post a comment that starts with the marker; the host refuses
-    our edit of it. *render* gets the candidate's body as the previous run, so
+    Anyone can post a comment that starts with the marker. Where only a
+    comment's author may edit it, the host decides which one is ours: an edit
+    refused with a status in *not_ours* moves on to the next candidate, and no
+    call has to name the token's own account. Where a privileged token may edit
+    other people's comments (GitLab), *candidates* must already be the token's
+    own. *render* gets the candidate's body as the previous run, so
     findings resolved since then are counted. Returns the answer and whether
     it was posted. A failure other than "not ours" raises.
     """
