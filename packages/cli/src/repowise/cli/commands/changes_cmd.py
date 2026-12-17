@@ -26,7 +26,7 @@ from repowise.cli.helpers import (
     run_async,
     silence_logs_for_machine_output_until_close,
 )
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_error, emit_json, emit_no_index, format_option
 
 if TYPE_CHECKING:
     from repowise.core.persistence.crud import ChangeFilter
@@ -36,14 +36,6 @@ def _repo_root(path: str | None) -> Path:
     target = resolve_command_target(path=path, no_workspace_flag=True)
     assert target.repo_path is not None
     return Path(target.repo_path).resolve()
-
-
-def _no_index(fmt: str = "table") -> None:
-    if fmt in ("json", "in-toto"):
-        emit_json({"error": "No index found. Run `repowise init` first."})
-    else:
-        console.print("No index found. Run `repowise init` first.")
-    raise SystemExit(1)
 
 
 async def _list(
@@ -276,7 +268,7 @@ def changes_list(
     where = ChangeFilter(category=category, shape=shape, q=q)
     got = run_async(_list(root, where, limit=limit, offset=offset, needs_attention=needs_attention))
     if got is None:
-        _no_index(fmt)
+        emit_no_index(fmt)
     records, total = got
     if fmt == "json":
         for r in records:
@@ -324,10 +316,9 @@ def changes_show(ref: str, repo: str | None, fmt: str, evidence: bool, refresh: 
         silence_logs_for_machine_output_until_close()
     record = run_async(_show(root, ref, evidence=evidence, refresh=refresh))
     if record is False:
-        _no_index(fmt)
+        emit_no_index(fmt)
     if record is None:
-        console.print(f"No change {ref!r} in the index.")
-        raise SystemExit(1)
+        emit_error(f"No change {ref!r} in the index.", fmt)
     if fmt == "json":
         emit_json(record)
         return
@@ -404,4 +395,4 @@ def changes_export(
             click.echo(json.dumps(record, default=str))
 
     if run_async(_export(root, since, until, refresh, emit)) is None:
-        _no_index(fmt)
+        emit_no_index(fmt)

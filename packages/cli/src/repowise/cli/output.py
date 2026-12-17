@@ -26,7 +26,7 @@ import contextlib
 import json
 import os
 from collections.abc import Iterator
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 import click
 
@@ -236,10 +236,41 @@ def emit_json(payload: Any) -> None:
     click.echo(json.dumps(payload, indent=2, default=str))
 
 
+#: Formats that write a document to stdout, so an error has to be one too.
+#: ``csv`` is left out: its header row is already on stdout by the time a
+#: command can fail, so a JSON object after it would parse as neither.
+_DOCUMENT_FORMATS = ("json", "jsonl", "in-toto")
+
+
+def emit_error(message: str, fmt: str) -> NoReturn:
+    """Report *message* in the caller's format and exit 1.
+
+    A script reading ``--format json`` gets ``{"error": ...}`` on stdout,
+    the same shape the missing-index case already used, instead of a
+    sentence it cannot parse. The table spelling is unchanged.
+    """
+    if fmt in _DOCUMENT_FORMATS:
+        emit_json({"error": message})
+    else:
+        from rich.markup import escape
+
+        from repowise.cli.helpers import console
+
+        console.print(escape(message))
+    raise SystemExit(1)
+
+
+def emit_no_index(fmt: str = "table") -> NoReturn:
+    """Report that there is no index to read, in the caller's format."""
+    emit_error("No index found. Run `repowise init` first.", fmt)
+
+
 __all__ = [
     "LINE_OUTPUT_WIDTH",
     "NON_TTY_WIDTH",
+    "emit_error",
     "emit_json",
+    "emit_no_index",
     "format_option",
     "full_option",
     "json_option",
