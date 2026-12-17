@@ -72,6 +72,14 @@ SETTINGS: tuple[Setting, ...] = (
         secret=True,
     ),
     _e(
+        "REPOWISE_EXTERNAL_INDEXER",
+        "bool",
+        False,
+        "Another process keeps the index current, such as an indexing worker in "
+        "another container: the server stops polling, stores webhook pushes without "
+        "syncing, and its sync and index routes answer 409. Reads and triage keep working.",
+    ),
+    _e(
         "REPOWISE_POSTGRES_KEEPALIVE",
         "bool",
         False,

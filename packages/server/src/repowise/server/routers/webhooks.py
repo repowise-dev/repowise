@@ -22,6 +22,7 @@ from repowise.server.auth import (
     get_authenticator,
 )
 from repowise.server.deps import auth_is_open, get_db_session
+from repowise.server.scheduler import external_indexer
 from repowise.server.schemas import WebhookResponse
 
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
@@ -234,7 +235,8 @@ async def _sync_on_push(
     them is a third place for the scope check to be forgotten.
 
     A push to any other branch, or to a repo that is not registered, is stored
-    as an event and does nothing else.
+    as an event and does nothing else, and so is every push while another
+    process keeps the index current (``REPOWISE_EXTERNAL_INDEXER``).
     """
     ref = payload.get("ref", "")
     if not ref.startswith("refs/heads/"):
@@ -245,6 +247,8 @@ async def _sync_on_push(
         return
 
     _require_repo_in_scope(principal, repo)
+    if external_indexer():
+        return
     job = await crud.upsert_generation_job(
         session,
         repository_id=repo.id,

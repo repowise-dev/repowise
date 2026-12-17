@@ -3,24 +3,38 @@
 Two recurring jobs:
 1. Staleness checker — reports stale wiki pages without regenerating them.
 2. Polling fallback — catches missed webhooks by comparing HEAD commits.
+   Off when ``REPOWISE_EXTERNAL_INDEXER`` is set.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from repowise.core.settings.model import flag
 from repowise.core.update_lock import read_update_lock
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
+
+EXTERNAL_INDEXER_ENV = "REPOWISE_EXTERNAL_INDEXER"
+
+
+def external_indexer() -> bool:
+    """Whether another process keeps the index current, so this server starts no index job.
+
+    Read on every call, so a test or an operator can change it without
+    rebuilding the app.
+    """
+    return flag(os.environ.get(EXTERNAL_INDEXER_ENV), False)
 
 
 def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
@@ -218,6 +232,10 @@ def setup_scheduler(
         id="staleness_check",
         replace_existing=True,
     )
+
+    if external_indexer():
+        logger.info("polling_fallback_off", extra={"reason": EXTERNAL_INDEXER_ENV})
+        return scheduler
 
     scheduler.add_job(
         polling_fallback,
