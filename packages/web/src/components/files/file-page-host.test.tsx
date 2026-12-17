@@ -16,7 +16,7 @@ describe("file tab URLs", () => {
   });
 
   it("keeps the prefix and an explicit Overview on Markdown reload", () => {
-    const host = FilePageHost({ header: null, tabs: [], panels: {}, initialTab: "doc" });
+    const host = FilePageHost({ repositoryMarkdown: true, header: null, tabs: [], panels: {}, initialTab: "doc" });
     host.props.onTabChange("overview");
     expect(window.location.pathname).toBe("/dashboard/repos/1/files/docs/Guide.MD");
     expect(window.location.search).toBe("?tab=overview");
@@ -25,7 +25,7 @@ describe("file tab URLs", () => {
 
   it("loads deferred Markdown on the current path even during hydration", () => {
     const replace = vi.fn();
-    const host = FilePageHost({ header: null, tabs: [], panels: {}, refetchTabs: ["doc"] });
+    const host = FilePageHost({ repositoryMarkdown: true, header: null, tabs: [], panels: {}, refetchTabs: ["doc"] });
     vi.stubGlobal("window", { location: { replace } });
     try {
       host.props.onTabChange("doc");
@@ -36,9 +36,19 @@ describe("file tab URLs", () => {
     }
   });
 
+  it("uses the router for a Markdown file backed by a generated wiki", () => {
+    const host = FilePageHost({
+      repositoryMarkdown: false, header: null, tabs: [], panels: {}, refetchTabs: ["doc"],
+    });
+    host.props.onTabChange("doc");
+    expect(router.replace).toHaveBeenCalledWith("/repos/1/files/docs/Guide.MD?tab=doc", {
+      scroll: false,
+    });
+  });
+
   it("uses the app path for a deferred wiki request on code files", () => {
     window.history.replaceState(null, "", "/dashboard/repos/1/files/app.py");
-    const host = FilePageHost({ header: null, tabs: [], panels: {}, refetchTabs: ["doc"] });
+    const host = FilePageHost({ repositoryMarkdown: false, header: null, tabs: [], panels: {}, refetchTabs: ["doc"] });
     host.props.onTabChange("doc");
     expect(router.replace).toHaveBeenCalledWith("/repos/1/files/app.py?tab=doc", {
       scroll: false,
@@ -47,7 +57,7 @@ describe("file tab URLs", () => {
 
   it("still drops the Overview parameter on code files and keeps the line", () => {
     window.history.replaceState(null, "", "/dashboard/repos/1/files/app.py?tab=health&line=2");
-    const host = FilePageHost({ header: null, tabs: [], panels: {} });
+    const host = FilePageHost({ repositoryMarkdown: false, header: null, tabs: [], panels: {} });
     host.props.onTabChange("overview");
     expect(window.location.search).toBe("?line=2");
   });

@@ -168,6 +168,7 @@ describe("file page Markdown", () => {
     }));
     const page = await renderPage(undefined, undefined, path);
     expect(page.initialTab).toBe("overview");
+    expect(page.repositoryMarkdown).toBe(false);
     expect(page.refetchTabs).toContain("doc");
     expect(page.docSlot).toBeUndefined();
     expect(mocks.getFileContent).not.toHaveBeenCalled();
@@ -184,6 +185,8 @@ describe("file page Markdown", () => {
   it.each(["overview", "health"])("defers Documentation on %s", async (tab) => {
     const page = await renderPage(tab, undefined, path);
     expect(page.initialTab).toBe(tab);
+    expect(page.repositoryMarkdown).toBe(true);
+    expect(page.docSlot).toBeUndefined();
     expect(page.refetchTabs).toContain("doc");
     expect(mocks.getFileContent).not.toHaveBeenCalled();
   });
@@ -211,15 +214,27 @@ describe("file page Markdown", () => {
     mocks.getFileContent.mockRejectedValue(new Error("403"));
     const page = await renderPage(tab, undefined, path);
     expect(page.initialTab).toBe(tab ?? "overview");
-    expect(page.docSlot).toBeUndefined();
-    expect(page.refetchTabs).not.toContain("doc");
+    expect(page.docSlot.props.role).toBe("alert");
+    expect(page.refetchTabs).toContain("doc");
+    expect(page.docSlot.props.children).toContain("Could not load");
     expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
   });
 
-  it("does not retry a failed line request for Documentation", async () => {
+  it("can recover on a later Documentation click", async () => {
+    mocks.getFileContent.mockRejectedValueOnce(new Error("503"));
+    const first = await renderPage(undefined, undefined, path);
+    expect(first.refetchTabs).toContain("doc");
+    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
+    const retry = await renderPage("doc", undefined, path);
+    expect(retry.docSlot.props.content).toBe("# Guide");
+    expect(retry.refetchTabs).not.toContain("doc");
+    expect(mocks.getFileContent).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a failed line request in the same render", async () => {
     mocks.getFileContent.mockRejectedValue(new Error("404"));
     const page = await renderPage(undefined, "1", path);
-    expect(page.docSlot).toBeUndefined();
+    expect(page.docSlot.props.role).toBe("alert");
     expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
   });
 });

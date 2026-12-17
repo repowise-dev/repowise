@@ -2,9 +2,10 @@
 
 import type { ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { FilePage, isMarkdownPath, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
+import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
 
 interface FilePageHostProps {
+  repositoryMarkdown: boolean;
   header: ReactNode;
   tabs: FileTabDef[];
   panels: Partial<Record<FilePageTab, ReactNode>>;
@@ -20,6 +21,7 @@ interface FilePageHostProps {
  *  deep links without re-running the aggregate for the tabs that do not need
  *  it. Everything it renders arrived as server markup. */
 export function FilePageHost({
+  repositoryMarkdown,
   header,
   tabs,
   panels,
@@ -36,7 +38,7 @@ export function FilePageHost({
   const onTabChange = (tab: FilePageTab) => {
     const sp = new URLSearchParams(searchParams.toString());
     // A bare Markdown URL can reopen Documentation on reload.
-    if (tab === "overview" && !isMarkdownPath(pathname)) sp.delete("tab");
+    if (tab === "overview" && !repositoryMarkdown) sp.delete("tab");
     else sp.set("tab", tab);
     const qs = sp.toString();
     const query = qs ? "?" + qs : "";
@@ -45,9 +47,9 @@ export function FilePageHost({
     // Other panels are already available, so just update the URL.
     if (refetchTabs.includes(tab)) {
       // An immediate switch during hydration can leave the empty panel
-      // mounted despite a successful RSC response. Only deferred Markdown
+      // mounted despite a successful RSC response. Only repository Markdown
       // needs this navigation. A query-only URL keeps the dashboard prefix.
-      if (tab === "doc" && isMarkdownPath(pathname)) window.location.replace(query);
+      if (tab === "doc" && repositoryMarkdown) window.location.replace(query);
       else router.replace(pathname + query, { scroll: false });
       return;
     }

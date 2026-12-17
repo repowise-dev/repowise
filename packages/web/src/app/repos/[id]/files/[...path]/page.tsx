@@ -194,8 +194,8 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   // Slim keeps the wiki reference but omits its body. Only a missing
   // reference allows the file itself to supply Documentation.
   const markdown = !detail.wiki_page && isMarkdownPath(filePath);
-  const deferMarkdown = markdown && !needsCode && tab !== undefined && requested !== "doc";
-  if (markdown && !needsCode && !deferMarkdown) source = await loadSource();
+  const wantsMarkdown = tab === undefined || requested === "doc";
+  if (markdown && wantsMarkdown && !needsCode) source = await loadSource();
 
   const tabs = fileTabsFor(detail);
   const initialTab =
@@ -216,7 +216,9 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   // nothing behind it is left out: clicking Documentation on a file that has
   // no page would otherwise buy a round trip to be shown the same empty state.
   const refetchTabs: FilePageTab[] = [];
-  if (deferMarkdown || (!wantsFull && detail.wiki_page)) refetchTabs.push("doc");
+  // A click can retry a failed read, but never issue a second read in this render.
+  const needsMarkdown = markdown && source === undefined;
+  if (needsMarkdown || (!wantsFull && detail.wiki_page)) refetchTabs.push("doc");
   if (!wantsFull) {
     // `function_blame_count` is why this reads the count rather than the array:
     // slim drops the rows, so an empty array and a dropped one are the same
@@ -248,14 +250,17 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
     : undefined;
 
   const docContent = markdown ? source : detail.wiki_page?.content || undefined;
+  const failedRead = needsMarkdown && (wantsMarkdown || needsCode);
   const panels = buildFilePanels({
     data: detail,
     linkPrefix: prefix,
     fileHref: (p) => fileEntityPath(prefix, p),
     symbolHref: (s) => symbolEntityPath(prefix, s),
-    ...(docContent !== undefined
-      ? { docSlot: <WikiMarkdown content={docContent} repositoryFile={markdown} /> }
-      : {}),
+    docSlot: failedRead ? (
+      <p role="alert">Could not load this Markdown file. Reload the page to try again.</p>
+    ) : docContent !== undefined ? (
+      <WikiMarkdown content={docContent} repositoryFile={markdown} />
+    ) : undefined,
     coverageCodeHtml,
     sourceCodeHtml,
     highlightLine,
@@ -292,6 +297,7 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
         }
         tabs={tabs}
         panels={panels}
+        repositoryMarkdown={markdown}
         initialTab={initialTab}
         refetchTabs={refetchTabs}
       />
