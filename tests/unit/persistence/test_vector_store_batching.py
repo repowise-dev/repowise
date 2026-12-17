@@ -11,7 +11,11 @@ from repowise.core.persistence.vector_store.pgvector_store import (
     PgVectorStore,
     _summary_payload,
 )
-from repowise.core.providers.embedding.base import MockEmbedder
+from repowise.core.persistence.vector_store._base import (
+    EMBED_TEXT_MAX_CHARS,
+    consume_truncated_embed_count,
+)
+from repowise.core.providers.embedding.base import KeylessEmbedder, MockEmbedder
 
 # ---------------------------------------------------------------------------
 # Fake async-SQLAlchemy session plumbing
@@ -83,6 +87,53 @@ async def test_pg_embed_batch_empty_is_noop() -> None:
     store = PgVectorStore(_factory(session), MockEmbedder())
     await store.embed_batch([])
     assert session.executed == []
+
+
+# ---------------------------------------------------------------------------
+# pgvector embed_and_upsert — one UPDATE, capped text, keyless tally skip
+# ---------------------------------------------------------------------------
+
+
+async def test_pg_embed_and_upsert_single_update() -> None:
+    session = _FakeSession()
+    store = PgVectorStore(_factory(session), MockEmbedder())
+
+    await store.embed_and_upsert("p1", "alpha", {"page_type": "file_page"})
+
+    assert len(session.executed) == 1
+    stmt, params = session.executed[0]
+    assert "UPDATE wiki_pages SET embedding" in stmt
+    assert isinstance(params, dict)
+    assert params["pid"] == "p1"
+    assert params["emb"].startswith("[") and params["emb"].endswith("]")
+    assert session.commits == 1
+
+
+async def test_pg_embed_and_upsert_long_text_caps_for_semantic_embedder() -> None:
+    session = _FakeSession()
+    store = PgVectorStore(_factory(session), MockEmbedder())
+    consume_truncated_embed_count()  # clear the process-wide tally
+
+    long = "x" * (EMBED_TEXT_MAX_CHARS + 10)
+    await store.embed_and_upsert("p1", long, {})
+
+    # The capped text still produced a valid vector, and the loss was reported.
+    assert session.commits == 1
+    assert consume_truncated_embed_count() == 1
+
+
+async def test_pg_embed_and_upsert_keyless_long_text_skips_the_tally() -> None:
+    session = _FakeSession()
+    store = PgVectorStore(_factory(session), KeylessEmbedder())
+    consume_truncated_embed_count()
+
+    long = "x" * (EMBED_TEXT_MAX_CHARS + 10)
+    await store.embed_and_upsert("p1", long, {})
+
+    # A keyless run's hash vectors carry no meaning, so a cut lost nothing to
+    # report (issue #7438): the write still happened, the tally did not.
+    assert session.commits == 1
+    assert consume_truncated_embed_count() == 0
 
 
 # ---------------------------------------------------------------------------
