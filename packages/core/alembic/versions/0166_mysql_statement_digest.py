@@ -1,7 +1,7 @@
 """Store the full 64-character MySQL statement digest.
 
-Revision ID: 0164
-Revises: 0163
+Revision ID: 0166
+Revises: 0165
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0164"
-down_revision: str | None = "0163"
+revision: str = "0166"
+down_revision: str | None = "0165"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

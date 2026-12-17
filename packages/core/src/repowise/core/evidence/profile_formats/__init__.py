@@ -131,10 +131,7 @@ profile_formats.register(
 profile_formats.register(
     "go-test-json",
     ProfileFormat(
-        go_test_json.sniff,
-        to_v1=go_test_json.to_v1,
-        needs_checkout=True,
-        run_time=go_bench.run_time,
+        go_test_json.sniff, to_v1=go_test_json.to_v1, needs_checkout=True, run_time=go_bench.run_time
     ),
 )
 profile_formats.register(
@@ -145,8 +142,7 @@ profile_formats.register(
 )
 profile_formats.register("hyperfine", ProfileFormat(hyperfine.sniff, to_v1=hyperfine.to_v1))
 profile_formats.register(
-    "vitest-bench",
-    ProfileFormat(vitest_bench.sniff, to_v1=vitest_bench.to_v1),
+    "vitest-bench", ProfileFormat(vitest_bench.sniff, to_v1=vitest_bench.to_v1),
 )
 profile_formats.register(
     "junit", ProfileFormat(junit.sniff, to_v1=junit.to_v1, run_time=junit.run_time)

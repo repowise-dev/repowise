@@ -100,15 +100,14 @@ def _resolve_repo(path: str | None, notices: Any, command: str = "evidence") -> 
     return target.narrow(notices, command=command, repo_option=False)
 
 
+
 @click.group("evidence")
 def evidence_group() -> None:
     """Ingest runtime evidence (profiles, benchmarks, test timings, query counts)."""
 
 
 @evidence_group.command("add")
-@click.argument(
-    "files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path)
-)
+@click.argument("files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path))
 @click.option(
     "--workload",
     "workload",
@@ -277,17 +276,10 @@ def evidence_add(
     named_environment = environment
     # The options left out, so a refusal of one reads as missing, not invalid.
     unset = _unset(
-        ("--workload", workload),
-        ("--command", command),
-        ("--class", workload_class),
-        ("--commit", commit),
-        ("--checkout-root", checkout_root),
-        ("--runtime-root", runtime_root),
-        ("--environment", environment),
-        ("--input-format", input_format),
-        ("--value-kind", value_kind),
-        ("--measured-at", measured_at),
-        ("--window", window),
+        ("--workload", workload), ("--command", command), ("--class", workload_class),
+        ("--commit", commit), ("--checkout-root", checkout_root), ("--runtime-root", runtime_root),
+        ("--environment", environment), ("--input-format", input_format),
+        ("--value-kind", value_kind), ("--measured-at", measured_at), ("--window", window),
     )
     try:
         check_options(
@@ -380,13 +372,8 @@ def add_run(
     for problem in problems:
         notices.print(f"[yellow]Ignoring {escape(problem)}.[/yellow]")
     prepared = _read_run(
-        files,
-        root,
-        max_file_mb,
-        commit=commit,
-        dirty=dirty,
-        input_format=input_format,
-        value_kind=value_kind,
+        files, root, max_file_mb,
+        commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
         runtime_root=runtime_root,
     )
     if workload is None:
@@ -500,7 +487,9 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
             notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
         )
     except Exception:  # the run is stored; a stale agent file never fails the add
-        logging.getLogger(__name__).debug("evidence add: agent file refresh skipped", exc_info=True)
+        logging.getLogger(__name__).debug(
+            "evidence add: agent file refresh skipped", exc_info=True
+        )
 
 
 def _unreadable(exc: OSError) -> click.BadParameter:
@@ -680,10 +669,14 @@ def _comparison_markup(compared: dict[str, Any]) -> str:
 
 def _ordering_skipped_summary(summary: dict[str, Any]) -> str:
     """Format skipped repo frames summary for an ordering-only conversion."""
-    skipped_counts = {r: c for r, c in summary.get("skipped", {}).items() if r != "outside_repo"}
+    skipped_counts = {
+        r: c for r, c in summary.get("skipped", {}).items() if r != "outside_repo"
+    }
     if not skipped_counts:
         return "all repo frames resolved" if summary.get("symbols") else "no repo frames"
-    reasons = ", ".join(f"{r} ({c})" if c > 1 else r for r, c in sorted(skipped_counts.items()))
+    reasons = ", ".join(
+        f"{r} ({c})" if c > 1 else r for r, c in sorted(skipped_counts.items())
+    )
     total_skipped = sum(skipped_counts.values())
     suffix = "s" if total_skipped != 1 else ""
     return f"{total_skipped} repo frame{suffix} skipped ({reasons})"
@@ -917,9 +910,7 @@ def _report_staleness(notices: Any, summary: dict[str, Any], index_commit: str |
 
 
 @evidence_group.command("setup")
-@click.option(
-    "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
-)
+@click.option("--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary).")
 @click.option(
     "--write",
     is_flag=True,
@@ -978,7 +969,7 @@ def _print_setup(
     coverage_only: bool = False,
     write: bool = False,
     ci: str | None = None,
-    command: str,
+    command: str
 ) -> None:
     """Shared by ``evidence setup`` and ``coverage setup`` (*coverage_only*)."""
     from repowise.core.evidence.ci_snippet import detect_ci
@@ -1049,18 +1040,14 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
         )
     if call.get("optional"):
         optional = call["optional"]
-        notices.print(
-            f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
-            f"{escape(optional['purpose'])}"
-        )
+        notices.print(f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
+                      f"{escape(optional['purpose'])}")
 
 
 def _print_call_body(call: dict[str, Any], notices: Any) -> None:
     """A call's Collector config, when it has one, then its steps."""
     if call.get("collector"):
-        notices.print(
-            f"  [dim]add to the Collector's config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]"
-        )
+        notices.print(f"  [dim]add to the Collector's config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]")
     for step in call["steps"]:
         env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
         notices.print(
@@ -1150,9 +1137,7 @@ def _setup_lines(unit: dict[str, Any]) -> list[str]:
         lines += [f"  needs: [cyan]{escape(p)}[/cyan]" for p in cov["prerequisites"]]
         lines.append(f"  coverage: [cyan]{escape(cov['command'])}[/cyan]")
         if cov.get("env"):
-            lines.append(
-                f"    with [cyan]{escape(_env_words(cov['env']))}[/cyan] in its environment"
-            )
+            lines.append(f"    with [cyan]{escape(_env_words(cov['env']))}[/cyan] in its environment")
     elif cov["reason"]:
         lines.append(f"  [yellow]{escape(cov['reason'])}[/yellow]")
     # The reason is the last note when there is no command; the rest say what the command installs or skips.
@@ -1162,9 +1147,7 @@ def _setup_lines(unit: dict[str, Any]) -> list[str]:
     if cov["ingest"]:
         lines.append(f"  ingest (from the repository root): [cyan]{escape(cov['ingest'])}[/cyan]")
     lines += _timings_lines(unit.get("test_timings"))
-    return lines + _runtime_lines(
-        unit.get("runtime", ()), set(cov["prerequisites"] if cov["command"] else ())
-    )
+    return lines + _runtime_lines(unit.get("runtime", ()), set(cov["prerequisites"] if cov["command"] else ()))
 
 
 def _runtime_lines(targets: Iterable[dict[str, Any]], shown: set[str]) -> list[str]:
@@ -1182,11 +1165,7 @@ def _runtime_lines(targets: Iterable[dict[str, Any]], shown: set[str]) -> list[s
         if not target["command"]:
             lines.append(f"{head}: [yellow]{escape(target['reason'])}[/yellow]")
             continue
-        needs = [
-            p
-            for p in target.get("prerequisites") or ()
-            if p not in shown and not p.startswith(CLEAN_STEP)
-        ]
+        needs = [p for p in target.get("prerequisites") or () if p not in shown and not p.startswith(CLEAN_STEP)]
         shown.update(needs)
         lines += [f"  needs: [cyan]{escape(p)}[/cyan]" for p in needs]
         lines.append(f"{head}: [cyan]{escape(target['command'])}[/cyan]")
@@ -1279,9 +1258,7 @@ async def _index_read_error(repo_path: Path) -> str | None:
 
 
 @evidence_group.command("status")
-@click.option(
-    "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
-)
+@click.option("--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary).")
 @click.option(
     "--compare",
     "compare",
@@ -1481,9 +1458,7 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
 
 
 @evidence_group.command("tests")
-@click.option(
-    "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
-)
+@click.option("--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary).")
 @click.option(
     "--limit",
     type=click.IntRange(1, 500),
