@@ -20,6 +20,7 @@ a path says otherwise.
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
+| `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
@@ -251,6 +252,21 @@ The code decides. Read the named modules when a list here disagrees.
   names it, unless every importer leaves out the file extension, which only a
   bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
   indexed, so the name-occurrence search covers the names they write.
+- **Loaded by path** (`text_loads.py`). A script a page loads is used:
+  HTML, Razor and PHP pages, the unread templates above, and unread `.xml`
+  and `.properties` files are read for paths ending in `.js` or `.mjs`. The
+  literal end of the path is matched against indexed files by trailing
+  segments (a leading segment no folder has, such as `/static/`, is dropped
+  while two remain), and the copy nearest the page wins, every one on a tie.
+  A `.min.js` path also matches the `.js` beside it. Comments do not count,
+  except IE conditional comments. A computed name (`js/${key}.js`) loads the
+  files of that folder whose name another indexed file writes. An export of a
+  loaded script is used when a page loading it writes its name. An AsciiDoc
+  `include::` path and Spring's `include-code::` (the enclosing section id as a
+  package path, in every language present) make the whole included file used.
+  A classpath resource a Java or Kotlin file reads by a literal name
+  (`getResourceAsStream`, `ClassPathResource`, `classpath:`) gets a
+  `dynamic_uses` edge from the JVM dynamic hints.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,

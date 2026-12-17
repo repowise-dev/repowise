@@ -121,6 +121,13 @@ export with strong evidence".
   and scripts imported as `./auth` go through a build that reads every use, so
   this rule leaves them alone.
 - **Docs or example code:** a docs build can include a file by path.
+
+A file loaded by path is not reported at all: a script a page, template or
+web descriptor names by URL (the literal end of the path, so
+`${url.resourcesPath}/js/login.js` counts), a script loaded under a computed
+name that another file writes, a source file an AsciiDoc page includes
+(`include::` or Spring's `include-code::`), and a classpath resource Java or
+Kotlin code reads by name.
 - **Export only:** the symbol's own file uses it, so only the `export` is
   unneeded.
 - **Loaded by a JS framework's convention:** the file sits where a framework
