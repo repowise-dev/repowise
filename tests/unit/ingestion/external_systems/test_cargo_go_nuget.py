@@ -171,6 +171,19 @@ def _nuget_versions(root):
     return {r.name: r.version for r in extract_external_systems(root)}
 
 
+def test_nuget_keeps_a_package_named_after_the_npm_root(tmp_path):
+    _write(tmp_path, "package.json", '{"name": "dapper"}')
+    _write(
+        tmp_path,
+        "src/App/App.csproj",
+        """<Project><ItemGroup>
+  <PackageReference Include="Dapper" Version="2.1.35" />
+  <PackageReference Include="Serilog" Version="4.0.0" />
+</ItemGroup></Project>""",
+    )
+    assert _nuget_versions(tmp_path) == {"Dapper": "2.1.35", "Serilog": "4.0.0"}
+
+
 def test_nuget_reads_central_package_versions(tmp_path):
     _write(tmp_path, "src/App/App.csproj", _REFS)
     _write(tmp_path, "Directory.Packages.props", _central())
