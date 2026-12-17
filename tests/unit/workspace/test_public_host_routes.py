@@ -109,3 +109,31 @@ def test_a_call_on_a_base_variable_is_not_placed_by_its_host() -> None:
     annotate_consumer_targets([*providers, *calls])
 
     assert not any(c.meta.get("target_via") == VIA_ROUTE_OVERLAP for c in calls)
+
+
+def test_calls_reaching_one_templated_route_are_one_route_of_evidence() -> None:
+    providers = [_c("api", "provider", "http::GET::/items/{param}")]
+    calls = _calls([f"http::GET::/items/{n}" for n in ("a", "b", "c")], host="api.vendor.example")
+
+    annotate_consumer_targets([*providers, *calls])
+
+    assert all(c.meta.get("external") is True for c in calls)
+
+
+def test_operational_calls_still_count_toward_the_half() -> None:
+    providers = [_c("api", "provider", i) for i in _API]
+    ops = [f"http::GET::/{word}" for word in ("health", "status", "metrics", "ping")]
+    calls = _calls([*_API[:3], *ops])
+
+    annotate_consumer_targets([*providers, *calls])
+
+    assert all(c.meta.get("external") is True for c in calls)
+
+
+def test_a_mount_or_version_prefix_on_one_side_still_meets_the_route() -> None:
+    providers = [_c("api", "provider", i.replace("/api/", "/")) for i in _API]
+    calls = _calls([i.replace("/api/", "/api/v1/") for i in _API])
+
+    annotate_consumer_targets([*providers, *calls])
+
+    assert {c.meta.get("target_repo") for c in calls} == {"api"}
