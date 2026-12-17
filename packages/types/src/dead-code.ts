@@ -136,4 +136,11 @@ export interface DeadCodeSummary {
   gated?: GatedByLanguage;
   /** Open findings outside production code (docs examples, samples), by origin. */
   outside_production?: Record<string, number>;
+  /**
+   * Production languages the passes judge, most files first. Empty means no
+   * production code was judged, so a zero is no all-clear. Absent from older hosts.
+   */
+  judged_languages?: string[];
+  /** Production files in languages no pass judges, by language. */
+  not_judged?: Record<string, number>;
 }

@@ -314,16 +314,18 @@ class FileFacts:
         others = Counter(r.kind for r in dict.fromkeys(refs) if r.kind != "team")
         return teams, dict(sorted(others.items()))
 
-    def line_of(self, path: str, tokens: Sequence[str]) -> tuple[int, str] | None:
-        """``(1-based line, text)`` of the first import statement naming a token."""
+    def line_of(self, path: str, groups: Sequence[Sequence[str]]) -> tuple[int, str] | None:
+        """``(1-based line, text)`` of the first import statement naming a token of
+        the earliest of *groups* that any statement names."""
         if self.repo_root is None:
             return None
         if path not in self.import_lines:
             self.import_lines[path] = _import_lines(self.repo_root / path)
-        patterns = [_token_pattern(t) for t in tokens if t]
-        for number, text in self.import_lines[path]:
-            if any(p.search(text) for p in patterns):
-                return number, text
+        for tokens in groups:
+            patterns = [_token_pattern(t) for t in tokens if t]
+            for number, text in self.import_lines[path]:
+                if any(p.search(text) for p in patterns):
+                    return number, text
         return None
 
 
@@ -534,7 +536,13 @@ def _enrich(site: dict[str, Any], name: str, facts: FileFacts) -> dict[str, Any]
     path = site["path"]
     names = [m["name"] for m in site["modules"] if m["mapping"] == site["mapping"]]
     tokens = [*names, *(c for m in names for c in declaration_name_candidates(m)), name]
-    found = facts.line_of(path, list(dict.fromkeys(tokens)))
+    groups = [tokens]
+    if LANGUAGE_ECOSYSTEM.get(facts.language.get(path, "")) == "maven":
+        # Other packages' imports share a JVM name's prefixes, so the full name is
+        # tried first, then the longest prefix (a wildcard import), and never ``org``.
+        prefixes = sorted({t for t in tokens if "." in t}, key=lambda t: (-len(t), t))
+        groups = [names, *([p] for p in prefixes)]
+    found = facts.line_of(path, groups)
     if found is not None:
         site["line"], site["statement"] = found
     if path in facts.component_of:

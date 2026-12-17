@@ -213,6 +213,8 @@ def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):
         "src/types.d.mts",
         "src/types.d.cts",
         "packages/x/dist/index.d.ts",
+        "pkg/__init__.pyi",
+        "pkg/_native.pyi",
     ],
 )
 def test_migrations_and_declarations_are_never_flagged(path):
@@ -222,7 +224,7 @@ def test_migrations_and_declarations_are_never_flagged(path):
 
 @pytest.mark.parametrize(
     "path",
-    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts"],
+    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts", "pkg/stub.py"],
 )
 def test_migration_and_declaration_near_misses_stay_flaggable(path):
     assert not never_flag_path(path)

@@ -112,7 +112,8 @@ export interface FixItem {
   facts: FixFact[];
   action: { summary: string; steps: FixStep[]; steps_total: number; mechanical: boolean };
   gain: { kind: FixGainKind; value: number | null; text: string };
-  effort: { bucket: FixEffort; basis: string };
+  /** `lines` is what `bucket` was sized from; null when a plan sized it or nothing did. */
+  effort: { bucket: FixEffort; basis: string; lines?: number | null };
   risk: { level: FixLevel; dependents: number | null; files_touched: number; text: string };
   confidence: { level: FixLevel; reason: string };
   verify: {

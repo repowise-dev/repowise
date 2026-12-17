@@ -170,9 +170,9 @@ def root_description(repo_root: Path) -> str | None:
     return None
 
 
-def first_party_package_names(repo_root: Path) -> set[str]:
-    """Names of the root package and every declared workspace member."""
+def first_party_package_names(repo_root: Path) -> set[tuple[str, str]]:
+    """(Manifest filename, package name) pairs for the root and declared workspace members."""
     manifests = [repo_root / f for f in _ROOT_MANIFESTS]
     for filename, dirs in declared_workspace_members(repo_root).items():
         manifests.extend(repo_root / rel / filename for rel in dirs)
-    return {name for m in manifests if m.is_file() and (name := manifest_package_name(m))}
+    return {(m.name, name) for m in manifests if m.is_file() and (name := manifest_package_name(m))}

@@ -240,7 +240,7 @@ def test_update_adopts_before_any_write_and_not_on_dry_run(tmp_path, monkeypatch
         "_resolve_target",
         lambda opts: SimpleNamespace(is_workspace=False, repo_path=tmp_path),
     )
-    monkeypatch.setattr(cmd, "_prepare_repo", lambda p: None)
+    monkeypatch.setattr(cmd, "_prepare_repo", lambda p, **_k: False)
     monkeypatch.setattr(cmd, "_full_upgrade", _stop)
     monkeypatch.setattr(cmd, "_load_sync_base", _stop)
 

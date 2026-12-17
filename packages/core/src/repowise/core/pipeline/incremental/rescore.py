@@ -184,9 +184,10 @@ async def _load_git_meta(
     session: Any, repo_id: str, repo_path: Any, parsed_files: list, exclude_spec: Any
 ) -> tuple[dict, list[str]]:
     """Stored git metadata for the analyzer, and the excluded paths deleted from the store."""
-    from sqlalchemy import delete, select
+    from sqlalchemy import select
 
     from repowise.core.analysis.health.history_refresh import git_meta_rows_to_map
+    from repowise.core.persistence.crud._shared import _batch_delete_in
     from repowise.core.persistence.models import GitMetadata
     from repowise.core.pipeline.resume.rehydrate import (
         attach_commit_set_blame,
@@ -202,13 +203,13 @@ async def _load_git_meta(
 
     excluded_paths = [gm.file_path for gm in git_rows if excluded(gm.file_path)]
     if excluded_paths:
-        await session.execute(
-            delete(GitMetadata).where(
-                GitMetadata.repository_id == repo_id,
-                GitMetadata.file_path.in_(excluded_paths),
-            )
+        await _batch_delete_in(
+            session,
+            GitMetadata,
+            GitMetadata.file_path,
+            excluded_paths,
+            prefilter=(GitMetadata.repository_id == repo_id,),
         )
-        await session.flush()
 
     # Every stored column, so a gate added with a new column reaches the
     # detectors here as it does on a full index.

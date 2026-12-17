@@ -615,6 +615,8 @@ export interface DeadCodeArtifactTiers {
   summary: {
     total_findings: number;
     deletable_lines: number;
+    /** Production files in languages no dead-code pass judges, by language. */
+    not_judged?: Record<string, number>;
   };
   tiers: Partial<Record<"high" | "medium" | "low", DeadCodeArtifactTier>>;
 }

@@ -1274,7 +1274,9 @@ class NumpyVectorStore(VectorStore):
         )
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
+        vectors = await self._embedder.embed(
+            [cap_embed_text(page_id, text, embedder=self._embedder)]
+        )
         meta = {"content": text, **metadata}
         await asyncio.to_thread(self._commit, [self._row(page_id, vectors[0], meta)], [])
 
@@ -1293,7 +1295,7 @@ class NumpyVectorStore(VectorStore):
         failures: list[BatchChunkFailure] = []
         rows: list[_Row] = []
         chunks: list[list[tuple[str, str, dict]]] = []
-        for chunk, texts in iter_embed_chunks(items):
+        for chunk, texts in iter_embed_chunks(items, embedder=self._embedder):
             try:
                 vectors = await self._embedder.embed(texts)
             except Exception as exc:  # isolate per provider request
