@@ -397,6 +397,142 @@ def test_merge_matches_a_code_route_declared_without_the_servers_base() -> None:
     assert code.schema == spec.schema
 
 
+def _owners(schemas: str, *, status: str = "200") -> Contract:
+    text = f"""
+openapi: 3.0.3
+paths:
+  /owners:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {{$ref: '#/components/schemas/Owner'}}
+      responses:
+        '{status}':
+          description: ok
+          content:
+            application/json:
+              schema: {{$ref: '#/components/schemas/Owner'}}
+components:
+  schemas:
+{schemas}"""
+    return OpenApiExtractor().extract(
+        Path("."), "api", files=[("openapi.yaml", ".yaml", text)], stats={}
+    )[0]
+
+
+_OWNER_FIELDS = """    OwnerFields:
+      type: object
+      properties:
+        firstName: {type: string, minLength: 1, maxLength: 30, pattern: '^[A-Z]'}
+        telephone: {type: string, format: phone}
+      required: [firstName]
+"""
+
+
+def _names(fields: list[SchemaField]) -> dict[str, bool]:
+    return {field.name: field.required for field in fields[0].children}
+
+
+def test_all_of_merges_object_members_and_hides_read_only_from_requests() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + """    Owner:
+      description: A pet owner.
+      allOf:
+        - $ref: '#/components/schemas/OwnerFields'
+        - type: object
+          properties:
+            id: {type: integer, format: int32, minimum: 0, readOnly: true}
+            pets: {type: array, items: {type: string}, maxItems: 9}
+      required: [id]
+"""
+    )
+
+    schema = row.schema
+    assert schema is not None
+    assert schema.request_state == schema.response_state == "complete"
+    assert _names(schema.request_fields) == {"firstName": True, "telephone": False, "pets": False}
+    assert _names(schema.response_fields) == {
+        "firstName": True,
+        "telephone": False,
+        "id": True,
+        "pets": False,
+    }
+
+
+def test_write_only_properties_are_left_out_of_responses() -> None:
+    row = _owners(
+        """    Owner:
+      type: object
+      properties:
+        name: {type: string}
+        password: {type: string, writeOnly: true}
+"""
+    )
+
+    assert row.schema is not None
+    assert _names(row.schema.request_fields) == {"name": False, "password": False}
+    assert _names(row.schema.response_fields) == {"name": False}
+
+
+def test_a_single_all_of_reference_is_its_member_with_the_nullable_beside_it() -> None:
+    row = _owners(
+        _OWNER_FIELDS
+        + """    Owner:
+      nullable: true
+      description: wraps the reference to describe it
+      allOf:
+        - $ref: '#/components/schemas/OwnerFields'
+"""
+    )
+
+    assert row.schema is not None
+    assert row.schema.response_fields[0].nullable is True
+    assert _names(row.schema.response_fields) == {"firstName": True, "telephone": False}
+
+
+@pytest.mark.parametrize(
+    ("owner", "code"),
+    [
+        (
+            "      allOf:\n        - {type: string}\n        - {type: object}\n",
+            "openapi_composition_unsupported",
+        ),
+        (
+            "      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+            "        - properties: {firstName: {type: integer}}\n",
+            "openapi_composition_conflict",
+        ),
+        (
+            "      allOf:\n        - $ref: '#/components/schemas/OwnerFields'\n"
+            "        - {additionalProperties: true}\n",
+            "openapi_schema_keyword_unsupported",
+        ),
+    ],
+)
+def test_all_of_refuses_what_a_field_union_cannot_hold(owner: str, code: str) -> None:
+    row = _owners(_OWNER_FIELDS + "    Owner:\n" + owner)
+
+    assert row.schema is not None
+    assert row.schema.request_state == row.schema.response_state == "unsupported"
+    assert {issue.code for issue in row.schema.issues} == {code}
+
+
+def test_a_no_content_response_is_complete_and_empty() -> None:
+    text = (
+        "openapi: 3.0.3\npaths:\n  /owners/{id}:\n    delete:\n"
+        "      parameters:\n        - {name: id, in: path, required: true, schema: {type: integer}}\n"
+        "      responses:\n        '204': {description: deleted}\n"
+    )
+    rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
+    schema = rows[0].schema
+    assert schema is not None
+    assert schema.response_state == "complete"
+    assert schema.response_fields == []
+    assert schema.response_status_code == "204"
+
+
 def test_malformed_union_and_excessive_parse_depth_become_diagnostics() -> None:
     malformed_union = """
 openapi: 3.1.0
