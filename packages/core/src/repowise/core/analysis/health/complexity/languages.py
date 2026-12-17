@@ -544,7 +544,8 @@ def _ecma_extends_class(node: Node) -> bool:
 
 #: The .NET naming convention for an interface (``IRepository<T>``). C# lists a
 #: base class and its interfaces in one ``base_list``, so the name is the tell.
-_DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z]")
+#: ``IOBase`` reads as a class: when in doubt the class keeps no split.
+_DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z][a-z]")
 
 
 def _csharp_type_name(node: Node) -> str:

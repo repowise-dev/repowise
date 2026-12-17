@@ -514,6 +514,7 @@ impl R {
         ("csharp", "A.cs", "class A : Outer<int>.IFoo { }", False),
         ("csharp", "A.cs", "class A : /* note */ IFoo { }", False),
         ("csharp", "A.cs", "struct A : Contract { }", False),
+        ("csharp", "A.cs", "class A : IOBase { }", True),
         ("csharp", "A.cs", "record A(int X) : IOBase(X);", True),
         ("kotlin", "A.kt", "class A : B {\n    constructor() : super() {}\n}", True),
         ("kotlin", "A.kt", "class A : B(), C { }", True),
