@@ -135,6 +135,7 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 
 | Type | Providers | Consumers |
 |------|-----------|-----------|
+| SOAP | WSDL schemas, JAX-WS (`@WebService`), WCF (`[ServiceContract]`) | wsimport client stubs, WCF `ChannelFactory<T>` and `ClientBase<T>` |
 | gRPC | `.proto` service definitions, plus Go, Java, Python, C#, TypeScript and NestJS `@GrpcMethod` servers | gRPC client stubs |
 | Topics | Kafka (Spring, kafka-clients, kafkajs, kafka-python, aiokafka, confluent-kafka, sarama, kafka-go, franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib, Go amqp), NATS, Redis pub/sub and streams, BullMQ / Bull, Temporal task queues, SQS and SNS, NestJS `ClientProxy`, MassTransit, Laravel job dispatch | The matching workers, listeners and subscribers, plus RabbitMQ queue bindings |
 | Topics: C# integration events | Publishing an `IntegrationEvent` subclass the repo declares | `AddSubscription<T, TH>()`, `Subscribe<T, TH>()`, `IIntegrationEventHandler<T>` |

@@ -158,7 +158,7 @@ class Contract:
 
     repo: str  # repo alias
     contract_id: str  # e.g. "http::GET::/api/users/{param}", "data::orders"
-    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code"
+    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code" | "soap"
     role: str  # "provider" | "consumer"
     file_path: str  # relative to repo root
     symbol_name: str  # handler name, service.method, etc. — display only
@@ -222,7 +222,7 @@ class ContractLink:
     """A matched provider↔consumer pair across repos."""
 
     contract_id: str
-    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code"
+    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code" | "soap"
     match_type: str  # "exact" | "candidate" | "manual", derived from ``strategy``
     confidence: float
     provider_repo: str
@@ -365,7 +365,7 @@ class ContractStore:
 # name is a member inside its owning class — and every consumer is a call inside
 # a body, so for those the symbol containing the line is already the answer and
 # looking below it would take the first method instead.
-_DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
+_DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic", "soap"})
 
 
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
@@ -888,6 +888,7 @@ def _enabled_extractors(contract_config: Any) -> list[Any]:
         HttpExtractor,
         MassTransitExtractor,
         OpenApiExtractor,
+        SoapExtractor,
         SocketExtractor,
         TopicExtractor,
     )
@@ -898,6 +899,8 @@ def _enabled_extractors(contract_config: Any) -> list[Any]:
         extractors.append(OpenApiExtractor())
     if contract_config.detect_grpc:
         extractors.append(GrpcExtractor())
+    if contract_config.detect_soap:
+        extractors.append(SoapExtractor())
     if contract_config.detect_socket:
         extractors.append(SocketExtractor())
     if contract_config.detect_topics:
