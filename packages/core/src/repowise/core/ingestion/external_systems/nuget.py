@@ -26,6 +26,7 @@ log = structlog.get_logger(__name__)
 
 # .csproj filenames are repo-specific; the discovery layer matches "*.csproj".
 filenames: tuple[str, ...] = ("packages.config", CENTRAL_PACKAGES)
+PROJECT_SUFFIXES: tuple[str, ...] = (".csproj", ".fsproj", ".vbproj")
 ecosystem: str = "nuget"
 
 

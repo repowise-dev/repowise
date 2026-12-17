@@ -293,3 +293,31 @@ def test_one_unreadable_nuget_file_keeps_the_others(tmp_path):
 
 def test_a_central_versions_edit_refreshes_the_packages():
     assert is_manifest_path("Directory.Packages.props")
+
+
+def test_fsproj_and_vbproj_are_inventoried_with_central_versions(tmp_path):
+    assert is_manifest_path("src/Lib/Lib.fsproj")
+    assert is_manifest_path("src/Vb/Vb.vbproj")
+
+    _write(
+        tmp_path,
+        "Directory.Packages.props",
+        '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>'
+        '<ItemGroup><PackageVersion Include="Serilog" Version="4.0.0" /></ItemGroup></Project>',
+    )
+    _write(
+        tmp_path,
+        "src/Lib/Lib.fsproj",
+        '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Dapper" Version="2.1.35" /><PackageReference Include="Serilog" /></ItemGroup></Project>',
+    )
+    _write(
+        tmp_path,
+        "src/Vb/Vb.vbproj",
+        '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Newtonsoft.Json" Version="13.0.3" /></ItemGroup></Project>',
+    )
+
+    records = extract_external_systems(tmp_path)
+    got = {(r.declared_in, r.name, r.version) for r in records}
+    assert ("src/Lib/Lib.fsproj", "Dapper", "2.1.35") in got
+    assert ("src/Lib/Lib.fsproj", "Serilog", "4.0.0") in got
+    assert ("src/Vb/Vb.vbproj", "Newtonsoft.Json", "13.0.3") in got
