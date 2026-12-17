@@ -77,6 +77,7 @@ from typing import TYPE_CHECKING, Any
 import pathspec
 
 from ..ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
+from ..jvm_source_sets import JvmSourceSets
 from ..phpunit_roots import PhpunitRoots
 from ..pytest_roots import PYTEST_CONFIG_NAMES, PytestRoots
 from ..support_paths import DOC_EXTENSIONS
@@ -565,26 +566,35 @@ def is_test_helper(path: str) -> bool:
 
 def is_runnable_test(
     path: str,
-    roots: PytestRoots | None = None,
+    roots: PytestRoots | JvmSourceSets | PhpunitRoots | None = None,
+    jvm_roots: JvmSourceSets | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     *,
     is_test: bool | None = None,
 ) -> bool:
     """A test-shaped file name with an extension a runner collects tests from.
 
-    With *roots*, a Python file pytest's config leaves out of collection
-    (``core/test_paths.py``) is not one: the same rule that stamps ``is_test``.
+    With *roots*, a Python file pytest leaves out of collection is not runnable.
+    With *jvm_roots*, a JVM file in a main source set is not runnable.
     With *phpunit_roots*, a PHP file PHPUnit leaves out of collection is not runnable.
     *is_test* is the stored flag when the caller has it: a file ingestion did
     not classify as a test is not runnable whatever its name. Test support
     (``conftest.py``, fixtures, helpers) never is.
     """
+    if isinstance(roots, JvmSourceSets) and jvm_roots is None:
+        jvm_roots = roots
+        roots = None
+    elif isinstance(roots, PhpunitRoots) and phpunit_roots is None:
+        phpunit_roots = roots
+        roots = None
+
     if PurePosixPath(path).suffix.lower() == ".test":
         return is_test is True
     return (
         is_test is not False
         and _runnable_name(path)
         and (roots is None or is_test_path(path, roots=roots))
+        and (jvm_roots is None or is_test_path(path, jvm_roots=jvm_roots))
         and (phpunit_roots is None or is_test_path(path, phpunit_roots=phpunit_roots))
     )
 
@@ -749,9 +759,7 @@ def select_tests(inp: SelectionInput) -> Selection:
     gap_tests, route_reasons, gap_why = (
         _gap_route_tests(inp.gap.targets, paths, evidence) if traced else ([], [], {})
     )
-    in_scope, scope_reasons, scope_notes, scope_why = _scoped_tests(
-        scoped, inp.scopes, evidence
-    )
+    in_scope, scope_reasons, scope_notes, scope_why = _scoped_tests(scoped, inp.scopes, evidence)
     run_all += scope_reasons
     if inp.index_available:
         run_all += file_reasons + route_reasons
@@ -1403,7 +1411,9 @@ def split_rewired(
         for p in joined:
             del pending[p]
         grow(joined)
-    return sorted(p for p in rewired if p not in pending), sorted(p for p in rewired if p in pending)
+    return sorted(p for p in rewired if p not in pending), sorted(
+        p for p in rewired if p in pending
+    )
 
 
 # A module a name reaches through its directory: ``pkg`` names pkg/__init__.py.
@@ -1581,7 +1591,8 @@ def _file_tests(
         {
             f
             for _, f in found
-            if f is not None and not is_runnable_test(f, is_test=True if f in ev.known_tests else None)
+            if f is not None
+            and not is_runnable_test(f, is_test=True if f in ev.known_tests else None)
         }
         - ev.deleted
         - scopes
