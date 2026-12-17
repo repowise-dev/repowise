@@ -12,15 +12,27 @@ groups are unambiguous and the assertions are deterministic.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.health.complexity import ClassComplexity, FunctionComplexity
 from repowise.core.analysis.health.complexity.walker import walk_file
 from repowise.core.analysis.health.gain import removal_gain
 from repowise.core.analysis.health.refactoring import (
     RefactoringContext,
     detect_refactorings,
+    extract_class,
     registered_detectors,
 )
 from repowise.core.analysis.health.refactoring.extract_class import ExtractClassDetector
+
+
+@pytest.fixture(autouse=True)
+def _no_size_bar(monkeypatch, request):
+    """The fixtures here are small classes that test the split's shape; the
+    size bar a real class must clear has its own tests (named ``*size_bar*``)."""
+    if "size_bar" not in request.node.name:
+        monkeypatch.setattr(extract_class, "_MIN_CLASS_NLOC", 0)
+        monkeypatch.setattr(extract_class, "_MIN_MOVED_NLOC", 0)
 
 # A class with two disjoint, stateful responsibilities: a "parse" cluster over
 # fields ``a``/``a2`` and a "render" cluster over fields ``b``/``b2``. No
@@ -142,8 +154,9 @@ def test_detector_emits_split_for_god_class():
     assert s.evidence["lcom4"] == 2
     assert s.evidence["method_count"] == 6
     assert s.evidence["wmc"] == sum(m.ccn for m in cls.methods)
-    assert len(s.plan["groups"]) == 2
-    assert all(g["name"] is None for g in s.plan["groups"])
+    # The first of two equal groups stays as the class; the other moves.
+    assert [g["methods"] for g in s.plan["groups"]] == [["render_b", "render_b2", "render_b3"]]
+    assert s.plan["stays"] == ["parse_a", "parse_a2", "parse_a3"]
 
 
 def test_detector_silent_on_cohesive_class():
@@ -351,6 +364,7 @@ impl Matcher for M {
 }
 
 impl M {
+    fn g0(&self) -> u8 { self.a - self.b }
     fn g1(&self) -> u8 { self.a + self.b }
     fn g2(&self) -> u8 { self.a * self.b }
     fn g3(&self) -> u8 { self.c + self.d }
@@ -362,9 +376,13 @@ impl M {
     trait_impl, inherent = sorted(fc.classes, key=lambda c: c.start_line)
     assert (trait_impl.lcom4, trait_impl.components) == (1, [])
     assert trait_impl.contract_impl and not inherent.contract_impl
-    # The inherent impl with the same two stateful clusters still splits.
+    # The inherent impl has the same two stateful clusters, but the trait impl
+    # uses those fields too, so no group owns its fields.
     assert inherent.lcom4 == 2
-    assert _suggest("lib.rs", "rust", src) == ["M"]
+    assert _suggest("lib.rs", "rust", src) == []
+    struct, _sep, rest = src.partition("impl Matcher for M")
+    alone = struct + "impl M {" + rest.split("impl M {", 1)[1]
+    assert _suggest("lib.rs", "rust", alone) == ["M"]
 
 
 _TWO_JOB_TS = """
@@ -389,3 +407,119 @@ def test_a_class_that_extends_another_is_not_split():
     assert _suggest("panel.ts", "typescript", _TWO_JOB_TS) == ["Panel"]
     extended = _TWO_JOB_TS.replace("class Panel {", "class Panel extends LightningElement {")
     assert _suggest("panel.ts", "typescript", extended) == []
+
+
+# ---- a group that cannot leave, and the size bar -----------------------------
+
+
+_TWO_JOB_JAVA = """
+class Outer {
+    class Panel {
+        int a; int a2; int b; int b2;
+        int parseA() { return a + a2; }
+        int parseA2() { return parseA() + a; }
+        int parseA3() { return a2 + parseA2(); }
+        int renderB() { return b + b2; }
+        int renderB2() { return renderB() * b; }
+        int renderB3() { return b2 + renderB2(); }
+    }
+}
+"""
+
+
+def test_a_class_nested_in_another_is_not_split():
+    # An inner class's methods may read the outer class's members.
+    fc = walk_file("Outer.java", "java", _TWO_JOB_JAVA.encode())
+    panel = next(c for c in fc.classes if c.name == "Panel")
+    assert panel.nested and panel.lcom4 == 2
+    assert _suggest("Outer.java", "java", _TWO_JOB_JAVA) == []
+    top = "class Panel {" + _TWO_JOB_JAVA.split("class Panel {", 1)[1].rsplit("}", 1)[0]
+    assert _suggest("Panel.java", "java", top) == ["Panel"]
+
+
+def test_a_group_with_a_bound_method_stays():
+    top = "class Panel {" + _TWO_JOB_JAVA.split("class Panel {", 1)[1].rsplit("}", 1)[0]
+    for bound in ("synchronized int renderB2()", "@GET int renderB2()", "@Override int renderB2()"):
+        src = top.replace("int renderB2()", bound)
+        fc = walk_file("Panel.java", "java", src.encode())
+        assert "renderB2" in fc.classes[0].pinned_methods
+        assert _suggest("Panel.java", "java", src) == []
+    # An annotation that only describes the method does not bind it.
+    src = top.replace("int renderB2()", "@Deprecated int renderB2()")
+    assert _suggest("Panel.java", "java", src) == ["Panel"]
+
+
+@pytest.mark.parametrize(
+    ("language", "path", "source", "pinned"),
+    [
+        ("csharp", "A.cs", "class A { int x; [HttpGet] public int G(){return x;} [Obsolete] public void H(){x++;} public virtual void V(){x++;} public void P(){x++;} }", {"G", "V"}),
+        ("typescript", "a.ts", "class A { x = 1; @Get() g() { return this.x } h() { return this.x } }", {"g"}),
+        ("python", "a.py", "class A:\n    @property\n    def p(self): return self.x\n    @app.route('/')\n    def r(self): return self.x\n", {"r"}),
+    ],
+)
+def test_bound_methods_are_read_per_language(language, path, source, pinned):
+    fc = walk_file(path, language, source.encode())
+    assert fc.classes[0].pinned_methods == pinned
+
+
+def test_size_bar_a_small_class_or_a_small_group_is_not_split():
+    # Six one-line methods: a reviewer calls the extra class churn.
+    assert _suggest("panel.ts", "typescript", _TWO_JOB_TS) == []
+
+
+def test_size_bar_a_large_class_with_a_large_group_is_split():
+    body = "\n".join(f"        int v{i} = a + a2 + {i};" for i in range(12))
+    bodyb = body.replace("a + a2", "b + b2")
+    methods = "\n".join(
+        f"    int {n}() {{\n{(body if n.startswith('p') else bodyb)}\n        return {f};\n    }}"
+        for n, f in [("parseA", "a"), ("parseA2", "a2"), ("parseA3", "a"), ("renderB", "b"),
+                     ("renderB2", "b2"), ("renderB3", "b")]
+    )
+    long_body = "\n".join([body] * 3)
+    filler = "\n".join(f"    int pad{i}() {{\n{long_body}\n        return a;\n    }}" for i in range(3))
+    src = f"class Panel {{\n    int a; int a2; int b; int b2;\n{methods}\n{filler}\n}}\n"
+    fc = walk_file("Panel.java", "java", src.encode())
+    assert fc.classes[0].total_nloc >= extract_class._MIN_CLASS_NLOC
+    [s] = ExtractClassDetector().detect(
+        RefactoringContext(file_path="Panel.java", language="java", nloc=0, classes=fc.classes)
+    )
+    assert [g["methods"] for g in s.plan["groups"]] == [["renderB", "renderB2", "renderB3"]]
+    assert "parseA" in s.plan["stays"]
+
+
+def test_a_class_another_class_extends_is_not_split():
+    import networkx as nx
+
+    fc = walk_file("panel.ts", "typescript", _TWO_JOB_TS.encode())
+    g = nx.DiGraph()
+    g.add_edge("sub.ts::Sub", "panel.ts::Panel", edge_type="extends")
+    ctx = RefactoringContext(
+        file_path="panel.ts", language="typescript", nloc=0, classes=fc.classes, graph=g
+    )
+    assert ExtractClassDetector().detect(ctx) == []
+
+
+def test_a_group_using_a_static_field_or_a_protocol_method_stays():
+    py = """
+class Store:
+    def parse_a(self):
+        return self.a + self.a2
+    def parse_a2(self):
+        return self.parse_a() + self.a
+    def parse_a3(self):
+        return self.a2 + self.parse_a2()
+    def render_b(self):
+        return self.b + self.b2
+    def render_b2(self):
+        return self.render_b() * self.b
+    def render_b3(self):
+        return self.b2 + self.render_b2()
+"""
+    assert _suggest("store.py", "python", py) == ["Store"]
+    protocol = py.replace("def render_b2(self):", "def __len__(self):").replace(
+        "self.render_b2()", "self.__len__()"
+    )
+    assert "__len__" in walk_file("store.py", "python", protocol.encode()).classes[0].pinned_methods
+    assert _suggest("store.py", "python", protocol) == []
+    passes_self = py.replace("return self.render_b() * self.b", "return register(self) * self.b")
+    assert _suggest("store.py", "python", passes_self) == []
