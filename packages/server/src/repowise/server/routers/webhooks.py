@@ -7,7 +7,7 @@ import hmac
 import json
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +21,7 @@ from repowise.server.auth import (
     authorize_repo,
     get_authenticator,
 )
-from repowise.server.deps import auth_is_open, get_db_session
+from repowise.server.deps import auth_is_open
 from repowise.server.schemas import WebhookResponse
 
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
@@ -198,14 +198,18 @@ async def _verify_gitea_signature(
     return _GITEA_PRINCIPAL
 
 
-def _launch_webhook_job(request: Request, job_id: str) -> None:
-    """Launch a webhook-triggered job as a background task."""
+def _launch_webhook_job(request: Request, job_id: str, session_factory) -> None:
+    """Launch a webhook-triggered job on the database its row was written to.
+
+    In workspace and multi-repo mode that is the repo's own ``wiki.db``; the
+    executor looks the job up there, never in the primary database.
+    """
     import asyncio
 
     from repowise.server.job_executor import execute_job
 
     task = asyncio.create_task(
-        execute_job(job_id, request.app.state),
+        execute_job(job_id, request.app.state, session_factory_override=session_factory),
         name=f"webhook-job-{job_id}",
     )
     bg_tasks: set = request.app.state.background_tasks
@@ -217,14 +221,68 @@ def _launch_webhook_job(request: Request, job_id: str) -> None:
     task.add_done_callback(_on_done)
 
 
+async def _handle_delivery(
+    request: Request,
+    *,
+    provider: str,
+    event_type: str,
+    payload: dict,
+    repo_url: str,
+    principal: Principal,
+    delivery_id: str = "",
+) -> WebhookEvent:
+    """Store a delivery in the database of the repository it names, then sync.
+
+    A repository served from its own ``wiki.db`` (workspace mode, or one
+    registered with ``POST /api/repos``) has no row in the primary database, so
+    its event is stored there and its job is created and executed on that
+    database. A delivery that names no registered repository is stored in the
+    primary database, as before.
+    """
+    from repowise.core.persistence.database import get_session
+    from repowise.server.repo_db import repo_session_factories
+
+    state = request.app.state
+    factory = state.session_factory
+    repo = None
+    for candidate in repo_session_factories(state):
+        async with get_session(candidate) as session:
+            repo = await _find_repo_by_scm_url(session, repo_url)
+        if repo is not None:
+            factory = candidate
+            break
+
+    async with get_session(factory) as session:
+        event = await crud.store_webhook_event(
+            session,
+            provider=provider,
+            event_type=event_type,
+            payload=payload,
+            delivery_id=delivery_id,
+        )
+        if repo is not None and event_type in ("push", "Push Hook"):
+            await _sync_on_push(
+                request,
+                session,
+                factory=factory,
+                event=event,
+                principal=principal,
+                payload=payload,
+                repo=repo,
+            )
+        await session.commit()
+    return event
+
+
 async def _sync_on_push(
     request: Request,
     session: AsyncSession,
     *,
+    factory,
     event: WebhookEvent,
     principal: Principal,
     payload: dict,
-    repo_url: str,
+    repo: Repository,
 ) -> None:
     """Enqueue an incremental sync for a push to a registered repo's default branch.
 
@@ -233,15 +291,15 @@ async def _sync_on_push(
     the branch check, the scope check and the job are shared: a third copy of
     them is a third place for the scope check to be forgotten.
 
-    A push to any other branch, or to a repo that is not registered, is stored
-    as an event and does nothing else.
+    The session and its factory are the matched repository's own, so the job
+    row lands where the executor will look for it. A push to any other branch
+    is stored as an event and does nothing else.
     """
     ref = payload.get("ref", "")
     if not ref.startswith("refs/heads/"):
         return
     branch = ref[len("refs/heads/") :]
-    repo = await _find_repo_by_scm_url(session, repo_url)
-    if repo is None or branch != repo.default_branch:
+    if branch != repo.default_branch:
         return
 
     _require_repo_in_scope(principal, repo)
@@ -258,14 +316,11 @@ async def _sync_on_push(
     )
     await crud.mark_webhook_processed(session, event.id, job_id=job.id)
     await session.commit()
-    _launch_webhook_job(request, job.id)
+    _launch_webhook_job(request, job.id, factory)
 
 
 @router.post("/github", response_model=WebhookResponse)
-async def github_webhook(
-    request: Request,
-    session: AsyncSession = Depends(get_db_session),
-) -> WebhookResponse:
+async def github_webhook(request: Request) -> WebhookResponse:
     """Receive and process GitHub webhook events.
 
     Verifies HMAC-SHA256 signature, stores the event, and enqueues a sync
@@ -286,34 +341,21 @@ async def github_webhook(
         if not repo_url:
             repo_url = payload["repository"].get("html_url", "")
 
-    # Store the webhook event
-    event = await crud.store_webhook_event(
-        session,
+    event = await _handle_delivery(
+        request,
         provider="github",
         event_type=event_type,
         payload=payload,
+        repo_url=repo_url,
+        principal=principal,
         delivery_id=delivery_id,
     )
-
-    # For push events: create a sync job
-    if event_type == "push":
-        await _sync_on_push(
-            request,
-            session,
-            event=event,
-            principal=principal,
-            payload=payload,
-            repo_url=repo_url,
-        )
 
     return WebhookResponse(event_id=event.id)
 
 
 @router.post("/gitlab", response_model=WebhookResponse)
-async def gitlab_webhook(
-    request: Request,
-    session: AsyncSession = Depends(get_db_session),
-) -> WebhookResponse:
+async def gitlab_webhook(request: Request) -> WebhookResponse:
     """Receive and process GitLab webhook events.
 
     Verifies X-Gitlab-Token header, stores the event, and enqueues a sync
@@ -326,36 +368,25 @@ async def gitlab_webhook(
     payload = json.loads(body)
     event_type = request.headers.get("X-Gitlab-Event", "unknown")
 
-    event = await crud.store_webhook_event(
-        session,
+    # isinstance, not `.get("project", {})`: an explicit null project would
+    # otherwise raise here, where before it only did so for a branch push.
+    project = payload.get("project")
+    repo_url = project.get("web_url", "") if isinstance(project, dict) else ""
+
+    event = await _handle_delivery(
+        request,
         provider="gitlab",
         event_type=event_type,
         payload=payload,
+        repo_url=repo_url,
+        principal=principal,
     )
-
-    # For push events: create a sync job
-    if event_type == "Push Hook":
-        # isinstance, not `.get("project", {})`: an explicit null project would
-        # otherwise raise here, where before it only did so for a branch push.
-        project = payload.get("project")
-        repo_url = project.get("web_url", "") if isinstance(project, dict) else ""
-        await _sync_on_push(
-            request,
-            session,
-            event=event,
-            principal=principal,
-            payload=payload,
-            repo_url=repo_url,
-        )
 
     return WebhookResponse(event_id=event.id)
 
 
 @router.post("/gitea", response_model=WebhookResponse)
-async def gitea_webhook(
-    request: Request,
-    session: AsyncSession = Depends(get_db_session),
-) -> WebhookResponse:
+async def gitea_webhook(request: Request) -> WebhookResponse:
     """Receive and process Gitea and Forgejo webhook events.
 
     One endpoint serves both. Forgejo sends its own ``X-Forgejo-*`` headers
@@ -387,24 +418,14 @@ async def gitea_webhook(
         if not repo_url:
             repo_url = payload["repository"].get("html_url", "")
 
-    event = await crud.store_webhook_event(
-        session,
+    event = await _handle_delivery(
+        request,
         provider=provider,
         event_type=event_type,
         payload=payload,
+        repo_url=repo_url,
+        principal=principal,
         delivery_id=delivery_id,
     )
-
-    # Gitea and Forgejo name the push event "push", as GitHub does — not
-    # GitLab's "Push Hook".
-    if event_type == "push":
-        await _sync_on_push(
-            request,
-            session,
-            event=event,
-            principal=principal,
-            payload=payload,
-            repo_url=repo_url,
-        )
 
     return WebhookResponse(event_id=event.id)

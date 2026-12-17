@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from repowise.core.persistence import crud
+from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GenerationJob, Repository, WebhookEvent
 
 
@@ -590,3 +593,55 @@ def test_normalize_scm_url_drops_gitlab_web_routes() -> None:
     from repowise.server.routers.webhooks import _normalize_scm_url
 
     assert _normalize_scm_url("https://gitlab.com/G/Sub/P/-/tree/main") == "gitlab.com/g/sub/p"
+
+
+@pytest.mark.asyncio
+async def test_push_webhook_uses_the_repositorys_own_database(
+    client: AsyncClient, app, session_factory, per_repo_session_factory
+) -> None:
+    """A repo served from its own wiki.db gets the event, the job and the run there.
+
+    The primary database keeps only a registry mirror of a secondary repo, so a
+    delivery resolved there would write the event to the wrong file (#7462).
+    """
+    url = "https://github.com/example/secondary.git"
+    async with get_session(per_repo_session_factory) as session:
+        repo = await crud.upsert_repository(
+            session, name="secondary", local_path="/tmp/secondary", url=url, default_branch="main"
+        )
+        repo_id = repo.id
+    # The registry row POST /api/repos leaves in the primary database.
+    async with get_session(session_factory) as session:
+        await crud.upsert_repository(
+            session, name="secondary", local_path="/tmp/secondary", url=url, default_branch="main"
+        )
+    app.state.workspace_sessions = {repo_id: per_repo_session_factory}
+    payload = {
+        "ref": "refs/heads/main",
+        "before": "b",
+        "after": "a",
+        "repository": {"clone_url": url},
+    }
+    execute_job = AsyncMock()
+    with patch("repowise.server.job_executor.execute_job", execute_job):
+        response = await client.post(
+            "/api/webhooks/github",
+            content=json.dumps(payload),
+            headers={
+                "X-GitHub-Event": "push",
+                "X-GitHub-Delivery": "workspace-db",
+                "Content-Type": "application/json",
+            },
+        )
+        await asyncio.gather(*app.state.background_tasks)
+
+    assert response.status_code == 200
+    async with get_session(per_repo_session_factory) as session:
+        events = (await session.execute(select(WebhookEvent))).scalars().all()
+        jobs = (await session.execute(select(GenerationJob))).scalars().all()
+    assert [event.id for event in events] == [response.json()["event_id"]]
+    assert [job.repository_id for job in jobs] == [repo_id]
+    assert execute_job.await_args.kwargs["session_factory_override"] is per_repo_session_factory
+    async with get_session(session_factory) as session:
+        assert (await session.execute(select(WebhookEvent))).scalars().all() == []
+        assert (await session.execute(select(GenerationJob))).scalars().all() == []

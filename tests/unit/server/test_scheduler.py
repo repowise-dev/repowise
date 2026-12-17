@@ -193,3 +193,39 @@ async def test_polling_fallback_lock_check_survives_git_patch_under_ps_token(
     await test_polling_fallback_skips_a_repo_while_an_update_holds_its_lock(
         session_factory, tmp_path
     )
+
+
+async def test_polling_fallback_scans_each_repositorys_own_database(
+    session_factory, per_repo_session_factory, tmp_path
+) -> None:
+    """A repo in its own wiki.db is polled, and its job runs on that database.
+
+    The primary database has no row for a secondary repo, and a job launched
+    without the override is never found there either (#7462).
+    """
+    repo_path = tmp_path / "secondary"
+    state_path = repo_path / ".repowise" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({"last_sync_commit": "old-sha"}), encoding="utf-8")
+    async with get_session(per_repo_session_factory) as session:
+        repo = await crud.upsert_repository(session, name="secondary", local_path=str(repo_path))
+        repo_id = repo.id
+    app_state = SimpleNamespace(
+        background_tasks=set(), workspace_sessions={repo_id: per_repo_session_factory}
+    )
+    scheduler = setup_scheduler(session_factory, app_state=app_state)
+    polling_job = next(job for job in scheduler.get_jobs() if job.id == "polling_fallback")
+    execute_job = AsyncMock()
+    with _patch_git_head(), patch("repowise.server.job_executor.execute_job", execute_job):
+        await polling_job.func()
+        if app_state.background_tasks:
+            await asyncio.gather(*app_state.background_tasks)
+
+    execute_job.assert_awaited_once()
+    assert execute_job.await_args.kwargs["session_factory_override"] is per_repo_session_factory
+    async with get_session(per_repo_session_factory) as session:
+        job = (await session.execute(select(GenerationJob))).scalar_one()
+    assert (job.repository_id, job.status) == (repo_id, "pending")
+    async with get_session(session_factory) as session:
+        assert (await session.execute(select(GenerationJob))).scalars().all() == []
+
