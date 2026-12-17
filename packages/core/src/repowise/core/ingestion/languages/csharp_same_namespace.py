@@ -166,12 +166,16 @@ def build_namespace_type_index(
     top_level: dict[str, dict[str, list[str]]] = {}
     for path in sorted(cs_texts):
         for decl in scan_type_declarations(cs_texts[path]):
-            indexes = (ns_types, top_level) if decl.qualified == decl.name else (ns_types,)
-            for index in indexes:
-                files = index.setdefault(decl.namespace, {}).setdefault(decl.name, [])
-                if path not in files:
-                    files.append(path)
+            _index(ns_types, decl.namespace, decl.name, path)
+            if decl.qualified == decl.name:
+                _index(top_level, decl.namespace, decl.name, path)
     return ns_types, top_level
+
+
+def _index(index: dict[str, dict[str, list[str]]], namespace: str, name: str, path: str) -> None:
+    files = index.setdefault(namespace, {}).setdefault(name, [])
+    if path not in files:
+        files.append(path)
 
 
 class _FileUsings(NamedTuple):
