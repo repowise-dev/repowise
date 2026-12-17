@@ -1650,8 +1650,7 @@ _PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
 # A .NET benchmark project named for its product (``Quartz.Benchmark/``,
 # ``Quartz.Benchmark.Competitors/``, ``Foo.Benchmarks/``) is a benchmarks
 # folder at any depth: a word after the first dot names it, never the first
-# (``benchmark.example.com/``). Ceiling: the rule reads any language's folders,
-# so a site folder named like ``www.benchmark.com/`` reads as benchmarks too.
+# (``Benchmark.Core/``).
 # The words match in their case, as a .NET project spells them, so a lowercase
 # dotted bundle (``org.foo.benchmark.model/``) stays as it was.
 _BENCHMARK_PROJECT_WORDS = frozenset({"Benchmark", "Benchmarks"})
