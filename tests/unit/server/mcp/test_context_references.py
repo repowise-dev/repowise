@@ -2690,3 +2690,79 @@ def test_rename_target_refuses_a_name_that_is_not_an_identifier(name, target, re
     else:
         assert _rename_target(name, [target], ignored) is None
         assert ignored[0]["reason"] == reason
+
+
+def _write_outside(tmp_path, files: dict[str, str]) -> None:
+    """Files no import edge reaches, in a git tree so the name search can see them."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_name_held_only_outside_the_scan_is_never_complete(session, repo_id, tmp_path):
+    """A test registry and a YAML config name the function without importing
+    it: neither is a candidate, so the set must not answer complete (#7526)."""
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(
+        tmp_path,
+        {
+            "tests/test_registry.py": (
+                "# Every failure path must bill through ``backend_of``.\n"
+                'SITES = {("catalog.py", "backend_of"): "bills the attempt"}\n'
+            ),
+            "config/jobs.yaml": "on_failure: pkg.catalog.backend_of\n",
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert (
+        "an unscanned file names it: config/jobs.yaml, tests/test_registry.py" in out["reasons"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_member_named_only_in_config_is_never_complete(session, repo_id, tmp_path):
+    """The member check reads its own language family; a YAML file naming the
+    method is outside it and must still break completeness (#7526)."""
+    node = await _seed_method(session, repo_id, tmp_path, "fetch_rows_total = 0\n")
+    _write_outside(tmp_path, {"config/jobs.yaml": "handler: pkg.store.Store.fetch_rows\n"})
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert "an unscanned file names it: config/jobs.yaml" in out["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_an_unscanned_same_name_definition_and_doc_stay_complete(
+    session, repo_id, tmp_path
+):
+    """Another file defining its own ``backend_of`` is not a use of this one,
+    and a document naming it is the wider doc kind, not a code site."""
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(
+        tmp_path,
+        {
+            "other/catalog.py": "def backend_of(name):\n    return name.upper()\n",
+            "docs/guide.md": "Call `backend_of` to resolve a backend.\n",
+            "CHANGELOG.md": "* Added backend_of\n",
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_an_unscanned_longer_word_stays_complete(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(tmp_path, {"config/jobs.yaml": "on_failure: pkg.catalog.backend_of_all\n"})
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is True, out.get("reasons")
