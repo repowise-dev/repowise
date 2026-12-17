@@ -139,8 +139,13 @@ _ROOT_BUILD_FILES = re.compile(
     re.IGNORECASE,
 )
 _DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b(.*)")
-#: A line that only talks about a command: a comment, or one that prints it.
-_NOT_RUN = re.compile(r"^\s*(?:#|//|rem\b|::)|\b(?:echo|Write-Host|Write-Output)\b", re.IGNORECASE)
+#: A line that only talks about a command: a comment, one that prints it, or a
+#: workflow step's title (``- name: dotnet pack``).
+_NOT_RUN = re.compile(
+    r"^\s*(?:#|//|rem\b|::|-?\s*(?:name|displayName|description|title)\s*:)"
+    r"|\b(?:echo|Write-Host|Write-Output)\b",
+    re.IGNORECASE,
+)
 #: A shell, PowerShell or cmd line continuation.
 _CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
 #: ``dotnet pack`` options that take the next word as their value.
@@ -203,9 +208,13 @@ def _listdir(folder: Path) -> list[Path]:
 
 
 def _pack_target(arguments: str) -> str | None:
-    """The path a ``dotnet pack`` command line names, or None when it names none."""
+    """The path a ``dotnet pack`` command line names, or None when it names none.
+
+    Backslashes are path separators here (Windows runners, PowerShell, cmd),
+    so they become ``/`` before the shell split, which would drop them.
+    """
     try:
-        words = shlex.split(arguments, comments=True)
+        words = shlex.split(arguments.replace("\\", "/"), comments=True)
     except ValueError:
         words = arguments.split()
     skip = False
