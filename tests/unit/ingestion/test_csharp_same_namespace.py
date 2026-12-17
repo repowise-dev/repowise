@@ -256,3 +256,117 @@ class TestExplicitUsingTier:
         assert added == 1
         edge = g["src/Top.cs"]["src/Helpers/Doer.cs"]
         assert edge["hint_source"] == "explicit_using"
+
+
+class TestQualifiedNames:
+    """A dotted name is looked up from each namespace around it, innermost first."""
+
+    _LOADER = {
+        "proprietary/LoaderHelper/BackendModules.cs": (
+            "namespace Acme.Proprietary.LoaderHelper;\n"
+            "public static class BackendModules { public static int[] Licensed = {}; }\n"
+        ),
+        "src/Backends/BackendModules.cs": (
+            "namespace Acme.Library.Backends;\n"
+            "public static class BackendModules {\n"
+            "  static int[] All => Proprietary.LoaderHelper.BackendModules.Licensed;\n}\n"
+        ),
+    }
+
+    def test_partly_qualified_name_binds_through_an_enclosing_namespace(self) -> None:
+        # ``Proprietary.X`` inside ``Acme.Library.Backends`` is ``Acme.Proprietary.X``,
+        # not the same-named class of the file's own namespace.
+        texts = dict(self._LOADER)
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert added == 1
+        edge = g["src/Backends/BackendModules.cs"]["proprietary/LoaderHelper/BackendModules.cs"]
+        assert edge["hint_source"] == "qualified_name"
+        assert edge["imported_names"] == ["BackendModules"]
+
+    def test_partly_qualified_name_does_not_link_the_local_same_named_class(self) -> None:
+        texts = {
+            **self._LOADER,
+            "src/Backends/Registry.cs": (
+                "namespace Acme.Library.Backends;\n"
+                "class Registry { object M() => Proprietary.LoaderHelper.BackendModules.Licensed; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Backends/Registry.cs", "proprietary/LoaderHelper/BackendModules.cs")
+        assert not g.has_edge("src/Backends/Registry.cs", "src/Backends/BackendModules.cs")
+
+    def test_fully_qualified_name_binds(self) -> None:
+        texts = {
+            "src/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
+            "src/Web/Page.cs": (
+                "namespace Acme.Web;\npublic class Page { Acme.Core.Widget w; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
+        assert g["src/Web/Page.cs"]["src/Core/Widget.cs"]["hint_source"] == "qualified_name"
+
+    def test_global_alias_binds_from_the_global_namespace_only(self) -> None:
+        texts = {
+            "src/Core/Widget.cs": "namespace Core;\npublic class Widget {}\n",
+            "src/Acme/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
+            "src/Acme/Page.cs": (
+                "namespace Acme;\npublic class Page { global::Core.Widget w; Core.Widget v; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Acme/Page.cs", "src/Core/Widget.cs")
+        assert g.has_edge("src/Acme/Page.cs", "src/Acme/Core/Widget.cs")
+
+    def test_inner_namespace_shadows_an_outer_one(self) -> None:
+        # Inside ``Acme.Web``, ``Core.Widget`` is ``Acme.Core.Widget`` even
+        # though a top-level ``Core.Widget`` exists too.
+        texts = {
+            "src/Core/Widget.cs": "namespace Core;\npublic class Widget {}\n",
+            "src/Acme/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
+            "src/Acme/Web/Page.cs": (
+                "namespace Acme.Web;\npublic class Page { Core.Widget w; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Acme/Web/Page.cs", "src/Acme/Core/Widget.cs")
+        assert not g.has_edge("src/Acme/Web/Page.cs", "src/Core/Widget.cs")
+
+    def test_type_head_is_left_to_the_bare_name_scan(self) -> None:
+        # ``Order.Create()`` names the sibling type ``Order``: unchanged.
+        texts = {
+            "src/Order.cs": "namespace Acme;\npublic class Order { public static Order Create() => new(); }\n",
+            "src/Svc.cs": "namespace Acme;\npublic class Svc { object o = Order.Create(); }\n",
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
+        assert g["src/Svc.cs"]["src/Order.cs"]["hint_source"] == "same_namespace"
+
+    def test_name_used_through_a_using_is_unchanged(self) -> None:
+        texts = {
+            "src/Helpers/Doer.cs": "namespace Acme.Helpers;\npublic class Doer {}\n",
+            "src/App/Top.cs": (
+                "using Acme.Helpers;\nnamespace Acme.App;\npublic class Top { Doer d; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
+        assert g["src/App/Top.cs"]["src/Helpers/Doer.cs"]["hint_source"] == "explicit_using"
+
+    def test_qualified_name_with_two_declarers_links_nothing(self) -> None:
+        texts = {
+            "src/A/Thing.cs": "namespace Acme.Core;\npublic partial class Thing {}\n",
+            "src/B/Thing.cs": "namespace Acme.Core;\npublic partial class Thing {}\n",
+            "src/Web/Thing.cs": "namespace Acme.Web;\npublic class Thing {}\n",
+            "src/Web/User.cs": "namespace Acme.Web;\npublic class User { Core.Thing t; }\n",
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert not g.has_edge("src/Web/User.cs", "src/A/Thing.cs")
+        assert not g.has_edge("src/Web/User.cs", "src/B/Thing.cs")
+        # Bound to ``Acme.Core.Thing``, so not the own-namespace ``Thing`` either.
+        assert not g.has_edge("src/Web/User.cs", "src/Web/Thing.cs")

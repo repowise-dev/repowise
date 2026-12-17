@@ -51,11 +51,20 @@ count them separately and any false positive is diagnosable.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ..cohesion import SAME_NAMESPACE_HINT
-from .scope_scan import FileScope, ScopeTier, emit_scope_edges
+from ..resolvers.dotnet.namespace_map import (
+    declared_namespaces,
+    enclosing_namespaces,
+    namespace_positions,
+    scan_type_declarations,
+)
+from ..resolvers.dotnet.type_catalog import with_enclosing
+from .scope_scan import FileScope, ScopeTier, add_hint_edges, emit_scope_edges
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -125,6 +134,15 @@ _GLOBAL_USING_HINT = "global_using"
 #: between the own-namespace and global-using scopes.
 _EXPLICIT_USING_HINT = "explicit_using"
 
+#: Edge hint for a dotted name (``Ns.Type``) bound through the namespaces
+#: around it. A real dependency, not co-membership, so not a cohesion hint.
+_QUALIFIED_HINT = "qualified_name"
+
+#: A dotted name that is not the tail of a member access or of an alias
+#: (``x.A.B``, ``Alias::A.B``): ``Ns.Type``, ``global::Ns.Type``, with any
+#: member read after it (``Ns.Type.Value``).
+_QUALIFIED_RE = re.compile(r"(?<![\w.:])(global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
+
 
 def build_namespace_type_index(
     cs_texts: dict[str, str],
@@ -135,8 +153,6 @@ def build_namespace_type_index(
     (file-scoped namespaces, modifier soup, records) match the namespace
     map used by import resolution.
     """
-    from ..resolvers.dotnet.namespace_map import scan_type_declarations
-
     ns_types: dict[str, dict[str, list[str]]] = {}
     for path in sorted(cs_texts):
         for decl in scan_type_declarations(cs_texts[path]):
@@ -145,6 +161,105 @@ def build_namespace_type_index(
             if path not in files:
                 files.append(path)
     return ns_types
+
+
+class _FileUsings(NamedTuple):
+    """The namespaces one file sees names of, besides its own namespace's.
+
+    Only namespaces the repository declares types in are kept: a NuGet
+    namespace has no declaring file.
+    """
+
+    own: list[str]
+    #: ``using Foo.Bar;`` in the file (not ``global using``).
+    explicit: list[str]
+    #: Project-wide usings: ``global using`` files, csproj ``<Using>`` items
+    #: and the SDK's implicit set.
+    project: list[str]
+    #: ``using Alias = ...;`` names.
+    aliases: frozenset[str]
+
+
+class _QualifiedNames:
+    """Binds a dotted name to the repository type it names, as C# looks it up.
+
+    The head of ``X.Y.Z`` written inside namespace ``A.B`` is looked up in
+    ``A.B``, then ``A``, then the global namespace, and the first of those
+    holding a type or a namespace called ``X`` decides. A type leaves the name
+    to the bare-name scan (``Order.Create()``). A namespace is walked down the
+    rest of the name to the first type it reaches, so ``Proprietary.Loader.X``
+    inside ``Acme.Backends`` is ``Acme.Proprietary.Loader.X`` even when
+    ``Acme.Backends`` declares an ``X`` of its own. The file's usings and
+    aliases bring names in at the global level only, after its namespaces.
+    Ceiling: a ``using`` inside a namespace block counts at file level, and a
+    using of a namespace the repository does not declare is not seen.
+    """
+
+    def __init__(self, ns_types: dict[str, dict[str, list[str]]]) -> None:
+        self._types = ns_types
+        self._namespaces = with_enclosing(ns for ns in ns_types if ns)
+
+    def declarers(self, namespace: str, name: str) -> list[str]:
+        return self._types.get(namespace, {}).get(name, [])
+
+    def bind(
+        self, segments: list[str], levels: list[str], imported: AbstractSet[str]
+    ) -> tuple[str, str, int] | None:
+        """``(namespace, type name, segments used)`` for the repo type *segments*
+        names when looked up from *levels* (innermost first), or None."""
+        head = segments[0]
+        for outer in levels:
+            if head in self._types.get(outer, ()) or (not outer and head in imported):
+                return None
+            full = f"{outer}.{head}" if outer else head
+            if full in self._namespaces:
+                return self._walk(full, segments)
+        return None
+
+    def _walk(self, namespace: str, segments: list[str]) -> tuple[str, str, int] | None:
+        for used, name in enumerate(segments[1:], start=2):
+            if name in self._types.get(namespace, ()):
+                return namespace, name, used
+            namespace = f"{namespace}.{name}"
+            if namespace not in self._namespaces:
+                return None
+        return None
+
+
+def _qualified_refs(
+    path: str, text: str, names: _QualifiedNames, imported: AbstractSet[str]
+) -> tuple[dict[str, tuple[list[str], str]], str]:
+    """The files the dotted names in *text* bind to, as ``{file: (names, hint)}``,
+    and *text* with each bound name blanked.
+
+    Blanking keeps the bare-name scan from reading a bound name's last segment
+    as a type of the file's own scope. A name two files declare binds but
+    links to neither, as in the other tiers.
+    """
+    positions = namespace_positions(text)
+    starts = [start for start, _ in positions]
+    found: dict[str, tuple[list[str], str]] = {}
+    chars = list(text)
+    for match in _QUALIFIED_RE.finditer(text):
+        segments = match.group(2).split(".")
+        if match.group(1):
+            levels = [""]
+        else:
+            at = bisect_right(starts, match.start())
+            levels = enclosing_namespaces(positions[at - 1][1] if at else "")
+        bound = names.bind(segments, levels, imported)
+        if bound is None:
+            continue
+        namespace, name, used = bound
+        begin = match.start(2)
+        end = begin + len(".".join(segments[:used]))
+        chars[begin:end] = " " * (end - begin)
+        files = names.declarers(namespace, name)
+        if len(files) == 1 and files[0] != path:
+            listed, _ = found.setdefault(files[0], ([], _QUALIFIED_HINT))
+            if name not in listed:
+                listed.append(name)
+    return found, "".join(chars)
 
 
 def resolve_csharp_same_namespace_refs(
@@ -156,12 +271,13 @@ def resolve_csharp_same_namespace_refs(
 ) -> int:
     """Emit same-namespace / global-using ``imports`` edges for C# files.
 
-    *cs_texts* maps repo-relative path → source text. Returns the number
-    of edges added.
+    *cs_texts* maps repo-relative path → source text. Dotted names
+    (``Ns.Type``) are bound first, through the namespaces around them, and
+    link with ``hint_source="qualified_name"``. Returns the number of edges
+    added.
     """
-    from ..resolvers.dotnet.namespace_map import declared_namespaces
-
     ns_types = build_namespace_type_index(cs_texts)
+    qualified = _QualifiedNames(ns_types)
 
     def _declarers(namespaces: list[str], ident: str) -> set[str]:
         declaring: set[str] = set()
@@ -169,34 +285,27 @@ def resolve_csharp_same_namespace_refs(
             declaring.update(ns_types.get(ns, {}).get(ident, ()))
         return declaring
 
-    def plan(path: str, text: str) -> FileScope | None:
-        own_namespaces = list(dict.fromkeys(declared_namespaces(text)))
-        # Explicit per-file namespace usings (``using Foo.Bar;`` — not
-        # ``global using``): the tier between the file's own namespace and
-        # the project's global usings. Only namespaces that exist locally
-        # matter here; a NuGet namespace has no declaring file.
-        explicit_ns = [
+    def usings_of(path: str, text: str) -> _FileUsings:
+        own = list(dict.fromkeys(declared_namespaces(text)))
+        explicit = [
             m.group(1)
             for m in _USING_NS_RE.finditer(text)
-            if not m.group(0).lstrip().startswith("global")
-            and m.group(1) in ns_types
+            if not m.group(0).lstrip().startswith("global") and m.group(1) in ns_types
         ]
-
-        # Project-wide usings (``global using`` files + csproj <Using>
-        # items + SDK implicit sets), restricted to namespaces that
-        # actually exist locally.
-        global_ns: list[str] = []
+        project: list[str] = []
         if dotnet_index is not None and repo_path is not None:
-            csproj = dotnet_index.file_to_project.get(
-                (repo_path / path).resolve()
-            )
+            csproj = dotnet_index.file_to_project.get((repo_path / path).resolve())
             if csproj is not None:
-                global_ns = sorted(
+                project = sorted(
                     ns
                     for ns in dotnet_index.globals_for_project(csproj)
-                    if ns in ns_types and ns not in own_namespaces
+                    if ns in ns_types and ns not in own
                 )
+        aliases = frozenset(m.group(1) for m in _USING_ALIAS_RE.finditer(text))
+        return _FileUsings(own, explicit, project, aliases)
 
+    def plan(path: str, _text: str) -> FileScope | None:
+        own_namespaces, explicit_ns, global_ns, aliases = usings[path]
         if not own_namespaces and not global_ns and not explicit_ns:
             return None
 
@@ -238,15 +347,20 @@ def resolve_csharp_same_namespace_refs(
                     ),
                 )
             )
-        return FileScope(
-            tiers=tuple(tiers),
-            shadowed=frozenset(m.group(1) for m in _USING_ALIAS_RE.finditer(text)),
-        )
+        return FileScope(tiers=tuple(tiers), shadowed=aliases)
 
-    paths = set(cs_texts) if scan_paths is None else set(cs_texts) & scan_paths
-    return emit_scope_edges(
+    paths = sorted(set(cs_texts) if scan_paths is None else set(cs_texts) & scan_paths)
+    usings = {path: usings_of(path, cs_texts[path]) for path in paths}
+    count = 0
+    scan_texts: dict[str, str] = {}
+    for path in paths:
+        own, explicit, project, aliases = usings[path]
+        imported = aliases.union(*(ns_types[ns] for ns in [*explicit, *project]))
+        found, scan_texts[path] = _qualified_refs(path, cs_texts[path], qualified, imported)
+        count += add_hint_edges(graph, path, found)
+    return count + emit_scope_edges(
         graph,
-        ((path, cs_texts[path]) for path in sorted(paths)),
+        ((path, scan_texts[path]) for path in paths),
         plan,
         skip_names=_BCL_COMMON_TYPES,
     )

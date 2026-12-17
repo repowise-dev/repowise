@@ -55,7 +55,27 @@ def declared_namespaces(cs_text: str) -> list[str]:
     A single .cs file may declare multiple namespaces (rare but legal).
     Duplicates are preserved so callers can count them if they care.
     """
-    return [m.group(1) for m in _NAMESPACE_RE.finditer(cs_text)]
+    return [name for _, name in namespace_positions(cs_text)]
+
+
+def namespace_positions(cs_text: str) -> list[tuple[int, str]]:
+    """``(offset, name)`` of every namespace declaration in *cs_text*, in source order.
+
+    Code belongs to the nearest declaration before it. Ceiling: a block
+    nested in another (``namespace A { namespace B {`` ) reads as ``B``, not
+    ``A.B``, and code after a block's closing brace still reads as that block.
+    """
+    return [(m.start(), m.group(1)) for m in _NAMESPACE_RE.finditer(cs_text)]
+
+
+def enclosing_namespaces(namespace: str) -> list[str]:
+    """Where C# looks up a name written inside *namespace*, innermost first.
+
+    ``A.B`` gives ``["A.B", "A", ""]``: a name ``X.Y`` written there is
+    ``A.B.X.Y``, then ``A.X.Y``, then ``X.Y`` (``""`` is the global namespace).
+    """
+    parts = namespace.split(".") if namespace else []
+    return [".".join(parts[:i]) for i in range(len(parts), -1, -1)]
 
 
 class TypeDecl:
@@ -93,7 +113,7 @@ def scan_type_declarations(cs_text: str) -> list[TypeDecl]:
     nesting collapses onto the immediate parent (recorded cut). The
     namespace is the nearest declaration preceding the match.
     """
-    ns_positions = [(m.start(), m.group(1)) for m in _NAMESPACE_RE.finditer(cs_text)]
+    ns_positions = namespace_positions(cs_text)
 
     decls: list[TypeDecl] = []
     stack: list[tuple[int, str]] = []  # (brace depth at decl, bare name)
