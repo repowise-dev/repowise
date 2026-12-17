@@ -242,8 +242,8 @@ def emit_json(payload: Any) -> None:
 _DOCUMENT_FORMATS = ("json", "jsonl", "in-toto")
 
 
-def emit_error(message: str, fmt: str) -> NoReturn:
-    """Report *message* in the caller's format and exit 1.
+def emit_error(message: str, fmt: str, reason: str) -> NoReturn:
+    """Report *message* in the caller's format and exit 1 with *reason*.
 
     A script reading ``--format json`` gets ``{"error": ...}`` on stdout,
     the same shape the missing-index case already used, instead of a
@@ -257,12 +257,14 @@ def emit_error(message: str, fmt: str) -> NoReturn:
         from repowise.cli.helpers import console
 
         console.print(escape(message))
-    raise SystemExit(1)
+    from repowise.cli.errors import failed_exit
+
+    raise failed_exit(reason)
 
 
 def emit_no_index(fmt: str = "table") -> NoReturn:
     """Report that there is no index to read, in the caller's format."""
-    emit_error("No index found. Run `repowise init` first.", fmt)
+    emit_error("No index found. Run `repowise init` first.", fmt, "no_index")
 
 
 __all__ = [

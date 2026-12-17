@@ -318,7 +318,7 @@ def changes_show(ref: str, repo: str | None, fmt: str, evidence: bool, refresh: 
     if record is False:
         emit_no_index(fmt)
     if record is None:
-        emit_error(f"No change {ref!r} in the index.", fmt)
+        emit_error(f"No change {ref!r} in the index.", fmt, "not_found")
     if fmt == "json":
         emit_json(record)
         return
