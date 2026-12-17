@@ -5,9 +5,14 @@ import {
   type TranslationValues,
 } from "next-intl";
 import type {
+  ArchetypeLabels,
+  ArrivalsTimelineLabels,
+  ChronotypeListLabels,
+  ChurnLedgerLabels,
+  LanguageSplitLabels,
   OriginBlockLabels,
   PunchCardLabels,
-  RepoArchetypeLabels,
+  RecordsListLabels,
   StatsLabels,
   StatsNumbersLabels,
   StatsReportOwnLabels,
@@ -64,7 +69,7 @@ function timeAndNumbersLabels(t: StatsTranslator): StatsTimeLabels & StatsNumber
   };
 }
 
-function repoArchetypeLabels(t: StatsTranslator): RepoArchetypeLabels {
+function archetypeLabels(t: StatsTranslator): ArchetypeLabels {
   return {
     archetypeWeekendProjectName: t("archetypeWeekendProjectName"),
     archetypeWeekendProjectBecause: (pct, days) =>
@@ -82,6 +87,23 @@ function repoArchetypeLabels(t: StatsTranslator): RepoArchetypeLabels {
     archetypeAlwaysOnBecause: (hours) => t("archetypeAlwaysOnBecause", { hours }),
     archetypeSteadyStateName: t("archetypeSteadyStateName"),
     archetypeSteadyStateBecause: (day) => t("archetypeSteadyStateBecause", { day }),
+    contributorNightOwlName: t("contributorNightOwlName"),
+    contributorNightOwlBecause: (pct) => t("contributorNightOwlBecause", { pct }),
+    contributorDawnPatrolName: t("contributorDawnPatrolName"),
+    contributorDawnPatrolBecause: (pct) => t("contributorDawnPatrolBecause", { pct }),
+    contributorWeekendWarriorName: t("contributorWeekendWarriorName"),
+    contributorWeekendWarriorBecause: (pct) => t("contributorWeekendWarriorBecause", { pct }),
+    contributorNineToFiverName: t("contributorNineToFiverName"),
+    contributorNineToFiverBecause: (pct) => t("contributorNineToFiverBecause", { pct }),
+    contributorClockworkName: t("contributorClockworkName"),
+    contributorClockworkBecause: (hours) => t("contributorClockworkBecause", { hours }),
+    contributorTheCloserName: t("contributorTheCloserName"),
+    contributorTheCloserBecause: (hour) => t("contributorTheCloserBecause", { hour }),
+    contributorAfternoonRegularName: t("contributorAfternoonRegularName"),
+    contributorAfternoonRegularBecause: (hour) =>
+      t("contributorAfternoonRegularBecause", { hour }),
+    contributorDaylightName: t("contributorDaylightName"),
+    contributorDaylightBecause: (hour) => t("contributorDaylightBecause", { hour }),
   };
 }
 
@@ -121,6 +143,94 @@ function rhythmLabels(t: StatsTranslator): OriginBlockLabels & PunchCardLabels {
     punchCardBusiestWeekdayLabel: t("punchCardBusiestWeekdayLabel"),
     punchCardBusiestWeekday: ({ day, commits, bold }) =>
       t.rich("punchCardBusiestWeekday", { day, commits, b: bold }),
+  };
+}
+
+function recordsLabels(t: StatsTranslator): RecordsListLabels {
+  return {
+    recordsAriaLabel: t("recordsAriaLabel"),
+    recordsTitle: t("recordsTitle"),
+    recordsCountSummary: (count) => t("recordsCountSummary", { count }),
+    recordsColRecord: t("recordsColRecord"),
+    recordsColHolder: t("recordsColHolder"),
+    recordsColFigure: t("recordsColFigure"),
+    recordsGroupFunctions: t("recordsGroupFunctions"),
+    recordsGroupFiles: t("recordsGroupFiles"),
+    recordsGroupCommits: t("recordsGroupCommits"),
+    recordsGroupCommitsScoped: (scope) => t("recordsGroupCommitsScoped", { scope }),
+    recordInFile: (file) => t("recordInFile", { file }),
+    recordLongestFunction: t("recordLongestFunction"),
+    recordMostComplexSymbol: t("recordMostComplexSymbol"),
+    recordMostPatchedFunction: t("recordMostPatchedFunction"),
+    recordMostPatchedSub: (file) => t("recordMostPatchedSub", { file }),
+    recordLongestName: t("recordLongestName"),
+    recordMostReusedName: t("recordMostReusedName"),
+    recordMostReusedSub: t("recordMostReusedSub"),
+    recordDocumentedSymbols: t("recordDocumentedSymbols"),
+    recordDocumentedPrimary: t("recordDocumentedPrimary"),
+    recordDocumentedSub: ({ documented, total, asyncPct }) =>
+      t("recordDocumentedSub", { documented, total, asyncPct }),
+    recordMostChangedFile: t("recordMostChangedFile"),
+    recordMostImportedFile: t("recordMostImportedFile"),
+    recordMostCentralFile: t("recordMostCentralFile"),
+    recordMostCentralSub: t("recordMostCentralSub"),
+    recordLargestFile: t("recordLargestFile"),
+    recordGnarliestFile: t("recordGnarliestFile"),
+    recordGnarliestSub: t("recordGnarliestSub"),
+    recordDayOneFiles: t("recordDayOneFiles"),
+    recordDayOnePrimary: t("recordDayOnePrimary"),
+    recordDayOneSub: (total) => t("recordDayOneSub", { total }),
+    recordLargestCycle: t("recordLargestCycle"),
+    recordLargestCyclePrimary: t("recordLargestCyclePrimary"),
+    recordLargestCycleSub: (count) => t("recordLargestCycleSub", { count }),
+    recordBiggestCommit: t("recordBiggestCommit"),
+    recordBiggestCommitSub: (files) => t("recordBiggestCommitSub", { files }),
+    recordWidestCommit: t("recordWidestCommit"),
+    recordWidestCommitSub: (lines) => t("recordWidestCommitSub", { lines }),
+    recordBiggestCleanup: t("recordBiggestCleanup"),
+    recordBiggestCleanupSub: (added, deleted) => t("recordBiggestCleanupSub", { added, deleted }),
+    unitLines: t("unitLines"),
+    unitComplexity: t("unitComplexity"),
+    unitCharacters: t("unitCharacters"),
+    unitFunctions: t("unitFunctions"),
+    unitImporters: t("unitImporters"),
+    unitFiles: t("unitFiles"),
+    filesUnit: (count) => t("filesUnit", { count }),
+    unitLinesNetRemoved: t("unitLinesNetRemoved"),
+  };
+}
+
+function sidePanelLabels(
+  t: StatsTranslator,
+): ChurnLedgerLabels & LanguageSplitLabels & ArrivalsTimelineLabels & ChronotypeListLabels {
+  return {
+    ledgerAriaLabel: t("ledgerAriaLabel"),
+    ledgerTitle: t("ledgerTitle"),
+    ledgerSentence: (count, strong) => t.rich("ledgerSentence", { count, strong }),
+    ledgerBarAriaLabel: ({ standing, written, deleted }) =>
+      t("ledgerBarAriaLabel", { standing, written, deleted }),
+    ledgerStandingItem: (count) => t("ledgerStandingItem", { count }),
+    ledgerTakenBackItem: (count) => t("ledgerTakenBackItem", { count }),
+    ledgerWrittenItem: (count) => t("ledgerWrittenItem", { count }),
+    languagesAriaLabel: t("languagesAriaLabel"),
+    languagesTitle: t("languagesTitle"),
+    languagesByFileCount: t("languagesByFileCount"),
+    arrivalsAriaLabel: t("arrivalsAriaLabel"),
+    arrivalsTitle: t("arrivalsTitle"),
+    arrivalsFirstSeenTitle: t("arrivalsFirstSeenTitle"),
+    arrivalsPeopleCount: (count) => t("arrivalsPeopleCount", { count }),
+    arrivalsChartAriaLabel: ({ count, first, last }) =>
+      t("arrivalsChartAriaLabel", { count, first, last }),
+    arrivalsPartialNote: (date) => t("arrivalsPartialNote", { date }),
+    chronotypeAriaLabel: t("chronotypeAriaLabel"),
+    chronotypeTitle: t("chronotypeTitle"),
+    chronotypeSubtitle: (minCommits) => t("chronotypeSubtitle", { minCommits }),
+    chronotypeCommits: (commits) => t("chronotypeCommits", { commits }),
+    chronotypeStripAriaLabel: (name) => t("chronotypeStripAriaLabel", { name }),
+    chronotypePeaksAround: (hour) => t("chronotypePeaksAround", { hour }),
+    chronotypePlainNightOwl: t("chronotypePlainNightOwl"),
+    chronotypePlainEarlyBird: t("chronotypePlainEarlyBird"),
+    chronotypePlainDaylight: t("chronotypePlainDaylight"),
   };
 }
 
@@ -204,8 +314,10 @@ function reportOwnLabels(t: StatsTranslator): StatsReportOwnLabels {
 export function buildStatsLabels(t: StatsTranslator): StatsLabels {
   return {
     ...timeAndNumbersLabels(t),
-    ...repoArchetypeLabels(t),
+    ...archetypeLabels(t),
     ...rhythmLabels(t),
+    ...recordsLabels(t),
+    ...sidePanelLabels(t),
     ...reportOwnLabels(t),
   };
 }

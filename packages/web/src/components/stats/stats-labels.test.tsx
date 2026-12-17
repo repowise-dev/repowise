@@ -18,11 +18,14 @@ const quote: TagWrapper = (c) => <q>{c}</q>;
 
 const SAMPLE_ARGS: Record<string, unknown[]> = {
   hourLabel: [14], joinTwoDays: ["Sat", "Sun"], dateRange: ["Jan 2024", "Jun 2024"],
-  daysUnit: [3], hoursUnit: [3], yearsUnit: [3], commitsUnit: [3],
+  daysUnit: [3], hoursUnit: [3], yearsUnit: [3], commitsUnit: [3], filesUnit: [3],
   momentumSame: [1200], momentumUp: [1200], momentumDown: [1200], momentumCompare: [1500, 1200],
   archetypeWeekendProjectBecause: [52, "Sat and Sun"], archetypeNightShiftBecause: [34],
   archetypeDawnPatrolBecause: [28], archetypeWeekendWorkshopBecause: [31, "Sat and Sun"],
   archetypeOfficeHoursBecause: [72], archetypeAlwaysOnBecause: [15], archetypeSteadyStateBecause: ["Tuesday"],
+  contributorNightOwlBecause: [42], contributorDawnPatrolBecause: [38], contributorWeekendWarriorBecause: [35],
+  contributorNineToFiverBecause: [78], contributorClockworkBecause: [6], contributorTheCloserBecause: ["9pm"],
+  contributorAfternoonRegularBecause: ["3pm"], contributorDaylightBecause: ["11am"],
   originRootCommit: [{ date: "Jan 1, 2024", subject: "init", author: "Ada", quote }],
   punchCardCellReadout: [{ day: "Monday", hour: "2pm", commits: 5, pct: 12, bold }],
   punchCardPeakReadout: [{ day: "Monday", hour: "2pm", commits: 1200, bold }],
@@ -30,6 +33,16 @@ const SAMPLE_ARGS: Record<string, unknown[]> = {
   punchCardQuietHoursPartial: [{ commits: 500, from: "1am", to: "5am", bold }],
   punchCardQuietHoursAll: [{ from: "1am", to: "5am", bold }],
   punchCardBusiestWeekday: [{ day: "Tuesday", commits: 1200, bold }],
+  ledgerSentence: [20, strong], ledgerBarAriaLabel: [{ standing: 800, written: 1000, deleted: 200 }],
+  ledgerStandingItem: ["800"], ledgerTakenBackItem: ["200"], ledgerWrittenItem: ["1,000"],
+  recordsCountSummary: [12], recordsGroupCommitsScoped: ["latest 500"],
+  recordInFile: ["app.ts"], recordMostPatchedSub: ["app.ts"],
+  recordDocumentedSub: [{ documented: 120, total: 200, asyncPct: 15 }],
+  recordDayOneSub: [80], recordLargestCycleSub: [3], recordBiggestCommitSub: [14],
+  recordWidestCommitSub: ["1.2k"], recordBiggestCleanupSub: [10, 500],
+  arrivalsPeopleCount: [12], arrivalsChartAriaLabel: [{ count: 12, first: "Jan 2024", last: "Jun 2024" }],
+  arrivalsPartialNote: ["Jan 1, 2024"], chronotypeSubtitle: [25], chronotypeCommits: [42],
+  chronotypeStripAriaLabel: ["Ada"], chronotypePeaksAround: ["2pm"],
   asOf: ["Jun 1, 2024"], indexStorage: ["5 MB"], sinceDate: ["Jan 2024"],
   headlineArchetype: ["acme", "Night Shift", strong], headlineSize: ["acme", "Village", strong],
   sizeClass: [{ name: "Village", blurb: "A tidy village. A few neighborhoods, easy to walk.", nloc: 17000 }],
@@ -75,6 +88,7 @@ function sparseMatrix(): number[][] {
 function makeFixture(): StatsHighlights {
   const matrix = weekendMatrix();
   const total = matrix.flat().reduce((a, b) => a + b, 0);
+  const nightHours = Array.from({ length: 24 }, (_, h) => (h === 23 ? 18 : h === 14 ? 12 : 0));
   return {
     repo: { id: "r1", name: "demo" },
     index_storage_bytes: 5 * 1024 * 1024,
@@ -101,8 +115,30 @@ function makeFixture(): StatsHighlights {
       longest_silence: { hours: 72, start: "2024-03-01", end: "2024-03-04" },
       active_days: 60, code_half_life_days: 25,
     },
-    people: { owner_count: 2, contributor_count: 12, single_owner_files: 4, silo_count: 0, truck_factor: 1, chronotypes: [], arrivals: [] },
-    records: {},
+    people: {
+      owner_count: 2, contributor_count: 12, single_owner_files: 4, silo_count: 0, truck_factor: 1,
+      chronotypes: [
+        {
+          name: "Ada", commits: 30, peak_hour: 23, label: "night_owl",
+          night_pct: 60, early_pct: 0, hour_commits: nightHours, weekday_commits: [5, 5, 5, 5, 5, 3, 2],
+        },
+        {
+          name: "Grace", commits: 10, peak_hour: 7, label: "early_bird",
+          night_pct: 0, early_pct: 80, hour_commits: Array(24).fill(0), weekday_commits: Array(7).fill(0),
+        },
+      ],
+      arrivals: [
+        { name: "Ada", first_commit_at: "2024-01-01T00:00:00Z" },
+        { name: "Linus", first_commit_at: "2024-03-01T00:00:00Z" },
+      ],
+    },
+    records: {
+      longest_function: { name: "runPipeline", file_path: "src/run.ts", lines: 220 },
+      most_changed_file: { path: "src/core.ts", commit_count: 88 },
+      day_one_files: { count: 4, of: 120 },
+      biggest_commit: { sha: "abc1234567", subject: "Initial import", lines_changed: 1400, files_changed: 14 },
+      biggest_purge: { sha: "def7654321", subject: "Drop legacy", lines_added: 10, lines_deleted: 500 },
+    },
   };
 }
 
@@ -110,6 +146,7 @@ function makePartialFixture(): StatsHighlights {
   const base = makeFixture();
   return {
     ...base,
+    people: { ...base.people, chronotypes: [] },
     rhythm: {
       ...base.rhythm,
       window: { commits: 6, first_at: "2024-01-01T00:00:00Z", last_at: "2024-06-01T00:00:00Z", complete: false },
@@ -150,11 +187,17 @@ describe("useStatsLabels", () => {
       expect(snapshotReport(fixture, enLabels)).toEqual(snapshotReport(fixture));
     }
     const zhText = snapshotReport(makeFixture(), labelsFor("zh-CN", zhMessages)).text ?? "";
-    expect(zhText).toContain("周末工坊");
-    expect(zhText).toContain("初始提交于");
-    expect(zhText).toContain("工作发生的时段");
-    expect(zhText).toContain("节奏");
-    for (const leaked of ["When the work happens", "Tempo", "Lines of code", "Taken back", "Weekend Workshop"]) {
+    for (const expected of [
+      "周末工坊", "初始提交于", "工作发生的时段", "节奏",
+      "纪录", "代码账本", "编程语言", "加入历程", "谁在什么时段写代码", "夜猫子",
+    ]) {
+      expect(zhText).toContain(expected);
+    }
+    for (const leaked of [
+      "When the work happens", "Tempo", "Lines of code", "Taken back", "Weekend Workshop",
+      "The ledger", "For every 100 lines ever written", "Records", "Languages",
+      "By file count", "Arrivals", "Who keeps which hours",
+    ]) {
       expect(zhText).not.toContain(leaked);
     }
   });
