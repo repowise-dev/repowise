@@ -22,8 +22,8 @@ case (an ``it`` callback, no symbol of its own) names the file's module
 
 Timing is not exact evidence: a test's time includes its fixtures. A
 fixture shared by a class or module runs once, inside the first test that
-needs it, so the first case of each ``classname`` is marked
-``first_in_class`` (and every other case is not): its time may carry the
+needs it, so the first case of each ``classname`` that ran is marked
+``first_in_class`` (a skipped case and every later one is not): its time may carry the
 whole class's setup.
 
 The file carries no commit; ``evidence add`` needs ``--commit``. Properties,
