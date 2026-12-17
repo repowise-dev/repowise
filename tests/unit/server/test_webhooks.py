@@ -645,3 +645,36 @@ async def test_push_webhook_uses_the_repositorys_own_database(
     async with get_session(session_factory) as session:
         assert (await session.execute(select(WebhookEvent))).scalars().all() == []
         assert (await session.execute(select(GenerationJob))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_repo_database_does_not_drop_the_delivery(
+    client: AsyncClient, app, session_factory, per_repo_session_factory
+) -> None:
+    """A repo database that fails to open is skipped, and the next one still matches."""
+
+    def broken():
+        raise RuntimeError("database is locked")
+
+    url = "https://github.com/example/secondary.git"
+    async with get_session(per_repo_session_factory) as session:
+        repo = await crud.upsert_repository(
+            session, name="secondary", local_path="/tmp/secondary", url=url, default_branch="dev"
+        )
+        repo_id = repo.id
+    app.state.workspace_sessions = {"broken": broken, repo_id: per_repo_session_factory}
+    payload = {"ref": "refs/heads/main", "repository": {"clone_url": url}}
+    response = await client.post(
+        "/api/webhooks/github",
+        content=json.dumps(payload),
+        headers={
+            "X-GitHub-Event": "push",
+            "X-GitHub-Delivery": "broken-db",
+            "Content-Type": "application/json",
+        },
+    )
+
+    assert response.status_code == 200
+    async with get_session(per_repo_session_factory) as session:
+        events = (await session.execute(select(WebhookEvent))).scalars().all()
+    assert [event.id for event in events] == [response.json()["event_id"]]

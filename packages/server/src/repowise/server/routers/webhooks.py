@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,6 +24,8 @@ from repowise.server.auth import (
 )
 from repowise.server.deps import auth_is_open
 from repowise.server.schemas import WebhookResponse
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
 # Note: no Depends(verify_api_key) here. A forge delivery carries its own
@@ -246,8 +249,13 @@ async def _handle_delivery(
     factory = state.session_factory
     repo = None
     for candidate in repo_session_factories(state):
-        async with get_session(candidate) as session:
-            repo = await _find_repo_by_scm_url(session, repo_url)
+        try:
+            async with get_session(candidate) as session:
+                repo = await _find_repo_by_scm_url(session, repo_url)
+        except Exception:
+            # One unreadable repo database must not drop every other repo's delivery.
+            logger.warning("webhook_repo_lookup_failed", exc_info=True)
+            continue
         if repo is not None:
             factory = candidate
             break

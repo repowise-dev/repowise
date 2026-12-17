@@ -229,3 +229,36 @@ async def test_polling_fallback_scans_each_repositorys_own_database(
     async with get_session(session_factory) as session:
         assert (await session.execute(select(GenerationJob))).scalars().all() == []
 
+
+async def test_polling_fallback_polls_a_mirrored_repo_once(
+    session_factory, per_repo_session_factory, tmp_path
+) -> None:
+    """A repo registered through the API has a mirror row in the primary db.
+
+    Both rows name one checkout, so only one sync job is enqueued, on the
+    repo's own database.
+    """
+    repo_path = tmp_path / "secondary"
+    state_path = repo_path / ".repowise" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({"last_sync_commit": "old-sha"}), encoding="utf-8")
+    async with get_session(per_repo_session_factory) as session:
+        repo = await crud.upsert_repository(session, name="secondary", local_path=str(repo_path))
+        repo_id = repo.id
+    async with get_session(session_factory) as session:
+        await crud.upsert_repository(session, name="secondary", local_path=str(repo_path))
+    app_state = SimpleNamespace(
+        background_tasks=set(), workspace_sessions={repo_id: per_repo_session_factory}
+    )
+    scheduler = setup_scheduler(session_factory, app_state=app_state)
+    polling_job = next(job for job in scheduler.get_jobs() if job.id == "polling_fallback")
+    execute_job = AsyncMock()
+    with _patch_git_head(), patch("repowise.server.job_executor.execute_job", execute_job):
+        await polling_job.func()
+        if app_state.background_tasks:
+            await asyncio.gather(*app_state.background_tasks)
+
+    execute_job.assert_awaited_once()
+    assert execute_job.await_args.kwargs["session_factory_override"] is per_repo_session_factory
+    async with get_session(session_factory) as session:
+        assert (await session.execute(select(GenerationJob))).scalars().all() == []

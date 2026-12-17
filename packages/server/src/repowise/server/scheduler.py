@@ -153,14 +153,18 @@ def setup_scheduler(
         from repowise.core.persistence import crud
         from repowise.core.persistence.models import GenerationJob, Repository
 
+        # A repo registered through the API also has a mirror row in the
+        # primary database, read last: poll each checkout once, on its own db.
+        polled: set[str] = set()
         try:
             async for factory, session in _repo_sessions(app_state, session_factory):
                 result = await session.execute(select(Repository))
                 repos = result.scalars().all()
 
                 for repo in repos:
-                    if not repo.local_path:
+                    if not repo.local_path or repo.local_path in polled:
                         continue
+                    polled.add(repo.local_path)
 
                     # Keep each repo sequential, but move its complete
                     # filesystem + Git inspection off the server event loop.
