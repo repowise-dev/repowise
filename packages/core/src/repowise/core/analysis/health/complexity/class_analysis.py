@@ -38,7 +38,7 @@ from .ast_utils import (
 from .languages import LanguageNodeMap, get_language_map
 from .models import ClassComplexity, CohesionGroup, FunctionComplexity
 from .nloc import CodeLineIndex
-from .signature import is_trait_impl
+from .signature import is_constructor, is_trait_impl
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -563,6 +563,26 @@ def _class_member_refs(
     )
 
 
+def _without_constructors(
+    refs: _MemberRefs,
+    method_nodes: list[Node],
+    method_fcs: list[FunctionComplexity],
+    lmap: LanguageNodeMap,
+) -> _MemberRefs:
+    """*refs* with each constructor's references left out of the cohesion graph.
+
+    A constructor assigns every field it is handed, so linking through it joins
+    every method into one component, and a class built by constructor injection
+    always read LCOM4 1. LCOM4 (Hitz and Montazeri) leaves constructors out for
+    this reason. The constructor stays a method of the class; it links nothing.
+    """
+    per_method = [
+        set() if is_constructor(node, fc.name, lmap) else members
+        for node, fc, members in zip(method_nodes, method_fcs, refs.per_method, strict=True)
+    ]
+    return refs._replace(per_method=per_method)
+
+
 def _contract_indices(
     method_nodes: list[Node],
     method_fcs: list[FunctionComplexity],
@@ -949,6 +969,7 @@ def _class_complexity(
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
     refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
+    refs = _without_constructors(refs, body.methods, method_fcs, lmap)
     if "partial" in _decl_words(class_node) or contract_impl:
         lcom4, field_count, components, tcc = 1, 0, [], 1.0
     else:

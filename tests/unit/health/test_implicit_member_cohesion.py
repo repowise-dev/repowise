@@ -53,14 +53,13 @@ class Splintered {
 def test_java_bare_field_reads_and_sibling_calls_link_methods():
     classes = _classes("java", JAVA, "ShardId.java")
     shard = classes["ShardId"]
-    # Every method reaches ``index`` or ``shardId``. ``name()`` reads only a
-    # static constant: it touches no visible member, so it is left out rather
-    # than counted as a component of its own.
+    # The getters read ``index`` or ``shardId``, and only the constructor
+    # touches both, which links nothing. Each side holds one field, an
+    # accessor pair rather than a responsibility, so there is no split.
+    # ``name()`` reads only a static constant and is left out.
     assert shard.lcom4 == 1
     assert shard.field_count == 2
-    assert [set(g.methods) for g in shard.components] == [
-        {"ShardId", "getIndex", "getIndexName", "id", "getId", "sameAs"}
-    ]
+    assert shard.components == []
 
 
 def test_java_parameter_shadows_field_and_splinters_stay_found():
@@ -194,7 +193,8 @@ class C:
 """
     c = _classes("python", source, "c.py")["C"]
     assert c.lcom4 == 1  # ``bare`` touches no field: not a group to extract
-    assert [set(g.methods) for g in c.components] == [{"__init__", "own"}, {"bare"}]
+    # The constructor links nothing, so it sits alone.
+    assert [set(g.methods) for g in c.components] == [{"__init__"}, {"bare"}, {"own"}]
 
 
 STATELESS_AND_CONTRACTS = """
@@ -497,3 +497,73 @@ impl R {
     r = _classes("rust", source, "lib.rs")["R"]
     assert r.lcom4 == 2
     assert [set(g.methods) for g in r.components] == [{"reset", "sum_a"}, {"set_b", "sum_b"}]
+
+
+INJECTED = {
+    "java": (
+        "Billing.java",
+        """
+class Billing {
+    private final Ledger ledger;
+    private final Rates rates;
+    private final Mailer mailer;
+    private final Templates templates;
+    Billing(Ledger l, Rates r, Mailer m, Templates t) { ledger = l; rates = r; mailer = m; templates = t; }
+    long charge(long a) { return ledger.post(rates.apply(a)); }
+    long refund(long a) { return ledger.post(-rates.apply(a)); }
+    void notify(String to) { mailer.send(to, templates.render("bill")); }
+    void remind(String to) { mailer.send(to, templates.render("due")); }
+    void welcome(String to) { mailer.send(to, templates.render("hi")); }
+}
+""",
+    ),
+    "csharp": (
+        "Billing.cs",
+        """
+public class Billing
+{
+    private readonly ILedger _ledger;
+    private readonly IRates _rates;
+    private readonly IMailer _mailer;
+    private readonly ITemplates _templates;
+    public Billing(ILedger l, IRates r, IMailer m, ITemplates t) { _ledger = l; _rates = r; _mailer = m; _templates = t; }
+    public long Charge(long a) { return _ledger.Post(_rates.Apply(a)); }
+    public long Refund(long a) { return _ledger.Post(-_rates.Apply(a)); }
+    public void Notify(string to) { _mailer.Send(to, _templates.Render("bill")); }
+    public void Remind(string to) { _mailer.Send(to, _templates.Render("due")); }
+    public void Welcome(string to) { _mailer.Send(to, _templates.Render("hi")); }
+}
+""",
+    ),
+    "python": (
+        "billing.py",
+        """
+class Billing:
+    def __init__(self, ledger, rates, mailer, templates):
+        self.ledger = ledger
+        self.rates = rates
+        self.mailer = mailer
+        self.templates = templates
+    def charge(self, a):
+        return self.ledger.post(self.rates.apply(a))
+    def refund(self, a):
+        return self.ledger.post(-self.rates.apply(a))
+    def notify(self, to):
+        self.mailer.send(to, self.templates.render("bill"))
+    def remind(self, to):
+        self.mailer.send(to, self.templates.render("due"))
+    def welcome(self, to):
+        self.mailer.send(to, self.templates.render("hi"))
+""",
+    ),
+}
+
+
+@pytest.mark.parametrize("language", sorted(INJECTED))
+def test_constructor_assigning_every_field_does_not_join_the_responsibilities(language):
+    path, source = INJECTED[language]
+    billing = _classes(language, source, path)["Billing"]
+    stateful = [g for g in billing.components if len(g.fields) >= 2]
+    assert billing.lcom4 == 2
+    assert [len(g.methods) for g in stateful] == [2, 3]
+    assert all(len(g.fields) == 2 for g in stateful)
