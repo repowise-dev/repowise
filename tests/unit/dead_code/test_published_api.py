@@ -108,12 +108,26 @@ def _workflow(root: Path, command: str) -> None:
     path.write_text(f"jobs:\n  pack:\n    steps:\n      - run: {command}\n")
 
 
-def test_a_solution_wide_pack_publishes_every_library(tmp_path: Path) -> None:
+def _solution(root: Path, rel: str, *projects: str) -> None:
+    lines = [
+        f'Project("{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}") = "{p}", "{p}", "{{{i}}}"\nEndProject'
+        for i, p in enumerate(projects)
+    ]
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text("\n".join(lines) + "\n")
+
+
+def test_packing_the_root_solution_publishes_its_libraries(tmp_path: Path) -> None:
     _workflow(tmp_path, 'dotnet pack -c Release --no-build -o "$RUNNER_TEMP/out"')
-    _project(tmp_path, "src/Lib/Lib.csproj")
-    _project(tmp_path, "src/App/App.csproj", "<OutputType>Exe</OutputType>")
-    _project(tmp_path, "src/Off/Off.csproj", "<IsPackable>false</IsPackable>")
-    _project(tmp_path, "test/Lib.Tests/Lib.Tests.csproj", "<IsTestProject>true</IsTestProject>")
+    projects = {
+        "src/Lib/Lib.csproj": "",
+        "src/App/App.csproj": "<OutputType>Exe</OutputType>",
+        "src/Off/Off.csproj": "<IsPackable>false</IsPackable>",
+        "test/Lib.Tests/Lib.Tests.csproj": "<IsTestProject>true</IsTestProject>",
+    }
+    for rel, props in projects.items():
+        _project(tmp_path, rel, props)
+    _solution(tmp_path, "All.sln", *(p.replace("/", "\\") for p in projects))
     lib = _export("src/Lib/Retry.cs", "Retry")
     app = _export("src/App/Main.cs", "Main")
     off = _export("src/Off/Thing.cs", "Thing")
@@ -125,7 +139,44 @@ def test_a_solution_wide_pack_publishes_every_library(tmp_path: Path) -> None:
 
 def test_packing_one_project_publishes_only_that_one(tmp_path: Path) -> None:
     _workflow(tmp_path, "dotnet pack src/Cli/Cli.csproj -c Release -o ./nupkgs")
+    _project(tmp_path, "src/Cli/Cli.csproj")
     _project(tmp_path, "src/Lib/Lib.csproj")
+    cli = _export("src/Cli/Options.cs", "Options")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, cli, lib)
+    assert cli.confidence == PUBLISHED_API_CONFIDENCE and lib.confidence == 0.6
+
+
+def test_packing_one_solution_leaves_the_other_alone(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack Sdk/Sdk.sln -c Release")
+    _project(tmp_path, "Sdk/Core/Core.csproj")
+    _project(tmp_path, "Desktop/Core/Core.csproj")
+    _solution(tmp_path, "Sdk/Sdk.sln", "Core\\Core.csproj")
+    sdk = _export("Sdk/Core/Api.cs", "Api")
+    desktop = _export("Desktop/Core/View.cs", "View")
+    _demote(tmp_path, sdk, desktop)
+    assert sdk.confidence == PUBLISHED_API_CONFIDENCE and desktop.confidence == 0.6
+
+
+def test_a_shared_build_file_can_opt_projects_out(tmp_path: Path) -> None:
+    _workflow(tmp_path, "dotnet pack All.sln")
+    (tmp_path / "apps").mkdir()
+    (tmp_path / "apps/Directory.Build.props").write_text(
+        "<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"
+    )
+    _project(tmp_path, "apps/Tool/Tool.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "apps\\Tool\\Tool.csproj", "src\\Lib\\Lib.csproj")
+    tool = _export("apps/Tool/Main.cs", "Main")
+    lib = _export("src/Lib/Retry.cs", "Retry")
+    _demote(tmp_path, tool, lib)
+    assert tool.confidence == 0.6 and lib.confidence == PUBLISHED_API_CONFIDENCE
+
+
+def test_a_pack_command_that_is_only_printed_or_commented_packs_nothing(tmp_path: Path) -> None:
+    (tmp_path / "build.sh").write_text('# dotnet pack\necho "dotnet pack"\n')
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
     lib = _export("src/Lib/Retry.cs", "Retry")
     _demote(tmp_path, lib)
     assert lib.confidence == 0.6

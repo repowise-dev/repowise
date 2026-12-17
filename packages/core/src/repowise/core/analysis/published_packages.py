@@ -17,9 +17,10 @@ What counts as published, per ecosystem:
 
 - .NET: a project that opts into packing (``IsPackable``, ``PackageId``,
   ``GeneratePackageOnBuild``), or keeps a public-API baseline
-  (``PublicAPI.Shipped.txt``). When CI or a root build script runs ``dotnet
-  pack`` over the whole solution, every library project that does not opt out
-  (``IsPackable`` false, a test project, an executable) ships too.
+  (``PublicAPI.Shipped.txt``). A library project a CI workflow or root build
+  script runs ``dotnet pack`` on, by name or as a member of the solution it
+  names, ships too, unless it opts out (``IsPackable`` false, a test project,
+  an executable or web app, code that is not production).
 - Go: a module whose root package is importable, or that has no ``main``
   package at all; its non-``main`` packages outside ``internal/``.
 - Rust: a crate with a library target (``[lib]`` or ``src/lib.rs``) and no
@@ -42,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -114,7 +116,7 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
     if index is None:
         return {}
     root = Path(index.repo_path)
-    packs_all = _packs_whole_solution(facts)
+    packed = _ci_packed_projects(facts, root)
     out: dict[str, str | None] = {}
     for project in index.projects.values():
         rel = _relative(project.project_dir, root)
@@ -122,7 +124,8 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
             continue
         name = project.published_id
         if name is None and (
-            keeps_api_baseline(project.project_dir) or (packs_all and _packed_library(project, rel))
+            keeps_api_baseline(project.project_dir)
+            or (project.path.resolve() in packed and _packed_library(project, rel, root))
         ):
             name = project.assembly_name or project.path.stem
         out[rel] = name
@@ -130,12 +133,16 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
 
 
 #: Where a repository's release is built: CI workflows and root build scripts.
-_CI_DIRS = (".github/workflows",)
+_CI_DIR = ".github/workflows"
 _ROOT_BUILD_FILES = re.compile(
     r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml|build\.(?:ps1|sh|cake))$",
     re.IGNORECASE,
 )
-_DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b([^\n&|;#]*)")
+_DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b(.*)")
+#: A line that only talks about a command: a comment, or one that prints it.
+_NOT_RUN = re.compile(r"^\s*(?:#|//|rem\b|::)|\b(?:echo|Write-Host|Write-Output)\b", re.IGNORECASE)
+#: A shell, PowerShell or cmd line continuation.
+_CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
 #: ``dotnet pack`` options that take the next word as their value.
 _PACK_VALUE_OPTIONS = frozenset(
     {
@@ -152,55 +159,133 @@ _PACK_VALUE_OPTIONS = frozenset(
         "--source",
     }
 )
-_SOLUTION_SUFFIXES = (".sln", ".slnx", ".slnf")
+_SOLUTION_SUFFIXES = (".sln", ".slnx")
+_PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
 #: SDKs whose projects are not packable unless they say so: a web app.
 _UNPACKED_SDKS = ("microsoft.net.sdk.web",)
-_PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj", ".proj")
 
 
-def _packs_whole_solution(facts: BuildFacts) -> bool:
-    """Whether a CI workflow or root build script runs ``dotnet pack`` over the solution.
+def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
+    """The project files a CI workflow or root build script runs ``dotnet pack`` on.
 
-    The command packs a solution when it names one, a folder, or nothing (the
-    solution of the working folder); naming a project packs that project only.
+    A command names a project, a solution (its member projects), or nothing,
+    which packs the solution at the repository root when there is exactly one.
+    Paths are read from the repository root; a path built from a variable
+    names nothing that can be checked, so it adds nothing.
     """
-    tree = facts.tree
-    files = [(d, n) for d in _CI_DIRS for n in tree.get(d, ()) if n.endswith((".yml", ".yaml"))]
-    files += [("", n) for n in tree.get("", ()) if _ROOT_BUILD_FILES.match(n)]
-    for rel_dir, name in files:
-        for match in _DOTNET_PACK.finditer(facts.read(rel_dir, name) or ""):
-            target = _pack_target(match.group(1).split())
-            if target is None or not target.lower().endswith(_PROJECT_SUFFIXES):
-                return True
-    return False
+    out: set[Path] = set()
+    for text in _build_scripts(root):
+        for line in _CONTINUATION.sub(" ", text).splitlines():
+            match = _DOTNET_PACK.search(line)
+            if match is None or _NOT_RUN.search(line[: match.start()]):
+                continue
+            out |= _pack_target_projects(_pack_target(match.group(1)), root)
+    return frozenset(out)
 
 
-def _pack_target(words: list[str]) -> str | None:
-    """The path argument of a ``dotnet pack`` command line, or None."""
+def _build_scripts(root: Path) -> Iterator[str]:
+    """The text of each CI workflow and root build script."""
+    workflows = root / _CI_DIR
+    paths = [p for p in _listdir(workflows) if p.suffix in (".yml", ".yaml")]
+    paths += [p for p in _listdir(root) if _ROOT_BUILD_FILES.match(p.name)]
+    for path in paths:
+        try:
+            yield path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+
+def _listdir(folder: Path) -> list[Path]:
+    try:
+        return [p for p in folder.iterdir() if p.is_file()]
+    except OSError:
+        return []
+
+
+def _pack_target(arguments: str) -> str | None:
+    """The path a ``dotnet pack`` command line names, or None when it names none."""
+    try:
+        words = shlex.split(arguments, comments=True)
+    except ValueError:
+        words = arguments.split()
     skip = False
     for word in words:
         if skip:
             skip = False
         elif word in _PACK_VALUE_OPTIONS:
             skip = True
-        elif not word.startswith(("-", "/")) or word.lower().endswith(
-            (*_SOLUTION_SUFFIXES, *_PROJECT_SUFFIXES)
-        ):
+        elif word.startswith(("-", "/p:", "/property:")):
+            continue
+        else:
             return word
     return None
 
 
-def _packed_library(project: Any, rel: str) -> bool:
-    """Whether a solution-wide ``dotnet pack`` packs *project*: a library not opted out."""
-    from repowise.core.code_origin import path_origin
+def _pack_target_projects(target: str | None, root: Path) -> set[Path]:
+    """The project files *target* packs."""
+    if target is None:
+        solutions = [p for p in _listdir(root) if p.suffix.lower() in _SOLUTION_SUFFIXES]
+        return _solution_projects(solutions[0]) if len(solutions) == 1 else set()
+    path = (root / target.replace("\\", "/")).resolve()
+    if path.suffix.lower() in _PROJECT_SUFFIXES:
+        return {path} if path.is_file() else set()
+    if path.suffix.lower() in _SOLUTION_SUFFIXES:
+        return _solution_projects(path)
+    return set()
 
-    if project.is_packable is False or project.is_test_project:
-        return False
-    if project.properties.get("outputtype", "").lower() in ("exe", "winexe"):
+
+def _solution_projects(solution: Path) -> set[Path]:
+    """The project files *solution* (``.sln`` or ``.slnx``) lists."""
+    from repowise.core.ingestion.resolvers.dotnet.solution import parse_sln
+
+    if solution.suffix.lower() == ".sln":
+        return {entry.csproj for entry in parse_sln(solution)}
+    try:
+        text = solution.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return set()
+    return {
+        (solution.parent / rel.replace("\\", "/")).resolve() for rel in _SLNX_PROJECT.findall(text)
+    }
+
+
+def _packable(project: Any, root: Path) -> bool:
+    """Whether *project*, with the nearest ``Directory.Build.props`` it inherits, packs a library.
+
+    Its own literal ``IsPackable`` and ``OutputType`` win over the shared file's.
+    """
+    from repowise.core.ingestion.resolvers.dotnet.msbuild import _nearest_above, parse_csproj
+
+    shared_path = _nearest_above(project.project_dir, root, "Directory.Build.props")
+    shared = parse_csproj(shared_path) if shared_path is not None else None
+    packable = project.is_packable
+    if packable is None and shared is not None:
+        packable = shared.is_packable
+    output = project.properties.get("outputtype") or (
+        shared.properties.get("outputtype", "") if shared is not None else ""
+    )
+    return packable is not False and output.lower() not in ("exe", "winexe")
+
+
+_SLNX_PROJECT = re.compile(r"<Project\b[^>]*?\bPath\s*=\s*\"([^\"]+\.(?:cs|vb|fs)proj)\"")
+
+
+def _packed_library(project: Any, rel: str, root: Path) -> bool:
+    """Whether a packed *project* ships a library: not opted out, a test, an app or non-production."""
+    from repowise.core.code_origin import unscored_origin
+    from repowise.core.dotnet_test_projects import is_test_project_csproj
+
+    if project.is_test_project or not _packable(project, root):
         return False
     if project.sdk.lower().startswith(_UNPACKED_SDKS):
         return False
-    return path_origin(f"{rel}/{project.path.name}" if rel else project.path.name) == "production"
+    try:
+        if is_test_project_csproj(project.path.read_text(encoding="utf-8-sig", errors="replace")):
+            return False
+    except OSError:
+        return False
+    file = f"{rel}/{project.path.name}" if rel else project.path.name
+    return unscored_origin(file, root) == "production"
 
 
 def _join(rel_dir: str, child: str) -> str:
