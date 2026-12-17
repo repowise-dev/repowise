@@ -214,18 +214,22 @@ def _wcf_services(parsed: Any, contracts: frozenset[str]) -> set[str]:
 def _framework_loaded(parsed: Any) -> set[str]:
     """Classes of *parsed* deriving a base its imports bring from a loading framework.
 
+    An abstract class is never instantiated, so it is left to the usual checks.
     Ceiling: the parser records a base without its namespace, so a base spelled
-    fully qualified with no matching import is not seen, which keeps a finding.
+    fully qualified with no matching import (or brought in by a ``global
+    using``) is not seen, which keeps a finding, and a same-named base from
+    another library in a file that also imports EF's counts.
     """
     bases = frozenset().union(
         *(_NAMESPACE_LOADED_BASES.get(imp.module_path, ()) for imp in parsed.imports)
     )
     if not bases:
         return set()
+    abstract = {s.name for s in parsed.symbols if "abstract" in (s.modifiers or ())}
     return {
         relation.child_name
         for relation in getattr(parsed, "heritage", ())
-        if bare_type_name(relation.parent_name) in bases
+        if bare_type_name(relation.parent_name) in bases and relation.child_name not in abstract
     }
 
 
@@ -319,9 +323,7 @@ def _is_consumed_file(
     return all(_is_consumed(s, modules, parsed.symbols, services, hosted) for s in types)
 
 
-def consumed_files(
-    parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()
-) -> list[str]:
+def consumed_files(parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()) -> list[str]:
     """C# files the compiler or a tool uses with no reference in source.
 
     *markup* is the classes System.Web markup names (see ``_markup_classes``).
@@ -330,8 +332,7 @@ def consumed_files(
     return [
         path
         for path, parsed in parsed_files.items()
-        if parsed.file_info.language == _LANGUAGE
-        and _is_consumed_file(parsed, contracts, markup)
+        if parsed.file_info.language == _LANGUAGE and _is_consumed_file(parsed, contracts, markup)
     ]
 
 

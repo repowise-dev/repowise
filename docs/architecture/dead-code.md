@@ -152,8 +152,8 @@ only at `>= 0.7` with no risk factor.
   reported; packaged projects are held at `0.30` by `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): an
   EF Core migration or model snapshot (a `Migration` or `ModelSnapshot`
-  subclass in a file that imports EF's namespace) is never reported, because
-  the migrator finds it in its assembly.
+  subclass in a file that imports EF's namespace, alone in its file) is never
+  reported, because the migrator finds it in its assembly.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
