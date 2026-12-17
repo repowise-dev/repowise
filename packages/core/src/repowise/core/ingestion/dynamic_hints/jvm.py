@@ -15,6 +15,10 @@ This module covers the JVM patterns that aren't Spring-bound:
   X.class)`` / ``new Gson().fromJson(json, X.class)`` produce weak edges
   to X's defining file so a class that is only ever deserialised from JSON
   is not flagged as dead.
+- **Classpath resources** — ``X.class.getResourceAsStream("view.js")``,
+  ``new ClassPathResource("db/init.sql")``, a Wicket
+  ``new JavaScriptResourceReference(X.class, "x.js")`` and a ``"classpath:..."`` string
+  read a file the build copied from a resource or source root.
 - **JavaBeans ``BeanInfo``** — ``java.beans.Introspector`` loads ``XBeanInfo``
   by name for a bean ``X`` of the same package, so ``X`` reaches it.
 
@@ -25,6 +29,7 @@ non-JVM repos.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 
@@ -65,6 +70,19 @@ _REFLECTION_INVOKE_RE = re.compile(
 )
 
 
+# A literal classpath resource. The name starts at the classpath root, or, with
+# no leading slash, at the package of the class it is read through.
+_RESOURCE_RE = re.compile(
+    # Read through a class: a relative name starts at that class's package.
+    r"\b(?:getResource(?:AsStream)?|\w*ResourceReference)\s*\("
+    r"\s*(?:[\w.]+\.class\s*,\s*)?\"([^\"\n]+)\""
+    # Read through a class loader: the name starts at the classpath root.
+    r"|\b(?:ClassPathResource|getResources)\s*\(\s*\"([^\"\n]+)\""
+    r"|\"classpath\*?:([^\"\n*]+)\""
+)
+#: What a build copies onto the classpath as it is: ``src/main/resources/`` and
+#: the files kept beside the classes.
+_CLASSPATH_ROOT_RE = re.compile(r"^(?:.*/)?src/\w+/(?:resources|java|kotlin)/")
 _BEAN_INFO = "BeanInfo"
 
 
@@ -148,6 +166,7 @@ class JvmDynamicHints(DynamicHintExtractor):
             for match in _JSON_READ_RE.finditer(text):
                 _emit(rel, type_to_file.get(match.group(1)), "jackson_readvalue")
 
+        edges.extend(self._resource_edges(repo_root, sources))
         for fqn, info in fqn_to_file.items():
             if fqn.endswith(_BEAN_INFO) and len(fqn) > len(_BEAN_INFO):
                 bean = fqn_to_file.get(fqn[: -len(_BEAN_INFO)])
@@ -155,3 +174,68 @@ class JvmDynamicHints(DynamicHintExtractor):
                     _emit(bean, info, "beaninfo")
 
         return edges
+
+    def _on_classpath(self, repo_root: Path, root: Path, names: set[str]) -> dict[str, list[str]]:
+        """Classpath path -> repo files there, for the files called one of *names*."""
+        found: dict[str, list[str]] = {}
+        for path in self._rglob(repo_root, "*"):
+            if path.name not in names or not path.is_file():
+                continue
+            rel = path.resolve().relative_to(root).as_posix()
+            if at_root := _CLASSPATH_ROOT_RE.match(rel):
+                found.setdefault(rel[at_root.end() :], []).append(rel)
+        return found
+
+    def _resource_edges(
+        self, repo_root: Path, sources: list[tuple[Path, str, str]]
+    ) -> list[DynamicEdge]:
+        """An edge from each source to the classpath file it loads by a literal name."""
+        root = repo_root.resolve()
+        read = _resources_read(root, sources)
+        if not read:
+            return []
+        on_classpath = self._on_classpath(repo_root, root, {n.rpartition("/")[2] for _, n in read})
+        edges = []
+        for rel, name in read:
+            for target in _resource_files(rel, name, on_classpath):
+                if target != rel:
+                    edges.append(
+                        DynamicEdge(
+                            source=rel,
+                            target=target,
+                            edge_type="dynamic_uses",
+                            hint_source=f"{self.name}:classpath_resource",
+                        )
+                    )
+        return edges
+
+
+def _module_of(path: str) -> str:
+    """The module folder above *path*'s ``src/``, ``""`` for the root module."""
+    return path.partition("/src/")[0] if "/src/" in path else ""
+
+
+def _resources_read(root: Path, sources: list[tuple[Path, str, str]]) -> list[tuple[str, str]]:
+    """``(source, resource as written)`` for each literal classpath read."""
+    read: list[tuple[str, str]] = []
+    for src, text, _lang in sources:
+        if "esource" in text or "classpath" in text:
+            rel = src.resolve().relative_to(root).as_posix()
+            read += [
+                (rel, m.group(1) or "/" + (m.group(2) or m.group(3)).lstrip("/"))
+                for m in _RESOURCE_RE.finditer(text)
+            ]
+    return read
+
+
+def _resource_files(source: str, name: str, on_classpath: dict[str, list[str]]) -> list[str]:
+    """The files *name*, read in *source*, can mean: its own module's when it has one."""
+    at_root = _CLASSPATH_ROOT_RE.match(source)
+    package = source[at_root.end() :].rpartition("/")[0] if at_root else ""
+    tries = [name.lstrip("/")]
+    if package and not name.startswith("/"):
+        tries.insert(0, posixpath.normpath(f"{package}/{name}"))
+    files = next((on_classpath[t] for t in tries if t in on_classpath), [])
+    module = _module_of(source)
+    own = [f for f in files if _module_of(f) == module]
+    return own or files

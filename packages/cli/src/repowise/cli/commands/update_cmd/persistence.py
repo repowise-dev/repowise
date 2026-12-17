@@ -191,6 +191,28 @@ def keep_decisions_current(repo_path: Path) -> None:
     refresh_decisions_manifest(Path(repo_path))
 
 
+def prune_orphan_vectors(repo_path: Path) -> int:
+    """Prune orphaned vectors whose SQL page/decision row is gone.
+
+    Runs under the update lock on every non-dry-run ``repowise update``,
+    matching ``FullTextSearch.prune_orphans`` for the vector store.
+    Failure-isolated like :func:`_repair_module_attribution`: an unreadable
+    vector store never fails ``update`` (``doctor`` still reports it).
+    """
+    from repowise.cli.providers.vector_store import prune_orphaned_vectors
+
+    try:
+        pruned = run_async(prune_orphaned_vectors(Path(repo_path)))
+    except Exception as exc:
+        log.debug("orphan_vector_prune_failed", error=str(exc))
+        return 0
+    if pruned:
+        console.print(
+            f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]"
+        )
+    return pruned
+
+
 def refresh_decisions_manifest(repo_path: Path) -> str:
     """Rewrite an existing ``decisions.yaml`` from the store; never create one.
 

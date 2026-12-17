@@ -465,3 +465,43 @@ def test_input_of_the_repositorys_own_generator_is_a_root(tmp_path: Path) -> Non
     roots = _roots(tmp_path, files)
     assert "Redo.cs" in roots
     assert "Leftover.cs" not in roots and "Old.cs" not in roots
+
+
+EF_MIGRATION = (
+    "using Microsoft.EntityFrameworkCore.Migrations;\n"
+    "namespace App.Migrations\n{\n"
+    "    public partial class AddCategories : Migration\n    {\n"
+    "        protected override void Up(MigrationBuilder b) { }\n    }\n}\n"
+)
+
+
+def test_ef_migration_is_a_root(tmp_path: Path) -> None:
+    # The ``[Migration("id")]`` half is the generated ``.Designer.cs``.
+    assert _roots(tmp_path, {"A.cs": EF_MIGRATION}) == {"A.cs"}
+
+
+def test_ef_model_snapshot_is_a_root(tmp_path: Path) -> None:
+    text = (
+        "using Microsoft.EntityFrameworkCore.Infrastructure;\nnamespace App;\n"
+        "partial class AppDbContextModelSnapshot : ModelSnapshot { }\n"
+    )
+    assert _roots(tmp_path, {"A.cs": text}) == {"A.cs"}
+
+
+def test_migration_base_from_another_namespace_is_not_a_root(tmp_path: Path) -> None:
+    # The repository's own ``Migration`` class, not EF's.
+    text = "using App.Data;\nnamespace App;\npublic class Init : Migration { }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_dead_sibling_of_an_ef_migration_keeps_the_file_judged(tmp_path: Path) -> None:
+    text = EF_MIGRATION + "namespace App { public class Leftover { } }\n"
+    assert _roots(tmp_path, {"A.cs": text}) == set()
+
+
+def test_an_abstract_migration_base_is_not_a_root(tmp_path: Path) -> None:
+    text = (
+        "using Microsoft.EntityFrameworkCore.Migrations;\nnamespace App;\n"
+        "public abstract class OldBase : Migration { }\n"
+    )
+    assert _roots(tmp_path, {"A.cs": text}) == set()

@@ -123,9 +123,14 @@ log = structlog.get_logger(__name__)
 # copied libraries as vendored (#7180). Perf ids name the same causes, so
 # ``PERFORMANCE_MODEL_VERSION`` stays.
 #
+# v49 (0.65): code origin reads a copied library from its folder's README and
+# from notices checked against the repository's own, WSDL-generated Apex and
+# unminified bundles as generated, a build included for its Gradle plugins as
+# tooling, and shared JVM and Robot Framework test helpers as test.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 48
+HEALTH_ANALYZER_VERSION = 49
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

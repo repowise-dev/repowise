@@ -119,6 +119,28 @@ def test_no_index_format_json_outputs_error_object(tmp_path):
     assert "No index found" in data["error"]
 
 
+def test_show_unknown_change_format_json_outputs_error_object(tmp_path):
+    root = _repo(tmp_path)
+    for fmt in ("json", "in-toto"):
+        result = CliRunner().invoke(
+            changes_group,
+            ["show", "pr-999", "--path", str(root), "--no-evidence", "--format", fmt],
+        )
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.output) == {
+            "error": "No change 'pr-999' in the index."
+        }
+
+
+def test_show_unknown_change_table_output_is_unchanged(tmp_path):
+    root = _repo(tmp_path)
+    result = CliRunner().invoke(
+        changes_group, ["show", "pr-999", "--path", str(root), "--no-evidence"]
+    )
+    assert result.exit_code == 1
+    assert "No change 'pr-999' in the index." in result.output
+
+
 def _fake_evidence(monkeypatch):
     """Stand in for the review: these tests are about the command, not the evidence."""
     from repowise.core.changes import collect
