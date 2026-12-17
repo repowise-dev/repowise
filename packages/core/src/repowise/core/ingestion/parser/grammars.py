@@ -56,9 +56,18 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
     from tree_sitter import Query  # type: ignore[attr-defined]
 
     try:
-        return Query(language, scm_text), None
+        return Query(language, _copy(scm_text)), None
     except Exception as exc:
         return _compile_accepted_patterns(Query, language, scm_text, str(exc))
+
+
+def _copy(text: str) -> str:
+    """A new string with *text*'s value.
+
+    ``Query`` writes NULs over the newlines of a source it fails to compile,
+    so a text that is read again afterwards is never handed to it.
+    """
+    return text.encode("utf-8").decode("utf-8")
 
 
 def _compile_accepted_patterns(
@@ -78,7 +87,7 @@ def _compile_accepted_patterns(
     dropped: list[str] = []
     for pattern in patterns:
         try:
-            query_type(language, pattern)
+            query_type(language, _copy(pattern))
         except ValueError:
             dropped.append(" ".join(pattern.split())[:120])
         else:
@@ -86,7 +95,7 @@ def _compile_accepted_patterns(
     if not kept or not dropped:
         return None, error
     try:
-        query = query_type(language, "\n".join(kept))
+        query = query_type(language, _copy("\n".join(kept)))
     except ValueError:
         return None, error
     return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
@@ -95,9 +104,9 @@ def _compile_accepted_patterns(
 def _top_level_patterns(scm_text: str) -> list[str]:
     """Each top-level pattern of a query, with the captures and quantifiers after it.
 
-    A pattern opens with ``(`` or ``[`` at depth 0 and runs to the next one.
-    Comments (``;``) and strings are skipped, so a bracket inside either does
-    not count.
+    A pattern opens with ``(``, ``[`` or a quoted token (``"+" @operator``) at
+    depth 0 and runs to the next one. Comments (``;``) are skipped and a
+    bracket inside a string does not count.
     """
     starts: list[int] = []
     depth = 0
@@ -109,6 +118,8 @@ def _top_level_patterns(scm_text: str) -> list[str]:
             index = len(scm_text) if end < 0 else end
             continue
         if char == '"':
+            if depth == 0:
+                starts.append(index)
             index += 1
             while index < len(scm_text) and scm_text[index] != '"':
                 index += 2 if scm_text[index] == "\\" else 1
@@ -481,7 +492,9 @@ def missing_grammar_languages(language_tags: Iterable[str]) -> list[str]:
 def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]]:
     """Of *language_tags*, those whose tree-sitter queries fail to compile.
 
-    Scoped to what traversal discovered in the repo. Only checks languages with
+    A query that compiles without some patterns its grammar rejects is not
+    listed: its symbols are still extracted, and the loader logs what it left
+    out. Scoped to what traversal discovered in the repo. Only checks languages with
     a registered LanguageConfig and query file. Best-effort and bounded.
     """
     failed: list[tuple[str, str]] = []
@@ -492,15 +505,15 @@ def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]
             continue
         seen.add(tag)
 
-        _, err = _compile_query(tag)
-        if err is not None:
+        query, err = _compile_query(tag)
+        if query is None and err is not None:
             failed.append((tag, err))
             continue
 
         # Check grammar variants if applicable (e.g. tsx for typescript)
         if tag == "typescript":
-            _, tsx_err = _compile_query("typescript", grammar_tag="tsx")
-            if tsx_err is not None:
+            tsx_query, tsx_err = _compile_query("typescript", grammar_tag="tsx")
+            if tsx_query is None and tsx_err is not None:
                 failed.append((tag, f"tsx variant: {tsx_err}"))
 
     return sorted(failed, key=lambda x: x[0])

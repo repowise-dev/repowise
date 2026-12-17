@@ -365,8 +365,8 @@
 (type_parameter name: (identifier) @type.param)
 (member_access_expression expression: [(identifier) (alias_qualified_name)] @type.head)
 (variable_declarator name: (identifier) @type.var)
-; ``var (a, b)`` is a tuple_pattern up to tree-sitter-c-sharp 0.24 and a
-; parenthesized_variable_designation from 0.25; each grammar drops the other.
+; ``var (a, b)``: tuple_pattern before tree-sitter-c-sharp 0.25, which removed
+; the node and reads the names as a parenthesized_variable_designation.
 (tuple_pattern name: (identifier) @type.var)
 (parenthesized_variable_designation (identifier) @type.var)
 (parameter name: (identifier) @type.var)

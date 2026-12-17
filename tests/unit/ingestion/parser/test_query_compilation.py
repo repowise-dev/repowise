@@ -39,7 +39,8 @@ def test_query_compiles(lang: str) -> None:
 
 @pytest.mark.parametrize("lang", _languages_with_queries())
 def test_installed_grammar_accepts_every_pattern(lang: str) -> None:
-    # Whole, not through the fallback that drops a rejected pattern.
+    # Whole, not through the fallback that drops a rejected pattern: the pinned
+    # grammars accept every pattern, and the fallback is for a newer release.
     _query, err = _compile_query(lang)
     assert err is None, f"{lang}: {err}"
 
@@ -73,3 +74,44 @@ def test_a_query_with_nothing_accepted_stays_failed() -> None:
     language = _get_language("csharp")
     query, err = _compile_accepted_patterns(Query, language, "(no_such_node) @bad\n", "boom")
     assert query is None and err == "boom"
+
+
+def test_a_query_failing_whole_keeps_every_accepted_pattern(tmp_path, monkeypatch) -> None:
+    # The failed whole compile must not damage the text the fallback splits.
+    from repowise.core.ingestion.parser import grammars
+
+    (tmp_path / "csharp.scm").write_text(
+        '; header\n(class_declaration) @a\n(no_such_node) @b\n(identifier) @c\n"class" @k\n'
+    )
+    monkeypatch.setattr(grammars, "QUERIES_DIR", tmp_path)
+    grammars._compile_query.cache_clear()
+    try:
+        query, err = grammars._compile_query("csharp")
+        assert query is not None and query.pattern_count == 3
+        assert "no_such_node" in err
+        assert grammars.failed_query_languages(["csharp"]) == []
+    finally:
+        grammars._compile_query.cache_clear()
+
+
+def test_a_top_level_token_is_its_own_pattern() -> None:
+    scm = '(no_such_node) @bad\n"+" @operator\n(identifier) @name\n'
+    assert [p.strip() for p in _top_level_patterns(scm)] == [
+        "(no_such_node) @bad",
+        '"+" @operator',
+        "(identifier) @name",
+    ]
+
+
+def test_parse_cache_fingerprint_names_the_installed_grammars() -> None:
+    from repowise.core.ingestion.parse_cache import _grammar_versions_fingerprint
+
+    class _Sink:
+        data = b""
+
+        def update(self, chunk: bytes) -> None:
+            self.data += chunk
+
+    sink = _Sink()
+    _grammar_versions_fingerprint(sink)
+    assert b"tree-sitter-c-sharp==" in sink.data.lower().replace(b"_", b"-")
