@@ -350,6 +350,9 @@ class Import:
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
+    # 1-based line of the statement, None where the extractor does not stamp it. Not
+    # compared: a statement moved by an edit above it imports the same thing.
+    line: int | None = field(default=None, compare=False)
 
     @property
     def local_names(self) -> list[str]:
@@ -854,6 +857,30 @@ class TypeReference:
     ] = "ctor_param"
 
 
+#: How a :class:`TypeMention` names its type. ``extends`` covers both
+#: superclasses and implemented interfaces. ``parameter`` declares a type
+#: parameter of that name, which shadows a type in its scope.
+TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter"]
+
+
+@dataclass(frozen=True, slots=True)
+class TypeMention:
+    """A type a file names, as written, in any type position.
+
+    Unlike :class:`TypeReference`, nothing is filtered: builtin and standard
+    library types are kept, so a pass binding names to fully qualified ones
+    (:mod:`.external_calls`) sees ``Thread`` as well as ``HttpServletRequest``.
+    Filled only for languages with an extractor in
+    ``lang_helpers.type_heads.TYPE_MENTION_EXTRACTORS``; never a graph edge.
+    """
+
+    #: The name as written, generics and array marks dropped (``Map.Entry``,
+    #: ``javax.persistence.Query``, ``Thread``).
+    name: str
+    line: int
+    kind: TypeMentionKind = "type"
+
+
 @dataclass(frozen=True)
 class SchemaReference:
     """A Salesforce SObject, or a field path on one, named in a file.
@@ -898,6 +925,8 @@ class ParsedFile:
     parse_errors: list[str] = field(default_factory=list)  # non-fatal parser warnings/errors
     content_hash: str = ""  # SHA-256 hex of raw file bytes
     type_refs: list[TypeReference] = field(default_factory=list)
+    # Every type the file names, unfiltered (see ``TypeMention``).
+    type_mentions: list[TypeMention] = field(default_factory=list)
     # Top-level symbol names referenced elsewhere in this same file in a
     # non-import, non-call position (callable passed as an argument, used as
     # a type annotation, decorator target, default value, …). Populated for

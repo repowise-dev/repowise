@@ -475,7 +475,7 @@ repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
 repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
 ```
 
-Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`.
+Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`. Answers about `app` leave out other members' files. `repo="all"`, workspace chat and the workspace-wide MCP tools need a token that lists every member, and the `/api/workspace` routes need one without `repos`.
 
 ---
 

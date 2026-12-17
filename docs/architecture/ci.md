@@ -161,8 +161,9 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
   MCP server, `serve` or a Claude Code hook loads a module its entry forbids
   (scipy, numpy and the LLM SDKs among them). A budget rises only
   by editing that file in the pull request that needs it.
-- The Apex and COBOL grammars, which download on first use, are staged once per
-  job with retries and cached on `uv.lock`.
+- The test install builds `repowise-grammars` from source, with no libraries,
+  so the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use.
+  They are staged once per job with retries and cached on `uv.lock`.
 
 ## Test selection rules
 

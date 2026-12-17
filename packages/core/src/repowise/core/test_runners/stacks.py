@@ -42,6 +42,7 @@ from ..build_units.model import BuildUnitIndex
 from ..code_origin import code_origin, path_origin
 from ..fs_walk import INDEX_BLOCKED_DIRS, walk_repo
 from ..ingestion.languages.registry import REGISTRY
+from ..ingestion.resolvers.dotnet.msbuild import global_json_sdk
 from ..ingestion.resolvers.pnpm_workspace import PNPM_WORKSPACE_FILENAME
 from ..ingestion.workspace_members import parse_toml_or_none
 from ..pytest_roots import PYTEST_CONFIG_NAMES, read_pytest_roots
@@ -1317,12 +1318,8 @@ def _dotnet_sdk(files: dict[str, str]) -> str | None:
     projects read are a lower bound only, so they are not named. Reading every
     project the chosen solution builds would be the upgrade.
     """
-    try:
-        # A file saved with a BOM is still the pin the SDK reads.
-        pinned = json.loads((files.get(_DOTNET_SDK_PIN) or "{}").lstrip("\ufeff")).get("sdk", {}).get("version")
-    except (ValueError, AttributeError):
-        pinned = None
-    if isinstance(pinned, str) and pinned:
+    pinned = global_json_sdk(files.get(_DOTNET_SDK_PIN) or "")
+    if pinned:
         return (f"`{_DOTNET_SDK_PIN}` pins the .NET SDK to {pinned}: `dotnet --list-sdks` must list it, or a "
                 "later one its `rollForward` allows, before `dotnet test` runs.")
     return None
