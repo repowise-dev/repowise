@@ -67,15 +67,16 @@ RUN pip install --no-cache-dir ".[litellm]"
 # The default 0 leaves every network feature on.
 ARG OFFLINE=0
 
-# Grammars the language pack would otherwise download on first use, staged at
-# build time so a running container never fetches one. A failed fetch fails
-# any build but OFFLINE=0. The default build carries on and the container
-# downloads what is missing on first use. (The image installs no local-embed extra, so
-# there is no embedding model to stage.)
-ENV REPOWISE_GRAMMAR_DIR=/app/grammars
-RUN repowise grammars fetch "$REPOWISE_GRAMMAR_DIR" || [ "$OFFLINE" = "0" ]
-
 ENV REPOWISE_OFFLINE=${OFFLINE}
+
+# The repowise-grammars wheel carries the grammars that would otherwise download
+# on first use. Any build but OFFLINE=0 fails if one does not load, so a platform
+# with no such wheel is caught here and not on the offline host. (The image
+# installs no local-embed extra, so there is no embedding model to stage.)
+RUN [ "$OFFLINE" = "0" ] || REPOWISE_OFFLINE=1 python -c "from repowise.core.ingestion.parser import grammars as g; \
+failed = [tag for tag, _ in g.unavailable_runtime_grammars(['apex', 'cobol', 'perl', 'tcl'])]; \
+failed += [name for name in g.EMBEDDED_RUNTIME_GRAMMARS if g.get_embedded_grammar(name) is None]; \
+raise SystemExit(f'grammars that do not load: {failed}' if failed else 0)"
 
 # Copy built Next.js standalone output
 COPY --from=frontend-builder /app/packages/web/.next/standalone /app/web

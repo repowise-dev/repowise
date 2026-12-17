@@ -906,9 +906,9 @@ name no repo. One that does not is called without `action`, and asked about
 repos only for a principal with a `repo_scope`. Both satisfy the `Authorizer`
 protocol.
 
-On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
-other principal, an action-aware authorizer must allow every repo it expands
-to.
+On MCP, `repo="all"` needs access to every repo it expands to. In a workspace, a tool with no `repo` parameter counts as `repo="all"`, so
+give a tool that reads one repository a `repo` parameter. A REST route declares
+its repository as `repo_id`, in the path or the query.
 
 A read-only role, with repos chosen by id:
 
