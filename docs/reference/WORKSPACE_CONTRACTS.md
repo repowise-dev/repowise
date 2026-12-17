@@ -66,6 +66,16 @@ Client calls are read with the base URL their client instance or registration se
 
 A generic operational path (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) links only to the repo its host or base names or, with neither, to the caller's own repo. It never links to another repo by path alone.
 
+## Code contracts of Maven modules
+
+A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`, under their full Java name (`com.acme.client.Order.Builder.build`). It deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. A `skip` in the configuration of the deploy plugin is not read, so such a module is published too. With a `pom.xml` at the repo root, only the modules of its build are published, and a `<modules>` in a profile is not read. An import in another repo consumes what it names and the members below it.
+
+A removal is reported. A changed parameter is not, nor the removal of one of several overloads, which share one contract.
+
+Nothing is published by a war, a Spring Boot module, a Kotlin file, a source directory other than `src/main/java`, a class whose path reads as a test, a protected member, a field, an enum constant, a member of a type whose name two types of its file share, or a module with a `module-info.java`. A Gradle build is not read. A class whose directory is not its package gets a wrong name, which no import matches. A builder method that Lombok's `setterPrefix` renames is published without the prefix.
+
+A class that another module of its repo also holds, or that two repos publish, gets no consumer. A name that a package of another ecosystem also has goes to that package. An import of a constant consumes its type. An import of a whole package, or in a Groovy file, consumes nothing.
+
 ## Service names
 
 A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
