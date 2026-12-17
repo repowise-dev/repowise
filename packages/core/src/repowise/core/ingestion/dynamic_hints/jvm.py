@@ -15,6 +15,8 @@ This module covers the JVM patterns that aren't Spring-bound:
   X.class)`` / ``new Gson().fromJson(json, X.class)`` produce weak edges
   to X's defining file so a class that is only ever deserialised from JSON
   is not flagged as dead.
+- **JavaBeans ``BeanInfo``** — ``java.beans.Introspector`` loads ``XBeanInfo``
+  by name for a bean ``X`` of the same package, so ``X`` reaches it.
 
 The detection gate is *any* ``.java`` or ``.kt`` file in the repo (the
 patterns are JVM-wide, not Spring-only), keeping the scan free for
@@ -61,6 +63,9 @@ _JSON_READ_RE = re.compile(
 _REFLECTION_INVOKE_RE = re.compile(
     r"\.getDeclared(?:Method|Field|Constructor)\s*\(\s*[\"'](\w+)[\"']"
 )
+
+
+_BEAN_INFO = "BeanInfo"
 
 
 class JvmDynamicHints(DynamicHintExtractor):
@@ -142,5 +147,11 @@ class JvmDynamicHints(DynamicHintExtractor):
 
             for match in _JSON_READ_RE.finditer(text):
                 _emit(rel, type_to_file.get(match.group(1)), "jackson_readvalue")
+
+        for fqn, info in fqn_to_file.items():
+            if fqn.endswith(_BEAN_INFO) and len(fqn) > len(_BEAN_INFO):
+                bean = fqn_to_file.get(fqn[: -len(_BEAN_INFO)])
+                if bean:
+                    _emit(bean, info, "beaninfo")
 
         return edges

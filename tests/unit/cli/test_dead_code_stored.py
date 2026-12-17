@@ -286,3 +286,26 @@ def test_a_pass_the_last_index_did_not_finish_runs_live_and_says_so(indexed_repo
     # Live: the row only the store holds is gone, the tree's own finding is there.
     assert "stored_symbol" not in result.output
     assert "`unused`" in result.output
+
+
+def test_code_no_pass_judges_reads_not_judged_not_zero(indexed_repo, monkeypatch):
+    monkeypatch.setattr(dead_code_cmd, "_analyze_live", None)
+    run_async(_store(indexed_repo, []))
+
+    async def _cobol_only(_repo_path):
+        return {"cobol": 3}
+
+    monkeypatch.setattr(dead_code_cmd, "_production_languages", _cobol_only)
+
+    md = _md(indexed_repo)
+    assert "**Total findings:** not judged" in md
+    assert "> Not judged for COBOL (3 files" in md
+    assert "Cleanup-candidate lines" not in md
+    table = CliRunner().invoke(dead_code_command, [str(indexed_repo), "--no-workspace"])
+    assert table.exit_code == 0, table.output
+    assert "Dead Code (not judged)" in table.output
+    assert "0 findings" not in table.output
+    assert "Cleanup-candidate lines" not in table.output
+    # One pass switched off: the line still names what no pass judges.
+    one = _md(indexed_repo, "--kind", "unused_export")
+    assert "> Not judged for COBOL (3 files" in one

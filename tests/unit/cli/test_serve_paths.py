@@ -418,6 +418,8 @@ def fake_download(monkeypatch, tmp_path) -> dict:
 
 def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download) -> None:
     web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
     (web_cache / "stale.js").write_text("old")
     (web_cache / "old_dir").mkdir()
     fake_download["body"] = _tarball({"server.js": b"// new", ".next/x.js": b"1"})
@@ -430,6 +432,7 @@ def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download)
         )
     ]
     assert sorted(p.name for p in web_cache.iterdir()) == [".next", ".version", "server.js"]
+    assert (web_cache / "server.js").read_text() == "// new"
     assert (web_cache / ".version").read_text() == "1.2.3"
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
@@ -596,6 +599,126 @@ def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> Non
     assert serve_cmd._download_web("1.2.3") is False
     assert not (web_cache / ".version").exists()
     assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_download_web_rolls_back_a_failed_promotion(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    replace = _web_assets.replace_with_retry
+    staged_contents = []
+
+    def cannot_promote(src, dst):
+        if src.name.startswith(f".{web_cache.name}.new-"):
+            staged_contents.append(
+                ((src / "server.js").read_text(), (src / ".version").read_text())
+            )
+            raise PermissionError("cache directory is busy")
+        replace(src, dst)
+
+    monkeypatch.setattr(_web_assets, "replace_with_retry", cannot_promote)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert staged_contents == [("// new", "1.2.3")]
+    assert (web_cache / "server.js").read_text() == "// old"
+    assert (web_cache / ".version").read_text() == "1.2.2"
+    assert not list(web_cache.parent.glob(f".{web_cache.name}.new-*"))
+    assert not web_cache.with_name(f".{web_cache.name}.previous").exists()
+
+
+def test_download_web_waits_for_another_cache_writer(web_cache, fake_download, monkeypatch) -> None:
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    try_lock = _web_assets.try_lock_file
+    waited = []
+
+    def lock_after_wait(lock):
+        return bool(waited) and try_lock(lock)
+
+    monkeypatch.setattr(_web_assets, "try_lock_file", lock_after_wait)
+    monkeypatch.setattr(_web_assets.time, "sleep", waited.append)
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert len(waited) == 1
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_leaves_cache_alone_when_lock_times_out(
+    web_cache, fake_download, monkeypatch
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    active_stage = web_cache.with_name(f".{web_cache.name}.new-active")
+    active_stage.mkdir()
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    monkeypatch.setattr(_web_assets, "try_lock_file", lambda _lock: False)
+    monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "// old"
+    assert _web_assets._web_is_cached("1.2.2")
+    assert active_stage.is_dir()
+
+
+def test_download_web_reaps_staging_left_by_an_interrupted_writer(web_cache, fake_download) -> None:
+    abandoned = web_cache.with_name(f".{web_cache.name}.new-abandoned")
+    abandoned.mkdir()
+    (abandoned / "server.js").write_text("// partial")
+    other = web_cache.with_name(".other.new-abandoned")
+    other.mkdir()
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert not abandoned.exists()
+    assert other.is_dir()
+    assert (web_cache / "server.js").read_text() == "// new"
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_uses_matching_cache_if_another_writer_still_has_the_lock(
+    web_cache, fake_download, monkeypatch
+) -> None:
+    fake_download["body"] = _tarball({"server.js": b"// redundant"})
+
+    def another_writer_publishes(_lock):
+        web_cache.mkdir()
+        (web_cache / "server.js").write_text("// published")
+        (web_cache / ".version").write_text("1.2.3")
+        return False
+
+    monkeypatch.setattr(_web_assets, "try_lock_file", another_writer_publishes)
+    monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert (web_cache / "server.js").read_text() == "// published"
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_reports_both_rename_errors(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    backup = web_cache.with_name(f".{web_cache.name}.previous")
+    replace = _web_assets.replace_with_retry
+    messages = []
+
+    def failed_renames(src, dst):
+        if src == backup:
+            raise PermissionError("restore denied")
+        if dst == web_cache:
+            raise PermissionError("promotion denied")
+        replace(src, dst)
+
+    monkeypatch.setattr(_web_assets, "replace_with_retry", failed_renames)
+    monkeypatch.setattr(_web_assets.console, "print", messages.append)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert any("Failed to extract web UI: promotion denied" in message for message in messages)
+    assert any(str(backup) in message and "restore denied" in message for message in messages)
+    assert (backup / "server.js").read_text() == "// old"
+    assert (backup / ".version").read_text() == "1.2.2"
 
 
 @pytest.fixture

@@ -106,7 +106,7 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 
 | Language | Providers (routes served) | Consumers (calls made) |
 |----------|---------------------------|------------------------|
-| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers |
+| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
 | Python | FastAPI, Flask, Django, Django REST framework, aiohttp | requests, httpx, aiohttp (through wrappers), Locust |
 | PHP | Laravel | Guzzle, Laravel `Http` |
 | Java / Kotlin | Spring, JAX-RS, Micronaut, Ktor, Javalin | Feign, Spring `@HttpExchange`, `WebClient`, `RestClient`, `RestTemplate`, `java.net.http`, Apache HttpClient, MicroProfile REST Client, Ktor |
@@ -116,7 +116,11 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Rust | Axum, Actix, Rocket | reqwest |
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
-| Any | OpenAPI 3.x documents | |
+| Any | OpenAPI 3.x and Swagger 2.0 documents | |
+
+An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
+
+A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
 **Database tables:**
 
@@ -172,7 +176,7 @@ contracts:
     - "generated/**"
 ```
 
-Test trees and test-named files are skipped, since a route or topic that exists only in a test is a fixture. Spec files such as `openapi.yaml` and `.proto` are always scanned. Calls to a third-party host (Stripe, Formspree, ...) or through a base variable that names a well-known service (`${SUPABASE_URL}/rest/v1/...`) are not matched and show under the `external_host` diagnostics reason, unless the workspace maps that host or variable to one of its repos.
+Test trees and test-named files are skipped, since a route or topic that exists only in a test is a fixture. Spec files such as `openapi.yaml` and `.proto` are always scanned. Calls to a third-party host (Stripe, Formspree, ...) or through a base variable that names a well-known service (`${SUPABASE_URL}/rest/v1/...`) are not matched and show under the `external_host` diagnostics reason, unless the workspace maps that host or variable to one of its repos. A public host no config maps reads as a workspace repo when its calls hit at least three distinct routes of that repo, at least half of the host's distinct calls, and no other repo serves as many. A frontend that names its backend by `https://api.example.com` links to it this way.
 
 **MassTransit.** A message is routed by its .NET type, so its contract id is `topic::<namespace>:<type>` (lowercased). A type counts as a message only when it is declared in a project under a directory matching `contracts.contract_project_pattern` (the default matches `Contracts` and `<Prefix>.Contracts`), in any repo of the workspace. Changing the pattern, or adding or removing a message type, re-extracts every repo.
 
@@ -475,7 +479,9 @@ repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
 repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
 ```
 
-Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`. Answers about `app` leave out other members' files. `repo="all"`, workspace chat and the workspace-wide MCP tools need a token that lists every member, and the `/api/workspace` routes need one without `repos`.
+A running `repowise serve` or MCP server reads the cross-repo files under `.repowise-workspace/` again when another process rewrites them, for example `repowise update --workspace` run by a worker in another container. It checks them on workspace requests and tool calls, at most once every 2 seconds. It reloads them only while `.repowise-workspace.yaml` lists the members the server started with and the files name no other repository, so a repository added to the workspace reaches users after the server restarts.
+
+Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`. Answers about `app` leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. The server checks the member list on each workspace page, `GET /api/workspace` or workspace chat request, so adding a repository closes them to a token that does not list it. After a member is removed, they stay closed to a token that does not list it until the cross-repo data is rebuilt without it. Syncing or removing a member through `/api/workspace` needs a token without `repos`.
 
 ---
 

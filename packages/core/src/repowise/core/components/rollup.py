@@ -6,7 +6,9 @@ the existing one: health is :func:`module_rollups` over the component's files,
 the bus factor is the repository truck factor (:func:`truck_factor`) taken
 over the component's files. Health and dead code leave out files in languages
 :data:`LANGUAGE_GATES` holds back on that layer, the same registry the
-``ungated`` SQL filter reads, and say how many. No figure names a person.
+``ungated`` SQL filter reads, and say how many. Dead code also leaves out
+files in languages no pass judges (``NOT_JUDGED_LANGUAGES``), so their zero is
+never a count. No figure names a person.
 """
 
 from __future__ import annotations
@@ -14,11 +16,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from repowise.core.analysis.finding_registry import gate_for
+from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
+from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
 from repowise.core.analysis.health.rows import field
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.analysis.ownership_concentration import owned_files, truck_factor
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 _TOP_HOTSPOTS = 5
 #: Below this many owned files a truck factor is an anecdote, not a measure.
@@ -162,6 +166,26 @@ def _test_reach(production: list[str], health_rows: Mapping[str, Any]) -> dict[s
     return out
 
 
+_CODE = REGISTRY.code_languages()
+
+
+def _no_judged_files(unjudged: int, gated: int) -> dict[str, Any]:
+    """Dead code for a component none of whose production files is served."""
+    if not (unjudged or gated):
+        return _unavailable("the component has no production files")
+    out = _unavailable(
+        "every production file is in a language dead code does not judge or holds back"
+        if unjudged and gated
+        else "every production file is in a language dead code does not judge"
+        if unjudged
+        else "every production file is in a language dead code is held back on"
+    )
+    out["gated_files"] = gated
+    if unjudged:
+        out["not_judged_files"] = unjudged
+    return out
+
+
 def _dead_code(
     production: list[str],
     health_rows: Mapping[str, Any],
@@ -170,14 +194,13 @@ def _dead_code(
 ) -> dict[str, Any]:
     if not ran:
         return _unavailable("dead-code analysis has not run for this repository")
-    gated = {p for p in production if gate_for("dead_code", p)}
-    served = [p for p in production if p not in gated]
-    if not served:
-        if not gated:
-            return _unavailable("the component has no production files")
-        out = _unavailable("every production file is in a language dead code is held back on")
-        out["gated_files"] = len(gated)
-        return out
+    unjudged = {p for p in production if language_of(p) in NOT_JUDGED_LANGUAGES}
+    gated = {p for p in production if p not in unjudged and gate_for("dead_code", p)}
+    served = [p for p in production if p not in gated and p not in unjudged]
+    # Beside unjudged code, files in no code language (JCL, YAML) are no
+    # judged population either: their zero would read as a clean component.
+    if not served or (unjudged and not any(language_of(p) in _CODE for p in served)):
+        return _no_judged_files(len(unjudged), len(gated))
     in_served = set(served)
     findings = [(p, lines) for p, lines in dead_rows if p in in_served]
     nloc = sum(int(field(health_rows[p], "nloc", 0) or 0) for p in served if p in health_rows)
@@ -187,8 +210,12 @@ def _dead_code(
         "lines": sum(int(lines or 0) for _, lines in findings),
         "gated_files": len(gated),
         "basis": "inferred",
-        "method": "static reachability findings" + _gated_note(len(gated)),
+        "method": "static reachability findings"
+        + _gated_note(len(gated))
+        + (f"; {len(unjudged)} file(s) in languages it does not judge excluded" if unjudged else ""),
     }
+    if unjudged:
+        out["not_judged_files"] = len(unjudged)
     if nloc:
         out["share_of_nloc"] = round(min(out["lines"] / nloc, 1.0), 3)
     return out

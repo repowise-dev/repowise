@@ -627,6 +627,11 @@ def test_xdist_in_pytest_toml_comes_first(tmp_path: Path) -> None:
     _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -q\n")
     plan = _pyplan(tmp_path, "tests")
     assert isinstance(plan, ProfilePlan) and plan.timed[-1] == "-n0"
+    # pytest 9 reads a pytest.toml even with no [pytest] table, so pytest.ini is ignored.
+    _config(tmp_path, "pytest.toml", "")
+    _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -n auto\n")
+    plan = _pyplan(tmp_path, "tests")
+    assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
 
 
 def test_xdist_typed_on_the_command_is_refused_with_the_line_to_run(tmp_path: Path) -> None:

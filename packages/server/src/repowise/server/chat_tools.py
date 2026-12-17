@@ -158,6 +158,11 @@ async def execute_entry(
 
     reset = current_principal.set(principal)
     try:
+        from repowise.server.mcp_server import _state
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
+        # Before the access check, which reads the members the data names.
+        await reload_if_changed(_state._cross_repo_enricher, _state._registry)
         scoped_arguments = dict(arguments)
         _scope_repo_arg(entry, scoped_arguments, repo, pinned)
         if (

@@ -449,3 +449,45 @@ def test_default_import_does_not_take_named_export_prefix(tmp_path: Path) -> Non
     }
     assert ("wrapper", "/users") in paths
     assert ("wrapper", "/api/users") not in paths
+
+
+def test_an_id_after_a_lone_separator_is_a_route_segment_not_a_wrapper_path(
+    tmp_path: Path,
+) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class PetService {\n"
+        "  private entityUrl = 'http://localhost:9966/api/pets';\n"
+        "  private typesUrl = 'http://localhost:9966/api/pettypes';\n"
+        "  constructor(private http: HttpClient) {}\n"
+        "  getPet(petId: number) { return this.http.get(this.entityUrl + '/' + petId); }\n"
+        "  getType(typeId: number) { return this.http.get((this.typesUrl + '/' + typeId)); }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "pet.service.ts", text) == {
+        ("GET", "/api/pets/{param}"),
+        ("GET", "/api/pettypes/{param}"),
+    }
+
+
+def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        "export const request = (path) => axios.get(API_URL + '/' + path);\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "url", ["(API_URL + '/' + pathname)", "(('/api/' + url))"]
+)
+def test_a_wrapper_path_stays_the_wrappers_in_parentheses_or_named_pathname(
+    tmp_path: Path, url: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        f"export const request = ({url.split('+ ')[-1].strip(')')}) => axios.get({url});\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()

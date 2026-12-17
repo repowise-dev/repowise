@@ -168,17 +168,24 @@ def _parse_max_chars(raw: str) -> int:
     return EMBED_TEXT_MAX_CHARS
 
 
-def cap_embed_text(page_id: str, text: str) -> str:
+def cap_embed_text(page_id: str, text: str, *, embedder: object | None) -> str:
     """Return text bounded for one embedding input and report any loss.
 
     Both batch and single-item writers use this helper. Previously only the
     batch path applied the cap, so a page could succeed during generation but
     fail during ``doctor --repair`` or reindex's per-item isolation depending
     solely on which writer happened to touch it.
+
+    A keyless run's text is cut without counting or logging it: its hash
+    vectors carry no meaning, so nothing searchable was lost.
     """
     cap = embed_text_max_chars()
     if len(text) <= cap:
         return text
+    from repowise.core.providers.embedding import is_semantic_embedder
+
+    if not is_semantic_embedder(embedder):
+        return text[:cap]
     global _truncated_embed_count
     with _truncation_lock:
         _truncated_embed_count += 1
@@ -292,6 +299,8 @@ def _vocabulary(page_metadata: Mapping[str, object] | str | None) -> str:
 
 def iter_embed_chunks(
     items: list[tuple[str, str, dict]],
+    *,
+    embedder: object | None = None,
 ) -> Iterator[tuple[list[tuple[str, str, dict]], list[str]]]:
     """Yield ``(chunk, capped_texts)`` slices sized for one embedder request.
 
@@ -310,7 +319,9 @@ def iter_embed_chunks(
     """
     for start in range(0, len(items), EMBED_BATCH_MAX_ITEMS):
         chunk = items[start : start + EMBED_BATCH_MAX_ITEMS]
-        yield chunk, [cap_embed_text(page_id, text) for page_id, text, _ in chunk]
+        yield chunk, [
+            cap_embed_text(page_id, text, embedder=embedder) for page_id, text, _ in chunk
+        ]
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -378,7 +389,10 @@ class VectorStore(ABC):
         if not texts:
             return []
         out: list[list[float]] = []
-        for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts]):
+        for _chunk, capped_texts in iter_embed_chunks(
+            [("", t, {}) for t in texts],
+            embedder=embedder,
+        ):
             out.extend(await embedder.embed(capped_texts, kind=kind))
         return out
 

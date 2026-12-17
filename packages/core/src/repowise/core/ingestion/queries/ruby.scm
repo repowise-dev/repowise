@@ -22,6 +22,22 @@
   name: (constant) @symbol.name
 ) @symbol.def
 
+; Compact namespace: class Api::UsersController / module A::B. The name is the
+; trailing constant, as for a nested class; the scope before it becomes the
+; parent (``_ruby_definition_scope``), so the id is the one the methods inside
+; already use as their parent.
+(class
+  name: (scope_resolution
+    scope: (_)
+    name: (constant) @symbol.name)
+) @symbol.def
+
+(module
+  name: (scope_resolution
+    scope: (_)
+    name: (constant) @symbol.name)
+) @symbol.def
+
 ; Top-level / class-level constant assignment (Q8): MAX = 3
 (assignment
   left: (constant) @symbol.name

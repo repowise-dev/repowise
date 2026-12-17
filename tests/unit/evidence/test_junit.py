@@ -150,7 +150,21 @@ def test_pytest_cases_keep_their_classname_until_placed() -> None:
         ("tests.test_cart::test_errors", "error", 0.003),
     ]
     # Class or module fixtures run inside the first test of each classname.
-    assert [e["first_in_class"] for e in doc.entries] == [True, False, True, False]
+    assert [e["first_in_class"] for e in doc.entries] == [True, False, False, True]
+
+
+def test_skipped_cases_do_not_consume_first_in_class_marker() -> None:
+    data = b'''<testsuite>
+      <testcase classname="CartTest" name="skip" time="0"><skipped/></testcase>
+      <testcase classname="CartTest" name="runs" time="1"/>
+      <testcase classname="CartTest" name="runs_again" time="2"/>
+      <testcase classname="OnlySkipped" name="skip" time="0"><skipped/></testcase>
+    </testsuite>'''
+
+    entries = _doc(data).entries
+    assert [e["outcome"] for e in entries] == ["skipped", "passed", "passed", "skipped"]
+    assert [e["duration_s"] for e in entries] == [0.0, 1.0, 2.0, 0.0]
+    assert [e["first_in_class"] for e in entries] == [False, True, False, False]
 
 
 def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
@@ -218,6 +232,27 @@ def test_a_case_that_names_its_file_gets_a_path_id() -> None:
         "path": "tests/test_cart.py", "function": "TestCart::test_adds", "line": None, "exact": True,
     }
     assert entry["classname"] is None
+
+
+def test_root_suite_file_matches_wrapped_suite_and_keeps_specific_overrides() -> None:
+    suite = b'''<testsuite file="test/cart.test.ts">
+      <testcase name="adds" classname="cart suite" time="1"/>
+      <testsuite file="test/nested.test.ts">
+        <testcase name="nested" classname="nested suite" time="2"/>
+        <testcase name="explicit" classname="nested suite" file="test/other.test.ts" time="3"/>
+      </testsuite>
+    </testsuite>'''
+    standalone = _doc(suite).entries
+    wrapped = _doc(b"<testsuites>" + suite + b"</testsuites>").entries
+
+    assert [(e["test_id"], e["test_file"]) for e in standalone] == [
+        ("test/cart.test.ts::adds", "test/cart.test.ts"),
+        ("test/nested.test.ts::nested", "test/nested.test.ts"),
+        ("test/other.test.ts::explicit", "test/other.test.ts"),
+    ]
+    assert [(e["test_id"], e["test_file"]) for e in wrapped] == [
+        (e["test_id"], e["test_file"]) for e in standalone
+    ]
 
 
 def test_a_path_classname_is_the_file() -> None:

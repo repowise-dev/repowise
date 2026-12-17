@@ -560,7 +560,17 @@ decided with the performance queue's in `analysis/health/queue/`:
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead
-   function, or a performance cause, a top-fifth-churn file weighs 1.25.
+   function, or a performance cause, a top-fifth-churn file weighs 1.25. The product is
+   then weighed by confidence and divided by the effort weight (`S` 1, `M` 2, `L` 3,
+   `XL` 5, `queue/order.priority`).
+
+Effort is `effort.effort_bucket` over lines touched (40/150/400). A plan item takes its
+plan's bucket. A finding item is sized by `worth.fix_lines`, the one rule for which lines
+a fix touches, and carries them as `effort.lines`. It counts the whole fix, never the
+first lift a borrowed plan sizes: a size or nesting finding by `worth.FIX_SHARE` (0.8) of
+the function's code lines (of its span when no NLOC is stored), a complex condition by
+its terms. Every other finding keeps `M` with the basis `not sized`: an error site is
+stored with no extent, and the other fixes reach past their lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that

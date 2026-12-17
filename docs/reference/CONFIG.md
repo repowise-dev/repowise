@@ -48,6 +48,13 @@ whether it or the file wins.
 > file. `repowise doctor --repair` resets bad values to their defaults (except
 > under `decisions:` and the provider selection, where it names the command).
 
+> **Git Bash on Windows.** The shell rewrites a POSIX path argument such as
+> `/app` into a path under the Git install (`C:/Program Files/Git/app`) before
+> repowise starts, so the file keeps a path nobody typed. `config set` prints
+> a one-line warning naming the fix when it sees one; run the command as
+> `MSYS_NO_PATHCONV=1 repowise config set ...`, or from PowerShell or cmd, to
+> store the path as typed.
+
 ```yaml
 provider: anthropic
 model: claude-haiku-5-5
@@ -742,7 +749,7 @@ security:
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
 | `patterns` | `[]` |  | Your own secret shapes for security check, each {name, regex, severity}. |
-| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
+| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_deserialization`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
 <!-- END GENERATED settings:security -->
 
 Each pattern:

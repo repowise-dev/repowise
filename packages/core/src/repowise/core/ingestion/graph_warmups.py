@@ -124,7 +124,10 @@ def _warmup_jvm(ctx: ResolverContext) -> None:
     # H2 aliases, MyBatis type handlers, P6Spy).
     entry_fqns.update(resource_class_names(ctx))
 
-    root_paths = {path for fqn in entry_fqns for path in index.files_for_fqn(fqn)}
+    # A nested class (``Outer$Factory``) lives in its outer class's file.
+    root_paths = {
+        path for fqn in entry_fqns for path in index.files_for_fqn(fqn.partition("$")[0])
+    }
     # A bare name is a default-package class, which the index does not key.
     if bare := {n for n in entry_fqns if "." not in n}:
         root_paths.update(_default_package_definers(graph, index, bare))

@@ -64,7 +64,7 @@ listed per language and framework in
 | Heritage (extends / implements) | ✅ | ✅ | no | no | no |
 | Named bindings | ✅ | ✅ | no | no | no |
 | Code-health markers | ✅ | partial, see [coverage](#code-health-coverage) | Razor | no | no |
-| Dead code detection | ✅ | ✅* | ✅ | ✅ | ✅ |
+| Dead code detection | ✅ | ✅ (COBOL not judged*) | ✅ | ✅ | ✅ |
 | Semantic search and wiki pages | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Every Full and Good language has a dedicated import resolver except
@@ -75,14 +75,15 @@ that compile each unit, and its form files (`.dfm`, `.fmx`, `.lfm`) bind the
 event handlers they name. Scala, Elixir and F# have dedicated import resolvers
 with known gaps. See [Accuracy and limits](#accuracy-and-limits).
 
-\* COBOL files and programs get no dead-code claims, because schedulers, region
-definitions outside the repo and dynamic program calls are entry paths the
-repository graph cannot observe. The one COBOL claim is a paragraph that
-nothing names and nothing falls through into, at low confidence and never
-deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name. Apex methods are judged too: a method is
-reported when no live Apex file, markup, flow, metadata record or project
-config names it.
+\* COBOL is not judged for dead code: its files and programs get no claims,
+because schedulers, region definitions outside the repo and dynamic program
+calls are entry paths the repository graph cannot observe. Every dead-code
+surface names its production files as not judged rather than counting zero
+findings. The one COBOL claim is a paragraph that nothing names and nothing
+falls through into, at low confidence and never deletion-ready. Apex dead-code
+findings are review-only, since the platform also reaches classes by name.
+Apex methods are judged too: a method is reported when no live Apex file,
+markup, flow, metadata record or project config names it.
 
 The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
 `repowise-grammars` wheel that installs with repowise, so nothing downloads at
@@ -102,7 +103,9 @@ DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
 job steps, BMS mapsets and CICS CSD definitions as entry points. Health measures
 each paragraph and section as a function, and the advisory
 `cobol_unstructured_flow` marker lists paragraphs with `ALTER` or non-structured
-`GO TO`. Details:
+`GO TO`. A complex paragraph can get an Extract Paragraph plan, a span moved
+into a new paragraph and `PERFORM`ed, which is then its first step in Fix
+first. Details:
 [architecture/language-support.md](../architecture/language-support.md#cobol).
 
 ## Extensions and imports
@@ -395,7 +398,8 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
 ### Known gaps
 
 - Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
+  Thymeleaf) yield no import edges. Dead code still counts a name one of them
+  writes as a possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
 - Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
   unused-export pass is off for both.
 - Razor has no import edges.
