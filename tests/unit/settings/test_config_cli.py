@@ -289,7 +289,7 @@ _REWRITTEN = "C:/Program Files/Git/app"
 
 
 def _git_bash(monkeypatch, **env):
-    for name in ("MSYSTEM", "EXEPATH", "SHELL"):
+    for name in ("MSYSTEM", "EXEPATH", "SHELL", "MSYS_NO_PATHCONV"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -337,6 +337,17 @@ def test_set_does_not_warn_outside_git_bash(repo, monkeypatch):
     _git_bash(monkeypatch, EXEPATH=r"C:\Program Files\Git")
     code, out = _run(repo, "set", "exclude_patterns", _REWRITTEN)
     assert code == 0 and "MSYS_NO_PATHCONV" not in out
+
+
+def test_set_does_not_warn_when_msys_no_pathconv_already_set(repo, monkeypatch):
+    # With MSYS_NO_PATHCONV=1 the shell rewrote nothing, so a value that lives
+    # under the Git install was typed on purpose and must not be blamed on a
+    # rewrite.
+    _git_bash(monkeypatch, MSYSTEM="MINGW64", EXEPATH=r"C:\Program Files\Git")
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    code, out = _run(repo, "set", "exclude_patterns", _REWRITTEN)
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+    assert _config(repo)["exclude_patterns"] == [_REWRITTEN]
 
 
 def test_set_a_list(repo):

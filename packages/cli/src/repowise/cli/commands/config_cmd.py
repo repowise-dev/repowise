@@ -516,8 +516,12 @@ def _msys_rewrite_warning(value: str) -> str | None:
     starts, so the file keeps a path nobody typed. MSYS sets ``MSYSTEM`` for
     its children, so under it a value in the Git install is the rewrite until
     proven otherwise. A plain Windows path that happens to live under the
-    install dir reads the same and the warning still helps.
+    install dir reads the same and the warning still helps. When
+    ``MSYS_NO_PATHCONV=1`` is already set, MSYS rewrote nothing, so a value
+    under the install was typed on purpose and stays unwarned.
     """
+    if os.environ.get("MSYS_NO_PATHCONV") == "1":
+        return None
     install = _git_bash_root()
     if install is None or not PureWindowsPath(value).is_relative_to(install):
         return None
