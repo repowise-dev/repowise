@@ -15,6 +15,7 @@ import {
   asLineNumber,
   buildFilePanels,
   fileTabsFor,
+  isMarkdownPath,
   FilePageHeader,
   resolveFileTab,
   type FilePageTab,
@@ -171,6 +172,9 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   const wantsFull = requested !== undefined && HEAVY_TABS.includes(requested);
   const highlightLine = asLineNumber(line);
 
+  const needsCode = requested === "coverage" || highlightLine !== undefined;
+  const loadSource = () => getFileContent(id, filePath).catch(() => undefined);
+
   let detail: FileDetailResponse;
   let source: string | undefined;
   try {
@@ -180,17 +184,24 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
     // highlight needs `detail`, but the source bytes do not.
     [detail, source] = await Promise.all([
       getFileDetail(id, filePath, { fields: wantsFull ? "full" : "slim" }),
-      requested === "coverage" || highlightLine !== undefined
-        ? getFileContent(id, filePath).catch(() => undefined)
-        : Promise.resolve(undefined),
+      needsCode ? loadSource() : undefined,
     ]);
   } catch (err) {
     if (err instanceof ApiClientError && err.status === 404) notFound();
     throw err;
   }
 
+  // Slim keeps the wiki reference but omits its body. Only a missing
+  // reference allows the file itself to supply Documentation.
+  const markdown = !detail.wiki_page && isMarkdownPath(filePath);
+  const deferMarkdown = markdown && !needsCode && tab !== undefined && requested !== "doc";
+  if (markdown && !needsCode && !deferMarkdown) source = await loadSource();
+
   const tabs = fileTabsFor(detail);
-  const initialTab = resolveFileTab(requested, tabs);
+  const initialTab =
+    markdown && source !== undefined && tab === undefined && highlightLine === undefined
+      ? "doc"
+      : resolveFileTab(requested, tabs);
 
   // A line link always gives Overview the source, whichever tab it opens on:
   // the host switches tabs client-side and keeps `line` in the URL, so a later
@@ -205,8 +216,8 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   // nothing behind it is left out: clicking Documentation on a file that has
   // no page would otherwise buy a round trip to be shown the same empty state.
   const refetchTabs: FilePageTab[] = [];
+  if (deferMarkdown || (!wantsFull && detail.wiki_page)) refetchTabs.push("doc");
   if (!wantsFull) {
-    if (detail.wiki_page) refetchTabs.push("doc");
     // `function_blame_count` is why this reads the count rather than the array:
     // slim drops the rows, so an empty array and a dropped one are the same
     // shape on the wire, and guessing either way is wrong for some file.
@@ -236,13 +247,14 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
     ? docsPagePath(prefix, detail.wiki_page.id)
     : undefined;
 
+  const docContent = markdown ? source : detail.wiki_page?.content || undefined;
   const panels = buildFilePanels({
     data: detail,
     linkPrefix: prefix,
     fileHref: (p) => fileEntityPath(prefix, p),
     symbolHref: (s) => symbolEntityPath(prefix, s),
-    ...(detail.wiki_page?.content
-      ? { docSlot: <WikiMarkdown content={detail.wiki_page.content} /> }
+    ...(docContent !== undefined
+      ? { docSlot: <WikiMarkdown content={docContent} repositoryFile={markdown} /> }
       : {}),
     coverageCodeHtml,
     sourceCodeHtml,

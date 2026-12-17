@@ -1,0 +1,66 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { FileDocTab } from "../../src/files/file-doc-tab";
+import { WikiMarkdown } from "../../src/wiki/wiki-markdown";
+
+describe("FileDocTab", () => {
+  const empty = "No documentation page for this file";
+  const references = <aside>References</aside>;
+
+  it("renders repository Markdown with literal HTML above references", () => {
+    render(
+      <FileDocTab
+        wikiPage={null}
+        docSlot={<WikiMarkdown repositoryFile content={"# Title\n\n<div>x</div>"} />}
+        referencesPanel={references}
+      />,
+    );
+    const article = screen.getByRole("article");
+    expect(article).toContainElement(screen.getByRole("heading", { name: "Title" }));
+    expect(screen.queryByText(empty)).toBeNull();
+    expect(screen.getByText("<div>x</div>")).toBeVisible();
+    expect(article.querySelector("div")).toBeNull();
+    expect(article.nextElementSibling).toBe(screen.getByText("References"));
+  });
+
+  it("preserves plain fences and shows diagram source and image alt text", () => {
+    const content = "~~~\na   b\n~~~\n\n~~~mermaid\ngraph LR\n~~~\n\n![Logo](logo.png)";
+    render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content={content} />} />);
+    const article = screen.getByRole("article");
+    const blocks = article.querySelectorAll("pre code");
+    expect(blocks[0]?.textContent).toBe("a   b\n");
+    expect(blocks[1]?.textContent).toBe("graph LR\n");
+    expect(article.querySelector("img")).toBeNull();
+    expect(screen.getByText("Logo")).toBeVisible();
+  });
+
+  it("accepts an empty document", () => {
+    render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content="" />} />);
+    expect(screen.getByRole("article")).toBeEmptyDOMElement();
+    expect(screen.queryByText(empty)).toBeNull();
+  });
+
+  it("keeps the empty state and references without a document", () => {
+    render(<FileDocTab wikiPage={null} referencesPanel={references} />);
+    expect(screen.getByText(empty)).toBeVisible();
+    expect(screen.getByText("References")).toBeVisible();
+  });
+
+  it("keeps wiki metadata, notes and references", () => {
+    render(
+      <FileDocTab
+        wikiPage={{
+          id: "wiki", title: "Guide", summary: "", content: "Generated",
+          freshness_status: "fresh", confidence: 1, human_notes: "Notes",
+          pinned: false, updated_at: "2026-01-01T00:00:00Z",
+        }}
+        docSlot="Generated"
+        referencesPanel={references}
+      />,
+    );
+    expect(screen.getByText(/Written/)).toBeVisible();
+    expect(screen.getByText("Notes")).toBeVisible();
+    expect(screen.getByRole("article")).toHaveTextContent("Generated");
+    expect(screen.getByText("References")).toBeVisible();
+  });
+});

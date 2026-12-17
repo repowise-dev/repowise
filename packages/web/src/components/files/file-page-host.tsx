@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
+import { FilePage, isMarkdownPath, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
 
 interface FilePageHostProps {
   header: ReactNode;
@@ -11,7 +11,7 @@ interface FilePageHostProps {
   initialTab?: FilePageTab | undefined;
   /**
    * Tabs whose body the current server render could not produce, so clicking
-   * one has to go back for it. Empty when the page was fetched in full.
+   * one has to go back for it.
    */
   refetchTabs?: FilePageTab[];
 }
@@ -35,23 +35,24 @@ export function FilePageHost({
 
   const onTabChange = (tab: FilePageTab) => {
     const sp = new URLSearchParams(searchParams.toString());
-    if (tab === "overview") sp.delete("tab");
+    // A bare Markdown URL can reopen Documentation on reload.
+    if (tab === "overview" && !isMarkdownPath(pathname)) sp.delete("tab");
     else sp.set("tab", tab);
     const qs = sp.toString();
-    const url = qs ? `${pathname}?${qs}` : pathname;
+    const query = qs ? "?" + qs : "";
 
-    // The three heavy tabs — Documentation, Health and Coverage — are the only
-    // ones whose bodies read a payload the slim fetch drops. When the page was
-    // served slim, the first click into one of them needs the round trip that
-    // produces it; every other tab reads data already on screen, and
-    // `router.replace` re-ran the whole aggregate to hand back a payload
-    // identical to the one being displayed. A shallow history entry keeps the
-    // tab deep-linkable and reloadable without refetching anything.
+    // A slim response or deferred Markdown may need a server round trip.
+    // Other panels are already available, so just update the URL.
     if (refetchTabs.includes(tab)) {
-      router.replace(url, { scroll: false });
+      // An immediate switch during hydration can leave the empty panel
+      // mounted despite a successful RSC response. Only deferred Markdown
+      // needs this navigation. A query-only URL keeps the dashboard prefix.
+      if (tab === "doc" && isMarkdownPath(pathname)) window.location.replace(query);
+      else router.replace(pathname + query, { scroll: false });
       return;
     }
-    window.history.replaceState(null, "", url);
+    // Native history needs the browser path, including any dashboard prefix.
+    window.history.replaceState(null, "", window.location.pathname + query);
   };
 
   return (

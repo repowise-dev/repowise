@@ -293,6 +293,8 @@ function extractText(node: unknown): string {
 }
 
 interface WikiMarkdownProps {
+  /** Display repository files without loading images or running wiki diagrams. */
+  repositoryFile?: boolean;
   content: string;
   /**
    * Resolved forward links for this page (``page.metadata.wiki_links``).
@@ -313,6 +315,7 @@ interface WikiMarkdownProps {
 }
 
 export function WikiMarkdown({
+  repositoryFile = false,
   content,
   wikiLinks,
   buildHref,
@@ -337,8 +340,20 @@ export function WikiMarkdown({
     const buildPathHref = buildHref
       ? (pageId: string) => buildHref(pageId, "file")
       : undefined;
-    return buildComponents(resolveLink, LinkComponent, pathIndex, buildPathHref);
-  }, [wikiLinks, buildHref, LinkComponent, pathIndex]);
+    const renderers = buildComponents(resolveLink, LinkComponent, pathIndex, buildPathHref);
+    if (repositoryFile) {
+      // Keep plain fences (including ASCII diagrams) preformatted. Repository
+      // Mermaid blocks are source text, never the wiki's loose-mode diagrams.
+      renderers.pre = ({ children }) => (
+        <pre className="my-4 overflow-x-auto rounded-lg p-4 bg-[var(--color-bg-elevated)]">
+          {children}
+        </pre>
+      );
+      renderers.code = ({ children }) => <code className="font-mono text-[0.85em]">{children}</code>;
+      renderers.img = ({ alt }) => <>{alt}</>;
+    }
+    return renderers;
+  }, [wikiLinks, buildHref, LinkComponent, pathIndex, repositoryFile]);
 
   // Parsing + reconciling a large markdown document is the dominant cost when a
   // page opens. Memoize the rendered tree on (content, components) so unrelated
