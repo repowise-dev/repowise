@@ -16,7 +16,8 @@ This module covers the JVM patterns that aren't Spring-bound:
   to X's defining file so a class that is only ever deserialised from JSON
   is not flagged as dead.
 - **Classpath resources** — ``X.class.getResourceAsStream("view.js")``,
-  ``new ClassPathResource("db/init.sql")`` and a ``"classpath:..."`` string
+  ``new ClassPathResource("db/init.sql")``, a Wicket
+  ``new JavaScriptResourceReference(X.class, "x.js")`` and a ``"classpath:..."`` string
   read a file the build copied from a resource or source root.
 
 The detection gate is *any* ``.java`` or ``.kt`` file in the repo (the
@@ -70,7 +71,8 @@ _REFLECTION_INVOKE_RE = re.compile(
 # A literal classpath resource. The name starts at the classpath root, or, with
 # no leading slash, at the package of the class it is read through.
 _RESOURCE_RE = re.compile(
-    r"\b(?:getResource(?:AsStream|s)?|ClassPathResource)\s*\(\s*\"([^\"\n]+)\""
+    r"\b(?:getResource(?:AsStream|s)?|ClassPathResource|\w*ResourceReference)\s*\("
+    r"\s*(?:[\w.]+\.class\s*,\s*)?\"([^\"\n]+)\""
     r"|\"classpath\*?:([^\"\n*]+)\""
 )
 #: What a build copies onto the classpath as it is: ``src/main/resources/`` and

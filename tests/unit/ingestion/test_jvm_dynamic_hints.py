@@ -126,3 +126,15 @@ def test_classpath_resources_link_to_the_file_the_build_copies(tmp_path: Path) -
         "web/src/main/resources/db/init.sql",
         "web/src/main/resources/static/app.js",
     }
+
+
+def test_a_wicket_resource_reference_reads_the_file_beside_its_class(tmp_path: Path) -> None:
+    src = tmp_path / "core/src/main/java/org/acme/ui"
+    src.mkdir(parents=True)
+    (src / "Panel.java").write_text(
+        "package org.acme.ui;\nclass Panel {\n"
+        '  Object js = new JavaScriptResourceReference(Panel.class, "panel.js");\n}\n'
+    )
+    (src / "panel.js").write_text("")
+    edges = JvmDynamicHints().extract(tmp_path)
+    assert {e.target for e in edges} == {"core/src/main/java/org/acme/ui/panel.js"}

@@ -42,7 +42,7 @@ from .name_occurrences import JS_IDENTIFIER_RE
 from .risk_factors import BROWSER_SCRIPT_SUFFIXES
 
 #: Markup no grammar reads that names the scripts an application serves.
-_UNREAD_MARKUP_SUFFIXES = (".xml", ".properties")
+_UNREAD_MARKUP_SUFFIXES = (".xml", ".properties", ".tld")
 _JUDGED_KINDS = (DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT)
 
 
@@ -66,9 +66,10 @@ def drop_text_loaded(
         if path.endswith(ASCIIDOC_SUFFIXES):
             documented |= index.loaded_by(path, asciidoc_loads(text))
     unread_texts = list(unread())
-    for path, text, _ in unread_texts:
-        if path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
-            # A bean, servlet, filter or plugin class a config file names.
+    for path, text, is_template in unread_texts:
+        if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
+            # A bean, servlet, filter or plugin class a config file names, or
+            # a JSP's ``<jsp:useBean class>``.
             documented |= index.loaded_by(path, config_class_loads(text))
 
     scripts = {p for p in judged if p.lower().endswith(BROWSER_SCRIPT_SUFFIXES)}
@@ -201,8 +202,16 @@ class _PathIndex:
         """The files at *written*, in every language the page shows a tab for."""
         folder, stem = posixpath.split(written)
         return [
-            p for p in self._by_stem.get(stem, ()) if _is_dir_tail(posixpath.dirname(p), folder)
+            p
+            for p in self._by_stem.get(stem, ())
+            if _is_dir_tail(posixpath.dirname(p), folder) or (not folder and _in_default_package(p))
         ]
+
+
+def _in_default_package(path: str) -> bool:
+    """A JVM class in no package: directly under a source root (``WEB-INF/classes/X.java``)."""
+    folder = posixpath.basename(posixpath.dirname(path))
+    return folder in ("java", "kotlin", "classes", "src", "")
 
 
 def _is_dir_tail(directory: str, tail: str) -> bool:

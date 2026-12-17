@@ -46,6 +46,12 @@ _CLASS_NAME_RE = re.compile(
     re.MULTILINE,
 )
 
+#: A class a descriptor names in its own element, where the default package
+#: (``<servlet-class>SessionExample</servlet-class>``) is allowed too.
+_CLASS_ELEMENT_RE = re.compile(
+    rb"<(?:servlet|filter|listener|tag|tei|handler|validator)-class>\s*([\w.]+?)\s*</"
+)
+
 _INCLUDE_RE = re.compile(
     rb"^\[\[(?P<anchor>[\w.-]+)[^\]\n]*\]\]"
     rb"|^\[#(?P<id>[\w.-]+)[^\]\n]*\]"
@@ -107,7 +113,7 @@ def page_loads(text: bytes) -> TextLoads:
 def config_class_loads(text: bytes) -> TextLoads:
     """The classes an XML or properties file names by their full name."""
     loads = TextLoads()
-    for match in _CLASS_NAME_RE.finditer(text):
+    for match in (*_CLASS_NAME_RE.finditer(text), *_CLASS_ELEMENT_RE.finditer(text)):
         loads.classes.add(match.group(1).decode("ascii").replace(".", "/"))
     return loads
 

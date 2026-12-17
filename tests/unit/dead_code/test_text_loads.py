@@ -172,3 +172,16 @@ def test_a_class_a_config_file_names_is_used(tmp_path: Path) -> None:
     }
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
     assert dead == {f"{java}/Leftover.java"}
+
+
+def test_a_descriptor_or_jsp_names_a_class_in_the_default_package(tmp_path: Path) -> None:
+    classes = "webapps/examples/WEB-INF/classes"
+    files = {
+        "webapps/examples/WEB-INF/web.xml": "<servlet><servlet-class>SessionExample</servlet-class></servlet>",
+        "webapps/examples/jsp/carts.jsp": '<jsp:useBean id="cart" class="sessions.DummyCart" />',
+        f"{classes}/SessionExample.java": "public class SessionExample {}\n",
+        f"{classes}/sessions/DummyCart.java": "package sessions;\npublic class DummyCart {}\n",
+        f"{classes}/Unused.java": "public class Unused {}\n",
+    }
+    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
+    assert dead == {f"{classes}/Unused.java"}

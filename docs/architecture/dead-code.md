@@ -268,10 +268,14 @@ The code decides. Read the named modules when a list here disagrees.
   loaded script is used when a page loading it writes its name. An AsciiDoc
   `include::` path and Spring's `include-code::` (the enclosing section id as a
   package path, in every language present) make the whole included file used.
-  A class an unread `.xml` or `.properties` file names by its full name (a
-  Spring `<bean class>`, a `<filter-class>`, `key=org.acme.Type`) is used.
+  A class an unread `.xml`, `.properties` or `.tld` file or a template names by
+  its full name (a Spring `<bean class>`, `key=org.acme.Type`, a JSP
+  `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
+  `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
+  package.
   A classpath resource a Java or Kotlin file reads by a literal name
-  (`getResourceAsStream`, `ClassPathResource`, `classpath:`) gets a
+  (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
+  `classpath:`) gets a
   `dynamic_uses` edge from the JVM dynamic hints.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
