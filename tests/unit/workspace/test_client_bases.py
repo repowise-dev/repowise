@@ -477,3 +477,17 @@ def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -
         "export const request = (path) => axios.get(API_URL + '/' + path);\n"
     )
     assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "url", ["(API_URL + '/' + pathname)", "(('/api/' + url))"]
+)
+def test_a_wrapper_path_stays_the_wrappers_in_parentheses_or_named_pathname(
+    tmp_path: Path, url: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        f"export const request = ({url.split('+ ')[-1].strip(')')}) => axios.get({url});\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
