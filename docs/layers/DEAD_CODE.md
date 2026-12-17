@@ -160,7 +160,7 @@ components, CDI observers and similar, including a repository's own annotation
 that carries one). A C# class the runtime finds by type is live too: one that
 implements or derives from a type the repository scans for, through its own
 type finder (`FindClassesOfType<IRouteProvider>()`), a reflection loop, Scrutor,
-Autofac, MEF, FluentValidation, FluentMigrator, AutoMapper, MediatR or Razor
+Autofac, MEF, ABP, FluentValidation, FluentMigrator, AutoMapper, MediatR or Razor
 `@addTagHelper`. Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 The full lists live in [the internals doc](../architecture/dead-code.md#never-flagged).

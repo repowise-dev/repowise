@@ -159,14 +159,14 @@ only at `>= 0.7` with no risk factor.
   types, a type such a loop compares with `== typeof(T)` or hands to a call on
   its variable (`type.HasInterface(typeof(T))`), the bases a library registration in
   `framework_edges/dotnet_discovery.py` loads (FluentValidation,
-  FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit and others), and
+  FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and
   tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
   as an assembly registration asks (`t.Name.EndsWith("Repository")`). A view
   names `CategoryMenuViewComponent` as `"CategoryMenu"` or
   `<vc:category-menu>`, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
   loads nothing, so it keeps no class alive. Finders are matched by method
   name, so an unrelated method of the same name also counts. MEF `[Export]`
-  classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is
+  and ABP `[ExposeServices]` or `[Dependency]` classes are live. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).

@@ -190,6 +190,37 @@ _DISCOVERIES: tuple[_Discovery, ...] = (
         ),
         ("EndpointConfiguration", "UseNServiceBus"),
     ),
+    # ABP: every module (``[DependsOn(...)] class XModule : AbpModule``) has its
+    # assembly's classes registered by convention, by these markers and bases.
+    _Discovery(
+        frozenset(
+            {
+                "ITransientDependency",
+                "IScopedDependency",
+                "ISingletonDependency",
+                "AbpModule",
+                "ApplicationService",
+                "CrudAppService",
+                "ReadOnlyAppService",
+                "DomainService",
+                "EfCoreRepository",
+                "MongoDbRepository",
+                "AbpController",
+                "SettingDefinitionProvider",
+                "PermissionDefinitionProvider",
+                "FeatureDefinitionProvider",
+                "IDistributedEventHandler",
+                "ILocalEventHandler",
+                "IDataSeedContributor",
+                "AsyncBackgroundJob",
+                "BackgroundJob",
+                "AsyncPeriodicBackgroundWorkerBase",
+                "PeriodicBackgroundWorkerBase",
+                "DefaultBrandingProvider",
+            }
+        ),
+        ("DependsOn",),
+    ),
 )
 
 #: A registration call. ``void AddMaps(`` and ``IServiceCollection AddMaps(``

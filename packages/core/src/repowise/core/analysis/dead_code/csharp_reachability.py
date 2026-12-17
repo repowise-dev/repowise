@@ -115,9 +115,19 @@ _TAG_HELPER_SUFFIX = "TagHelper"
 _TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset(
     {"HtmlTargetElement", "HtmlTargetElementAttribute"}
 )
-#: MEF attributes: ``[Export]`` on a class exports it, ``[InheritedExport]`` on
-#: a base type exports every type deriving from it.
-_EXPORT_ATTRIBUTES: frozenset[str] = frozenset({"Export", "ExportAttribute"})
+#: Attributes that register the class they sit on: MEF's ``[Export]``, and
+#: ABP's ``[ExposeServices]`` and ``[Dependency]``. MEF's ``[InheritedExport]``
+#: on a base type exports every type deriving from it.
+_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
+    {
+        "Export",
+        "ExportAttribute",
+        "ExposeServices",
+        "ExposeServicesAttribute",
+        "Dependency",
+        "DependencyAttribute",
+    }
+)
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )

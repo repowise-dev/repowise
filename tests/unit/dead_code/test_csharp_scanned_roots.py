@@ -519,3 +519,34 @@ def test_xaml_names_a_markup_extension_without_its_ending(tmp_path: Path) -> Non
         )
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Wpf/UnusedExtension.cs"}
+
+
+def test_abp_module_registers_its_conventional_classes(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "AppModule.cs": (
+            "namespace App;\n[DependsOn(typeof(AbpDddDomainModule))]\n"
+            "public class AppModule : AbpModule {}\n"
+        ),
+        "IPaymentMethod.cs": "namespace App;\npublic interface IPaymentMethod : ITransientDependency {}\n",
+        "Paypal.cs": "namespace App;\npublic class Paypal : IPaymentMethod {}\n",
+        "OrderHandler.cs": (
+            "namespace App;\npublic class OrderHandler : IDistributedEventHandler<OrderEto> {}\n"
+        ),
+        "UserService.cs": (
+            "namespace App;\n[ExposeServices(typeof(IdentityUserAppService))]\n"
+            "public class UserService : IdentityUserAppService {}\n"
+        ),
+        "Leftover.cs": "namespace App;\npublic class Leftover {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Leftover.cs"}
+
+
+def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Service.cs": "namespace App;\npublic class Service : ITransientDependency {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Service.cs"}
