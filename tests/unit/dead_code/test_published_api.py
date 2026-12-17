@@ -780,6 +780,11 @@ def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:
     ) == [True, False, False, False]
 
 
+def test_a_repository_plugin_publish_task_releases_the_build(tmp_path: Path) -> None:
+    _releasing_build(tmp_path, {".github/workflows/publish.yml": "      run: ./gradlew artifactoryPublish -Pkey=x\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
 def test_a_single_project_build_that_releases_publishes_its_root(tmp_path: Path) -> None:
     _write(
         tmp_path,

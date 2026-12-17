@@ -902,7 +902,8 @@ def _publish_task(arguments: str) -> bool:
         return False
     excluded = {word for before, word in pairwise(words) if before in _GRADLE_EXCLUDE_OPTIONS}
     return any(
-        word.startswith("publish")
+        # ``publishToSonatype``, or a repository plugin's own (``artifactoryPublish``).
+        (word.startswith("publish") or word.endswith("Publish"))
         and word not in excluded
         # A ``:client:publish`` task is that project's own; its script says whether it ships.
         and ":" not in word

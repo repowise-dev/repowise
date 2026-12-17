@@ -350,7 +350,8 @@ The code decides. Read the named modules when a list here disagrees.
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules), a `package.json` that is not `private` and names an
   entry, and a C/C++ library a CMake `install(TARGETS)` installs. A Gradle
-  build that releases (a CI workflow runs a build-wide publishing task other
+  build that releases (a CI workflow runs a build-wide publishing task, such as
+  `publishToSonatype` or `artifactoryPublish`, other
   than `publishToMavenLocal`, or its root script, `buildSrc` or an included
   build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
   publishes every production project of its root build that is not an app.
