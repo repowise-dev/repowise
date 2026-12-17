@@ -53,12 +53,72 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
         extra_scm = QUERIES_DIR / f"{grammar_tag}.scm"
         if extra_scm.exists():
             scm_text = scm_text + "\n" + extra_scm.read_text(encoding="utf-8")
-    try:
-        from tree_sitter import Query  # type: ignore[attr-defined]
+    from tree_sitter import Query  # type: ignore[attr-defined]
 
+    try:
         return Query(language, scm_text), None
     except Exception as exc:
-        return None, str(exc)
+        return _compile_accepted_patterns(Query, language, scm_text, str(exc))
+
+
+def _compile_accepted_patterns(
+    query_type: type, language: Language, scm_text: str, error: str
+) -> tuple[object | None, str]:
+    """The query without the patterns *language* rejects, and what was dropped.
+
+    A grammar release can rename or remove a node type (tree-sitter-c-sharp
+    0.25 removed ``tuple_pattern``), and one unknown node fails the whole
+    query, which would leave every file of the language with no symbols. Each
+    top-level pattern is compiled alone and only the rejected ones are left
+    out, so the language keeps everything else.
+    """
+    patterns = _top_level_patterns(scm_text)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for pattern in patterns:
+        try:
+            query_type(language, pattern)
+        except Exception:
+            dropped.append(" ".join(pattern.split())[:120])
+        else:
+            kept.append(pattern)
+    if not kept or not dropped:
+        return None, error
+    try:
+        query = query_type(language, "\n".join(kept))
+    except Exception:
+        return None, error
+    return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
+
+
+def _top_level_patterns(scm_text: str) -> list[str]:
+    """Each top-level pattern of a query, with the captures and quantifiers after it.
+
+    A pattern opens with ``(`` or ``[`` at depth 0 and runs to the next one.
+    Comments (``;``) and strings are skipped, so a bracket inside either does
+    not count.
+    """
+    starts: list[int] = []
+    depth = 0
+    index = 0
+    while index < len(scm_text):
+        char = scm_text[index]
+        if char == ";":
+            end = scm_text.find("\n", index)
+            index = len(scm_text) if end < 0 else end
+            continue
+        if char == '"':
+            index += 1
+            while index < len(scm_text) and scm_text[index] != '"':
+                index += 2 if scm_text[index] == "\\" else 1
+        elif char in "([":
+            if depth == 0:
+                starts.append(index)
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        index += 1
+    return [scm_text[a:b] for a, b in zip(starts, [*starts[1:], len(scm_text)], strict=True)]
 
 
 @cache
@@ -73,8 +133,10 @@ def _load_compiled_query(lang: str, grammar_tag: str | None = None) -> object | 
     ERROR nodes.
     """
     query, err = _compile_query(lang, grammar_tag)
-    if err is not None:
+    if err is not None and query is None:
         log.warning("Failed to compile query", language=lang, error=err)
+    elif err is not None:
+        log.warning("Compiled query without patterns the grammar rejects", language=lang, error=err)
     return query
 
 
