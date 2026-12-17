@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from ....ingestion.cpp_export_macros import misread_scope_keyword
+from ....ingestion.type_names import bare_type_name
 from ....ingestion.extractors.tcl import (
     is_tcl_switch_arm,
     is_tcl_switch_arm_body,
@@ -548,22 +549,40 @@ _DOTNET_INTERFACE_NAME = re.compile(r"I[A-Z]")
 
 
 def _csharp_extends_class(node: Node) -> bool:
-    """A ``base_list`` entry not named like an interface."""
-    bases = [b for c in node.children if c.type == "base_list" for b in c.named_children]
-    names = [(b.text or b"").decode("utf-8", "replace").split("<", 1)[0] for b in bases]
-    return any(
-        not _DOTNET_INTERFACE_NAME.match(name.rsplit(".", 1)[-1].rsplit("::", 1)[-1])
-        for name in names
-    )
+    """A record's ``: Base(x)``, or a ``base_list`` entry not named like an
+    interface. A struct inherits no class."""
+    if node.type == "struct_declaration" or _has_child(node, "struct"):
+        return False
+    bases = [
+        b
+        for c in node.children
+        if c.type == "base_list"
+        for b in c.named_children
+        if b.type != "comment"
+    ]
+    if any(b.type == "primary_constructor_base_type" for b in bases):
+        return True
+    names = [bare_type_name((b.text or b"").decode("utf-8", "replace")).lstrip("@") for b in bases]
+    return any(not _DOTNET_INTERFACE_NAME.match(name) for name in names)
 
 
 def _kotlin_extends_class(node: Node) -> bool:
-    """A delegation specifier that calls a constructor (``: Base()``)."""
-    return any(
+    """A delegation specifier that calls a constructor (``: Base()``), or a
+    secondary constructor that delegates to ``super(...)``."""
+    if any(
         _has_child(spec, "constructor_invocation")
         for c in node.children
         if c.type == "delegation_specifiers"
         for spec in c.children
+    ):
+        return True
+    return any(
+        call.type == "constructor_delegation_call" and _has_child(call, "super")
+        for body in node.children
+        if body.type == "class_body"
+        for member in body.children
+        if member.type == "secondary_constructor"
+        for call in member.children
     )
 
 

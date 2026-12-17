@@ -237,6 +237,11 @@ Most plans answer a health finding, so per-path marker rules in
   get a staged plan, applied one stage at a time in batches of at most five
   with tests between batches. A plan that would still leave code above the
   break-up bar says so and ranks after work that finishes the job.
+- Extract Class never splits a class that extends another class: its methods
+  may use inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention.
 - Split File suggests a split only when the groups are clearly separable.
   Python and TypeScript splits usually need a re-export shim, flagged as
   `shim_required`.
