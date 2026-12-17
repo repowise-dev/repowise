@@ -54,6 +54,7 @@ import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -899,7 +900,7 @@ def _publish_task(arguments: str) -> bool:
     words = arguments.partition(" #")[0].split()
     if _GRADLE_NO_RELEASE_OPTIONS.intersection(words):
         return False
-    excluded = {word for before, word in zip(words, words[1:], strict=False) if before in _GRADLE_EXCLUDE_OPTIONS}
+    excluded = {word for before, word in pairwise(words) if before in _GRADLE_EXCLUDE_OPTIONS}
     return any(
         word.startswith("publish")
         and word not in excluded
