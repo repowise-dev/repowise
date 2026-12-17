@@ -27,6 +27,7 @@ from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import path_origin
 
+from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
@@ -292,13 +293,14 @@ async def get_dead_code_findings(
         )
     if safe_to_delete is not None:
         q = q.where(DeadCodeFinding.safe_to_delete.is_(safe_to_delete))
-    if file_paths is not None:
-        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
     q = q.order_by(DeadCodeFinding.confidence.desc())
     if limit is not None:
         q = q.limit(limit)
-    result = await session.execute(q)
-    return list(result.scalars().all())
+    # Read in pieces when scoped: each piece is ordered and capped, so the
+    # order and the cap are applied again over all of them.
+    found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
+    found.sort(key=lambda f: f.confidence, reverse=True)
+    return found if limit is None else found[:limit]
 
 
 async def update_dead_code_status(
@@ -402,12 +404,10 @@ async def shown_production_findings(
             include_unverified=include_unverified,
         ),
     )
-    if file_paths is not None:
-        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
     if kinds is not None:
         q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
-    result = await session.execute(q)
-    served = serve_findings(list(result.scalars().all()), lookup, alias)
+    found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
+    served = serve_findings(found, lookup, alias)
     return split_production(served, await finding_origins(session, repository_id, served))
 
 

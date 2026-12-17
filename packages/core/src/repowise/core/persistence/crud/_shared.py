@@ -18,6 +18,7 @@ from sqlalchemy import bindparam, delete, insert, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import _new_uuid, _now_utc
 
 _VALID_JOB_STATUSES = frozenset(
@@ -420,15 +421,9 @@ async def _batch_delete_in(
 
     Returns how many were removed.
     """
-    items = list(values)
     removed = 0
-    for start in range(0, len(items), _BATCH_SIZE):
-        chunk = items[start : start + _BATCH_SIZE]
-        if not chunk:
-            continue
-        result = await session.execute(
-            delete(model).where(*prefilter, column.in_(chunk))
-        )
+    for chunk in chunked(list(dict.fromkeys(values))):
+        result = await session.execute(delete(model).where(*prefilter, column.in_(chunk)))
         removed += int(result.rowcount or 0)
     await session.flush()
     return removed
