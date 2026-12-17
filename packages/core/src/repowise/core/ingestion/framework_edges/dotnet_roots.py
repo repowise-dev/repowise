@@ -29,6 +29,7 @@ usual checks, so a dead sibling still reports.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.fs_walk import glob_via
@@ -263,19 +264,24 @@ def _hosted_classes(ctx: ResolverContext) -> frozenset[str]:
         return frozenset()
     names: set[str] = set()
     for patterns, naming, any_namespace in _HOST_NAMING_FILES:
-        for found in glob_via(
-            getattr(ctx, "walk_snapshot", None),
-            ctx.repo_path,
-            patterns,
-            prune_nested_git=ctx.prune_nested_git,
-        ):
-            try:
-                text = found.read_text(encoding="utf-8-sig", errors="ignore")
-            except OSError:
-                continue
+        for text in _read_all(ctx, patterns):
             for name in naming.findall(_XML_COMMENT.sub(" ", text)):
                 names.add(_ANY_NAMESPACE + name if any_namespace and "." not in name else name)
     return frozenset(names)
+
+
+def _read_all(ctx: ResolverContext, patterns: tuple[str, ...]) -> Iterator[str]:
+    """The text of every repository file matching *patterns*, unreadable ones skipped."""
+    for found in glob_via(
+        getattr(ctx, "walk_snapshot", None),
+        ctx.repo_path,
+        patterns,
+        prune_nested_git=ctx.prune_nested_git,
+    ):
+        try:
+            yield found.read_text(encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            continue
 
 
 def _imports_classic_web(parsed: Any) -> bool:
