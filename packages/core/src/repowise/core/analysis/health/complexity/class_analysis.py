@@ -582,22 +582,27 @@ def _constructor_indices(method_fcs: list[FunctionComplexity], lmap: LanguageNod
 
 
 def _linking_refs(
-    members_per_method: list[set[str]], method_names: set[str], constructors: frozenset[int]
+    members_per_method: list[set[str]],
+    method_fcs: list[FunctionComplexity],
+    method_names: set[str],
+    constructors: frozenset[int],
 ) -> tuple[list[set[str]], bool]:
     """Each method's references as cohesion links, and whether a constructor
     lost a field link.
 
-    A constructor links nothing, not even through the methods it calls: it
-    stays with the class and wires whatever a split extracts, so it never
-    belongs to an extracted group.
+    A constructor links nothing, neither through the methods it calls nor
+    through a method that names it (``this(...)``, a bare type name): it stays
+    with the class and wires whatever a split extracts, so it never belongs to
+    an extracted group.
     """
+    ctor_names = {method_fcs[i].name for i in constructors}
     out: list[set[str]] = []
     dropped = False
     for i, members in enumerate(members_per_method):
         if i in constructors:
             dropped = dropped or bool(members - method_names)
             members = set()
-        out.append(members)
+        out.append(members - ctor_names)
     return out, dropped
 
 
@@ -817,7 +822,9 @@ def _compute_lcom4(
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
     all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
-    members_per_method, ctor_linked = _linking_refs(refs.per_method, method_names, constructors)
+    members_per_method, ctor_linked = _linking_refs(
+        refs.per_method, method_fcs, method_names, constructors
+    )
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
