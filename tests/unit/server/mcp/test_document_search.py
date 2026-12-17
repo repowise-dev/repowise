@@ -13,7 +13,6 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import Page
 from repowise.server.mcp_server import search_codebase
 from repowise.server.mcp_server.tool_answer.citations import answer_files
-from repowise.server.mcp_server.tool_search.ranking import _classify_hit_kind
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -159,15 +158,16 @@ async def test_search_codebase_kind_filter(setup_mcp):
         ]
     )
 
-    # Filter kind="doc" / "documents" -> only doc section
     doc_resp = await search_codebase("billing", kind="doc")
-    assert all(r.get("path", "").endswith(".md") or _classify_hit_kind(r.get("path", ""), r.get("page_type", "")) == "doc" for r in doc_resp["results"])
-    assert any(r.get("path") == "docs/billing.md" for r in doc_resp["results"])
-    assert not any(r.get("path") == "src/billing/service.py" for r in doc_resp["results"])
+    assert [(r["path"], r["page_type"]) for r in doc_resp["results"]] == [
+        ("docs/billing.md", "document_section"),
+    ]
 
     # Filter kind="code" -> only code, no docs
-    code_resp = await search_codebase("billing", kind="code")
+    code_resp = await search_codebase("billing", kind="code", mode="concept")
+    assert any(r.get("path") == "src/billing/service.py" for r in code_resp["results"])
     assert not any(r.get("path") == "docs/billing.md" for r in code_resp["results"])
+    assert all(r.get("type") != "directory" for r in code_resp["results"])
 
 
 @pytest.mark.asyncio
@@ -386,7 +386,10 @@ async def test_search_codebase_code_ranked_second_to_fifth_stays_above_documents
             page_type="document_section",
             title=f"Pipeline Docs {i}",
             content="Detailed pipeline run execution documentation.",
-            metadata={"section_id": f"docs/pipeline_{i}.md#run", "heading_trail": ["Pipeline", "Run"]},
+            metadata={
+                "section_id": f"docs/pipeline_{i}.md#run",
+                "heading_trail": ["Pipeline", "Run"],
+            },
         )
         fts_rows.append(
             (

@@ -141,9 +141,7 @@ def _symbol_query_for(
     if mode == "hybrid":
         _idents = _embedded_identifiers(query, names)
         # No identifier: content words, else the raw text.
-        symbol_query = (
-            " ".join(_idents) if _idents else " ".join(content_terms(query)) or query
-        )
+        symbol_query = " ".join(_idents) if _idents else " ".join(content_terms(query)) or query
     return symbol_query
 
 
@@ -272,13 +270,10 @@ def _hybrid_mode_results(plan: _SearchPlan, pools: _Pools, exact: bool) -> list[
     )
     # One row per file; freed slots fill with the next pages, then symbols.
     served = {id(item) for item in window}
-    rest = [
-        item for item in pools.concepts + pools.symbols + pools.spare if id(item) not in served
-    ]
+    rest = [item for item in pools.concepts + pools.symbols + pools.spare if id(item) not in served]
     results = _collapse_by_file(window + rest)[: plan.limit]
-    # Non-file pages leave the window unrefilled unless the caller asked for
-    # pages by type or kind="doc".
-    if not plan.page_type and plan.kind != "doc":
+    # Explicit page types can return rows without a file.
+    if not plan.page_type:
         results = [item for item in results if hit_file_path(item)]
     return results
 
@@ -416,9 +411,7 @@ def _exact_match_note(
     return " ".join(notes) or None
 
 
-def _match_named(
-    plan: _SearchPlan, pools: _Pools, candidates: list[str]
-) -> tuple[bool, list[str]]:
+def _match_named(plan: _SearchPlan, pools: _Pools, candidates: list[str]) -> tuple[bool, list[str]]:
     """Whether a returned symbol names the query exactly, and the names none does.
 
     Missing names leave only exact symbols in *pools*.

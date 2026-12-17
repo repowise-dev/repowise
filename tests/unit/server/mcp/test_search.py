@@ -570,19 +570,26 @@ class TestNoiseDemotion:
 class TestClassifyHitKind:
     """The ``kind`` filter's path heuristic."""
 
-    def test_decision_record_is_doc(self):
-        # Regression: decision records carry an empty target_path and used
-        # to fall through the path heuristics into "implementation", so
-        # kind="implementation" returned decision pages instead of code.
+    @pytest.mark.parametrize(
+        ("path", "page_type", "expected"),
+        [
+            ("src/a.py::f", "symbol_spotlight", "implementation"),
+            ("docs/guide.rst", "file", "doc"),
+            ("docs/spec.pdf#intro", "document_section", "doc"),
+            ("src/auth", "module_page", "other"),
+            ("", "decision_record", "other"),
+            ("", "repo_overview", "other"),
+            ("onboarding/how_it_works", "onboarding", "other"),
+            ("CMakeLists.txt", "file", "doc"),
+            ("requirements.txt", "file", "doc"),
+            ("LICENSE.txt", "file", "doc"),
+            ("docs/spec.pdf", "file", "implementation"),
+        ],
+    )
+    def test_kind_doc_is_human_documents_only(self, path, page_type, expected):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
 
-        assert _classify_hit_kind("", "decision_record") == "doc"
-
-    def test_overview_and_onboarding_are_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
-
-        assert _classify_hit_kind("", "repo_overview") == "doc"
-        assert _classify_hit_kind("onboarding/how_it_works", "onboarding") == "doc"
+        assert _classify_hit_kind(path, page_type) == expected
 
     def test_file_page_paths_classify_by_role(self):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
@@ -606,10 +613,24 @@ class TestClassifyHitKind:
         assert _classify_hit_kind("src/FooTest.java", "file_page") == "test"
         assert _classify_hit_kind("src/latest/api.py", "file_page") == "implementation"
 
-    def test_module_page_is_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
+    def test_kind_code_accepts_symbol_and_file_rows_but_excludes_generated_pages(self):
+        from repowise.server.mcp_server.tool_search import _filter_by_kind
+        from repowise.server.mcp_server.tool_search_symbols import _symbol_kind_for_request_kind
 
-        assert _classify_hit_kind("src/auth", "module_page") == "doc"
+        code_hits = [
+            {"file": "src/a.py"},
+            {"page_type": "symbol_spotlight", "target_path": "src/b.py::method"},
+            {"page_type": "file", "target_path": "config.toml"},
+            {"page_type": "file", "target_path": "tests/test_a.py"},
+        ]
+        other_hits = [
+            {"page_type": "module_page", "target_path": "src"},
+            {"page_type": "decision_record", "target_path": ""},
+            {"page_type": "document_section", "target_path": "docs/spec.pdf#intro"},
+        ]
+        assert _filter_by_kind(code_hits + other_hits, "code") == code_hits
+        assert _symbol_kind_for_request_kind("code", is_test=False)
+        assert _symbol_kind_for_request_kind("code", is_test=True)
 
 
 class TestDecisionDemotionAndRescue:
@@ -651,7 +672,16 @@ class TestDecisionDemotionAndRescue:
             _mk_result(f"decision:d{i}", f"Decision {i}", "decision_record", "", 0.8 - i * 0.01)
             for i in range(20)
         ]
-        wide = [*decisions, _mk_result("file_page:src/auth/service.py", "Auth Service", "file_page", "src/auth/service.py", 0.3)]
+        wide = [
+            *decisions,
+            _mk_result(
+                "file_page:src/auth/service.py",
+                "Auth Service",
+                "file_page",
+                "src/auth/service.py",
+                0.3,
+            ),
+        ]
 
         async def fake_search(query, limit=10):
             # Narrow window: only decisions. Wide window: includes the file.
@@ -726,7 +756,9 @@ class TestSymbolTestPenalty:
         gen = "pkg/apis/v1/zz_generated.deepcopy.go"
         assert is_demoted_path(gen, demoted, {gen: "generated"})
         assert not is_demoted_path("src/router.cc", demoted)
-        assert not is_demoted_path("spec/openapi/users.py", demoted, {"spec/openapi/users.py": "production"})
+        assert not is_demoted_path(
+            "spec/openapi/users.py", demoted, {"spec/openapi/users.py": "production"}
+        )
         assert is_demoted_path("lib/fake_clock.py", demoted, {"lib/fake_clock.py": "test"})
 
 
@@ -782,8 +814,10 @@ def test_a_singular_y_word_finds_its_ies_plural():
 
     clause = _candidate_filter(_tokens("create factory"), "create factory")
     sql = str(clause.compile(compile_kwargs={"literal_binds": True})).lower()
-    assert any(like in "createfactories" and like.startswith("fact")
-               for like in re.findall(r"'%([^%']+)%'", sql))
+    assert any(
+        like in "createfactories" and like.startswith("fact")
+        for like in re.findall(r"'%([^%']+)%'", sql)
+    )
 
 
 class TestSymbolSearch:
@@ -914,8 +948,13 @@ class TestPathSearch:
         for path in ("src/filters_toml/infra.toml", "src/filters_toml/README.md"):
             session.add(
                 GraphNode(
-                    id=f"ft-{path}", repository_id=populated_db, node_id=path,
-                    node_type="file", name=path, file_path=path, language="toml",
+                    id=f"ft-{path}",
+                    repository_id=populated_db,
+                    node_id=path,
+                    node_type="file",
+                    name=path,
+                    file_path=path,
+                    language="toml",
                 )
             )
         await session.commit()
@@ -1803,7 +1842,11 @@ def test_rank_key_orders_same_named_symbols():
 
     def key(name, kind, path, centrality=0.0):
         return symbol_rank_key(
-            "Gadgets", name=name, qualified_name=name, kind=kind, path=path,
+            "Gadgets",
+            name=name,
+            qualified_name=name,
+            kind=kind,
+            path=path,
             centrality=centrality,
         )
 
@@ -1847,17 +1890,30 @@ async def test_a_bare_name_search_leads_with_the_class_over_a_docs_constant(
     for path, name, kind, pagerank in rows:
         session.add(
             WikiSymbol(
-                id=f"gz-{name}", repository_id=rid, file_path=path,
-                symbol_id=f"{path}::{name}", name=name, qualified_name=name,
-                kind=kind, signature=name, start_line=1, end_line=5, language="python",
+                id=f"gz-{name}",
+                repository_id=rid,
+                file_path=path,
+                symbol_id=f"{path}::{name}",
+                name=name,
+                qualified_name=name,
+                kind=kind,
+                signature=name,
+                start_line=1,
+                end_line=5,
+                language="python",
             )
         )
         for node_id in (path, f"{path}::{name}"):
             session.add(
                 GraphNode(
-                    id=f"gzn-{node_id}", repository_id=rid, node_id=node_id,
-                    node_type="file" if node_id == path else "symbol", name=name,
-                    file_path=path, language="python", pagerank=pagerank,
+                    id=f"gzn-{node_id}",
+                    repository_id=rid,
+                    node_id=node_id,
+                    node_type="file" if node_id == path else "symbol",
+                    name=name,
+                    file_path=path,
+                    language="python",
+                    pagerank=pagerank,
                     betweenness=pagerank,
                 )
             )
@@ -1883,9 +1939,17 @@ async def test_an_exact_code_function_outranks_an_exact_test_class(
     for path, kind in (("src/widget/core.py", "function"), ("tests/test_widget.py", "class")):
         session.add(
             WikiSymbol(
-                id=f"wd-{path}", repository_id=rid, file_path=path,
-                symbol_id=f"{path}::Widgets", name="Widgets", qualified_name="Widgets",
-                kind=kind, signature="Widgets", start_line=1, end_line=5, language="python",
+                id=f"wd-{path}",
+                repository_id=rid,
+                file_path=path,
+                symbol_id=f"{path}::Widgets",
+                name="Widgets",
+                qualified_name="Widgets",
+                kind=kind,
+                signature="Widgets",
+                start_line=1,
+                end_line=5,
+                language="python",
             )
         )
     await session.commit()
@@ -1907,9 +1971,16 @@ def _add_symbols(session, rid, rows):
     for path, name, qualified, line in rows:
         session.add(
             WikiSymbol(
-                id=f"dw-{path}-{qualified}", repository_id=rid, file_path=path,
-                symbol_id=f"{path}::{qualified}", name=name, qualified_name=qualified,
-                kind="function", signature=name, start_line=line, end_line=line + 5,
+                id=f"dw-{path}-{qualified}",
+                repository_id=rid,
+                file_path=path,
+                symbol_id=f"{path}::{qualified}",
+                name=name,
+                qualified_name=qualified,
+                kind="function",
+                signature=name,
+                start_line=line,
+                end_line=line + 5,
                 language="python",
             )
         )
@@ -1947,8 +2018,7 @@ class TestDistinctFileWindow:
         from repowise.server.mcp_server.tool_search import _collapse_by_file
 
         hits = [
-            {"type": "symbol", "name": f"s{i}", "file": "x.py", "start_line": i}
-            for i in range(10)
+            {"type": "symbol", "name": f"s{i}", "file": "x.py", "start_line": i} for i in range(10)
         ]
         (row,) = _collapse_by_file(hits)
         assert row["symbols"] == ["s1:1", "s2:2", "s3:3", "s4:4", "s5:5", "+4 more"]
@@ -2031,7 +2101,9 @@ class TestDistinctFileWindow:
         assert ids[:2] == ["src/widget/core.py::Box.widget", "src/widget/core.py::widget"]
         assert all("symbols" not in r for r in res["results"])
         # Symbol rows serve path, with file as the transition alias.
-        assert all(r["path"] == "src/widget/core.py" and "file" not in r for r in res["results"][:2])
+        assert all(
+            r["path"] == "src/widget/core.py" and "file" not in r for r in res["results"][:2]
+        )
 
     @pytest.mark.asyncio
     async def test_concept_window_serves_one_row_per_file(self, setup_mcp):
@@ -2046,7 +2118,9 @@ class TestDistinctFileWindow:
 
         async def fake_search(query, limit=10):
             return [
-                _mk_result("file_page:api/client.go", "client.go", "file_page", "api/client.go", 0.9),
+                _mk_result(
+                    "file_page:api/client.go", "client.go", "file_page", "api/client.go", 0.9
+                ),
                 _mk_result(
                     "symbol_spotlight:api/client.go::HTTP",
                     "HTTP",
@@ -2054,7 +2128,9 @@ class TestDistinctFileWindow:
                     "api/client.go::HTTP",
                     0.8,
                 ),
-                _mk_result("file_page:api/server.go", "server.go", "file_page", "api/server.go", 0.7),
+                _mk_result(
+                    "file_page:api/server.go", "server.go", "file_page", "api/server.go", 0.7
+                ),
             ]
 
         mcp_mod._vector_store.search = fake_search
@@ -2134,7 +2210,9 @@ class TestPathlessPagesInCodeLocationModes:
         # page_type + path rebuild the id, so it is dropped; citations rebuild
         # it from path the same way.
         assert "page_id" not in file_page
-        assert f"{file_page['page_type']}:{file_page['path']}" == "file_page:pkg/cmd/release/list.go"
+        assert (
+            f"{file_page['page_type']}:{file_page['path']}" == "file_page:pkg/cmd/release/list.go"
+        )
 
     @pytest.mark.asyncio
     async def test_federated_rows_carry_path(self, setup_mcp, monkeypatch):
@@ -2244,11 +2322,16 @@ class TestNamedPathBoost:
                 _mk_result(
                     "file_page:services/_hotkey_carbon.py",
                     "Register a global hotkey backend, not pynput",
-                    "file_page", "services/_hotkey_carbon.py", 0.9,
+                    "file_page",
+                    "services/_hotkey_carbon.py",
+                    0.9,
                 ),
                 _mk_result(
-                    "file_page:services/_hotkey_pynput.py", "Register a global hotkey backend",
-                    "file_page", "services/_hotkey_pynput.py", 0.8,
+                    "file_page:services/_hotkey_pynput.py",
+                    "Register a global hotkey backend",
+                    "file_page",
+                    "services/_hotkey_pynput.py",
+                    0.8,
                 ),
             ]
 
@@ -2286,9 +2369,7 @@ class TestPathModeWithWords:
         from repowise.server.mcp_server import search_codebase
 
         await _seed_page("file_page:services/_hotkey_pynput.py", "services/_hotkey_pynput.py")
-        result = await search_codebase(
-            "services/_hotkey_pynput.py register hotkey", mode="path"
-        )
+        result = await search_codebase("services/_hotkey_pynput.py register hotkey", mode="path")
         assert [r["path"] for r in result["results"]] == ["services/_hotkey_pynput.py"]
 
 
@@ -2325,11 +2406,15 @@ class TestSymbolModeExactOnly:
     async def test_a_shared_token_is_not_a_name_neighbour(self, session, populated_db, setup_mcp):
         from repowise.server.mcp_server import search_codebase
 
-        _add_symbols(session, populated_db, [
-            ("src/carbon.py", "CarbonRegistrar", "CarbonRegistrar", 1),
-            ("src/tools.py", "carbon_tools", "carbon_tools", 1),
-            ("src/reg.py", "registrar_for", "registrar_for", 1),
-        ])
+        _add_symbols(
+            session,
+            populated_db,
+            [
+                ("src/carbon.py", "CarbonRegistrar", "CarbonRegistrar", 1),
+                ("src/tools.py", "carbon_tools", "carbon_tools", 1),
+                ("src/reg.py", "registrar_for", "registrar_for", 1),
+            ],
+        )
         await session.commit()
 
         res = await search_codebase("CarbonRegistrar", mode="symbol")
@@ -2360,7 +2445,15 @@ class TestHitSymbols:
             (wav, "_list_info_bytes", 88, "private", "def _list_info_bytes()", "function", None),
             (wav, "read_header", 10, "public", "def read_header(f)", "function", None),
             (wav, "bext_version", 3, "public", "bext_version = 2", "constant", None),
-            (wav, "stamp_list_info", 120, "public", "def stamp_list_info(self)", "method", "WavWriter"),
+            (
+                wav,
+                "stamp_list_info",
+                120,
+                "public",
+                "def stamp_list_info(self)",
+                "method",
+                "WavWriter",
+            ),
             # No real line: never served.
             (wav, "bext_info_list", 0, "public", "def bext_info_list()", "function", None),
             ("services/mixer.py", "mix_tracks", 5, "public", "def mix_tracks()", "function", None),
@@ -2483,7 +2576,11 @@ class TestHitSymbols:
         from repowise.server.mcp_server._hit_symbols import attach_hit_symbols
 
         await self._seed_symbols(session, populated_db)
-        symbol_row = {"type": "symbol", "name": "write_bext_chunk", "file": "services/wav_metadata.py"}
+        symbol_row = {
+            "type": "symbol",
+            "name": "write_bext_chunk",
+            "file": "services/wav_metadata.py",
+        }
         page_row = {"page_type": "file_page", "target_path": "services/wav_metadata.py"}
         ctx = await _resolve_repo_context(None)
         await attach_hit_symbols(ctx, "stamp bext", [symbol_row, page_row])
@@ -2677,7 +2774,6 @@ async def test_a_declaration_keyword_before_an_unindexed_word_stays_a_search(set
 
     result = await search_codebase("class Unheardof")
     assert result.get("mode") != "symbol"
-
 
 
 @pytest.mark.asyncio

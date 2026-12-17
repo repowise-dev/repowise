@@ -9,6 +9,7 @@ import re
 from collections.abc import Container, Mapping
 
 from repowise.core.ingestion.models import VALUE_SYMBOL_KINDS
+from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.core.test_paths import is_test_related_path
 
 # Patchable names are read off the package at call time so patches reach them.
@@ -20,7 +21,7 @@ from repowise.server.mcp_server._origin_rank import (
     is_demoted_row,
     is_test_query,
 )
-from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES
+from repowise.server.mcp_server._page_paths import file_path_of
 from repowise.server.mcp_server._query_shape import (
     _DECISION_DOWNWEIGHT,
     _MIN_RELEVANCE_SCORE,
@@ -63,7 +64,6 @@ def _is_test_page(item: dict, origins: Mapping[str, str] | None = None) -> bool:
     and ranks every test row naturally. *origins* holds the stored origins.
     """
     return is_demoted_row(item, _TEST_ORIGIN, origins)
-
 
 
 def _downweight_test_pages(
@@ -141,7 +141,9 @@ def _is_minor_symbol(sym) -> bool:
     """A stored value, or a body on one line."""
     if sym.kind in VALUE_SYMBOL_KINDS:
         return True
-    return sym.start_line is not None and sym.end_line is not None and sym.end_line <= sym.start_line
+    return (
+        sym.start_line is not None and sym.end_line is not None and sym.end_line <= sym.start_line
+    )
 
 
 def _norm_decision_title(title: str) -> str:
@@ -290,77 +292,39 @@ _CONFIG_PATH_TOKENS = (
 
 
 def _classify_hit_kind(target_path: str, page_type: str) -> str:
-    """Bucket a hit into implementation / test / config / doc.
-
-    Pages without a file behind them (decision records, repo overviews,
-    onboarding pages — all have empty ``target_path``) are docs: letting
-    them fall through to the path heuristics classified every decision
-    record as "implementation", so ``kind="implementation"`` returned
-    decision pages instead of filtering them out.
-
-    ``test`` is the union of tests and test support here: someone asking for
-    ``kind="implementation"`` does not want a ``conftest.py`` back, and someone
-    asking for ``kind="test"`` does.
-
-    Config wins over test, which the token list this replaced never had to
-    decide: ``.github/workflows/tests.yml`` is a workflow whatever it is named,
-    and dropping it from ``kind="config"`` would be the more surprising answer.
-    """
-    tp = (target_path or "").lower()
-    if page_type in ("module_page", "symbol_spotlight", "document_section") or tp.endswith(".md"):
+    """Classify by the indexed path, or by the document section's provenance."""
+    if page_type == "document_section":
         return "doc"
-    from repowise.core.ingestion.document_extractors import is_extracted_document
-
-    if target_path and is_extracted_document(target_path):
+    path = file_path_of(page_type, target_path) if page_type else target_path
+    if not path:
+        return "other"
+    if classification_token(path) in DOC_EXTENSIONS:
         return "doc"
-    if not tp or page_type not in FILE_ROW_TYPES:
-        return "doc"
-    if any(tok in tp for tok in _CONFIG_PATH_TOKENS):
+    if any(token in path.lower() for token in _CONFIG_PATH_TOKENS):
         return "config"
-    # Original case, not ``tp``: the camel (FooTest.java) and .NET project-dir
-    # (Foo.Tests/) rules are deliberately case-sensitive.
-    if is_test_related_path(target_path):
+    if is_test_related_path(path):
         return "test"
     return "implementation"
 
 
-# Every value :func:`_classify_hit_kind` can return, plus "code" for code-only search;
-# anything else can only ever match nothing, which is why an unknown kind is dropped.
-_VALID_KINDS = frozenset({"implementation", "test", "config", "doc", "code"})
+_CODE_KINDS = frozenset({"implementation", "test", "config"})
+_VALID_KINDS = _CODE_KINDS | {"doc", "code"}
+
+
+def _hit_kind(item: dict) -> str:
+    path = item.get("target_path") or item.get("path") or item.get("file") or ""
+    return _classify_hit_kind(path, item.get("page_type", ""))
 
 
 def _filter_by_kind(output: list[dict], kind: str | None) -> list[dict]:
-    """Keep only hits classified as ``kind`` (no-op when ``kind`` is falsy).
-
-    Runs on the over-fetched list BEFORE the limit cut so the caller still
-    gets up to ``limit`` results of the requested kind.
-    """
+    """Filter the over-fetched pool before the caller applies its result limit."""
     if not kind:
         return output
-    if kind == "code":
-        return [
-            item
-            for item in output
-            if _classify_hit_kind(item.get("target_path", ""), item.get("page_type", "")) != "doc"
-        ]
-    if kind in ("doc", "documents"):
-        return [
-            item
-            for item in output
-            if _classify_hit_kind(item.get("target_path", ""), item.get("page_type", "")) == "doc"
-        ]
-    return [
-        item
-        for item in output
-        if _classify_hit_kind(item.get("target_path", ""), item.get("page_type", "")) == kind
-    ]
+    allowed = _CODE_KINDS if kind == "code" else {kind}
+    return [item for item in output if _hit_kind(item) in allowed]
 
 
 _MAX_DOC_HITS = 2
-
-
-def _is_doc_file_hit(target_path: str, page_type: str) -> bool:
-    return _classify_hit_kind(target_path, page_type) == "doc"
 
 
 def _cap_and_order_document_hits(
@@ -370,13 +334,10 @@ def _cap_and_order_document_hits(
 
     Returns (window_hits, full_ranked_pool).
     """
-    if kind in ("doc", "documents"):
+    if kind == "doc":
         return output, list(output)
 
-    has_code = any(
-        _classify_hit_kind(item.get("target_path", "") or item.get("path", ""), item.get("page_type", "")) != "doc"
-        for item in output
-    )
+    has_code = any(_hit_kind(item) in _CODE_KINDS for item in output)
 
     if not has_code:
         return output, list(output)

@@ -111,8 +111,6 @@ def _resolve_kind_and_mode(
     kind: str | None, mode: str, ignored: list[dict[str, Any]]
 ) -> tuple[str | None, str]:
     """Validate ``kind`` and ``mode``; an unknown value is dropped and reported."""
-    if kind == "documents":
-        kind = "doc"
     kind = resolve_enum_argument(kind, _VALID_KINDS, argument="kind", ignored=ignored)
     # Modes are case-insensitive; only a genuine miss is dropped, under its own spelling.
     if mode is not None and mode.lower() in _VALID_MODES:
@@ -288,7 +286,7 @@ async def search_codebase(
         # a docstring that says "class" and none of the classes.
         query, mode = declared, "symbol"
     resolved_mode = _resolve_mode(query, mode, names)
-    if mode == "auto" and kind in ("doc", "documents"):
+    if mode == "auto" and kind == "doc":
         resolved_mode = "concept"
     grep_hint = _grep_hint_for(query, names, resolved_mode)
     issue = await _issue_files(repo, query, names)
@@ -300,7 +298,7 @@ async def search_codebase(
         _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
         attach_ignored_arguments(structured, ignored)
-        if fed is None and resolved_mode == "symbol":
+        if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
@@ -325,7 +323,8 @@ async def search_codebase(
     # Last, so nothing above has to know the field is on its way out.
     _slim_served_rows(response["results"], {None: _page_language(ctx)})
     _serve_snippets(response["results"])
-    await _pkg.attach_directory_hit(response, query, repo, limit)
+    if kind is None:
+        await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
 

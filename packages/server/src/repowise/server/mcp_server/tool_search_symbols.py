@@ -195,7 +195,7 @@ def _symbol_kind_for_request_kind(kind: str | None, is_test: bool) -> bool:
     symbol — those kinds filter symbol search to empty by design (the caller
     wanted a manifest or a doc page, not a symbol).
     """
-    if not kind:
+    if not kind or kind == "code":
         return True
     if kind == "test":
         return is_test
@@ -282,11 +282,53 @@ async def indexed_names(contexts: list, query: str) -> set[str]:
 # Names so common, or so generic, that a definition of one says nothing about
 # the question.
 _COMMON_NAMES = frozenset(
-    {"__init__", "__call__", "__main__", "main", "init", "test", "setup", "close", "start", "stop",
-     "handle", "call", "name", "value", "data", "self", "index", "create", "update", "delete",
-     "load", "save", "read", "write", "open", "parse", "build", "execute", "process", "invoke",
-     "config", "result", "error", "client", "model", "utils", "types", "base", "manager",
-     "handler", "options", "settings", "context", "request", "response"}
+    {
+        "__init__",
+        "__call__",
+        "__main__",
+        "main",
+        "init",
+        "test",
+        "setup",
+        "close",
+        "start",
+        "stop",
+        "handle",
+        "call",
+        "name",
+        "value",
+        "data",
+        "self",
+        "index",
+        "create",
+        "update",
+        "delete",
+        "load",
+        "save",
+        "read",
+        "write",
+        "open",
+        "parse",
+        "build",
+        "execute",
+        "process",
+        "invoke",
+        "config",
+        "result",
+        "error",
+        "client",
+        "model",
+        "utils",
+        "types",
+        "base",
+        "manager",
+        "handler",
+        "options",
+        "settings",
+        "context",
+        "request",
+        "response",
+    }
 )
 _MAX_NAMED_LOOKUPS = 5
 # An identifier defined in more files than this names none of them.
@@ -346,7 +388,9 @@ async def _defining_files(session, repo_id: str, idents: list[str]) -> list[str]
     rows = list(res.all())
     out: list[str] = []
     for ident in idents:
-        files = sorted({fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})})
+        files = sorted(
+            {fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})}
+        )
         files = prefer_production(files)
         if len(files) <= _MAX_DEFINING_FILES:
             out.extend(f for f in files if f not in out)
@@ -374,7 +418,9 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
         if frames:
             traced = await _traced_files(session, repository.id, frames)
         if idents:
-            named = [p for p in await _defining_files(session, repository.id, idents) if p not in traced]
+            named = [
+                p for p in await _defining_files(session, repository.id, idents) if p not in traced
+            ]
     spec = _get_exclude_spec(ctx.path)
     return IssueFiles(
         [p for p in traced if not is_excluded(p, spec)],
@@ -646,8 +692,7 @@ async def _search_one_path(ctx: Any, query: str, limit: int) -> list[dict]:
         rows += [
             (None, None, path, None)
             for path in pageless
-            if path not in paged
-            and (path in word_hits or any(q in path.lower() for q in qnorms))
+            if path not in paged and (path in word_hits or any(q in path.lower() for q in qnorms))
         ]
 
     spec = _get_exclude_spec(ctx.path)
