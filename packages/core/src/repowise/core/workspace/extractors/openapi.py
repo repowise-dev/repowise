@@ -403,18 +403,8 @@ def _merge_all_of(
     return merged
 
 
-def _fold_member(
-    member: Mapping[str, Any],
-    pointer: str,
-    merged: dict[str, Any],
-    properties: dict[str, Any],
-    required: list[Any],
-    pointers: dict[str, str],
-) -> None:
-    """Add one ``allOf`` member's properties, requirements and other keywords to *merged*.
-
-    *pointers* records where each property was written, so a refusal inside
-    one points at its member.
+def _check_member(member: Mapping[str, Any], pointer: str) -> None:
+    """Refuse an ``allOf`` member that is no object, or says what a field union cannot hold.
 
     Ceiling: a 3.1 member typed ``[object, "null"]`` is not an object here and refuses.
     """
@@ -433,14 +423,40 @@ def _fold_member(
     names = member.get("required", [])
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise _Refusal("openapi_required_invalid", "unresolved", pointer)
+
+
+def _fold_properties(
+    value: Mapping[str, Any],
+    pointer: str,
+    properties: dict[str, Any],
+    pointers: dict[str, str],
+) -> None:
+    """Add one member's properties, refusing one another member defines differently."""
+    for prop, prop_schema in value.items():
+        prop_pointer = _child_pointer(_child_pointer(pointer, "properties"), str(prop))
+        if prop in properties and properties[prop] != prop_schema:
+            raise _Refusal("openapi_composition_conflict", "unsupported", prop_pointer, str(prop))
+        properties[prop] = prop_schema
+        pointers.setdefault(str(prop), prop_pointer)
+
+
+def _fold_member(
+    member: Mapping[str, Any],
+    pointer: str,
+    merged: dict[str, Any],
+    properties: dict[str, Any],
+    required: list[Any],
+    pointers: dict[str, str],
+) -> None:
+    """Add one ``allOf`` member's properties, requirements and other keywords to *merged*.
+
+    *pointers* records where each property was written, so a refusal inside
+    one points at its member.
+    """
+    _check_member(member, pointer)
     for key, value in member.items():
         if key == "properties":
-            for prop, prop_schema in value.items():
-                prop_pointer = _child_pointer(_child_pointer(pointer, "properties"), str(prop))
-                if prop in properties and properties[prop] != prop_schema:
-                    raise _Refusal("openapi_composition_conflict", "unsupported", prop_pointer, str(prop))
-                properties[prop] = prop_schema
-                pointers.setdefault(str(prop), prop_pointer)
+            _fold_properties(value, pointer, properties, pointers)
         elif key == "required":
             required.extend(value)
         elif key in _HIDDEN_ON_SIDE.values() and value is True:
