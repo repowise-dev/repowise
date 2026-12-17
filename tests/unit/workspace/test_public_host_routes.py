@@ -85,3 +85,27 @@ def test_a_mapped_host_is_left_to_its_mapping() -> None:
     annotate_consumer_targets([*providers, *calls], {"api.acme.example": "legacy"})
 
     assert {c.meta.get("target_repo") for c in calls} == {"legacy"}
+
+
+def test_operational_paths_and_catch_alls_are_no_evidence() -> None:
+    providers = [
+        _c("api", "provider", i)
+        for i in ("http::GET::/{param}", "http::GET::/health", "http::GET::/status", "http::GET::/api/{param}")
+    ]
+    calls = _calls(
+        ["http::GET::/health", "http::GET::/status", "http::GET::/customers", "http::GET::/api/charges"],
+        host="api.stripe.com",
+    )
+
+    annotate_consumer_targets([*providers, *calls])
+
+    assert all(c.meta.get("external") is True for c in calls)
+
+
+def test_a_call_on_a_base_variable_is_not_placed_by_its_host() -> None:
+    providers = [_c("api", "provider", i) for i in _API]
+    calls = [_c("web", "consumer", i, host="api.acme.example", base_token="API") for i in _API]
+
+    annotate_consumer_targets([*providers, *calls])
+
+    assert not any(c.meta.get("target_via") == VIA_ROUTE_OVERLAP for c in calls)

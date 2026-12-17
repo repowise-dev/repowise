@@ -267,35 +267,55 @@ def _public_host(c: Contract) -> str | None:
     return str(host) if host and not c.meta.get("base_token") else None
 
 
-def _routes_by_repo(contracts: list[Contract]) -> dict[str, list[tuple[str, list[str]]]]:
-    """``{repo: [(method, path segments)]}`` of every HTTP provider."""
-    out: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
+_RouteIndex = dict[str, dict[int, list[tuple[str, list[str]]]]]
+
+
+def _routes_by_repo(contracts: list[Contract]) -> _RouteIndex:
+    """``{repo: {segment count: [(method, segments)]}}`` of every HTTP provider naming a resource.
+
+    A catch-all (``/{param}``, ``/api/{param}``) meets any call and so is no
+    evidence of which repo a host is.
+    """
+    out: _RouteIndex = defaultdict(lambda: defaultdict(list))
     for p in contracts:
         if p.role == "provider" and p.contract_type == "http":
             split = _split_http_id(normalize_contract_id(p.contract_id))
-            if split is not None:
-                out[p.repo].append((split[0], _segments(split[1])))
+            segments = _segments(split[1]) if split is not None else []
+            if split is not None and _names_a_resource(segments):
+                out[p.repo][len(segments)].append((split[0], segments))
     return out
 
 
-def _serving_repo(
-    calls: list[Contract], routes: dict[str, list[tuple[str, list[str]]]]
-) -> str | None:
+def _evidence_keys(calls: list[Contract]) -> set[tuple[str, tuple[str, ...]]]:
+    """The distinct ``(method, segments)`` of *calls* that could tell one backend from another.
+
+    An operational path (``/health``, ``/status``) is served by nearly every
+    service, so it says nothing about which one a host is.
+    """
+    out: set[tuple[str, tuple[str, ...]]] = set()
+    for c in calls:
+        split = _split_http_id(normalize_contract_id(c.contract_id))
+        if split is not None and not _is_generic_path(split[1]):
+            segments = _segments(split[1])
+            if _names_a_resource(segments):
+                out.add((split[0], tuple(segments)))
+    return out
+
+
+def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
     """The one repo other than the callers' own serving most of *calls*' distinct routes."""
-    keys = {
-        key for c in calls if (key := _split_http_id(normalize_contract_id(c.contract_id)))
-    }
+    keys = _evidence_keys(calls)
     own = {c.repo for c in calls}
     served: dict[str, int] = {}
-    for repo, provided in routes.items():
+    for repo, by_length in routes.items():
         if repo in own:
             continue
         served[repo] = sum(
             1
             for method, path in keys
             if any(
-                _methods_compatible(method, m) and _param_hits(_segments(path), segs) is not None
-                for m, segs in provided
+                _methods_compatible(method, m) and _param_hits(list(path), segs) is not None
+                for m, segs in by_length.get(len(path), ())
             )
         )
     best = sorted(served.items(), key=lambda kv: -kv[1])
@@ -304,7 +324,6 @@ def _serving_repo(
     if len(best) > 1 and best[1][1] == best[0][1]:
         return None
     return best[0][0]
-
 
 
 _TARGET_KEYS = ("target_repo", "external", "target_via", "target_evidence", "route_path")
