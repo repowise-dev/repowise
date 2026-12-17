@@ -36,6 +36,7 @@ from repowise.core.evidence.profile_command import (
     command_tokens,
     is_root_user,
     plan_profile,
+    run_environment,
     shell_word,
     stored_command,
 )
@@ -499,6 +500,7 @@ class _Profile:
         run = run_command(
             profiled,
             cwd=self.here,
+            env=run_environment(plan, os.environ),
             timeout=self.timeout,
             stoppable=True,
             stop_after=self.duration,

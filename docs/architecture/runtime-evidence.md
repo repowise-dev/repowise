@@ -544,6 +544,22 @@ tool; mixed ones, the same file twice, and v1 files or benchmark results given
 together are refused with the reason. The merged run does not depend on the
 order the files are named in.
 
+`perf profile -- node ...` passes `--cpu-prof` through `NODE_OPTIONS` as well,
+so a `node` child the program starts (a `child_process` fork, spawn or
+`execFileSync`) writes its profile into the same directory and merges with the
+rest. A child that is not `node` is not profiled.
+
+A `.cpuprofile` records when each sample was taken on the machine's monotonic
+clock, which every Node process and worker thread shares. In a merged run of
+them, a sample of a thread that waits (`(idle)`, which is all a main thread
+waiting on its worker shows) or is blocked in a synchronous spawn
+(`spawnSync`, `execFileSync`, `execSync`) while another of the files was busy
+counts in no bucket and charges no self time: that work is on the other file's
+own stacks, as a Python pool's wait on its workers is. A wait before another
+file started, after it ended, or while every other file waited too stays a
+wait. Which file a thread waited on is not recorded, so a wait on something
+else (a socket) in that window is left out too.
+
 A single profile that spent at least 1% of its time starting or waiting on
 other processes is stored with a warning (`warnings`, `code:
 unprofiled_child_processes`, with the share). The signal is the parent's own
