@@ -1927,6 +1927,7 @@ def test_a_folder_whose_readme_says_it_is_a_copy_is_vendored(tmp_path, sentence:
         "Values are copied from the parent order.",
         "Run `cp` to make a copy of the settings file.",
         "The defaults are copied from production.",
+        "This file is copied from common.py.",
         "This configuration is copied from the deployment guide.",
         "Copied from the old wiki page.",
         "This package was built from a fork of an alpha version of react-window.",
@@ -1954,18 +1955,6 @@ def test_the_root_readme_of_a_fork_says_nothing_about_its_files(tmp_path) -> Non
     assert _origin_in(root, "src/A.java") == "production"
 
 
-def test_a_notice_naming_another_project_is_vendored(tmp_path) -> None:
-    root = _repo(tmp_path, {**_own(60), "src/ui/Touch.java": _AOSP + "class Touch {}"})
-    assert _origin_in(root, "src/ui/Touch.java") == "vendored"
-    # Without the checkout there is nothing to read the notice against.
-    assert code_origin("src/ui/Touch.java", _AOSP, project="acme") == "production"
-
-
-def test_a_notice_most_of_the_repository_carries_is_its_own(tmp_path) -> None:
-    root = _repo(tmp_path, {**_own(20, _AOSP), "src/ui/Touch.java": _AOSP + "class Touch {}"})
-    assert _origin_in(root, "src/ui/Touch.java") == "production"
-
-
 @pytest.mark.parametrize(
     "notice",
     [
@@ -1989,19 +1978,6 @@ def test_contributor_company_and_shared_notices_stay_production(tmp_path, notice
         },
     )
     assert _origin_in(root, "src/x/Thing.java") == "production"
-
-
-def test_a_license_text_under_another_name_is_vendored(tmp_path) -> None:
-    header = f"/*\n * Copyright (c) 2017 Serge Example\n *\n * {_MIT_TEXT}\n */\n"
-    root = _repo(tmp_path, {**_own(150), "src/view/webview.java": header + "class W {}"})
-    assert _origin_in(root, "src/view/webview.java") == "vendored"
-
-
-def test_a_contributors_file_where_every_file_carries_the_text_stays_production(tmp_path) -> None:
-    own = f"/* Copyright (c) 2009 Founder\n * {_MIT_TEXT}\n */\n"
-    theirs = f"/* Copyright (c) 2014 Contributor\n * {_MIT_TEXT}\n */\n"
-    root = _repo(tmp_path, {**_own(40, own), "src/quicklist.java": theirs + "class Q {}"})
-    assert _origin_in(root, "src/quicklist.java") == "production"
 
 
 def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
@@ -2074,6 +2050,8 @@ def test_unminified_bundles_are_generated() -> None:
     assert code_origin("src/page.py", docstring) == "production"
     template = "const t = `\nvar __defProp = Object.defineProperty;\n`;\n"
     assert code_origin("web/src/template.js", template) == "production"
+    template = "const t = `\n/******/ // The require scope\n`;\n"
+    assert code_origin("web/src/template.js", template) == "production"
 
 
 def test_a_workspace_packages_own_banner_stays_production() -> None:
@@ -2088,10 +2066,12 @@ def test_python_beside_robot_framework_suites_is_test(tmp_path) -> None:
             "robot/Shop/tests/cart.robot": "*** Test Cases ***",
             "robot/Shop/resources/CartPageObject.py": "class Cart: ...",
             "robot/arm/resources/control.py": "def move(): ...",
+            "robot/Shop/src/motor.py": "def move(): ...",
         },
     )
     assert _origin_in(root, "robot/Shop/resources/CartPageObject.py") == "test"
     assert _origin_in(root, "robot/arm/resources/control.py") == "production"
+    assert _origin_in(root, "robot/Shop/src/motor.py") == "production"
 
 
 @pytest.mark.parametrize(
@@ -2111,6 +2091,7 @@ def test_a_padded_head_is_read_in_linear_time(tmp_path, head: str) -> None:
 
 def test_an_embedded_nul_in_a_path_does_not_raise(tmp_path) -> None:
     assert code_origin("lib/foo\x00/bar.py", "x = 1", repo_root=tmp_path) == "production"
+    assert code_origin("robot/a\x00/resources/b.py", "x = 1", repo_root=tmp_path) == "production"
 
 
 def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:

@@ -36,7 +36,6 @@ from pathspec.patterns.gitwildmatch import GitWildMatchPattern, GitWildMatchPatt
 
 from .copied_code import (
     comment_text,
-    holds_copied_notice,
     in_copied_package,
     in_readme_copy,
     squash,
@@ -431,9 +430,10 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     if not name.lower().endswith(_SCRIPT_SUFFIXES):
         return False
     body = _SHEBANG_RE.sub("", header)
+    code_at = _LEADING_COMMENTS_RE.match(body).end()
+    # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(header)
-        or _ESBUILD_HELPER_RE.match(body, _LEADING_COMMENTS_RE.match(body).end())
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
     )
 
 
@@ -1207,7 +1207,7 @@ def _entry_names(folder: str) -> tuple[set[str], list[str]]:
     try:
         with os.scandir(folder) as entries:
             listed = [(e.name.lower(), e.path, e.is_dir()) for e in entries]
-    except OSError:
+    except (OSError, ValueError):
         return set(), []
     return {name for name, _, _ in listed}, [path for _, path, is_dir in listed if is_dir]
 
@@ -1346,6 +1346,7 @@ _TOOLING_ROOT_DIRS = frozenset(
 # ``packages/gradle-plugin``), so it stays production. Ceiling: only the root
 # settings script is read, once per root for the process.
 _GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
+_BUILD_SCRIPT_CHARS = 1 << 18
 _GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
 
 
@@ -1371,8 +1372,11 @@ def _publishes(root: str, build_dir: str) -> bool:
 
 def _read_text(folder: str, name: str) -> str:
     try:
-        with open(os.path.join(folder, name), encoding="utf-8", errors="ignore") as fh:
-            return fh.read()
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return fh.read(_BUILD_SCRIPT_CHARS)
     except OSError:
         return ""
 
@@ -1703,16 +1707,7 @@ def _is_vendored(
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
         or _in_copied_folder(normalized, repo_root)
-        or _has_copied_notice(normalized, header, repo_root)
     )
-
-
-def _has_copied_notice(
-    normalized: str, header: str, repo_root: str | os.PathLike[str] | None
-) -> bool:
-    if not header or repo_root is None or not normalized.lower().endswith(_code_suffixes()):
-        return False
-    return holds_copied_notice(header, os.fspath(repo_root), _code_suffixes())
 
 
 def _in_copied_folder(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
@@ -1787,12 +1782,13 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
 # and the Python keywords and page objects they load in ``robot/<project>/resources/``.
 # The suites have to be there: a robotics product can have the same folders.
 _ROBOT_DIR = "robot"
+_ROBOT_RESOURCES_DIR = "resources"
 _ROBOT_SUITE_SUFFIX = ".robot"
 
 
 def _is_robot_suite_python(normalized: str, repo_root: str | os.PathLike[str] | None) -> bool:
     parts = PurePosixPath(normalized).parts
-    if repo_root is None or len(parts) < 3 or parts[0] != _ROBOT_DIR:
+    if repo_root is None or parts[:1] + parts[2:3] != (_ROBOT_DIR, _ROBOT_RESOURCES_DIR):
         return False
     return parts[-1].endswith(".py") and _has_robot_suites(
         os.path.join(os.fspath(repo_root), *parts[:2])
