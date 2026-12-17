@@ -1,6 +1,6 @@
 # Package usage
 
-`repowise packages where <name>` lists the files that import a third-party package, with the import line, the component each file belongs to, its declared owner teams, and whether it is reachable. Packages come from the manifests the index already parses (`package.json`, `pyproject.toml`, `requirements*.txt`, `Cargo.toml`, `go.mod`, `.csproj`, `packages.config`, `pom.xml`), and import sites come from the import graph. The same answer is served by `get_context(targets=["package:<name>"])` and `GET /api/repos/{id}/external-systems/{package}/usage`.
+`repowise packages where <name>` lists the files that import a third-party package, with the import line, the component each file belongs to, its declared owner teams, and whether it is reachable. Packages come from the manifests the index already parses (`package.json`, `pyproject.toml`, `requirements*.txt`, `Cargo.toml`, `go.mod`, `.csproj`, `packages.config`, `pom.xml`, Gradle build scripts), and import sites come from the import graph. The same answer is served by `get_context(targets=["package:<name>"])` and `GET /api/repos/{id}/external-systems/{package}/usage`.
 
 ## What each field rests on
 
@@ -18,6 +18,8 @@
 
 `repowise packages import <file>` reads a Syft JSON, SPDX 2.x JSON, CycloneDX JSON or OSV JSON file you supply (a record, a list of records, or OSV-Scanner output) and joins its packages to usage by name, and by ecosystem when the file gives one. Repowise never fetches advisory feeds. Each advisory keeps its severity, the affected symbols the record names, and its fixed versions. For raw OSV records, affected ranges are checked against each version the manifests pin exactly, and an advisory stays undecided (`affected: null`) when the manifest declares a range. Versions order by their ecosystem's own rules: PEP 440 for PyPI, SemVer for npm and Cargo, Go module versions, Maven's version order (`2.0.0.M1 < 2.0.0.RC1 < 2.0.0.RELEASE`) and NuGet's four-part SemVer. A pin is `==1.2.3` or a bare version in Poetry and Pipenv tables, `1.2.3` or `=1.2.3` for npm, `=1.2.3` for Cargo, and `[1.2.3]` or a bare `1.2.3` in a NuGet project or a `pom.xml`. Gradle resolves to the highest version any dependency path asks for, so a Gradle version is a minimum and stays undecided, like a `go.mod` requirement. Each import replaces the previous one, unless the file names no package. In a CycloneDX file with a `vulnerabilities` section, each vulnerability lands on the components its `affects` refs name, with its ratings and equivalent ids. One whose `analysis.state` is `not_affected`, `false_positive` or `resolved` is left out and counted. One that names no component in the file is kept under the purl or ref it gives. Such an advisory carries no fixed version, since CycloneDX gives the fix as prose, and no range, so `packages check` on another version stays undecided. A Syft, SPDX or CycloneDX file without vulnerabilities only lists packages. It is joined to usage, but nothing is checked against it, and `packages import` says so (`judges: false` in JSON). A plugin can register another `advisory-source` (selected with `REPOWISE_SEAM_ADVISORY_SOURCE`), which receives the repository's declared packages.
 
+A NuGet version comes from the project or, with central package management, from the nearest `Directory.Packages.props`. It stays unknown when a property or a condition leaves it open.
+
 ## Advisories and tiers
 
 `repowise packages vulns` lists each stored advisory the version in use is not proven clear of, with one tier, strongest first:
@@ -32,6 +34,7 @@ What each tier rests on:
 
 - **Production roots:** entry points, files a framework loads by convention, the functions serving stored HTTP routes, and CLI commands, kept only in production code (`code_origin`). Reach walks the reliable call graph from them.
 - **Calls into a package:** a call bound to the package by an import in the caller's file (`from x import y; y()`, `import x; x.y()`). Method calls on a value of a package type are not recorded, so such an advisory stays at `imported`.
+- **Placeholder versions:** a version a scanner copied from a template (`@project.version@`, `${spring.version}`) counts as no version, so its advisories stay undecided unless a manifest pins the package.
 - **No discounting:** Repowise never says a vulnerable package is unused or test-only, and makes no claim about which function inside a package an advisory affects.
 
 `--fail-on TIER` (default `package_called`) exits 1 when an advisory sits at that tier or stronger, for CI (`imported` also counts `unknown`). It exits 2 when nothing was checked: no document was imported, or the imported one only lists packages. `--format sarif` writes one result per advisory at its first site, for code scanning.
