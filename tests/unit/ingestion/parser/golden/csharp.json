@@ -486,6 +486,7 @@
     "parse_errors": [],
     "content_hash": "7f2ffc31a658836b62dd2121ba223635e344785b3395e064dca78d501c2984b8",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -928,6 +929,7 @@
     "parse_errors": [],
     "content_hash": "c682dfc3d4e80d6a43c9502e14005bc59b6c44369067e2c749f9d9c5aa1cfa27",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1066,6 +1068,7 @@
     "parse_errors": [],
     "content_hash": "bbb679ab71454ae077c451b23854fcf1de2e04d48543bc608bde83a20b1d63bc",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1388,7 +1391,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "using System.IO;",
@@ -1417,7 +1421,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 8
       },
       {
         "raw_statement": "using System.Net.Http;",
@@ -1446,7 +1451,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "using System.Threading.Tasks;",
@@ -1475,7 +1481,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       },
       {
         "raw_statement": "using Microsoft.EntityFrameworkCore;",
@@ -1504,7 +1511,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 11
       }
     ],
     "exports": [],
@@ -1685,6 +1693,7 @@
         "origin": "method_param"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

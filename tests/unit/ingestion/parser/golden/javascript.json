@@ -78,6 +78,7 @@
     "parse_errors": [],
     "content_hash": "ff81b31f1543f66233b59100860f79944d1df2d6afdb7ef98fb46da289e86094",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -208,7 +209,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 1
       }
     ],
     "exports": [],
@@ -467,6 +469,7 @@
     "parse_errors": [],
     "content_hash": "7d8866e84333a7fcb45d5da48ecc033e587c41522c02a38ccd1a0f857c9b17b5",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [

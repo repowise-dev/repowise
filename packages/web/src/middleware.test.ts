@@ -28,6 +28,21 @@ describe("middleware on /", () => {
     expect((await home()).headers.get("location")).toBe("http://localhost:3000/workspace");
   });
 
+  it("reads the API as the caller when the request carries a bearer", async () => {
+    vi.stubEnv("REPOWISE_API_KEY", "server");
+    api({ is_workspace: false }, [{ id: "r1" }]);
+    const sent = () =>
+      vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"));
+    await home();
+    expect(new Set(sent())).toEqual(new Set(["Bearer server"]));
+    api({ is_workspace: false }, [{ id: "r1" }]);
+    await middleware(
+      new NextRequest("http://localhost:3000/", { headers: { authorization: "Bearer user" } }),
+    );
+    expect(new Set(sent())).toEqual(new Set(["Bearer user"]));
+    vi.unstubAllEnvs();
+  });
+
   it("leaves several repositories, or an API it cannot reach, to the page", async () => {
     api({ is_workspace: false }, [{ id: "r1" }, { id: "r2" }]);
     expect((await home()).headers.get("location")).toBeNull();

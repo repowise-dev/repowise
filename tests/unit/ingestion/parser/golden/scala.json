@@ -263,6 +263,7 @@
     "parse_errors": [],
     "content_hash": "51081da5f3a7a2d2ff61c8969310f97bcab69d21c83ecb73346abbbbfe864096",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -822,6 +823,7 @@
     "parse_errors": [],
     "content_hash": "53fc5c47cce65b65f9781c2e454d848e968c61b3672cca3110a5e04d7ac5fe23",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1040,6 +1042,7 @@
     "parse_errors": [],
     "content_hash": "0da452ad16b137f9736ca61fb9da000f57a7d868cc425df1ce83508bbdc0f034",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1406,7 +1409,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "import scala.concurrent.{Await, Future}",
@@ -1435,7 +1439,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "import scala.concurrent.{Await, Future}",
@@ -1464,7 +1469,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "import scala.concurrent.duration.Duration",
@@ -1493,7 +1499,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       },
       {
         "raw_statement": "import scala.io.Source",
@@ -1522,7 +1529,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 11
       }
     ],
     "exports": [
@@ -1717,6 +1725,7 @@
     "parse_errors": [],
     "content_hash": "607c54ffdc83c55f1e7207955babd071786d0141ff28d2a3ca3ed0a94943bfb0",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

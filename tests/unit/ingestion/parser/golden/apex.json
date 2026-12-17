@@ -661,6 +661,7 @@
         "origin": "param_type"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -821,6 +822,7 @@
         "origin": "composite_literal"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1350,6 +1352,7 @@
         "origin": "composite_literal"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1906,6 +1909,7 @@
     "parse_errors": [],
     "content_hash": "a71e5ece2bf58ebc7cf1bb5273d5b28f488b9a7c14614188f281d2fd9c42ec6a",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -2758,6 +2762,7 @@
         "origin": "param_type"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -2987,6 +2992,7 @@
         "origin": "composite_literal"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -3226,6 +3232,7 @@
     "parse_errors": [],
     "content_hash": "ee158c49e5af8ec281ac45b8e9c5732c42388f32d610435fcf57fc0c1dd32113",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -4351,6 +4358,7 @@
         "origin": "method_param"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

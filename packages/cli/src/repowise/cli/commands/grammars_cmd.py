@@ -1,7 +1,8 @@
 """``repowise grammars``: stage the grammars that download on first use.
 
-The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the language pack
-at runtime rather than in a wheel. ``fetch`` fills a directory on a machine with
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+``repowise-grammars`` wheel. On a platform with no wheel the language pack
+downloads them on first use, and ``fetch`` fills a directory on a machine with
 network access, to copy to an offline one and point ``REPOWISE_GRAMMAR_DIR`` at.
 """
 
@@ -16,7 +17,7 @@ from repowise.cli.helpers import console
 
 @click.group("grammars")
 def grammars_group() -> None:
-    """Manage grammars that download on first use (COBOL, Apex, Perl, Tcl, SOQL, SOSL)."""
+    """Stage the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars for offline machines."""
 
 
 @grammars_group.command("fetch")
