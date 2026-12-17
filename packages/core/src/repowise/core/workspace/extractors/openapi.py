@@ -667,6 +667,17 @@ def _operation_contract(
     )
 
 
+def _server_url(url: str, variables: Any) -> str | None:
+    """*url* with each ``{variable}`` set to its default, ``None`` when one has none."""
+    for name in _SERVER_VARIABLE_RE.findall(url):
+        spec = variables.get(name) if isinstance(variables, Mapping) else None
+        default = spec.get("default") if isinstance(spec, Mapping) else None
+        if not isinstance(default, str):
+            return None
+        url = url.replace("{" + name + "}", default)
+    return url
+
+
 def _server_path(server: Any) -> str | None:
     """The path of one ``servers`` entry's URL, its variables set to their defaults.
 
@@ -676,14 +687,9 @@ def _server_path(server: Any) -> str | None:
     """
     if not isinstance(server, Mapping) or not isinstance(server.get("url"), str):
         return None
-    url = server["url"]
-    variables = server.get("variables")
-    for name in _SERVER_VARIABLE_RE.findall(url):
-        spec = variables.get(name) if isinstance(variables, Mapping) else None
-        default = spec.get("default") if isinstance(spec, Mapping) else None
-        if not isinstance(default, str):
-            return None
-        url = url.replace("{" + name + "}", default)
+    url = _server_url(server["url"], server.get("variables"))
+    if url is None:
+        return None
     path = urlsplit(url).path if "://" in url or url.startswith("//") else url
     return "/" + path.strip("/") if path.startswith("/") and path.strip("/") else ""
 
