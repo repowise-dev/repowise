@@ -29,7 +29,10 @@ What counts as published, per ecosystem:
   (``distributionManagement``, a release-signing or central-publishing plugin,
   an OSS release parent); a Gradle module that applies a publishing plugin,
   itself or through a convention plugin of the build (``buildSrc``,
-  ``build-logic``) that applies one.
+  ``build-logic``) that applies one. When the repository releases its Gradle
+  build (CI runs a publishing task, or its build logic signs or names a
+  release plugin), every production project of the root build that is no app
+  publishes, as the release may be set up by a plugin from elsewhere.
   A war, a Spring Boot or an ``application`` module is an app.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
