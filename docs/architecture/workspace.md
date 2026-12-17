@@ -165,7 +165,8 @@ links are appended after it.
    consumer call routed through that gateway to a served route is a `gateway_route`
    link in `contract_links`.
 6. **Manual links** from `contracts.manual_links` are appended with strategy
-   `manual`.
+   `manual`. A `package` link contributes a structural `package` edge. The link
+   retains manual provenance; a manual-only edge has strategy `manual`.
 
 ### System graph and its adjacency
 
