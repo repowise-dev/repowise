@@ -176,6 +176,12 @@ async def _scoped_repo(session: AsyncSession) -> Repository | None:
     return obj
 
 
+def _reads_served_store(session: AsyncSession) -> bool:
+    """Whether *session* is on the store the server opened, not a worktree's own index."""
+    served = getattr(_state._session_factory, "kw", {}).get("bind")
+    return served is not None and session.bind is served
+
+
 async def _default_repo(session: AsyncSession) -> Repository:
     """The session's workspace repo on a shared store, else the served
     directory's row, else the only (or first) row."""
@@ -188,7 +194,7 @@ async def _default_repo(session: AsyncSession) -> Repository:
             obj = await get_repository_by_path(session, key)
             if obj:
                 return obj
-        if _state._served_repo_id is not None:
+        if _state._served_repo_id is not None and _reads_served_store(session):
             # Callers were let in for this row: gone, another one is no answer.
             obj = await session.get(Repository, _state._served_repo_id)
             if obj is None:
