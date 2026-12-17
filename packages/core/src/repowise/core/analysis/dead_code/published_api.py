@@ -34,16 +34,17 @@ _JVM_LANGUAGES = frozenset({"java", "kotlin"})
 #: An annotation that keeps a type out of its library's API.
 _JVM_INTERNAL_MARK = re.compile(
     r"@(?:[\w.]+\.)?(?:Internal|Internal\w*Api|InternalAPI)\b"
-    r"|@(?:[\w.]+\.)?API\s*\([^)]*\bINTERNAL\b"
+    r"|@(?:[\w.]+\.)?API\s*\([^)]*\bstatus\s*=\s*(?:[\w.]+\.)?INTERNAL\b"
     r"|@(?:[\w.]+\.)?Restricted\s*\([^)]*\b(?:NoExternalUse|DoNotUse)\b"
 )
+_STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _PARENTHESISED = re.compile(r"\((?:[^()]|\([^()]*\))*\)")
 #: The annotations and modifiers written straight before a declaration: an
 #: annotation with arguments one parenthesis deep, or a modifier keyword.
 _JVM_DECLARATION_PREFIX = re.compile(
     r"(?:@[\w.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*"
     r"|(?:public|protected|private|internal|abstract|final|open|sealed|non-sealed|static|strictfp"
-    r"|data|value|inner|annotation|enum)\s+)*\Z"
+    r"|data|value|inner|annotation|enum|fun|expect|actual)\s+)*\Z"
 )
 
 
@@ -122,4 +123,6 @@ def _marked_internal(finding: DeadCodeFindingData, facts: BuildFacts) -> bool:
     masked = _PARENTHESISED.sub(lambda m: " " * len(m.group(0)), code)
     start = max(masked.rfind(c, 0, declaration.start()) for c in ";{}") + 1
     prefix = _JVM_DECLARATION_PREFIX.search(code, start, declaration.start())
-    return prefix is not None and _JVM_INTERNAL_MARK.search(prefix.group(0)) is not None
+    # A string argument (``@SuppressWarnings("@Internal")``) names no annotation.
+    header = _STRING_LITERAL.sub('""', prefix.group(0)) if prefix is not None else ""
+    return _JVM_INTERNAL_MARK.search(header) is not None

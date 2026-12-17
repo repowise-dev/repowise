@@ -723,6 +723,10 @@ def test_installing_locally_or_printing_a_publish_task_releases_nothing(tmp_path
                 "        run: ./gradlew build publishToMavenLocal\n      - run: echo ./gradlew publish\n"
                 "      - run: ./gradlew build -x publish publishMavenPublicationToMavenLocal\n"
                 "      - run: ./gradlew :client:publish\n"
+                "      - run: ./gradlew publish -x publish\n"
+                "      - run: ./gradlew --dry-run publish\n"
+                "      - run: ./gradlew -p tools publish\n"
+                "      - run: ./gradlew build # publish\n"
                 "      - uses: gradle/actions/setup-gradle@v4 # publish\n"
             )
         },
@@ -745,9 +749,19 @@ def test_a_release_plugin_in_the_build_logic_releases_the_build(tmp_path: Path) 
 
 
 def test_an_app_that_signs_its_own_jar_releases_no_sibling(tmp_path: Path) -> None:
-    """A module's own script is not the build's release setup."""
-    _releasing_build(tmp_path, {"app/build.gradle": "plugins { id 'application'\n id 'signing' }\n"})
+    """A module's own script, or a build the root settings never composes in, is
+    not the build's release setup; an included build's is."""
+    _releasing_build(
+        tmp_path,
+        {
+            "app/build.gradle": "plugins { id 'application'\n id 'signing' }\n",
+            "tools/settings.gradle.kts": "",
+            "tools/build.gradle.kts": "plugins {\n    signing\n}\n",
+        },
+    )
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+    _write(tmp_path, {"settings.gradle": "includeBuild('tools')\ninclude 'core', 'app'\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
 
 
 def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:
@@ -815,15 +829,20 @@ def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> Non
             f"{sources}/Holder.java": "package org.acme;\n@Internal\nclass Helper {}\npublic class Holder {}\n",
             f"{sources}/Kept.java": "package org.acme\nimport a.Internal\n@Internal fun helper() = 1\nclass Kept\n",
             f"{sources}/Plugin.java": "package org.acme;\n@Restricted(value = {NoExternalUse.class})\npublic class Plugin {}\n",
+            f"{sources}/Fun.java": "package org.acme\n@Internal\nfun interface Fun\n",
+            f"{sources}/Quoted.java": (
+                'package org.acme;\n@SuppressWarnings("@Internal") @API(status = STABLE, since = "INTERNAL")\n'
+                "public class Quoted {}\n"
+            ),
         },
     )
     findings = [
         _export(f"{sources}/{name}.java", name)
-        for name in ("Hidden", "Guarded", "Marked", "Jenkins", "Shipped", "Holder", "Kept", "Plugin")
+        for name in ("Hidden", "Guarded", "Marked", "Jenkins", "Shipped", "Holder", "Kept", "Plugin", "Fun", "Quoted")
     ]
     findings.append(_export(f"{sources}/Hidden.java", None))
     findings[-1].kind = DeadCodeKind.UNREACHABLE_FILE
     demote_published_api(findings, {f.file_path: "java" for f in findings}, BuildFacts(repo_root=tmp_path))
     assert [f.confidence == PUBLISHED_API_CONFIDENCE for f in findings] == [
-        False, False, False, False, True, True, True, False, False,
+        False, False, False, False, True, True, True, False, False, True, False,
     ]
