@@ -9,7 +9,8 @@ documentation build.
 A written path matches an indexed file by its trailing segments, since a server
 maps the start of a URL to a folder, and the copy nearest the loading file wins:
 a theme's page means its own ``js/login.js``, and falls back to its parent
-theme's. A leading segment that names no folder (``/static/js/app.js`` served
+theme's. A bare name means only the file beside the loading one. A leading
+segment that names no folder (``/static/js/app.js`` served
 from ``public/js/``) is dropped while two segments remain.
 
 A script whose name is computed (``js/${key}.js``) loads the files of that
@@ -137,7 +138,9 @@ class _PathIndex:
         names = dict.fromkeys((parts[-1], parts[-1].replace(".min.", ".")))
         files = [p for name in names for p in self._by_name.get(name, ())]
         if len(parts) == 1:
-            return files if len(files) == 1 else []
+            # A bare file name means the file beside the page, checked above. A
+            # lint suppression or a list of names is no load.
+            return []
         for start in range(len(parts) - 1):
             folder = "/".join(parts[start:-1])
             hits = [p for p in files if _is_dir_tail(posixpath.dirname(p), folder)]

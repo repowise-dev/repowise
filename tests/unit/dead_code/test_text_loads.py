@@ -66,6 +66,7 @@ def test_a_script_a_page_loads_is_used(tmp_path: Path, page: str, written: str) 
         '<script src="https://cdn.example.com/js/auth.js">',
         '<script src="/js/auth.json">',
         '<script src="/js/oauth.js">',
+        '<suppress files="auth.js" checks="NoHttp" />',
     ],
 )
 def test_a_comment_or_another_file_loads_nothing(tmp_path: Path, written: str) -> None:
