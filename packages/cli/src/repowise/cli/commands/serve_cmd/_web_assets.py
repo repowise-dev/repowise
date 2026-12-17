@@ -15,7 +15,9 @@ from urllib.parse import urlsplit
 from rich.markup import escape
 
 from repowise.cli.helpers import console
+from repowise.core.forges.remote import strip_credentials
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.platform.offline import OfflineError, is_offline, require_online
 
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
@@ -204,6 +206,11 @@ def web_bundle_source(version: str) -> str:
     return str(path / WEB_TARBALL if path.is_dir() else path)
 
 
+def shown_source(source: str) -> str:
+    """*source* as it may be printed: a mirror URL can carry a token in its userinfo or query."""
+    return strip_credentials(source) if "://" in source else source
+
+
 def fetch_web_tarball(source: str, dest: Path, version: str) -> str | None:
     """Copy or download the web UI tarball for *version* to *dest*; the error, or None.
 
@@ -243,6 +250,11 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
     try:
+        require_online(
+            "The web UI download",
+            f"Set {WEB_BUNDLE_ENV} to a local copy: the web folder 'repowise offline bundle' "
+            "writes on a connected machine.",
+        )
         with (
             open(dest, "wb") as out,
             httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
@@ -250,7 +262,15 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
             resp.raise_for_status()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
-    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+    # These three quote the URL, or part of it, and it can hold a token (see
+    # shown_source). So can the signed URL a mirror redirects to.
+    except httpx.HTTPStatusError as exc:
+        return f"the server answered HTTP {exc.response.status_code}"
+    except httpx.InvalidURL:
+        return "not a valid URL"
+    except httpx.RemoteProtocolError:
+        return "the server broke off, or sent an answer or redirect that is not valid HTTP"
+    except (OfflineError, httpx.HTTPError, OSError) as exc:
         return str(exc)
     return None
 
@@ -258,7 +278,7 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
 def _download_web(version: str) -> bool:
     """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
     source = web_bundle_source(version)
-    console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
+    console.print(f"[dim]Fetching web UI ({escape(shown_source(source))})...[/dim]")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         tmp_path = tmp.name
     error = fetch_web_tarball(source, Path(tmp_path), version)
@@ -293,7 +313,12 @@ def _build_local_web(web_dir: Path, npm: str) -> bool:
 
     npm's own output is captured (it only matters on failure), so each step
     says what runs and how long it usually takes rather than leaving a silent wait.
+    Offline it does not run: npm install reaches the registry and the build
+    fetches web fonts.
     """
+    if is_offline():
+        console.print("[yellow]REPOWISE_OFFLINE is set, so the web UI is not rebuilt.[/yellow]")
+        return False
     start = time.monotonic()
     try:
         # Install deps if needed

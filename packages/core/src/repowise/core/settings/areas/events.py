@@ -22,6 +22,9 @@ KINDS: tuple[tuple[str, bool, str], ...] = (
     ("decision_stale", True, "a decision goes stale"),
     ("dead_code_growth", True, "dead code grows"),
     ("test_reach_drop", True, "test reach drops"),
+    ("security_finding_introduced", True, "a new high-severity security finding appears"),
+    ("health_regression", True, "a production file falls below good health or gains a high finding"),
+    ("new_error_group", True, "production reports an error group not seen before"),
 )
 
 SETTINGS: tuple[Setting, ...] = (

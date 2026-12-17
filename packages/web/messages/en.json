@@ -2413,7 +2413,10 @@
           "contract_broken": "Contract with consumers disappeared",
           "decision_stale": "Governing decision went stale",
           "dead_code_growth": "Dead-code findings grew",
-          "test_reach_drop": "Test reach fell"
+          "test_reach_drop": "Test reach fell",
+          "security_finding_introduced": "High security finding appeared",
+          "health_regression": "Health regressed",
+          "new_error_group": "New production error group"
         },
         "severities": {
           "critical": "critical",

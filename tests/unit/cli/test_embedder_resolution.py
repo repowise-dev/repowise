@@ -1669,5 +1669,11 @@ def test_serve_seeds_the_embedder_endpoint_from_config_yaml(
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
     serve_cmd._load_local_provider_config()
+    # Not confirmed on this machine yet: the shell's endpoint stays.
+    assert os.environ["OLLAMA_BASE_URL"] == "http://localhost:11434"
 
+    from repowise.core.providers.llm.resolve import trust_base_url
+
+    trust_base_url(tmp_path, "http://gpu-box:11434")
+    serve_cmd._load_local_provider_config()
     assert os.environ["OLLAMA_BASE_URL"] == "http://gpu-box:11434"
