@@ -641,6 +641,8 @@ def test_download_web_leaves_cache_alone_when_lock_times_out(
     web_cache.mkdir()
     (web_cache / "server.js").write_text("// old")
     (web_cache / ".version").write_text("1.2.2")
+    active_stage = web_cache.with_name(f".{web_cache.name}.new-active")
+    active_stage.mkdir()
     fake_download["body"] = _tarball({"server.js": b"// new"})
     monkeypatch.setattr(_web_assets, "try_lock_file", lambda _lock: False)
     monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
@@ -648,6 +650,22 @@ def test_download_web_leaves_cache_alone_when_lock_times_out(
     assert serve_cmd._download_web("1.2.3") is False
     assert (web_cache / "server.js").read_text() == "// old"
     assert _web_assets._web_is_cached("1.2.2")
+    assert active_stage.is_dir()
+
+
+def test_download_web_reaps_staging_left_by_an_interrupted_writer(web_cache, fake_download) -> None:
+    abandoned = web_cache.with_name(f".{web_cache.name}.new-abandoned")
+    abandoned.mkdir()
+    (abandoned / "server.js").write_text("// partial")
+    other = web_cache.with_name(".other.new-abandoned")
+    other.mkdir()
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert not abandoned.exists()
+    assert other.is_dir()
+    assert (web_cache / "server.js").read_text() == "// new"
+    assert _web_assets._web_is_cached("1.2.3")
 
 
 def test_download_web_uses_matching_cache_if_another_writer_still_has_the_lock(

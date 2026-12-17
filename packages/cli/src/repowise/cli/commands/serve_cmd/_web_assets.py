@@ -304,38 +304,48 @@ def _restore_web_cache(backup: Path, cache: Path) -> None:
         )
 
 
-def _publish_web_cache(staged: Path, version: str) -> None:
+def _publish_web_cache(staged: Path) -> None:
     """Move a prepared bundle into place, restoring the previous one on failure."""
     cache = _WEB_CACHE_DIR
     backup = cache.with_name(f".{cache.name}.previous")
+    if backup.exists():
+        if cache.exists():
+            shutil.rmtree(backup)
+        else:
+            replace_with_retry(backup, cache)
+    if cache.exists():
+        replace_with_retry(cache, backup)
+    try:
+        replace_with_retry(staged, cache)
+    except OSError:
+        _restore_web_cache(backup, cache)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _install_web_archive(archive: Path, version: str) -> None:
+    cache = _WEB_CACHE_DIR
+    cache.parent.mkdir(parents=True, exist_ok=True)
     with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
         if not _wait_for_cache_lock(lock):
             if _web_is_cached(version):
                 return
             raise TimeoutError("another process is replacing the web UI cache")
         try:
-            if backup.exists():
-                if cache.exists():
-                    shutil.rmtree(backup)
-                else:
-                    replace_with_retry(backup, cache)
-            if cache.exists():
-                replace_with_retry(cache, backup)
-            try:
-                replace_with_retry(staged, cache)
-            except OSError:
-                _restore_web_cache(backup, cache)
-                raise
-            if backup.exists():
-                shutil.rmtree(backup, ignore_errors=True)
+            _stage_and_publish(archive, version)
         finally:
             unlock_file(lock)
 
 
-def _install_web_archive(archive: Path, version: str) -> None:
+def _stage_and_publish(archive: Path, version: str) -> None:
+    """Stage a bundle and remove interrupted staging runs under the cache lock."""
     parent = _WEB_CACHE_DIR.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f".{_WEB_CACHE_DIR.name}.new-", dir=parent) as path:
+    prefix = f".{_WEB_CACHE_DIR.name}.new-"
+    for leftover in parent.glob(f"{prefix}*"):
+        if not leftover.is_symlink() and leftover.is_dir():
+            shutil.rmtree(leftover)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:
         staged = Path(path)
         _safe_extract_tar(archive, staged)
         if not (staged / "server.js").is_file():
@@ -343,7 +353,7 @@ def _install_web_archive(archive: Path, version: str) -> None:
         marker = staged / _MARKER_FILE.name
         marker.unlink(missing_ok=True)
         marker.write_text(version, encoding="utf-8")
-        _publish_web_cache(staged, version)
+        _publish_web_cache(staged)
 
 
 def _download_web(version: str) -> bool:
