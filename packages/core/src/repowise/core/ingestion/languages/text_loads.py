@@ -22,9 +22,14 @@ from dataclasses import dataclass, field
 PAGE_SUFFIXES: tuple[str, ...] = (".html", ".htm", ".xhtml", ".cshtml", ".php")
 ASCIIDOC_SUFFIXES: tuple[str, ...] = (".adoc", ".asciidoc")
 
-#: Comment openers and their closers. A conditional comment (``<!--[if IE]>``)
-#: still loads its script, so it is kept.
-_COMMENTS: tuple[tuple[bytes, bytes], ...] = ((b"<!--", b"-->"), (b"<#--", b"-->"), (b"<%--", b"--%>"))
+#: Comment openers and their closers, Razor's ``@* *@`` among them. A
+#: conditional comment (``<!--[if IE]>``) still loads its script, so it is kept.
+_COMMENTS: tuple[tuple[bytes, bytes], ...] = (
+    (b"<!--", b"-->"),
+    (b"<#--", b"-->"),
+    (b"<%--", b"--%>"),
+    (b"@*", b"*@"),
+)
 _PROPERTIES_COMMENT_RE = re.compile(rb"^[ \t]*[#!].*$", re.MULTILINE)
 _SCRIPT_END_RE = re.compile(rb"\.m?js(?![\w-]|\.\w)")
 _PATH_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@+~/"
