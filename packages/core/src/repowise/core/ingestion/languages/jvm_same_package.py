@@ -179,7 +179,9 @@ def resolve_jvm_same_package_refs(
             tiers=(
                 ScopeTier(
                     hint=SAME_PACKAGE_HINT,
-                    lookup=lambda ident: pkg.exported_top_level.get(ident, ()),
+                    lookup=lambda ident: _in_own_sources(
+                        pkg.exported_top_level.get(ident, ()), path
+                    ),
                 ),
             ),
             shadowed=_shadowed_names(text),
@@ -192,6 +194,24 @@ def resolve_jvm_same_package_refs(
         skip_names=_JAVA_LANG_TYPES | _KOTLIN_DEFAULT_TYPES | _SCALA_DEFAULT_TYPES,
         may_link=may_link,
     )
+
+
+def _in_own_sources(declaring: tuple[str, ...], path: str) -> tuple[str, ...]:
+    """*declaring* narrowed to the one file *path* is compiled with, when that settles it.
+
+    One compilation holds one type of a name, so two files declaring it sit in
+    different source roots (a Java and a Kotlin version of a sample, the same
+    class in two modules), and a file means the one in its own root, else the
+    one in its own module.
+    """
+    files = set(declaring)
+    if len(files) < 2:
+        return declaring
+    for scope in (path.rpartition("/")[0], path.partition("/src/")[0]):
+        own = [f for f in files if f.startswith(f"{scope}/")]
+        if own:
+            return (own[0],) if len(own) == 1 else declaring
+    return declaring
 
 
 def _transitive_deps_fn(
