@@ -19,6 +19,8 @@ from repowise.server.routers import workspace
 
 
 def _write_edges(ws_root: Path, *pairs: tuple[str, str]) -> None:
+    """Co-change pairs, with a summary for each repository they name, as a
+    workspace update writes them."""
     path = ws_root / WORKSPACE_DATA_DIR / "cross_repo_edges.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     co_changes = [
@@ -32,7 +34,9 @@ def _write_edges(ws_root: Path, *pairs: tuple[str, str]) -> None:
         }
         for source, target in pairs
     ]
-    path.write_text(json.dumps({"version": 2, "co_changes": co_changes}), encoding="utf-8")
+    summaries = {repo: {} for pair in pairs for repo in pair}
+    payload = {"version": 2, "co_changes": co_changes, "repo_summaries": summaries}
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _serve(ws_root: Path) -> FastAPI:
@@ -91,10 +95,20 @@ async def test_a_member_added_before_the_restart_keeps_the_old_map(ws_root: Path
     assert await _co_change_repos(app) == [("api", "web")]
 
 
+async def test_files_naming_an_unloaded_member_keep_the_old_map(ws_root: Path) -> None:
+    """The workspace file lists the loaded members again, but the files were
+    rebuilt while it listed one more."""
+    app = _serve(ws_root)
+
+    _write_edges(ws_root, ("api", "billing"))
+
+    assert await _co_change_repos(app) == [("api", "web")]
+
+
 async def test_unchanged_files_are_not_reread(ws_root: Path, monkeypatch) -> None:
     enricher = CrossRepoEnricher.for_workspace(ws_root)
     registry = RepoRegistry(workspace_root=ws_root, ws_config=WorkspaceConfig.load(ws_root))
-    monkeypatch.setattr(enricher, "reload", lambda: pytest.fail("reloaded unchanged files"))
+    monkeypatch.setattr(enricher, "read_again", lambda: pytest.fail("reread unchanged files"))
 
     await _enrichment.reload_if_changed(enricher, registry)
 

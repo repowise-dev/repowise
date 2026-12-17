@@ -493,8 +493,7 @@ class CrossRepoEnricher:
         Call after cross-repo analysis writes new data so the running
         server serves fresh results without a restart.
         """
-        self._reset()
-        self._load_all()
+        self.adopt(self.read_again())
 
         _log.info(
             "Cross-repo enricher reloaded: %d co-change edges, %d package deps, %d contract links",
@@ -502,6 +501,24 @@ class CrossRepoEnricher:
             len(self._package_deps),
             len(self._contract_links),
         )
+
+    def read_again(self) -> CrossRepoEnricher:
+        """A new enricher over this one's files, read now. Safe off the event loop."""
+        return type(self)(
+            self._data_path,
+            contracts_path=self._contracts_path,
+            system_graph_path=self._system_graph_path,
+            breaking_changes_path=self._breaking_changes_path,
+            conformance_path=self._conformance_path,
+        )
+
+    def adopt(self, fresh: CrossRepoEnricher) -> None:
+        """Serve *fresh*'s data from this object, which callers already hold.
+
+        One step with no await, so a request on the event loop sees the old data
+        or the new, never a mix of the two.
+        """
+        vars(self).update(vars(fresh))
 
     @property
     def repos(self) -> set[str]:
@@ -886,10 +903,29 @@ class CrossRepoEnricher:
         }
 
 
-async def reload_enricher(enricher: CrossRepoEnricher) -> None:
-    """Re-read *enricher*'s artifacts, and drop the test-impact indexes built
-    against the contract map they replace."""
-    enricher.reload()
+async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
+    """Re-read *enricher*'s artifacts off the event loop and serve them, then drop
+    the test-impact indexes built against the contract map they replace.
+
+    Keeps the data it has when the new data names a repository that is neither
+    a member *registry* loaded nor one the current data names, so a member added
+    since start is taken in by a restart, never here. That also holds when the
+    workspace file lists the old members again but the files still name the new one.
+    """
+    if registry is None:
+        return
+    fresh = await asyncio.to_thread(enricher.read_again)
+    unloaded = fresh.repos - set(registry.get_all_aliases()) - enricher.repos
+    if unloaded:
+        _log.info(
+            "Cross-repo data names repositories this server did not load (%s); "
+            "it is served after a restart",
+            ", ".join(sorted(unloaded)),
+        )
+        # Not read again until the files change once more.
+        enricher._loaded_signature = fresh._loaded_signature
+        return
+    enricher.adopt(fresh)
     from repowise.server.mcp_server._test_impact import close_test_impact_indexes
 
     await close_test_impact_indexes()
@@ -898,10 +934,7 @@ async def reload_enricher(enricher: CrossRepoEnricher) -> None:
 async def reload_if_changed(enricher: CrossRepoEnricher | None, registry: Any) -> None:
     """Reload *enricher* when its artifacts changed on disk, as when a worker in
     another container rebuilds them, while the workspace file lists exactly the
-    members *registry* loaded.
-
-    A member added since start is taken in by a restart, never here, so data
-    about it never reaches a caller whose access was checked against the old list.
+    members *registry* loaded (see :func:`reload_enricher`).
     """
     if enricher is None or registry is None or not enricher.changed_on_disk():
         return
@@ -914,4 +947,4 @@ async def reload_if_changed(enricher: CrossRepoEnricher | None, registry: Any) -
     if not unchanged:
         _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
         return
-    await reload_enricher(enricher)
+    await reload_enricher(enricher, registry)

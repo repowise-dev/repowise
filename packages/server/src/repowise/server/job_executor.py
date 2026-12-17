@@ -901,6 +901,6 @@ async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
         if enricher is not None and hasattr(enricher, "reload"):
             from repowise.server.mcp_server._enrichment import reload_enricher
 
-            await reload_enricher(enricher)
+            await reload_enricher(enricher, getattr(app_state, "repo_registry", None))
     except Exception:
         logger.debug("enricher_reload_failed", job_id=job_id, exc_info=True)
