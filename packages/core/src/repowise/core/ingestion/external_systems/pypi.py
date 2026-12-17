@@ -36,7 +36,7 @@ _REQ_LINE = re.compile(
     (?P<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*)
     (?:\[[^\]]*\])?
     \s*
-    (?P<spec>[^;#\s]*)
+    (?P<spec>[^;#]*)
     """,
     re.VERBOSE,
 )
@@ -156,6 +156,14 @@ def _parse_requirements(
     return records
 
 
+def _clean_spec(raw: str) -> str | None:
+    """Normalize a PEP 508 version specifier, dropping pip options and direct URLs."""
+    spec = re.split(r"\s--", raw.strip(), maxsplit=1)[0].strip()
+    if not spec or spec.startswith("@"):
+        return None
+    return re.sub(r"\s+", "", spec) or None
+
+
 def _add_pep508(
     records: list[ExternalSystemRecord],
     seen: set[str],
@@ -172,7 +180,7 @@ def _add_pep508(
     name = match.group("name").strip()
     if not name:
         return
-    version = match.group("spec").strip() or None
+    version = _clean_spec(match.group("spec"))
     _add_simple(records, seen, name, version, declared_in, is_dev=is_dev)
 
 

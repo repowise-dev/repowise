@@ -171,3 +171,36 @@ def test_uv_workspace_members_not_external(tmp_path):
         '[project]\nname = "app_core"\ndependencies = ["app"]\n', encoding="utf-8"
     )
     assert {r.name for r in extract_external_systems(tmp_path)} == {"httpx"}
+
+
+def test_spaced_version_specifiers_markers_options_and_urls(tmp_path):
+    _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = [
+    "requests >= 2.31",
+    "httpx>=0.27",
+    "rich >=13, <15",
+    "uvicorn[standard] >= 0.30 ; python_version >= '3.11'",
+    "mylib @ https://example.com/mylib.whl",
+    "plainpkg",
+]
+""",
+    )
+    _write(
+        tmp_path,
+        "requirements.txt",
+        "django == 4.2.1 --hash=sha256:abc123 # inline comment\n",
+    )
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records[("requests", "pyproject.toml")] == ">=2.31"
+    assert records[("httpx", "pyproject.toml")] == ">=0.27"
+    assert records[("rich", "pyproject.toml")] == ">=13,<15"
+    assert records[("uvicorn", "pyproject.toml")] == ">=0.30"
+    assert records[("mylib", "pyproject.toml")] is None
+    assert records[("plainpkg", "pyproject.toml")] is None
+    assert records[("django", "requirements.txt")] == "==4.2.1"
