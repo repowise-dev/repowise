@@ -528,11 +528,18 @@ class TestSurfaceScope:
 # ---------------------------------------------------------------------------
 
 DEPLOYS = "<distributionManagement></distributionManagement>"
+SKIPS = (
+    "<build><plugins><plugin><artifactId>maven-deploy-plugin</artifactId>"
+    "<configuration><skip>true</skip></configuration></plugin></plugins></build>"
+)
 CHARGE = "public String charge(String id) { return id; }"
 
 
-def _pom(artifact: str, extra: str = "", parent: str = "") -> str:
-    group = f"<parent><groupId>com.acme</groupId><artifactId>{parent}</artifactId></parent>"
+def _pom(artifact: str, extra: str = "", parent: str = "", at: str = "../pom.xml") -> str:
+    group = (
+        f"<parent><groupId>com.acme</groupId><artifactId>{parent}</artifactId>"
+        f"<relativePath>{at}</relativePath></parent>"
+    )
     own = group if parent else "<groupId>com.acme</groupId>"
     return f"<project>{own}<artifactId>{artifact}</artifactId>{extra}</project>"
 
@@ -753,8 +760,28 @@ class TestJvmModules:
                 {"com.acme:b": "b/pom.xml"},
                 "code_unsupported_ecosystem",
             ),
+            (
+                {
+                    "pom.xml": _pom("a", DEPLOYS + SKIPS, "parent", "build/pom.xml"),
+                    "build/pom.xml": _pom("parent", SKIPS),
+                },
+                {},
+                "code_unpublished_manifest",
+            ),
+            (
+                {
+                    "a/pom.xml": _pom("a", DEPLOYS + SKIPS, "parent", "../b/parent.xml"),
+                    "b/parent.xml": _pom("parent", SKIPS),
+                    "b/pom.xml": _pom("b", DEPLOYS),
+                },
+                {"com.acme:b": "b/pom.xml"},
+                "code_unpublished_manifest",
+            ),
         ],
-        ids=["deploys", "gradle", "deep", "outside-the-root-build", "does-not", "open-name", "module-info"],
+        ids=[
+            "deploys", "gradle", "deep", "outside-the-root-build", "does-not", "open-name", "module-info",
+            "skips-below-an-output-dir", "skips-beside-another-module",
+        ],
     )
     def test_a_module_that_deploys_is_published_under_the_name_its_build_gives(
         self, tmp_path: Path, files: dict[str, str], published: dict[str, str], counted: str | None

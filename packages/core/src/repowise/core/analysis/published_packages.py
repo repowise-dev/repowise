@@ -30,7 +30,13 @@ What counts as published, per ecosystem:
   an OSS release parent); a Gradle module that applies a publishing plugin,
   itself or through a convention plugin of the build (``buildSrc``,
   ``build-logic``) that applies one.
-  A war, a Spring Boot or an ``application`` module is an app.
+  A war, a Spring Boot or an ``application`` module is an app. A Maven module
+  whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
+  can undo the skip: an ``<execution>``, a ``combine`` attribute, a profile,
+  nexus-staging or central-publishing, but no other upload plugin. A plugin is
+  matched by ``artifactId`` alone. ``maven.deploy.skip`` true in its own pom
+  decides alone. Not seen: what ``.mvn/maven.config`` or a parent pom outside the
+  repository sets or undoes, and a skip named only in a parent that is no module.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
 - TypeScript/JavaScript: a ``package.json`` that is not ``private`` and
@@ -540,6 +546,8 @@ _MAVEN_DEPLOYS = (
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
 _MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
+#: The Maven model is loaded only where the pom of a module names one of these.
+_MAVEN_DEPLOY_SETTINGS = ("maven-deploy-plugin", "maven.deploy.skip")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -564,6 +572,8 @@ class _Build:
     #: Publishes through a convention plugin, which covers this module only:
     #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
     publishes_itself: bool = False
+    #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
+    names_deploy: bool = False
 
 
 def _pom(text: str) -> _Build:
@@ -587,6 +597,7 @@ def _pom(text: str) -> _Build:
             packaging != "pom"
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
+        names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
     )
 
 
@@ -763,10 +774,22 @@ def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]
     return gradle, poms
 
 
+def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, None]:
+    from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
+
+    if not any(build.names_deploy for build in poms.values()):
+        return {}
+    root = Path(facts.repo_root or ".")
+    projects = load_maven_reactor(root, [root / d / "pom.xml" for d in poms]).projects
+    # The model also loads parents that are no module here: in an output dir, or under another name.
+    skipping = {p.manifest for p in projects if p.skips_deploy}
+    return {d: None for d in poms if _join(d, "pom.xml") in skipping}
+
+
 def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
     gradle, poms = _jvm_builds(facts)
-    return {**_publishing(gradle), **_publishing(poms)}
+    return {**_publishing(gradle), **_publishing(poms), **_deploy_skipped(facts, poms)}
 
 
 def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
