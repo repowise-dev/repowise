@@ -176,7 +176,7 @@ contracts:
     - "generated/**"
 ```
 
-Test trees and test-named files are skipped, since a route or topic that exists only in a test is a fixture. Spec files such as `openapi.yaml` and `.proto` are always scanned. Calls to a third-party host (Stripe, Formspree, ...) or through a base variable that names a well-known service (`${SUPABASE_URL}/rest/v1/...`) are not matched and show under the `external_host` diagnostics reason, unless the workspace maps that host or variable to one of its repos.
+Test trees and test-named files are skipped, since a route or topic that exists only in a test is a fixture. Spec files such as `openapi.yaml` and `.proto` are always scanned. Calls to a third-party host (Stripe, Formspree, ...) or through a base variable that names a well-known service (`${SUPABASE_URL}/rest/v1/...`) are not matched and show under the `external_host` diagnostics reason, unless the workspace maps that host or variable to one of its repos. A public host no config maps reads as a workspace repo when its calls hit at least three distinct routes of that repo, at least half of the host's distinct calls, and no other repo serves as many. A frontend that names its backend by `https://api.example.com` links to it this way.
 
 **MassTransit.** A message is routed by its .NET type, so its contract id is `topic::<namespace>:<type>` (lowercased). A type counts as a message only when it is declared in a project under a directory matching `contracts.contract_project_pattern` (the default matches `Contracts` and `<Prefix>.Contracts`), in any repo of the workspace. Changing the pattern, or adding or removing a message type, re-extracts every repo.
 
