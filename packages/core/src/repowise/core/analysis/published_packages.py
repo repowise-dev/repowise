@@ -49,6 +49,7 @@ import json
 import re
 import shlex
 import tomllib
+from collections import ChainMap
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -141,7 +142,10 @@ def _ships(project: Any, rel: str, root: Path, packed: frozenset[Path], shared: 
     if keeps_api_baseline(project.project_dir):
         return True
     props = _shared_build_file(project, root, shared, _BUILD_PROPS)
-    opted_in = props is not None and (props.is_packable or props.generate_package_on_build)
+    opted_in = props is not None and any(
+        props.properties.get(key, "").lower() == "true"
+        for key in ("ispackable", "generatepackageonbuild")
+    )
     if not opted_in and project.path.resolve() not in packed:
         return False
     return _packed_library(project, rel, root, shared)
@@ -160,7 +164,7 @@ _BUILD_DIRS = ("build", "eng", "ci", ".azure", ".pipelines")
 _SCRIPT_SUFFIXES = frozenset({".yml", ".yaml", ".ps1", ".sh", ".cmd", ".bat", ".cake"})
 #: ``dotnet pack``, or a ``dotnet build`` that generates packages on the way.
 _DOTNET_PACK = re.compile(
-    r"\bdotnet\s+(?:pack\b|build\b(?=.*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
+    r"\bdotnet\s+(?:pack\b|build\b(?=[^#\n]*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
 )
 #: A line that only talks about a command: a comment, one that prints it, or a
 #: workflow step's title (``- name: dotnet pack``).
@@ -179,7 +183,7 @@ _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 #: ``SLN=All.sln``, ``solution: All.sln``.
 _ASSIGNMENT = re.compile(
     r"^[ \t]*(?:\$|set[ \t]+|export[ \t]+)?([A-Za-z_]\w*)[ \t]*[:=][ \t]*(.+?)[ \t]*$",
-    re.IGNORECASE | re.MULTILINE,
+    re.IGNORECASE,
 )
 _QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
 #: A variable reference: ``${name}``, ``$(name)``, ``%name%``, ``$name``.
@@ -237,33 +241,38 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     comment, a printed command (``echo``, ``Write-Host``) or a workflow step's
     title is not a run, judged only within the command the match belongs to:
     ``echo building && dotnet pack`` runs it. A variable the same file assigns
-    a literal (``$sln = "All.sln"``) is replaced by its value, and a workflow
-    expression (``${{ ... }}``) is kept as one word.
+    a literal (``$sln = "All.sln"``) is replaced by the value it last held above
+    the command, else by its last value in the file (a function defined above
+    the assignment). A workflow expression (``${{ ... }}``) is kept as one word.
+    Ceiling: a value computed at run time, or assigned in another file, stays unknown.
     """
     for text in _build_scripts(root):
-        variables = _literal_variables(text)
-        for line in _CONTINUATION.sub(" ", text).splitlines():
+        lines = _CONTINUATION.sub(" ", text).splitlines()
+        assignments = [_literal_assignment(line) for line in lines]
+        later = dict(a for a in assignments if a is not None)
+        held: dict[str, str] = {}
+        for line, assignment in zip(lines, assignments, strict=True):
+            if assignment is not None:
+                held[assignment[0]] = assignment[1]
             match = command.search(line)
             if match is None or _NOT_RUN.search(
                 _COMMAND_SEPARATOR.split(line[: match.start()])[-1]
             ):
                 continue
-            yield _bind(_EXPRESSION.sub("{{expression}}", match.group(1)), variables)
+            arguments = _EXPRESSION.sub("{{expression}}", match.group(1))
+            yield _bind(arguments, ChainMap(held, later))
 
 
-def _literal_variables(text: str) -> dict[str, str]:
-    """``{name: value}`` for each variable *text* assigns one literal word, the last one winning.
-
-    Ceiling: a value computed at run time, or assigned in another file, stays unknown.
-    """
-    out: dict[str, str] = {}
-    for match in _ASSIGNMENT.finditer(text):
-        value = match.group(2)
-        quoted = _QUOTED.findall(value)
-        word = (quoted[-1][0] or quoted[-1][1]) if quoted else value
-        if word and not re.search(r"[\s$%]", word):
-            out[match.group(1).casefold()] = word
-    return out
+def _literal_assignment(line: str) -> tuple[str, str] | None:
+    """``(name, value)`` when *line* assigns a variable one literal word, else None."""
+    match = _ASSIGNMENT.match(line)
+    if match is None:
+        return None
+    quoted = _QUOTED.findall(match.group(2))
+    word = (quoted[-1][0] or quoted[-1][1]) if quoted else match.group(2)
+    if not word or re.search(r"[\s$%]", word):
+        return None
+    return match.group(1).casefold(), word
 
 
 def _bind(arguments: str, variables: Mapping[str, str]) -> str:
@@ -317,7 +326,7 @@ def _subdirs(folder: Path) -> list[Path]:
 
 
 #: A Nuke build that takes the packing component, which packs the build's solution.
-_NUKE_PACK = re.compile(r"\bIPack\b")
+_NUKE_PACK = re.compile(r"\bclass\s+\w+\s*:[^{;]*\bIPack\b")
 #: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
 _CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
 #: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
@@ -370,26 +379,34 @@ def _nuke_solution(root: Path) -> str | None:
 
 
 _NUSPEC_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>", re.IGNORECASE)
-_NUSPEC_ASSEMBLY = re.compile(r"<file\b[^>]*\bsrc\s*=\s*\"([^\"]+)\.dll\"", re.IGNORECASE)
+_NUSPEC_FILE = re.compile(r"<file\b[^>]*>", re.IGNORECASE)
+_NUSPEC_ATTRIBUTE = re.compile(r"\b(src|target)\s*=\s*\"([^\"]*)\"", re.IGNORECASE)
+#: A tool or template package: what it ships is a program or project templates, not an API.
+_NUSPEC_NOT_LIBRARY = re.compile(
+    r"<packageType\b[^>]*\bname\s*=\s*\"(?:DotnetTool|Template)\"", re.IGNORECASE
+)
 
 
 def _nuspec_names(facts: BuildFacts) -> set[str]:
-    """The package ids and assembly names the repository's ``.nuspec`` files ship, casefolded.
-
-    A nuspec named after its package (``Lib.nuspec``) counts by its file name too.
-    """
+    """The package ids and library assembly names the repository's ``.nuspec`` files ship, casefolded."""
     names: set[str] = set()
     for rel_dir, files in facts.tree.items():
         for name in files:
-            if not name.lower().endswith(".nuspec"):
-                continue
-            text = facts.read(rel_dir, name) or ""
-            names.add(name[: -len(".nuspec")].casefold())
-            names.update(found.casefold() for found in _NUSPEC_ID.findall(text))
-            names.update(
-                PurePosixPath(found.replace("\\", "/")).name.casefold()
-                for found in _NUSPEC_ASSEMBLY.findall(text)
-            )
+            if name.lower().endswith(".nuspec"):
+                names |= _nuspec_ships(name[: -len(".nuspec")], facts.read(rel_dir, name) or "")
+    return names
+
+
+def _nuspec_ships(stem: str, text: str) -> set[str]:
+    """What one nuspec ships: its id, its file name, and the assemblies it puts in ``lib/`` or ``ref/``."""
+    if _NUSPEC_NOT_LIBRARY.search(text):
+        return set()
+    names = {stem.casefold(), *(found.casefold() for found in _NUSPEC_ID.findall(text))}
+    for element in _NUSPEC_FILE.findall(text):
+        attributes = {k.lower(): v.replace("\\", "/") for k, v in _NUSPEC_ATTRIBUTE.findall(element)}
+        source, target = attributes.get("src", ""), attributes.get("target", "lib")
+        if source.lower().endswith(".dll") and target.lower().startswith(("lib", "ref")):
+            names.add(PurePosixPath(source).stem.casefold())
     return names
 
 
@@ -499,7 +516,8 @@ def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
 
     if project.is_test_project or not _packable(project, root, cache):
         return False
-    if project.sdk.lower().startswith(_UNPACKED_SDKS) or _tool_or_template(project):
+    shared = _shared_build_file(project, root, cache, _BUILD_PROPS)
+    if project.sdk.lower().startswith(_UNPACKED_SDKS) or _tool_or_template(project, shared):
         return False
     try:
         if is_test_project_csproj(project.path.read_text(encoding="utf-8-sig", errors="replace")):
@@ -510,9 +528,12 @@ def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
     return unscored_origin(file, root) == "production"
 
 
-def _tool_or_template(project: Any) -> bool:
-    """A ``PackAsTool`` project ships a program and a ``Template`` package ships project templates."""
-    properties = project.properties
+def _tool_or_template(project: Any, shared: Any) -> bool:
+    """A ``PackAsTool`` project ships a program and a ``Template`` package ships project templates.
+
+    Read from the project, else from the *shared* ``Directory.Build.props`` it inherits.
+    """
+    properties = {**(shared.properties if shared is not None else {}), **project.properties}
     return (
         properties.get("packastool", "").lower() == "true"
         or "template" in properties.get("packagetype", "").lower()

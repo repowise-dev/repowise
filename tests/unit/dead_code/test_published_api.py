@@ -400,13 +400,84 @@ def test_a_nuspec_ships_the_project_whose_assembly_it_packs(tmp_path: Path) -> N
     ) == [True, True, False]
 
 
+def test_a_conditioned_is_packable_in_the_shared_build_file_is_no_opt_in(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "src/Directory.Build.props": (
+                "<Project><PropertyGroup><IsPackable Condition=\"'$(Configuration)' == 'Publish'\">"
+                "true</IsPackable></PropertyGroup></Project>"
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_variable_holds_the_value_assigned_above_the_command(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.sh": (
+                "PROJECT=src/Cli/Cli.csproj\ndotnet pack \"$PROJECT\"\n"
+                "PROJECT=src/Lib/Lib.csproj\ndotnet build \"$PROJECT\"\n"
+            )
+        },
+    )
+    _project(tmp_path, "src/Cli/Cli.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Cli/Api.cs", "src/Lib/Api.cs") == [True, False]
+
+
+def test_pack_words_outside_a_build_pack_nothing(tmp_path: Path) -> None:
+    """An ``IPack`` that is no Nuke build's base, a commented build property."""
+    _write(
+        tmp_path,
+        {
+            "build/IPack.cs": "public interface IPack { }\n",
+            "build/ci.yml": "steps:\n  - script: dotnet build All.sln # -p:GeneratePackageOnBuild=true\n",
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_tool_nuspec_ships_no_library(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "Tool.nuspec": (
+                '<package><metadata><id>Acme.Tool</id></metadata><files>'
+                '<file src="bin/Internal.dll" target="tools/net8.0/any" /></files></package>'
+            ),
+            "Cli.nuspec": (
+                '<package><metadata><id>Internal</id><packageTypes>'
+                '<packageType name="DotnetTool" /></packageTypes></metadata></package>'
+            ),
+        },
+    )
+    _project(tmp_path, "src/Internal/Internal.csproj")
+    assert _held(tmp_path, "src/Internal/Api.cs") == [False]
+
+
 def test_a_packed_tool_or_template_ships_no_library(tmp_path: Path) -> None:
     """A repository that packs only its CLI tool and its templates keeps its app code reported."""
     _workflow(tmp_path, "dotnet pack All.sln")
     _project(tmp_path, "src/Cli/Cli.csproj", "<PackAsTool>true</PackAsTool>")
     _project(tmp_path, "templates/Templates.csproj", "<PackageType>Template</PackageType>")
-    _solution(tmp_path, "All.sln", "src\\Cli\\Cli.csproj", "templates\\Templates.csproj")
-    assert _held(tmp_path, "src/Cli/Options.cs", "templates/Content/Thing.cs") == [False, False]
+    _props(tmp_path, "packs/Directory.Build.props", "<PackageType>Template</PackageType>")
+    _project(tmp_path, "packs/Web/Web.csproj")
+    _solution(
+        tmp_path,
+        "All.sln",
+        "src\\Cli\\Cli.csproj",
+        "templates\\Templates.csproj",
+        "packs\\Web\\Web.csproj",
+    )
+    assert _held(
+        tmp_path, "src/Cli/Options.cs", "templates/Content/Thing.cs", "packs/Web/Thing.cs"
+    ) == [False, False, False]
 
 
 # --- Other ecosystems: one rule table, read from each build's own manifest ---
