@@ -438,17 +438,21 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
         "      responses:\n        '204': {description: ok}\n"
         "    post:\n      operationId: addOwner\n"
         "      responses:\n        '204': {description: ok}\n"
+        "    put:\n      operationId: getOwner\n      tags: [owner-v2]\n"
+        "      responses:\n        '204': {description: ok}\n"
     )
     rows = OpenApiExtractor().extract(Path("."), "api", files=[("openapi.yaml", ".yaml", text)])
     index = await make_repo_index(
         tmp_path,
         {
-            controller: [method("listOwners", controller)],
+            controller: [method("listOwners", controller), method("getOwner", controller)],
+            "src/main/java/Pet.java": [method("getOwner", "src/main/java/Pet.java")],
             "src/main/java/Other.java": [
                 method("addOwner", "src/main/java/Other.java"),
                 method("addOwner", "src/main/java/Again.java"),
             ],
         },
+        external_edges=[(controller, "external:org.acme.api.OwnerV2Api", ["OwnerV2Api"])],
     )
     try:
         bind_symbol_ids(rows, index)
@@ -456,7 +460,11 @@ async def test_a_spec_operation_binds_to_the_one_method_named_by_its_operation_i
         await index.close()
 
     by_method = {row.contract_id.split("::")[1]: row.symbol_id for row in rows}
-    assert by_method == {"GET": f"{controller}::OwnerRestController::listOwners", "POST": None}
+    assert by_method == {
+        "GET": f"{controller}::OwnerRestController::listOwners",
+        "POST": None,  # two methods share the name and no tag says which
+        "PUT": f"{controller}::OwnerRestController::getOwner",  # the OwnerV2Api importer
+    }
 
 
 def test_malformed_union_and_excessive_parse_depth_become_diagnostics() -> None:

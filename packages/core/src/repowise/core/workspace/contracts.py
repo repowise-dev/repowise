@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
-    from repowise.core.workspace.repo_index import RepoIndex, WorkspaceIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
 _log = logging.getLogger("repowise.workspace.contracts")
@@ -368,6 +368,27 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+def _implementing(
+    index: RepoIndex, handler: str, meta: dict[str, Any]
+) -> IndexedSymbol | None:
+    """The one *handler* in a file importing the interface ``meta`` names, else None.
+
+    An OpenAPI operation's ``operationId`` is often also a model or service
+    method name (``getOwner`` on ``Pet`` and on the controller); the
+    controller is the one importing the generated ``OwnersApi`` it implements.
+    """
+    interface = meta.get("handler_interface")
+    if not interface:
+        return None
+    files = {
+        edge.source_file
+        for edge in index.external_import_edges()
+        if interface in edge.imported_names or edge.external_name.rsplit(".", 1)[-1] == interface
+    }
+    found = [s for s in index.symbols_named(handler) if s.file_path in files]
+    return found[0] if len(found) == 1 else None
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -395,7 +416,7 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = index.symbol_named(handler)
+            symbol = index.symbol_named(handler) or _implementing(index, handler, meta)
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:

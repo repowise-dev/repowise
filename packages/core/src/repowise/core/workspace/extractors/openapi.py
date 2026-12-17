@@ -36,6 +36,8 @@ OPENAPI_SCHEMA_SOURCE = "openapi"
 OPENAPI_COMPARISON_KEY = "openapi-wire-v1"
 OPENAPI_EXTRACTION_LAYER = "openapi"
 _SPEC_PATH_KEY = "openapi_path"
+#: The generated interface an operation's handler implements (``OwnersApi``).
+HANDLER_INTERFACE_KEY = "handler_interface"
 
 _EXTENSIONS = frozenset({".json", ".yaml", ".yml"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
@@ -608,13 +610,21 @@ def _handler(operation: Mapping[str, Any]) -> dict[str, str]:
     Generated server stubs (openapi-generator's Spring, ASP.NET and others)
     declare each operation as a method named after its ``operationId``, which
     the hand-written controller implements. The spec carries no code, so the
-    name is how the route reaches the method serving it; the binder takes it
-    only when one symbol in the repo has that name.
+    name is how the route reaches the method serving it. The binder takes it
+    when one symbol in the repo has that name, or one in a file importing the
+    interface the generator names after the operation's tag (``OwnersApi``).
     """
     operation_id = operation.get("operationId")
-    if isinstance(operation_id, str) and _IDENTIFIER_RE.fullmatch(operation_id):
-        return {"handler": operation_id}
-    return {}
+    if not isinstance(operation_id, str) or not _IDENTIFIER_RE.fullmatch(operation_id):
+        return {}
+    out = {"handler": operation_id}
+    tags = operation.get("tags")
+    if isinstance(tags, list) and tags and isinstance(tags[0], str):
+        # The generators name the interface after the first tag: `pet-v2` is `PetV2Api`.
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", tags[0]) if w]
+        if words:
+            out[HANDLER_INTERFACE_KEY] = "".join(w[0].upper() + w[1:] for w in words) + "Api"
+    return out
 
 
 def _operation_contract(
