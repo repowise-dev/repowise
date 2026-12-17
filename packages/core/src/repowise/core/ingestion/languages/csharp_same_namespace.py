@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ..cohesion import SAME_NAMESPACE_HINT
 from ..resolvers.dotnet.namespace_map import (
+    STRING_OR_COMMENT_PATTERN,
     declared_namespaces,
     enclosing_namespaces,
     namespace_positions,
@@ -141,6 +142,13 @@ _QUALIFIED_HINT = "qualified_name"
 #: A dotted name that is not the tail of a member access or of an alias
 #: (``x.A.B``, ``Alias::A.B``): ``Ns.Type``, ``global::Ns.Type``, with any
 #: member read after it (``Ns.Type.Value``).
+#: A ``namespace X.Y`` declaration or a plain ``using X.Y;`` line: it names a
+#: namespace, never a type, though its prefix may be both. ``using static`` and
+#: an alias do name a type, so they still bind.
+_DIRECTIVE_RE = re.compile(r"[ \t]*(?:namespace|(?:global[ \t]+)?using)[ \t]+[\w.]+[ \t]*[;{\r\n]")
+
+_STRING_OR_COMMENT_RE = re.compile(STRING_OR_COMMENT_PATTERN, re.DOTALL)
+
 _QUALIFIED_RE = re.compile(r"(?<![\w.:])(global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
 
 
@@ -191,8 +199,10 @@ class _QualifiedNames:
     inside ``Acme.Backends`` is ``Acme.Proprietary.Loader.X`` even when
     ``Acme.Backends`` declares an ``X`` of its own. The file's usings and
     aliases bring names in at the global level only, after its namespaces.
-    Ceiling: a ``using`` inside a namespace block counts at file level, and a
-    using of a namespace the repository does not declare is not seen.
+    Ceiling: a ``using`` inside a namespace block counts at file level, a
+    using of a namespace the repository does not declare is not seen, and a
+    member of the enclosing type (a ``Models`` property before
+    ``Models.Order``) is not checked before the namespaces.
     """
 
     def __init__(self, ns_types: dict[str, dict[str, list[str]]]) -> None:
@@ -241,11 +251,16 @@ def _qualified_refs(
     starts = [start for start, _ in positions]
     found: dict[str, tuple[list[str], str]] = {}
     spans: list[tuple[int, int]] = []
-    for match in _QUALIFIED_RE.finditer(text):
+    for match in _QUALIFIED_RE.finditer(_without_comments(text)):
+        if _DIRECTIVE_RE.match(text, text.rfind("\n", 0, match.start()) + 1):
+            continue
         segments = match.group(2).split(".")
         at = bisect_right(starts, match.start())
         own = positions[at - 1][1] if at else ""
-        bound = names.bind(segments, [""] if match.group(1) else enclosing_namespaces(own), imported)
+        if match.group(1):  # ``global::`` skips the namespaces around and the usings
+            bound = names.bind(segments, [""], frozenset())
+        else:
+            bound = names.bind(segments, enclosing_namespaces(own), imported)
         if bound is None:
             continue
         namespace, name, used = bound
@@ -257,6 +272,16 @@ def _qualified_refs(
             if name not in listed:
                 listed.append(name)
     return found, _blank(text, spans)
+
+
+def _without_comments(text: str) -> str:
+    """*text* with each comment blanked to spaces of its length; strings kept,
+    since ``Type.GetType("Ns.Type")`` is a use and a doc comment is not."""
+    if "/" not in text:
+        return text
+    return _STRING_OR_COMMENT_RE.sub(
+        lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)), text
+    )
 
 
 def _blank(text: str, spans: list[tuple[int, int]]) -> str:

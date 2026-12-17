@@ -379,3 +379,67 @@ class TestQualifiedNames:
         g = _graph_for(texts)
         assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 1
         assert g["src/Svc.cs"]["src/Order.cs"]["hint_source"] == "same_namespace"
+
+    def test_namespace_and_using_lines_name_no_type(self) -> None:
+        # ``Acme.Orders`` is a namespace here, though ``Acme`` declares a type ``Orders``.
+        texts = {
+            "src/Orders.cs": "namespace Acme;\npublic class Orders {}\n",
+            "src/Orders/Line.cs": (
+                "using Acme.Orders;\nnamespace Acme.Orders;\npublic class Line {}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert not g.has_edge("src/Orders/Line.cs", "src/Orders.cs")
+
+    def test_using_static_and_alias_name_a_type(self) -> None:
+        texts = {
+            "src/Core/Widget.cs": "namespace Acme.Core;\npublic static class Widget {}\n",
+            "src/Core/Gadget.cs": "namespace Acme.Core;\npublic class Gadget {}\n",
+            "src/Web/Page.cs": (
+                "using static Acme.Core.Widget;\nusing G = Acme.Core.Gadget;\n"
+                "namespace Acme.Web;\npublic class Page {}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Web/Page.cs", "src/Core/Widget.cs")
+        assert g.has_edge("src/Web/Page.cs", "src/Core/Gadget.cs")
+
+    def test_comment_names_no_type_but_a_string_does(self) -> None:
+        texts = {
+            "src/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
+            "src/Core/Gadget.cs": "namespace Acme.Core;\npublic class Gadget {}\n",
+            "src/Web/Page.cs": (
+                "namespace Acme.Web;\n/// <see cref=\"Acme.Core.Widget\"/>\n"
+                "public class Page { object t = Type.GetType(\"Acme.Core.Gadget\"); }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert not g.has_edge("src/Web/Page.cs", "src/Core/Widget.cs")
+        assert g.has_edge("src/Web/Page.cs", "src/Core/Gadget.cs")
+
+    def test_member_chain_binds_nothing(self) -> None:
+        texts = {
+            "src/Core/Widget.cs": "namespace Acme.Core;\npublic class Widget {}\n",
+            "src/Web/Page.cs": (
+                "namespace Acme.Web;\npublic class Page { object M(dynamic x) => x.Acme.Core.Widget; }\n"
+            ),
+        }
+        g = _graph_for(texts)
+        assert resolve_csharp_same_namespace_refs(g, None, texts, None) == 0
+
+    def test_each_namespace_block_looks_up_from_its_own_namespace(self) -> None:
+        texts = {
+            "src/A/Core/Widget.cs": "namespace A.Core;\npublic class Widget {}\n",
+            "src/B/Core/Widget.cs": "namespace B.Core;\npublic class Widget {}\n",
+            "src/Both.cs": (
+                "namespace A.Web\n{\n  class P { Core.Widget w; }\n}\n"
+                "namespace B.Web\n{\n  class Q { Core.Widget w; }\n}\n"
+            ),
+        }
+        g = _graph_for(texts)
+        resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert g.has_edge("src/Both.cs", "src/A/Core/Widget.cs")
+        assert g.has_edge("src/Both.cs", "src/B/Core/Widget.cs")
