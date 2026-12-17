@@ -23,6 +23,7 @@ from repowise.server.auth import (
     get_authenticator,
 )
 from repowise.server.deps import auth_is_open
+from repowise.server.scheduler import external_indexer
 from repowise.server.schemas import WebhookResponse
 
 logger = logging.getLogger(__name__)
@@ -301,7 +302,8 @@ async def _sync_on_push(
 
     The session and its factory are the matched repository's own, so the job
     row lands where the executor will look for it. A push to any other branch
-    is stored as an event and does nothing else.
+    is stored as an event and does nothing else, and so is every push while
+    another process keeps the index current (``REPOWISE_EXTERNAL_INDEXER``).
     """
     ref = payload.get("ref", "")
     if not ref.startswith("refs/heads/"):
@@ -311,6 +313,8 @@ async def _sync_on_push(
         return
 
     _require_repo_in_scope(principal, repo)
+    if external_indexer():
+        return
     job = await crud.upsert_generation_job(
         session,
         repository_id=repo.id,

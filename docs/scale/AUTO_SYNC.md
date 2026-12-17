@@ -167,6 +167,12 @@ While `repowise serve` runs, a background job polls every registered repository
 every 15 minutes. New commits a webhook missed trigger an incremental update.
 No configuration is needed.
 
+When another process keeps the index current, such as an indexing worker in
+another container, set `REPOWISE_EXTERNAL_INDEXER=1` on the server. It then
+starts no index job of its own: the poll is off, a webhook push is stored
+without a sync, and the sync, full-resync, generate, index and dead-code
+analyze routes answer 409. Reads and triage writes keep working.
+
 ---
 
 ## 7. Server-owned clones

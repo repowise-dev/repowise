@@ -1591,6 +1591,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE refuses a URL. |
 | `REPOWISE_DB_URL` | unset |  | Database to use instead of the repo's SQLite file, for example Postgres. |
 | `REPOWISE_DATABASE_URL` | unset |  | Older name for REPOWISE_DB_URL, read when that is unset. |
+| `REPOWISE_EXTERNAL_INDEXER` | off | `1`, `on`, `true`, `yes` | Another process keeps the index current, such as an indexing worker in another container: the server stops polling, stores webhook pushes without syncing, and its sync and index routes answer 409. Reads and triage keep working. A value that is not true or false counts as on, with a warning in the log. |
 | `REPOWISE_POSTGRES_KEEPALIVE` | off | `1`, `on`, `true`, `yes` | Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters. |
 | `REPOWISE_POSTGRES_KEEPALIVES_IDLE` | `60` | >= 1 | Seconds idle before the server's first keepalive probe, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_KEEPALIVES_INTERVAL` | `15` | >= 1 | Seconds between keepalive probes, when REPOWISE_POSTGRES_KEEPALIVE is on. |
