@@ -10,7 +10,7 @@ from pathlib import Path
 from types import ModuleType
 
 import structlog
-from tree_sitter import Language, Node, Parser, QueryError
+from tree_sitter import Language, Node, Parser
 
 from repowise.core.platform.offline import is_offline, require_online
 
@@ -70,7 +70,8 @@ def _compile_accepted_patterns(
     0.25 removed ``tuple_pattern``), and one unknown node fails the whole
     query, which would leave every file of the language with no symbols. Each
     top-level pattern is compiled alone and only the rejected ones are left
-    out, so the language keeps everything else.
+    out, so the language keeps everything else. A rejected pattern raises
+    ``QueryError``, a ``ValueError``.
     """
     patterns = _top_level_patterns(scm_text)
     kept: list[str] = []
@@ -78,7 +79,7 @@ def _compile_accepted_patterns(
     for pattern in patterns:
         try:
             query_type(language, pattern)
-        except QueryError:
+        except ValueError:
             dropped.append(" ".join(pattern.split())[:120])
         else:
             kept.append(pattern)
@@ -86,7 +87,7 @@ def _compile_accepted_patterns(
         return None, error
     try:
         query = query_type(language, "\n".join(kept))
-    except QueryError:
+    except ValueError:
         return None, error
     return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
 
