@@ -1214,7 +1214,8 @@ and its rows never rank against code changed since.
 - The statement's id is `queryid` as 16 hex digits, or a digest of the text
   when the export leaves `queryid` out. Rows of one statement for several
   users or databases add up to one entry; their mean is the summed time over
-  the summed calls. Planning time is not read.
+  the summed calls, and `rows` is unknown when any of them has no readable
+  count. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored up to 4 KB (4,096 characters, enough to read a
