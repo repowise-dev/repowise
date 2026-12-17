@@ -293,8 +293,7 @@ def _qualified_refs(
     found: dict[str, tuple[list[str], str]] = {}
     spans: list[tuple[int, int]] = []
     for match in _QUALIFIED_RE.finditer(code):
-        directive = _DIRECTIVE_RE.match(code, code.rfind("\n", 0, match.start()) + 1)
-        if directive is not None and match.start() < directive.end():
+        if _in_directive(code, match.start()):
             continue
         segments = match.group(2).split(".")
         at = bisect_right(starts, match.start())
@@ -307,13 +306,25 @@ def _qualified_refs(
             continue
         namespace, name, used = bound
         spans.append((match.start(2), match.start(2) + len(".".join(segments[:used]))))
-        files = names.declarers(namespace, name)
-        if len(files) == 1 and files[0] != path:
-            hint = SAME_NAMESPACE_HINT if namespace == own else _QUALIFIED_HINT
-            listed, _ = found.setdefault(files[0], ([], hint))
-            if name not in listed:
-                listed.append(name)
+        hint = SAME_NAMESPACE_HINT if namespace == own else _QUALIFIED_HINT
+        _record(found, path, names.declarers(namespace, name), name, hint)
     return found, _blank(text, spans)
+
+
+def _record(
+    found: dict[str, tuple[list[str], str]], path: str, files: list[str], name: str, hint: str
+) -> None:
+    """Note that *path* names *name*, when one file other than *path* declares it."""
+    if len(files) == 1 and files[0] != path:
+        listed, _ = found.setdefault(files[0], ([], hint))
+        if name not in listed:
+            listed.append(name)
+
+
+def _in_directive(code: str, at: int) -> bool:
+    """Whether offset *at* is the name of a ``namespace`` or plain ``using`` directive."""
+    directive = _DIRECTIVE_RE.match(code, code.rfind("\n", 0, at) + 1)
+    return directive is not None and at < directive.end()
 
 
 def _merge_names(graph: nx.DiGraph, path: str, found: dict[str, tuple[list[str], str]]) -> None:
