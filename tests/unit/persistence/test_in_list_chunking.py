@@ -9,6 +9,7 @@ the list is split.
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -21,29 +22,42 @@ from repowise.core.persistence.crud.analysis import (
 )
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.decision_repairs import _delete_decisions
-from repowise.core.persistence.crud.git import prune_fix_events_for_shas
+from repowise.core.persistence.crud.git import (
+    prune_fix_events_for_missing_paths,
+    prune_fix_events_for_shas,
+)
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     DecisionRecord,
     FixEvent,
+    GitMetadata,
     HealthFileMetric,
     HealthFinding,
     Page,
+    WikiSymbol,
 )
 from repowise.core.pipeline.persist import mark_tombstone_pages
 from repowise.core.pipeline.persist.sweeps import sweep_unyielded_module_pages
-from repowise.core.pipeline.persist.tombstones import retire_page_ids
+from repowise.core.pipeline.persist.tombstones import (
+    retire_page_ids,
+    tombstone_absent_file_pages,
+)
 from tests.unit.persistence.helpers import insert_repo, make_page_kwargs
 
 _LIMIT = 999
 _MANY = 1200
 
 
+async def _set_cap(session, cap: int) -> None:
+    # Through the session's own connection: a second checkout of the shared
+    # in-memory connection would roll back the session's transaction.
+    raw = await (await session.connection()).get_raw_connection()
+    raw.driver_connection._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, cap)
+
+
 @pytest.fixture
-async def session(async_engine, async_session):
-    async with async_engine.connect() as conn:
-        raw = await conn.get_raw_connection()
-        raw.driver_connection._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _LIMIT)
+async def session(async_session):
+    await _set_cap(async_session, _LIMIT)
     return async_session
 
 
@@ -151,8 +165,64 @@ async def test_reading_findings_and_metrics_for_many_files(session) -> None:
     assert [f.file_path for f in health] == [last, first]
     dead = await get_dead_code_findings(session, rid, file_paths=paths, limit=1)
     assert [f.file_path for f in dead] == [last]
-    assert {m.file_path for m in await get_health_metrics(session, rid, file_paths=paths)} == {
-        first,
-        last,
-    }
-    await shown_production_findings(session, rid, file_paths=paths)
+    metrics = await get_health_metrics(session, rid, file_paths=paths)
+    assert [m.file_path for m in metrics] == [last, first]
+    assert [m.file_path for m in await get_health_metrics(session, rid, file_paths=[first])] == [
+        first
+    ]
+    production, _ = await shown_production_findings(session, rid, file_paths=paths)
+    assert len(production) == 2
+
+
+async def test_removing_many_absent_files(session, tmp_path) -> None:
+    # Seeding writes thousands of rows in one insert, so the cap is lowered after.
+    await _set_cap(session, 32766)
+    rid = (await insert_repo(session)).id
+    paths = _paths()
+    (tmp_path / "kept.py").write_text("x = 1\n", encoding="utf-8")
+    now = datetime.now(UTC)
+    session.add_all(
+        Page(
+            **{
+                **{k: v for k, v in make_page_kwargs(rid).items() if k != "page_id"},
+                "id": f"file_page:{p}",
+                "target_path": p,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        for p in [*paths, "kept.py"]
+    )
+    session.add_all(
+        WikiSymbol(
+            repository_id=rid,
+            file_path=p,
+            symbol_id=f"{p}::f",
+            name="f",
+            qualified_name="f",
+            kind="function",
+        )
+        for p in paths
+    )
+    session.add_all(
+        FixEvent(repository_id=rid, fix_sha="f" * 40, file_path=p) for p in [*paths, "kept.py"]
+    )
+    session.add_all(GitMetadata(repository_id=rid, file_path=p) for p in paths)
+    await session.commit()
+    await _set_cap(session, _LIMIT)
+
+    marked = await tombstone_absent_file_pages(session, rid, tmp_path)
+    assert len(marked) == _MANY
+    assert (await session.execute(select(WikiSymbol))).first() is None
+
+    assert await prune_fix_events_for_missing_paths(session, rid, {"kept.py"}) == _MANY
+
+    import pathspec
+
+    from repowise.core.pipeline.incremental.rescore import _load_git_meta
+
+    _, excluded = await _load_git_meta(
+        session, rid, tmp_path, [], pathspec.PathSpec.from_lines("gitwildmatch", ["src/"])
+    )
+    assert len(excluded) == _MANY
+    assert (await session.execute(select(GitMetadata))).first() is None
