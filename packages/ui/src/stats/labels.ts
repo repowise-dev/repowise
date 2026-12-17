@@ -58,6 +58,27 @@ export interface RepoArchetypeLabels {
   archetypeSteadyStateBecause: (day: string) => string;
 }
 
+export interface ContributorArchetypeLabels {
+  contributorNightOwlName: string;
+  contributorNightOwlBecause: (pct: number) => string;
+  contributorDawnPatrolName: string;
+  contributorDawnPatrolBecause: (pct: number) => string;
+  contributorWeekendWarriorName: string;
+  contributorWeekendWarriorBecause: (pct: number) => string;
+  contributorNineToFiverName: string;
+  contributorNineToFiverBecause: (pct: number) => string;
+  contributorClockworkName: string;
+  contributorClockworkBecause: (hours: number) => string;
+  contributorTheCloserName: string;
+  contributorTheCloserBecause: (hour: string) => string;
+  contributorAfternoonRegularName: string;
+  contributorAfternoonRegularBecause: (hour: string) => string;
+  contributorDaylightName: string;
+  contributorDaylightBecause: (hour: string) => string;
+}
+
+export interface ArchetypeLabels extends RepoArchetypeLabels, ContributorArchetypeLabels {}
+
 export interface OriginBlockLabels {
   originRootCommit: (params: {
     date: string;
@@ -102,6 +123,94 @@ export interface PunchCardLabels {
   punchCardBusiestWeekday: (params: { day: string; commits: number; bold: TagWrapper }) => ReactNode;
 }
 
+export interface ChurnLedgerLabels {
+  ledgerAriaLabel: string;
+  ledgerTitle: string;
+  ledgerSentence: (count: number, strong: TagWrapper) => ReactNode;
+  ledgerBarAriaLabel: (params: { standing: number; written: number; deleted: number }) => string;
+  ledgerStandingItem: (count: string) => string;
+  ledgerTakenBackItem: (count: string) => string;
+  ledgerWrittenItem: (count: string) => string;
+}
+
+export interface RecordsListLabels {
+  recordsAriaLabel: string;
+  recordsTitle: string;
+  recordsCountSummary: (count: number) => string;
+  recordsColRecord: string;
+  recordsColHolder: string;
+  recordsColFigure: string;
+  recordsGroupFunctions: string;
+  recordsGroupFiles: string;
+  recordsGroupCommits: string;
+  recordsGroupCommitsScoped: (scope: string) => string;
+  recordInFile: (file: string) => string;
+  recordLongestFunction: string;
+  recordMostComplexSymbol: string;
+  recordMostPatchedFunction: string;
+  recordMostPatchedSub: (file: string) => string;
+  recordLongestName: string;
+  recordMostReusedName: string;
+  recordMostReusedSub: string;
+  recordDocumentedSymbols: string;
+  recordDocumentedPrimary: string;
+  recordDocumentedSub: (params: { documented: number; total: number; asyncPct: number }) => string;
+  recordMostChangedFile: string;
+  recordMostImportedFile: string;
+  recordMostCentralFile: string;
+  recordMostCentralSub: string;
+  recordLargestFile: string;
+  recordGnarliestFile: string;
+  recordGnarliestSub: string;
+  recordDayOneFiles: string;
+  recordDayOnePrimary: string;
+  recordDayOneSub: (total: number) => string;
+  recordLargestCycle: string;
+  recordLargestCyclePrimary: string;
+  recordLargestCycleSub: (count: number) => string;
+  recordBiggestCommit: string;
+  recordBiggestCommitSub: (files: number) => string;
+  recordWidestCommit: string;
+  recordWidestCommitSub: (lines: string) => string;
+  recordBiggestCleanup: string;
+  recordBiggestCleanupSub: (added: number, deleted: number) => string;
+  unitLines: string;
+  unitComplexity: string;
+  unitCharacters: string;
+  unitFunctions: string;
+  unitImporters: string;
+  unitFiles: string;
+  filesUnit: (count: number) => string;
+  unitLinesNetRemoved: string;
+}
+
+export interface LanguageSplitLabels {
+  languagesAriaLabel: string;
+  languagesTitle: string;
+  languagesByFileCount: string;
+}
+
+export interface ArrivalsTimelineLabels {
+  arrivalsAriaLabel: string;
+  arrivalsTitle: string;
+  arrivalsFirstSeenTitle: string;
+  arrivalsPeopleCount: (count: number) => string;
+  arrivalsChartAriaLabel: (params: { count: number; first: string; last: string }) => string;
+  arrivalsPartialNote: (date: string) => string;
+}
+
+export interface ChronotypeListLabels {
+  chronotypeAriaLabel: string;
+  chronotypeTitle: string;
+  chronotypeSubtitle: (minCommits: number) => string;
+  chronotypeCommits: (commits: number) => string;
+  chronotypeStripAriaLabel: (name: string) => string;
+  chronotypePeaksAround: (hour: string) => string;
+  chronotypePlainNightOwl: string;
+  chronotypePlainEarlyBird: string;
+  chronotypePlainDaylight: string;
+}
+
 export interface StatsReportOwnLabels {
   thisRepo: string;
   asOf: (date: string) => string;
@@ -142,9 +251,14 @@ export interface StatsReportOwnLabels {
 export interface StatsLabels
   extends StatsTimeLabels,
     StatsNumbersLabels,
-    RepoArchetypeLabels,
+    ArchetypeLabels,
     OriginBlockLabels,
     PunchCardLabels,
+    ChurnLedgerLabels,
+    RecordsListLabels,
+    LanguageSplitLabels,
+    ArrivalsTimelineLabels,
+    ChronotypeListLabels,
     StatsReportOwnLabels {}
 
 export const DEFAULT_STATS_LABELS: StatsLabels = {
@@ -189,6 +303,24 @@ export const DEFAULT_STATS_LABELS: StatsLabels = {
   archetypeSteadyStateName: "Steady State",
   archetypeSteadyStateBecause: (day) =>
     `Busiest on ${day}s, with no strong pull toward any part of the clock.`,
+
+  contributorNightOwlName: "Night Owl",
+  contributorNightOwlBecause: (pct) => `${pct}% of their commits land between 10pm and 5am`,
+  contributorDawnPatrolName: "Dawn Patrol",
+  contributorDawnPatrolBecause: (pct) => `${pct}% of their commits land before 9am`,
+  contributorWeekendWarriorName: "Weekend Warrior",
+  contributorWeekendWarriorBecause: (pct) => `${pct}% of their commits land at the weekend`,
+  contributorNineToFiverName: "Nine to Fiver",
+  contributorNineToFiverBecause: (pct) =>
+    `${pct}% between 9am and 6pm, and almost never at the weekend`,
+  contributorClockworkName: "Clockwork",
+  contributorClockworkBecause: (hours) => `80% of their work fits inside ${hours} hours of the day`,
+  contributorTheCloserName: "The Closer",
+  contributorTheCloserBecause: (hour) => `peaks at ${hour}, after most people stop`,
+  contributorAfternoonRegularName: "Afternoon Regular",
+  contributorAfternoonRegularBecause: (hour) => `peaks reliably around ${hour}`,
+  contributorDaylightName: "Daylight",
+  contributorDaylightBecause: (hour) => `peaks around ${hour}, no strong off-hours pull`,
 
   originRootCommit: ({ date, subject, author, quote }) =>
     frag(
@@ -235,6 +367,92 @@ export const DEFAULT_STATS_LABELS: StatsLabels = {
   punchCardBusiestWeekdayLabel: "Busiest weekday",
   punchCardBusiestWeekday: ({ day, commits, bold }) =>
     frag(bold(day), `, with ${formatNumber(commits)} commits.`),
+
+  ledgerAriaLabel: "Lifetime line churn",
+  ledgerTitle: "The ledger",
+  ledgerSentence: (count, strong) =>
+    frag("For every 100 lines ever written, ", strong(`${count} were taken back.`)),
+  ledgerBarAriaLabel: ({ standing, written, deleted }) =>
+    `${formatNumber(standing)} lines standing of ${formatNumber(written)} written; ${formatNumber(deleted)} were later deleted`,
+  ledgerStandingItem: (count) => `${count} standing`,
+  ledgerTakenBackItem: (count) => `${count} taken back`,
+  ledgerWrittenItem: (count) => `${count} written`,
+
+  recordsAriaLabel: "Records",
+  recordsTitle: "Records",
+  recordsCountSummary: (count) => `${count} records, production code only`,
+  recordsColRecord: "Record",
+  recordsColHolder: "Holder",
+  recordsColFigure: "Figure",
+  recordsGroupFunctions: "Functions",
+  recordsGroupFiles: "Files",
+  recordsGroupCommits: "Commits",
+  recordsGroupCommitsScoped: (scope) => `Commits, ${scope}`,
+  recordInFile: (file) => `in ${file}`,
+  recordLongestFunction: "Longest function",
+  recordMostComplexSymbol: "Most complex symbol",
+  recordMostPatchedFunction: "Most patched function",
+  recordMostPatchedSub: (file) => `in ${file}, counting commits that own its current lines`,
+  recordLongestName: "Longest name",
+  recordMostReusedName: "Most reused name",
+  recordMostReusedSub: "different functions share it",
+  recordDocumentedSymbols: "Documented symbols",
+  recordDocumentedPrimary: "Symbols that carry a docstring",
+  recordDocumentedSub: ({ documented, total, asyncPct }) =>
+    `${formatNumber(documented)} of ${formatNumber(total)} symbols. Separately, ${asyncPct}% of all symbols are async.`,
+  recordMostChangedFile: "Most-changed file",
+  recordMostImportedFile: "Most imported file",
+  recordMostCentralFile: "Most central file",
+  recordMostCentralSub: "ranked by import graph centrality",
+  recordLargestFile: "Largest file",
+  recordGnarliestFile: "Gnarliest file",
+  recordGnarliestSub: "highest complexity in one function",
+  recordDayOneFiles: "Here since day one",
+  recordDayOnePrimary: "Files that date back to the root commit",
+  recordDayOneSub: (total) => `of ${formatNumber(total)} with a full history`,
+  recordLargestCycle: "Largest static import cycle",
+  recordLargestCyclePrimary: "Files that import each other in a loop",
+  recordLargestCycleSub: (count) =>
+    `${formatNumber(count)} static import cycle${count === 1 ? "" : "s"} in total`,
+  recordBiggestCommit: "Biggest commit",
+  recordBiggestCommitSub: (files) => `across ${formatNumber(files)} files`,
+  recordWidestCommit: "Widest commit",
+  recordWidestCommitSub: (lines) => `${lines} lines changed`,
+  recordBiggestCleanup: "Biggest cleanup",
+  recordBiggestCleanupSub: (added, deleted) =>
+    `${formatNumber(added)} added, ${formatNumber(deleted)} removed`,
+  unitLines: "lines",
+  unitComplexity: "complexity",
+  unitCharacters: "characters",
+  unitFunctions: "functions",
+  unitImporters: "importers",
+  unitFiles: "files",
+  filesUnit: (count) => (count === 1 ? "file" : "files"),
+  unitLinesNetRemoved: "lines net removed",
+
+  languagesAriaLabel: "Languages",
+  languagesTitle: "Languages",
+  languagesByFileCount: "By file count",
+
+  arrivalsAriaLabel: "Contributor arrivals",
+  arrivalsTitle: "Arrivals",
+  arrivalsFirstSeenTitle: "First seen",
+  arrivalsPeopleCount: (count) => `${formatNumber(count)} people`,
+  arrivalsChartAriaLabel: ({ count, first, last }) =>
+    `${formatNumber(count)} contributors arrived between ${first} and ${last}`,
+  arrivalsPartialNote: (date) =>
+    `The index holds commits from ${date} on, so this is when each person first appears in that window. Anyone here may have arrived before it.`,
+
+  chronotypeAriaLabel: "Commit-hour habits",
+  chronotypeTitle: "Who keeps which hours",
+  chronotypeSubtitle: (minCommits) =>
+    `Each person's local time · names from ${minCommits} commits`,
+  chronotypeCommits: (commits) => `${formatNumber(commits)} commits`,
+  chronotypeStripAriaLabel: (name) => `${name}'s commits by hour of day`,
+  chronotypePeaksAround: (hour) => `peaks around ${hour}`,
+  chronotypePlainNightOwl: "Night owl",
+  chronotypePlainEarlyBird: "Early bird",
+  chronotypePlainDaylight: "Daylight",
 
   thisRepo: "This repo",
   asOf: (date) => `As of ${date}`,

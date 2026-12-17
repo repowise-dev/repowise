@@ -313,19 +313,24 @@ export function StatsReport({
           <RecordsList
             records={records}
             commitScope={partial ? l.latestCount(sample.commits) : undefined}
+            labels={l}
             {...links}
           />
         </div>
         <aside className="flex min-w-0 flex-col gap-8 border-t border-[var(--color-border-default)] pt-8 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-          {churn && <ChurnLedger data={churn} />}
-          {languages.length > 0 && <LanguageSplit languages={languages} />}
-          <ArrivalsTimeline arrivals={people.arrivals} partialSince={partial ? sample.first_at : null} />
+          {churn && <ChurnLedger data={churn} labels={l} />}
+          {languages.length > 0 && <LanguageSplit languages={languages} labels={l} />}
+          <ArrivalsTimeline
+            arrivals={people.arrivals}
+            partialSince={partial ? sample.first_at : null}
+            labels={l}
+          />
         </aside>
       </div>
 
       {people.chronotypes.length > 0 ? (
         <div className="py-7">
-          <ChronotypeList people={people.chronotypes} weekendDays={weekendDays} />
+          <ChronotypeList people={people.chronotypes} weekendDays={weekendDays} labels={l} />
         </div>
       ) : (
         rhythm.punch_card.timezone_mode === "utc" && (
