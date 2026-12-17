@@ -22,8 +22,9 @@ Operators and keywords pass through as their literal token text so we
 preserve structure. A grammar that keeps its keywords out of the tree (COBOL:
 ``MOVE A TO B`` parses to the leaves ``A`` and ``B``) has them read back from
 the text between a node's children (:data:`_HIDDEN_KEYWORD_LANGUAGES`), so
-``MOVE`` and ``ADD`` over the same names are not one statement. Each identifier token also keeps its raw text in
-``Token.name`` so a hash match can be checked against the real names.
+``MOVE`` and ``ADD`` over the same names are not one statement. Each
+identifier token also keeps its raw text in ``Token.name`` so a hash match
+can be checked against the real names.
 """
 
 from __future__ import annotations
@@ -132,9 +133,6 @@ def _bodiless(node: Node) -> bool:
     return node.child_by_field_name("body") is None
 
 
-# Import-like headers whose node kind also covers real code, so a kind alone
-# cannot skip them: Ruby ``require 'x'`` is a ``call``, shell ``source x`` a
-# ``command``, PHP ``namespace A;`` shares its kind with the block form.
 #: Languages whose grammar leaves its keywords out of the tree, so the words
 #: between a node's children are its keywords, with the words among them that
 #: branch. Elsewhere that text is string content, a literal, never a keyword.
@@ -144,6 +142,9 @@ _HIDDEN_KEYWORD_LANGUAGES: dict[str, frozenset[str]] = {
 }
 _HIDDEN_WORD = re.compile(rb"[A-Za-z0-9][A-Za-z0-9-]*")
 
+# Import-like headers whose node kind also covers real code, so a kind alone
+# cannot skip them: Ruby ``require 'x'`` is a ``call``, shell ``source x`` a
+# ``command``, PHP ``namespace A;`` shares its kind with the block form.
 _HEADER_NODES: dict[str, tuple[str, HeaderTest]] = {
     "ruby": (
         "call",
