@@ -73,6 +73,9 @@ _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
 _DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute", b"ViewComponent")
 #: ``<vc:category-menu>``, the tag form of a view component.
 _VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
+#: ``{wpf:Text Key}``: XAML names the markup extension ``TextExtension``.
+_MARKUP_EXTENSION = re.compile(rb"\{[ \t]*[A-Za-z_]\w*:([A-Za-z_]\w*)")
+_MARKUP_SUFFIXES: tuple[str, ...] = (".xaml", ".axaml")
 #: An extension method's first parameter; a long signature wraps after ``(``.
 _THIS_PARAM = re.compile(r"\(\s*this\s")
 #: ``delegate void Handler(...)``: the parser emits no symbol for a delegate.
@@ -331,11 +334,17 @@ def _short_names(name: bytes) -> list[bytes]:
 
 
 def _written_names(path: str, blob: bytes) -> set[bytes]:
-    """Every identifier *blob* writes, a view's ``<vc:my-menu>`` as ``MyMenu``."""
+    """Every identifier *blob* writes.
+
+    A view's ``<vc:my-menu>`` writes ``MyMenu``, and XAML's ``{local:Text}``
+    writes ``TextExtension`` as well as ``Text``.
+    """
     names = set(_IDENT.findall(blob))
     if path.endswith(VIEW_SUFFIXES):
         for tag in _VIEW_COMPONENT_TAG.findall(blob):
             names.add(b"".join(part.capitalize() for part in tag.split(b"-")))
+    elif path.endswith(_MARKUP_SUFFIXES):
+        names.update(name + b"Extension" for name in _MARKUP_EXTENSION.findall(blob))
     return names
 
 

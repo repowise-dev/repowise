@@ -485,3 +485,19 @@ def test_a_view_names_a_component_without_its_ending_or_as_a_tag(tmp_path: Path)
         )
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Components/ForgottenViewComponent.cs"}
+
+
+def test_xaml_names_a_markup_extension_without_its_ending(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Page.xaml": (
+            '<Page xmlns:wpf="clr-namespace:App.Wpf">\n'
+            '  <TextBlock Text="{wpf:Text Key=Title}" />\n</Page>\n'
+        ),
+    }
+    for name in ("Text", "Unused"):
+        files[f"Wpf/{name}Extension.cs"] = (
+            f"namespace App.Wpf;\npublic class {name}Extension : MarkupExtension {{}}\n"
+        )
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Wpf/UnusedExtension.cs"}
