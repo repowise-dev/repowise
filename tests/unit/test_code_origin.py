@@ -1944,6 +1944,8 @@ def test_a_readme_naming_a_folder_of_this_repository_is_no_outside_copy(tmp_path
     files = {"lib/assets/README.md": sentence, "lib/assets/hook.java": "class H {}"}
     root = _repo(tmp_path / "inside", {**files, "server/build/hook.java": "class H {}"})
     assert _origin_in(root, "lib/assets/hook.java") == "production"
+    top = {"lib/b/README.md": "These files are copied from server/.", "lib/b/H.java": "class H {}"}
+    assert _origin_in(_repo(root, top), "lib/b/H.java") == "production"
     outside = _repo(tmp_path / "outside", files)
     assert _origin_in(outside, "lib/assets/hook.java") == "vendored"
 
@@ -2073,6 +2075,7 @@ def test_python_beside_robot_framework_suites_is_test(tmp_path) -> None:
             "robot/Shop/tests/cart.robot": "*** Test Cases ***",
             "robot/Shop/resources/CartPageObject.py": "class Cart: ...",
             "robot/arm/resources/control.py": "def move(): ...",
+            "robot/arm/models/arm.robot": "<robot/>",
             "robot/Shop/src/motor.py": "def move(): ...",
         },
     )

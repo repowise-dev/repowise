@@ -1355,8 +1355,14 @@ def _plugin_build_dirs(root: str) -> tuple[str, ...]:
     from .ingestion.resolvers.jvm_gradle import plugin_builds
 
     settings = next((text for n in _GRADLE_SETTINGS if (text := _read_text(root, n))), "")
-    dirs = (d.removeprefix("./").strip("/") for d in plugin_builds(settings))
-    return tuple(f"{d}/" for d in dirs if d and ".." not in d and not _publishes(root, d))
+    dirs = (
+        d.removeprefix("./").rstrip("/") for d in plugin_builds(settings) if not d.startswith("/")
+    )
+    return tuple(f"{d}/" for d in dirs if _inside(d) and not _publishes(root, d))
+
+
+def _inside(build_dir: str) -> bool:
+    return bool(build_dir) and ".." not in build_dir and ":" not in build_dir
 
 
 def _publishes(root: str, build_dir: str) -> bool:
@@ -1783,6 +1789,7 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
 # The suites have to be there: a robotics product can have the same folders.
 _ROBOT_DIR = "robot"
 _ROBOT_RESOURCES_DIR = "resources"
+_ROBOT_SUITES_DIR = "tests"
 _ROBOT_SUITE_SUFFIX = ".robot"
 
 
@@ -1797,10 +1804,12 @@ def _is_robot_suite_python(normalized: str, repo_root: str | os.PathLike[str] | 
 
 @lru_cache(maxsize=1024)
 def _has_robot_suites(project_dir: str) -> bool:
-    names, subfolders = _entry_names(project_dir)
-    for folder in subfolders:
-        names |= _entry_names(folder)[0]
-    return any(name.endswith(_ROBOT_SUITE_SUFFIX) for name in names)
+    suites = os.path.join(project_dir, _ROBOT_SUITES_DIR)
+    return any(name.endswith(_ROBOT_SUITE_SUFFIX) for name in _entry_names(suites)[0]) or any(
+        name.endswith(_ROBOT_SUITE_SUFFIX)
+        for folder in _entry_names(suites)[1]
+        for name in _entry_names(folder)[0]
+    )
 
 
 _GO_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)

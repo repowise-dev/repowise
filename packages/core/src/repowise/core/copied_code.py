@@ -330,7 +330,7 @@ _COPY_SENTENCE_RE = re.compile(
 
 # What follows "copied from": a path or a file name, perhaps quoted, as a link or in
 # code marks.
-_SOURCE_PATH_RE = re.compile(r"[\s:`'\"(\[]*(?!https?:)((?:\.\.?/|\w)[\w@./\-]*[/.][\w@./\-]*\w/?)")
+_SOURCE_PATH_RE = re.compile(r"[\s:`'\"(\[]*(?!https?:)([\w@.\-]*[/.][\w@./\-]*)")
 
 
 def in_readme_copy(normalized: str, root: str) -> bool:
@@ -362,5 +362,5 @@ def _says_copied(line: str, folder: str, root: str) -> bool:
         return False
     source = _SOURCE_PATH_RE.match(line[match.end() :])
     return source is None or not any(
-        os.path.exists(os.path.join(base, source.group(1))) for base in (folder, root)
+        os.path.exists(os.path.join(base, source.group(1).rstrip("."))) for base in (folder, root)
     )
