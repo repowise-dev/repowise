@@ -55,37 +55,16 @@ def drop_text_loaded(
     """Drop unreachable files and unused exports of files a text loads by path.
 
     *unread* yields ``(path, text, is_template)`` for each file ingestion did
-    not parse. It is called only when there is a script to judge.
+    not parse.
     """
     judged = {f.file_path for f in findings if f.kind in _JUDGED_KINDS}
     if not judged or not source_map:
         return findings
     index = _PathIndex(source_map, judged, repo_root)
-    documented: set[str] = set()
-    for path, text in source_map.items():
-        if path.endswith(ASCIIDOC_SUFFIXES):
-            documented |= index.loaded_by(path, asciidoc_loads(text))
     unread_texts = list(unread())
-    for path, text, is_template in unread_texts:
-        if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
-            # A bean, servlet, filter or plugin class a config file names, or
-            # a JSP's ``<jsp:useBean class>``.
-            documented |= index.loaded_by(path, config_class_loads(text))
-
-    scripts = {p for p in judged if p.lower().endswith(BROWSER_SCRIPT_SUFFIXES)}
-    # script -> the text of each page that loads it
-    pages: dict[str, list[bytes]] = {}
-    if scripts:
-        texts = [(p, t) for p, t in source_map.items() if p.lower().endswith(PAGE_SUFFIXES)]
-        texts += [
-            (path, text)
-            for path, text, is_template in unread_texts
-            if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES + PAGE_SUFFIXES)
-        ]
-        for path, text in texts:
-            for script in index.loaded_by(path, page_loads(text)) & scripts:
-                pages.setdefault(script, []).append(text)
-    if not documented and not pages:
+    whole = _wholly_loaded(index, source_map, unread_texts)
+    pages = _pages_loading(index, judged, source_map, unread_texts)
+    if not whole and not pages:
         return findings
     used_names = {script: _identifiers(texts) for script, texts in pages.items()}
 
@@ -93,13 +72,54 @@ def drop_text_loaded(
         path = finding.file_path
         if finding.kind not in _JUDGED_KINDS:
             return False
-        if path in documented:
+        if path in whole:
             return True
         if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
             return path in pages
         return (finding.symbol_name or "").encode() in used_names.get(path, ())
 
     return [f for f in findings if not is_used(f)]
+
+
+def _wholly_loaded(
+    index: _PathIndex,
+    source_map: Mapping[str, bytes],
+    unread_texts: list[tuple[str, bytes, bool]],
+) -> set[str]:
+    """Files used whole: a document includes them, or a config file names their class."""
+    found: set[str] = set()
+    for path, text in source_map.items():
+        if path.endswith(ASCIIDOC_SUFFIXES):
+            found |= index.loaded_by(path, asciidoc_loads(text))
+    for path, text, is_template in unread_texts:
+        if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES):
+            # A bean, servlet, filter or plugin class a config file names, or
+            # a JSP's ``<jsp:useBean class>``.
+            found |= index.loaded_by(path, config_class_loads(text))
+    return found
+
+
+def _pages_loading(
+    index: _PathIndex,
+    judged: set[str],
+    source_map: Mapping[str, bytes],
+    unread_texts: list[tuple[str, bytes, bool]],
+) -> dict[str, list[bytes]]:
+    """Each judged browser script, with the text of every page that loads it."""
+    scripts = {p for p in judged if p.lower().endswith(BROWSER_SCRIPT_SUFFIXES)}
+    if not scripts:
+        return {}
+    texts = [(p, t) for p, t in source_map.items() if p.lower().endswith(PAGE_SUFFIXES)]
+    texts += [
+        (path, text)
+        for path, text, is_template in unread_texts
+        if is_template or path.lower().endswith(_UNREAD_MARKUP_SUFFIXES + PAGE_SUFFIXES)
+    ]
+    pages: dict[str, list[bytes]] = {}
+    for path, text in texts:
+        for script in index.loaded_by(path, page_loads(text)) & scripts:
+            pages.setdefault(script, []).append(text)
+    return pages
 
 
 def _identifiers(texts: list[bytes]) -> set[bytes]:
@@ -149,12 +169,7 @@ class _PathIndex:
         parts = [p for p in written.split("/") if p not in ("", ".", "..")]
         if not parts:
             return []
-        files = list(self._by_name.get(parts[-1], ()))
-        source = parts[-1].replace(".min.", ".")
-        if source != parts[-1]:
-            # A page in production loads the minified build of a script kept
-            # beside it, unless that build is in the repository itself.
-            files += [p for p in self._by_name.get(source, ()) if not self._has_beside(p, parts[-1])]
+        files = self._named_files(parts[-1])
         if len(parts) == 1:
             # A bare file name means the file beside the page, checked above,
             # or, after a computed URL prefix, the one file of that name. A
@@ -166,6 +181,18 @@ class _PathIndex:
             if hits:
                 return _nearest(hits, loader)
         return []
+
+    def _named_files(self, name: str) -> list[str]:
+        """The files called *name*, and the source of a minified build named so.
+
+        A page in production loads the minified build of a script kept beside
+        it, unless that build is in the repository itself.
+        """
+        files = list(self._by_name.get(name, ()))
+        source = name.replace(".min.", ".")
+        if source != name:
+            files += [p for p in self._by_name.get(source, ()) if not self._has_beside(p, name)]
+        return files
 
     def _has_beside(self, path: str, name: str) -> bool:
         if self._repo_root is None:

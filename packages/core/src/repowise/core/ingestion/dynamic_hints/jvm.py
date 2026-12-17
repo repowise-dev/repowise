@@ -163,27 +163,26 @@ class JvmDynamicHints(DynamicHintExtractor):
         edges.extend(self._resource_edges(repo_root, sources))
         return edges
 
-    def _resource_edges(
-        self, repo_root: Path, sources: list[tuple[Path, str, str]]
-    ) -> list[DynamicEdge]:
-        """An edge from each source to the classpath file it loads by a literal name."""
-        root = repo_root.resolve()
-        read: list[tuple[str, str]] = []  # (source, resource as written)
-        for src, text, _lang in sources:
-            if "esource" not in text and "classpath" not in text:
-                continue
-            rel = src.resolve().relative_to(root).as_posix()
-            read += [(rel, m.group(1) or m.group(2)) for m in _RESOURCE_RE.finditer(text)]
-        if not read:
-            return []
-        names = {name.rpartition("/")[2] for _, name in read}
-        on_classpath: dict[str, list[str]] = {}
+    def _on_classpath(self, repo_root: Path, root: Path, names: set[str]) -> dict[str, list[str]]:
+        """Classpath path -> repo files there, for the files called one of *names*."""
+        found: dict[str, list[str]] = {}
         for path in self._rglob(repo_root, "*"):
             if path.name not in names or not path.is_file():
                 continue
             rel = path.resolve().relative_to(root).as_posix()
             if at_root := _CLASSPATH_ROOT_RE.match(rel):
-                on_classpath.setdefault(rel[at_root.end() :], []).append(rel)
+                found.setdefault(rel[at_root.end() :], []).append(rel)
+        return found
+
+    def _resource_edges(
+        self, repo_root: Path, sources: list[tuple[Path, str, str]]
+    ) -> list[DynamicEdge]:
+        """An edge from each source to the classpath file it loads by a literal name."""
+        root = repo_root.resolve()
+        read = _resources_read(root, sources)
+        if not read:
+            return []
+        on_classpath = self._on_classpath(repo_root, root, {n.rpartition("/")[2] for _, n in read})
         edges = []
         for rel, name in read:
             for target in _resource_files(rel, name, on_classpath):
@@ -197,6 +196,16 @@ class JvmDynamicHints(DynamicHintExtractor):
                         )
                     )
         return edges
+
+
+def _resources_read(root: Path, sources: list[tuple[Path, str, str]]) -> list[tuple[str, str]]:
+    """``(source, resource as written)`` for each literal classpath read."""
+    read: list[tuple[str, str]] = []
+    for src, text, _lang in sources:
+        if "esource" in text or "classpath" in text:
+            rel = src.resolve().relative_to(root).as_posix()
+            read += [(rel, m.group(1) or m.group(2)) for m in _RESOURCE_RE.finditer(text)]
+    return read
 
 
 def _resource_files(source: str, name: str, on_classpath: dict[str, list[str]]) -> list[str]:

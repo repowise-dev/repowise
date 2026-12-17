@@ -93,21 +93,25 @@ def page_loads(text: bytes) -> TextLoads:
         return loads
     text = _COMMENT_RE.sub(b" ", text)
     for match in _SCRIPT_END_RE.finditer(text):
-        before = text[max(0, match.start() - _MAX_PATH) : match.start()]
-        head = before.rstrip(_PATH_BYTES)
-        tail = before[len(head) :].decode("ascii")
-        computed = None if "/" in tail else _computed(head, tail + match.group().decode("ascii"))
-        written = tail + match.group().decode("ascii")
-        if computed is not None:
-            loads.computed.add(computed)
-        elif tail.strip("./") and not (tail.startswith("//") and not _is_computed(head)):
-            # ``//cdn.example.com/x.js`` after a scheme or a quote is another host.
-            (loads.urls if _is_computed(head) else loads.paths).add(written)
+        _add_script(loads, text[max(0, match.start() - _MAX_PATH) : match.start()], match.group())
     for match in _ADJUNCT_RE.finditer(text):
         for name in re.split(rb"[,\s]+", match.group(1)):
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
     return loads
+
+
+def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
+    """Record the script whose path ends in *ending*, written after *before*."""
+    head = before.rstrip(_PATH_BYTES)
+    tail = before[len(head) :].decode("ascii")
+    written = tail + ending.decode("ascii")
+    computed = None if "/" in tail else _computed(head, written)
+    if computed is not None:
+        loads.computed.add(computed)
+    elif tail.strip("./") and not (tail.startswith("//") and not _is_computed(head)):
+        # ``//cdn.example.com/x.js`` after a scheme or a quote is another host.
+        (loads.urls if _is_computed(head) else loads.paths).add(written)
 
 
 def config_class_loads(text: bytes) -> TextLoads:
