@@ -165,11 +165,13 @@ def _annotates_field(lines: list[str], i: int) -> bool:
 
     An annotation with arguments is only a declaration on a field: the same
     line above a ``def`` is a Python decorator, which keeps its old reading.
+    A clone window can end on the annotations, before their field; that run
+    counts when the block already holds a field.
     """
     for line in lines[i + 1 :]:
         if not _ANNOTATION_LINE.match(line):
             return bool(_JVM_FIELD.match(line))
-    return False
+    return any(_JVM_FIELD.match(line) for line in lines[:i])
 
 
 # A declaration head whose parameter list is still open where the block ends: a

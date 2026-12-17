@@ -709,6 +709,13 @@ def test_annotated_jpa_field_run_emits_no_plan():
     assert _plans_for(_JPA_FIELD_BLOCK) == []
 
 
+def test_annotated_field_run_cut_before_its_last_field_emits_no_plan():
+    """The reported span (`ConceptProposal.java:76-83`) ends on the
+    `@Column(...)` of a field the window does not reach."""
+    body = [*_JPA_FIELD_BLOCK[:7], '    @Column(name = "date_created", nullable = false)']
+    assert _plans_for(body) == []
+
+
 def test_annotated_fields_with_a_call_between_still_emit_a_plan():
     body = [*_JPA_FIELD_BLOCK[:2], "    audit.record(comments);", *_JPA_FIELD_BLOCK[3:]]
     assert len(_plans_for(body)) == 1
@@ -724,6 +731,8 @@ def test_annotated_field_gate_stays_narrow():
     assert not _is_declaration_only(
         ['@app.route("/a")', "def a(x): ...", '@app.route("/b")', "def b(y): ..."]
     )
+    # ...also when the window ends on one, since no JVM field is in the block.
+    assert not _is_declaration_only(["    name: str", '@app.route("/a")'])
     # `readonly` is a TypeScript modifier, not a type.
     assert not _is_declaration_only(["    private static readonly x;"])
 
