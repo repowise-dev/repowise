@@ -688,6 +688,46 @@ def test_real_duplicated_code_still_emits_a_plan():
     assert plans[0].plan["duplicated_lines"] == len(_REAL_BLOCK)
 
 
+# openmrs-core `ConceptProposal.java` and `PersonMergeLog.java`: different
+# columns, the same JPA shape (#7583).
+_JPA_FIELD_BLOCK = [
+    '    @Column(name = "comments", length = 255)',
+    "    private String comments;",
+    "",
+    "    @ManyToOne(fetch = FetchType.LAZY)",
+    '    @JoinColumn(name = "creator", nullable = false)',
+    "    private User creator;",
+    "",
+    "    @Id @GeneratedValue private Long id;",
+    "    protected transient Map<String, List<Long>> index;",
+]
+
+
+def test_annotated_jpa_field_run_emits_no_plan():
+    """A run of annotated field declarations is schema, like the dataclass
+    field run above: no helper call can replace it."""
+    assert _plans_for(_JPA_FIELD_BLOCK) == []
+
+
+def test_annotated_fields_with_a_call_between_still_emit_a_plan():
+    body = [*_JPA_FIELD_BLOCK[:2], "    audit.record(comments);", *_JPA_FIELD_BLOCK[3:]]
+    assert len(_plans_for(body)) == 1
+
+
+def test_annotated_field_gate_stays_narrow():
+    # An initializer is computed, so the field stays a candidate.
+    assert not _is_declaration_only(
+        ['    @Column(name = "creator")', "    private User creator = loadCreator();"]
+    )
+    # The same `@name(args)` line above a `def` is a Python decorator, and
+    # keeps its old reading.
+    assert not _is_declaration_only(
+        ['@app.route("/a")', "def a(x): ...", '@app.route("/b")', "def b(y): ..."]
+    )
+    # `readonly` is a TypeScript modifier, not a type.
+    assert not _is_declaration_only(["    private static readonly x;"])
+
+
 def test_gate_abstains_when_no_source_is_threaded():
     """No source means no evidence to reject on, so the plan survives — the
     detector's pre-existing behaviour for non-clone / unreadable files."""

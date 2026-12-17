@@ -147,6 +147,29 @@ _DECL_LINE = re.compile(
     )$""",
     re.VERBOSE,
 )
+# A JVM-style field: annotations, then a modifier-led ``Type name;`` with no
+# initializer (``@ManyToOne(fetch = LAZY) private User creator;``). JPA entities
+# are runs of these, and a run is schema, not code a helper could replace.
+_ANNOTATION = r"@[\w.]+ \s* (?: \( (?: [^()] | \([^()]*\) )* \) )?"
+_ANNOTATION_LINE = re.compile(rf"^\s* (?: {_ANNOTATION} \s* )+ $", re.VERBOSE)
+_JVM_FIELD = re.compile(
+    rf"""^\s* (?: {_ANNOTATION} \s* )*
+        (?: (?:public|private|protected|internal|static|final|transient|volatile) \s+ )+
+        (?!readonly\b) [\w.$]+ (?: <[\w.$<>,?\s\[\]]*> )? (?: \[\] )* \s+ [\w$]+ \s* ; \s*$""",
+    re.VERBOSE,
+)
+
+
+def _annotates_field(lines: list[str], i: int) -> bool:
+    """Whether the annotation run at *lines[i]* sits on a JVM field.
+
+    An annotation with arguments is only a declaration on a field: the same
+    line above a ``def`` is a Python decorator, which keeps its old reading.
+    """
+    for line in lines[i + 1 :]:
+        if not _ANNOTATION_LINE.match(line):
+            return bool(_JVM_FIELD.match(line))
+    return False
 # A declaration head whose parameter list is still open where the block ends: a
 # clone window can stop at the last parameter two signatures share, before the
 # closing `) -> T:` line. Only the parameters themselves may follow the `(`.
@@ -315,7 +338,9 @@ def _is_declaration_only(block: list[str]) -> bool:
             continue
         if _TABLE_DECL.match(line) or _DUNDER_ATTR.match(line):
             continue
-        if _DECL_LINE.match(line):
+        if _DECL_LINE.match(line) or _JVM_FIELD.match(line):
+            continue
+        if _ANNOTATION_LINE.match(line) and _annotates_field(lines, i):
             continue
         if i == len(lines) - 1 and _is_open_declaration_head(open_tail):
             continue
