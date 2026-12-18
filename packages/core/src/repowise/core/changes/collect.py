@@ -1020,14 +1020,31 @@ def _change_commits(repo_root: str, revspec: str | None, row: Any) -> list[str]:
     return _read(repo_root, ["rev-list", span]).split()
 
 
-async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -> list[str]:
-    """*paths* whose ``code_origin`` is production: stored, else read from the path."""
+async def file_origins(session: Any | None, repo_id: str, paths: Sequence[str]) -> dict[str, str]:
+    """Each of *paths*' ``code_origin``: stored, else read from the path."""
     from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.code_origin import origins_of
 
     stored = await stored_origins(session, repo_id, list(paths)) if session is not None else {}
-    origins = origins_of(paths, stored)
+    return origins_of(paths, stored)
+
+
+async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -> list[str]:
+    """*paths* whose ``code_origin`` is production."""
+    origins = await file_origins(session, repo_id, paths)
     return [p for p in paths if origins[p] == "production"]
+
+
+async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
+    """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
+    rest of its checklist: what a summary is told, so it never contradicts them."""
+    from repowise.core.analysis.change_review import ChangeManifestEntry
+
+    root = str(repo_root)
+    pair = await asyncio.to_thread(_pair, root, row.head_sha)
+    api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
+    manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
+    return await _structure(session, repo_id, root, pair, manifest, api)
 
 
 async def _production_links(
@@ -1124,8 +1141,10 @@ __all__ = [
     "build_stored_evidence",
     "cached_evidence",
     "change_evidence",
+    "change_structure",
     "components_stale",
     "evidence_for_revspec",
+    "file_origins",
     "gather_inputs",
     "keep_outcomes",
     "outcomes_item",

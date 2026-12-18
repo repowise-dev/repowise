@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -18,6 +19,7 @@ from ..models import (
     Change,
     ChangeCommit,
     ChangeFile,
+    ChangeSummary,
     GitCommit,
     GitCommitHealthDelta,
     GitMetadata,
@@ -541,3 +543,84 @@ async def get_category_inputs(
         .limit(limit)
     )
     return list(commits.tuples().all()), list(changes.tuples().all())
+
+
+# -- change summaries -----------------------------------------------------------
+
+
+async def get_change_summaries(
+    session: AsyncSession, repository_id: str, head_shas: Sequence[str], prompt_version: int
+) -> dict[str, dict[str, Any]]:
+    """``{head_sha: summary}`` for the heads that have one at *prompt_version*."""
+    out: dict[str, dict[str, Any]] = {}
+    wanted = list(dict.fromkeys(head_shas))
+    for start in range(0, len(wanted), _BATCH_SIZE):
+        rows = await session.execute(
+            select(ChangeSummary.head_sha, ChangeSummary.summary_json).where(
+                ChangeSummary.repository_id == repository_id,
+                ChangeSummary.prompt_version == prompt_version,
+                ChangeSummary.head_sha.in_(wanted[start : start + _BATCH_SIZE]),
+            )
+        )
+        for sha, raw in rows.tuples():
+            with contextlib.suppress(TypeError, ValueError):
+                if kept := json.loads(raw):  # {} marks a reply that was not a summary
+                    out[sha] = kept
+    return out
+
+
+async def changes_without_summary(
+    session: AsyncSession, repository_id: str, prompt_version: int, *, newest: int
+) -> list[Change]:
+    """Of the newest *newest* merged changes, those with no summary at *prompt_version*."""
+    summarized = select(ChangeSummary.id).where(
+        ChangeSummary.repository_id == repository_id,
+        ChangeSummary.prompt_version == prompt_version,
+        ChangeSummary.head_sha == Change.head_sha,
+    )
+    newest_ids = (
+        select(Change.id)
+        .where(Change.repository_id == repository_id)
+        .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
+        .limit(newest)
+        .correlate(None)  # its own FROM, never the outer query's
+    )
+    rows = await session.execute(
+        select(Change)
+        .where(Change.id.in_(newest_ids), ~exists(summarized))
+        .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
+    )
+    return list(rows.scalars().all())
+
+
+async def keep_change_summary(
+    session: AsyncSession,
+    repository_id: str,
+    head_sha: str,
+    prompt_version: int,
+    summary: dict[str, Any],
+    *,
+    provider: str,
+    model: str,
+) -> None:
+    """Store one summary; one already kept for the same head and prompt stays."""
+    kept = await session.execute(
+        select(ChangeSummary.id).where(
+            ChangeSummary.repository_id == repository_id,
+            ChangeSummary.head_sha == head_sha,
+            ChangeSummary.prompt_version == prompt_version,
+        )
+    )
+    if kept.first() is not None:
+        return
+    session.add(
+        ChangeSummary(
+            repository_id=repository_id,
+            head_sha=head_sha,
+            prompt_version=prompt_version,
+            summary_json=json.dumps(summary, ensure_ascii=False),
+            provider=provider,
+            model=model,
+        )
+    )
+    await session.flush()

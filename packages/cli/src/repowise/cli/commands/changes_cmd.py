@@ -44,6 +44,7 @@ async def _list(
     from repowise.core.attribution import attribution_enabled
     from repowise.core.changes.collect import list_needing_attention
     from repowise.core.changes.record import change_record
+    from repowise.core.changes.summary import summaries_for
     from repowise.core.persistence.crud import list_changes
 
     async with repo_index_session(root) as opened:
@@ -53,13 +54,17 @@ async def _list(
         read = list_needing_attention if needs_attention else list_changes
         rows, total = await read(session, repo_id, where, limit=limit, offset=offset)
         on = attribution_enabled(root)
-        return [change_record(r, attribution=on) for r in rows], total
+        summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
+        return [
+            change_record(r, attribution=on, summary=summaries.get(r.head_sha)) for r in rows
+        ], total
 
 
 async def _show(root: Path, ref: str, *, evidence: bool, refresh: bool) -> dict | bool | None:
     from repowise.core.attribution import attribution_enabled
     from repowise.core.changes.collect import change_evidence
     from repowise.core.changes.record import change_record
+    from repowise.core.changes.summary import summaries_for
     from repowise.core.persistence.crud import get_change
     from repowise.core.persistence.crud.issue_links import record_linked_issues
 
@@ -70,12 +75,37 @@ async def _show(root: Path, ref: str, *, evidence: bool, refresh: bool) -> dict 
         row = await get_change(session, repo_id, ref)
         if row is None:
             return None
-        record = change_record(row, attribution=attribution_enabled(root))
+        summary = (await summaries_for(session, repo_id, [row.head_sha])).get(row.head_sha)
+        record = change_record(row, attribution=attribution_enabled(root), summary=summary)
         record["metadata"]["linked_issues"] = await record_linked_issues(session, repo_id, record)
         if evidence:
             got = await change_evidence(session, repo_id, root, row, refresh=refresh)
             record["evidence"] = got.to_dict()
         return record
+
+
+_SUMMARY_LABELS = (
+    ("before_after", ""),
+    ("mechanism", "How: "),
+    ("architecture", "Structure: "),
+    ("watch", "Keep in mind: "),
+)
+
+
+def summary_lines(summary: dict | None) -> list[str]:
+    """The model's summary in words, headline first; nothing without one.
+
+    A field the model answered "none" is left out.
+    """
+    if not summary:
+        return []
+    lines = ["", summary["headline"]]
+    lines += [
+        f"{label}{summary[key]}"
+        for key, label in _SUMMARY_LABELS
+        if summary.get(key) and summary[key].strip().lower() != "none"
+    ]
+    return [*lines, ""]
 
 
 def build_progress(position: int, total: int, change_id: str) -> None:
@@ -306,6 +336,8 @@ def changes_list(
     if fmt == "json":
         for r in records:
             r.pop("files")
+            # A list row carries the headline; `show` carries the whole summary.
+            r["headline"] = (r.pop("summary") or {}).get("headline")
         emit_json({"total": total, "limit": limit, "offset": offset, "changes": records})
         return
     from rich.markup import escape
@@ -313,7 +345,7 @@ def changes_list(
 
     from repowise.core.persistence.crud import LISTED_ID_CHARS
 
-    table = Table("Change", "Merged", "Category", "Files", "+/-", "Title")
+    table = Table("Change", "Merged", "Category", "Files", "+/-", "What changed")
     for r in records:
         table.add_row(
             escape(r["forge_ref"] or r["id"][:LISTED_ID_CHARS]),
@@ -321,7 +353,8 @@ def changes_list(
             r["category"],
             str(r["files_changed"]),
             f"+{r['lines_added']}/-{r['lines_deleted']}",
-            escape(r["title"][:80]),
+            # The model's headline where the change has one, else its title.
+            escape(((r["summary"] or {}).get("headline") or r["title"])[:100]),
         )
     console.print(table)
     console.print(f"[dim]{len(records)} of {total} change(s).[/dim]")
@@ -372,6 +405,8 @@ def changes_show(ref: str, repo: str | None, fmt: str, evidence: bool, refresh: 
         f"{len(record['commits'])} commit(s), {record['files_changed']} file(s),"
         f" +{record['lines_added']}/-{record['lines_deleted']}"
     )
+    for line in summary_lines(record["summary"]):
+        console.print(escape(line))
     prov = record["provenance"]
     if prov is not None:
         cov = prov["coverage"]

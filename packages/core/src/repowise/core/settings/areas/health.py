@@ -98,6 +98,21 @@ SETTINGS: tuple[Setting, ...] = (
         minimum=1,
         maximum=365,
     ),
+    _s(
+        "changes.summaries",
+        "bool",
+        True,
+        "With a configured model, summarise the newest 50 changes in plain words, in the "
+        "background after an update or on first view; each is written once. Off sends nothing.",
+    ),
+    _e(
+        "REPOWISE_CHANGE_SUMMARIES_BACKGROUND",
+        "bool",
+        True,
+        "Start change summaries in a detached process after an index; 0 never starts one.",
+        env_false=frozenset({"0"}),
+        internal=True,
+    ),
     _e(
         "REPOWISE_COMMIT_HEALTH_BACKGROUND",
         "bool",

@@ -821,6 +821,7 @@ export interface ChangeListItem {
   provenance?: ChangeProvenance | null;
   health?: HealthRollupResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   evidence_summary?: ChangeEvidenceSummary | null;
 }
 
@@ -831,6 +832,15 @@ export interface ChangeListResponse {
   offset: number;
   attribution: boolean;
   checklists_built?: ChecklistsBuilt | null;
+}
+
+/** A change in plain words, written by the repository's configured model. */
+export interface ChangeNarrative {
+  headline: string;
+  before_after?: string | null;
+  mechanism?: string | null;
+  architecture?: string | null;
+  watch?: string | null;
 }
 
 /** Three-state AI provenance over the change's commits, with its coverage. */
@@ -861,10 +871,12 @@ export interface ChangeRecord {
   provenance?: ChangeProvenance | null;
   health?: ChangeHealthResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   category_basis?: ChangeCategoryBasis | null;
   commits: string[];
   files: ChangeFile[];
   metadata: ChangeForgeMetadata;
+  summary?: ChangeNarrative | null;
   evidence?: ChangeEvidence | null;
   evidence_building?: boolean;
 }

@@ -81,12 +81,35 @@ def _row_provenance(row: Any) -> dict[str, Any] | None:
     return {"label": row.provenance, "coverage": round(row.provenance_known / commits, 4)}
 
 
-def change_row(row: Any, attribution: bool) -> dict[str, Any]:
-    """One change as a list row: id, ref, title, merged_at, category, provenance."""
+def _wire(value: dict[str, str]) -> int:
+    """Bytes on the wire, as the transport sends it (UTF-8, unescaped)."""
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def _what(row: Any, headline: str | None) -> dict[str, str]:
+    """``{"headline": ...}`` in place of ``{"title": ...}`` when the change has a
+    model-written headline that fits in the title's own size, key included, so
+    a row says what changed and never grows."""
+    title = row.title or ""
+    if headline and _wire({"headline": headline}) <= _wire({"title": title}):
+        return {"headline": headline}
+    return {"title": title}
+
+
+async def _headlines(session: Any, repository: Any, rows: list[Any]) -> dict[str, str]:
+    """``{head_sha: headline}`` for the rows a model has summarised."""
+    from repowise.core.changes.summary import summaries_for
+
+    found = await summaries_for(session, repository.id, [r.head_sha for r in rows])
+    return {sha: s["headline"] for sha, s in found.items() if s.get("headline")}
+
+
+def change_row(row: Any, attribution: bool, headline: str | None = None) -> dict[str, Any]:
+    """One change as a list row: id, ref, headline (or title), merged_at, category, provenance."""
     out: dict[str, Any] = {"id": row.change_id}
     if row.forge_ref:
         out["ref"] = row.forge_ref
-    out.update(title=row.title, merged_at=_iso(row.merged_at), category=row.category)
+    out.update(_what(row, headline), merged_at=_iso(row.merged_at), category=row.category)
     if attribution and (prov := _row_provenance(row)) is not None:
         out["provenance"] = prov
     return out
@@ -96,9 +119,18 @@ def change_row(row: Any, attribution: bool) -> dict[str, Any]:
 
 
 async def change_cards(
-    session: Any, repository: Any, targets: list[str], collector: OmissionCollector
+    session: Any,
+    repository: Any,
+    targets: list[str],
+    collector: OmissionCollector,
+    *,
+    summary: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Cards for ``change:<id>`` targets; an id or a commit sha the change landed."""
+    """Cards for ``change:<id>`` targets; an id or a commit sha the change landed.
+
+    The model's headline stands in for the title when the change has one;
+    *summary* (``include=["full_doc"]``) adds the whole summary.
+    """
     attribution = attribution_enabled(repository.local_path)
     cards: dict[str, dict[str, Any]] = {}
     for target in targets:
@@ -107,40 +139,60 @@ async def change_cards(
         if len(found) != 1:
             cards[target] = _change_miss(target, ref, found)
             continue
-        row = found[0]
-        record = change_record(row, attribution=attribution)
-        card: dict[str, Any] = {"target": target, "type": "change", "id": record["id"]}
-        if record["forge_ref"]:
-            card["ref"] = record["forge_ref"]
-        card.update(
-            title=record["title"],
-            merged_at=record["merged_at"],
-            category=record["category"],
-            shape=record["shape"],
-            head_sha=record["head_sha"],
-            commit_count=len(record["commits"]),
-            files_changed=record["files_changed"],
-            lines_added=record["lines_added"],
-            lines_deleted=record["lines_deleted"],
+        cards[target] = await _change_card(
+            session, repository, target, found[0], collector, attribution, summary=summary
         )
-        cap_collection(
-            card,
-            "files",
-            [f["path"] for f in record["files"]],
-            _CARD_FILES_CAP,
-            collector,
-            label=f"{record['id']} files beyond cap={_CARD_FILES_CAP}",
-        )
-        if not attribution:
-            card["provenance"] = dict(_ATTRIBUTION_OFF)
-        else:
-            # Stored while attribution was off: no label to report.
-            card["provenance"] = record["provenance"] or {"unavailable": "not_recorded"}
-        linked = await record_linked_issues(session, repository.id, record)
-        if linked:
-            card["linked_issues"] = linked
-        cards[target] = card
     return cards
+
+
+async def _change_card(
+    session: Any,
+    repository: Any,
+    target: str,
+    row: Any,
+    collector: OmissionCollector,
+    attribution: bool,
+    *,
+    summary: bool,
+) -> dict[str, Any]:
+    from repowise.core.changes.summary import summaries_for
+
+    record = change_record(row, attribution=attribution)
+    card: dict[str, Any] = {"target": target, "type": "change", "id": record["id"]}
+    if record["forge_ref"]:
+        card["ref"] = record["forge_ref"]
+    kept = (await summaries_for(session, repository.id, [row.head_sha])).get(row.head_sha)
+    card.update(_what(row, (kept or {}).get("headline")))
+    card.update(
+        merged_at=record["merged_at"],
+        category=record["category"],
+        shape=record["shape"],
+        head_sha=record["head_sha"],
+        commit_count=len(record["commits"]),
+        files_changed=record["files_changed"],
+        lines_added=record["lines_added"],
+        lines_deleted=record["lines_deleted"],
+    )
+    cap_collection(
+        card,
+        "files",
+        [f["path"] for f in record["files"]],
+        _CARD_FILES_CAP,
+        collector,
+        label=f"{record['id']} files beyond cap={_CARD_FILES_CAP}",
+    )
+    if not attribution:
+        card["provenance"] = dict(_ATTRIBUTION_OFF)
+    else:
+        # Stored while attribution was off: no label to report.
+        card["provenance"] = record["provenance"] or {"unavailable": "not_recorded"}
+    linked = await record_linked_issues(session, repository.id, record)
+    if linked:
+        card["linked_issues"] = linked
+    if summary and kept:
+        # The headline too: the card shows it only where it fits the title.
+        card["summary"] = dict(kept)
+    return card
 
 
 def _change_miss(target: str, ref: str, found: list[Any]) -> dict[str, Any]:
@@ -180,12 +232,22 @@ async def file_changes(
     newest ``_FILE_SCAN_CAP`` candidate rows are read.
     """
     hits = await _rows_touching(session, repository, paths)
-    return {path: _changes_block(matched, attribution) for path, matched in hits.items()}
+    shown = [r for matched in hits.values() for r in matched[:FILE_CHANGES_CAP]]
+    headlines = await _headlines(session, repository, shown)
+    return {
+        path: _changes_block(matched, attribution, headlines) for path, matched in hits.items()
+    }
 
 
-def _changes_block(matched: list[Any], attribution: bool) -> dict[str, Any]:
+def _changes_block(
+    matched: list[Any], attribution: bool, headlines: dict[str, str] | None = None
+) -> dict[str, Any]:
+    headlines = headlines or {}
     block: dict[str, Any] = {
-        "recent_changes": [change_row(r, attribution) for r in matched[:FILE_CHANGES_CAP]]
+        "recent_changes": [
+            change_row(r, attribution, headlines.get(r.head_sha))
+            for r in matched[:FILE_CHANGES_CAP]
+        ]
     }
     if len(matched) > FILE_CHANGES_CAP:
         block["recent_changes_total"] = len(matched)
@@ -265,10 +327,15 @@ async def symbol_changes(
             )
             # A merge change lists its branch commits; a squash or lone commit is its head.
             matched = [r for r in rows.get(file_path, []) if shas & _change_shas(r)]
-            return {**_changes_block(matched, attribution), "changes_scope": "symbol"}
+            headlines = await _headlines(session, repository, matched[:FILE_CHANGES_CAP])
+            return {
+                **_changes_block(matched, attribution, headlines),
+                "changes_scope": "symbol",
+            }
     matched = (await _rows_touching(session, repository, [file_path])).get(file_path, [])
+    headlines = await _headlines(session, repository, matched[:FILE_CHANGES_CAP])
     return {
-        **_changes_block(matched, attribution),
+        **_changes_block(matched, attribution, headlines),
         "changes_scope": "file",
         "changes_scope_reason": reason,
     }

@@ -237,7 +237,7 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 
 ### changes
 
-`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist.
+`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist. A change with a model-written summary carries `headline` in place of `title` when the headline, key included, takes no more bytes than the title, so a row has one of the two and never grows.
 
 - On a symbol target the rows are the changes that edited its lines (`changes_scope: "symbol"`), or the file's changes with `changes_scope: "file"` and `changes_scope_reason` (`no_line_range`, `no_indexed_commit`, `git_history_unavailable`) when git cannot walk them.
 - `ref` is the forge number (`#123`, `!12`). `provenance` label is `agent`, `human_attested` or `unknown`, absent below 30% coverage.
@@ -274,7 +274,9 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Change targets
 
-`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title`, `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title` (or `headline`, as in [changes](#changes)), `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+
+`include=["full_doc"]` adds `summary`, the whole model-written summary (`headline`, `before_after`, `mechanism`, `architecture`, `watch`), when the change has one.
 
 `provenance` is `{label, agent_commits, human_attested_commits, unknown_commits, coverage}`, or `{"unavailable": "attribution_off"}` / `{"unavailable": "not_recorded"}`. An unknown id returns `error` naming the id forms. An ambiguous short sha returns `error` with ids as `candidates`.
 
