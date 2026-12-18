@@ -341,11 +341,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 if result.updated and result.phase_timings is None:
                     result.phase_timings = {"run": time.monotonic() - update_started}
                 if result.prune_refused:
-                    from ...fsutils import atomic_write_text
-
-                    state = read_repo_state(path)
-                    record_prune_refusal(state, result.failed_steps)
-                    atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
+                    _save_prune_hold(path, result.failed_steps)
             finally:
                 _release_lock(path)
             result.alias = alias
@@ -415,6 +411,15 @@ def _defer_in_flight_repo(
         skipped_reason="in_flight",
         lock_age_seconds=age,
     )
+
+
+def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
+    """Record a refused prune in ``state.json`` without moving either pointer."""
+    from ...fsutils import atomic_write_text
+
+    state = read_repo_state(path)
+    record_prune_refusal(state, failed_steps)
+    atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
 
 
 def _write_repo_state(
