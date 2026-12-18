@@ -2751,16 +2751,25 @@ def _workspace_alias(ws_root: Path, ws_config: Any, repo_path: Path) -> str | No
     return None
 
 
-def _sync_workspace_entry(repo_path: Path) -> None:
+def _sync_workspace_entry(repo_path: Path, *, holding_lock: bool = False) -> None:
     """Carry a workspace member's new commit into ``.repowise-workspace.yaml``.
 
     A whole-workspace update stamps each member it syncs. An update of one
     member, run inside it or with ``--repo``, left the config on the old commit,
     and doctor reported that as drift. Best-effort: the config mirrors
     ``state.json``, and the next workspace command reconciles it anyway.
+
+    The config is workspace state (#5341): a run that does not already hold
+    the workspace lock takes it for the write, and skips the write while a
+    workspace update holds it, since that update syncs every member's state.
     """
+    from repowise.core.update_lock import update_workspace_lock
+
     ws_root = find_workspace_root(repo_path)
     if ws_root is None:
+        return
+    if not holding_lock and update_workspace_lock(ws_root) is not None:
+        log.debug("workspace_entry_sync_skipped", reason="workspace lock held")
         return
     try:
         from repowise.core.workspace import WorkspaceConfig
@@ -2769,6 +2778,9 @@ def _sync_workspace_entry(repo_path: Path) -> None:
         sync_workspace_state_from_disk(ws_root, WorkspaceConfig.load(ws_root))
     except Exception as exc:
         log.debug("workspace_entry_sync_skipped", error=str(exc))
+    finally:
+        if not holding_lock:
+            release_own_workspace_lock(ws_root)
 
 
 def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> UpdateOutcome:
@@ -2914,7 +2926,9 @@ def run_update(
             outcome = _update_single_repo(opts, run)
             if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
                 sync_after_update(run.repo_path)
-                _sync_workspace_entry(run.repo_path)
+                _sync_workspace_entry(
+                    run.repo_path, holding_lock=run.workspace_lock_root is not None
+                )
         finally:
             # Only a lock this call took: a deferred call leaves the holder's.
             if run.workspace_lock_root is not None:

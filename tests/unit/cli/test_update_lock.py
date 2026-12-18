@@ -663,7 +663,42 @@ def test_release_own_workspace_lock_spares_another_holder(tmp_path: Path) -> Non
 
     lock = workspace_update_lock_path(tmp_path)
     lock.parent.mkdir(parents=True)
-    other = {"pid": os.getppid(), "target_commit": None, "started_at": time.time()}
-    lock.write_text(json.dumps(other), encoding="utf-8")
-    release_own_workspace_lock(tmp_path)
-    assert lock.exists()
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        other = {"pid": holder.pid, "target_commit": None, "started_at": time.time()}
+        lock.write_text(json.dumps(other), encoding="utf-8")
+        release_own_workspace_lock(tmp_path)
+        assert lock.exists()
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_member_sync_skips_workspace_config_while_a_workspace_update_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An up-to-date member update syncs the workspace config without having
+    taken the lock; it must not write it under a running workspace update."""
+    from repowise.cli.commands.update_cmd.command import _sync_workspace_entry
+    from repowise.core.update_lock import (
+        release_workspace_lock,
+        update_workspace_lock,
+        workspace_update_lock_path,
+    )
+    from repowise.core.workspace import update as ws_update_pkg
+
+    ws_root, member = _make_workspace_member(tmp_path)
+    synced: list[Path] = []
+    monkeypatch.setattr(
+        ws_update_pkg, "sync_workspace_state_from_disk", lambda root, cfg: synced.append(root)
+    )
+    assert update_workspace_lock(ws_root) is None
+    try:
+        _sync_workspace_entry(member)
+        assert synced == []
+        assert workspace_update_lock_path(ws_root).exists()
+    finally:
+        release_workspace_lock(ws_root)
+    _sync_workspace_entry(member)
+    assert synced == [ws_root]
+    assert not workspace_update_lock_path(ws_root).exists()

@@ -182,7 +182,7 @@ def workspace_add(
     """
     configure_cli_logging(verbose=verbose)
 
-    from repowise.core.workspace.config import RepoEntry
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 
     repo_path = Path(path).resolve()
     ws_root, ws_config = _require_workspace(Path.cwd())
@@ -244,6 +244,9 @@ def workspace_add(
         )
 
     try:
+        # Re-read under the lock: the config loaded above may predate another
+        # add or a member's sync that saved while this one waited to start.
+        ws_config = WorkspaceConfig.load(ws_root)
         try:
             ws_config.add_repo(entry)
         except ValueError as exc:
