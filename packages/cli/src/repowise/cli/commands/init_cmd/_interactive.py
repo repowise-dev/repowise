@@ -25,9 +25,10 @@ def offer_distill_rewrite_hook(
     ``flag`` is the resolved ``--distill-hook/--no-distill-hook`` value:
     True installs without prompting, False skips AND gates the repos off in
     config (so a hook installed globally from another repo stays inert
-    there), None prompts when interactive (defaulting to yes) and installs
-    otherwise (``--yes`` or no terminal), printing the line that undoes it:
-    the consent pattern the post-commit hook uses for a default that is on.
+    there), None prompts when interactive (defaulting to yes), installs on
+    ``--yes`` printing the line that undoes it, and with no terminal installs
+    nothing and says how to: the hook is user-level, so an unasked run (an
+    agent or CI) never writes it.
 
     An undecided run never overrides a recorded opt-out. A key the repo's
     config already holds is kept, and when every repo opted out of rewriting
@@ -88,7 +89,14 @@ def _apply_default_verdict(
             "'repowise hook rewrite install' to turn it on.[/dim]"
         )
         return
-    if yes or not sys.stdin.isatty():
+    if not yes and not sys.stdin.isatty():
+        # The hook is user-level: unasked, it is not ours to write.
+        console_obj.print(
+            "  [dim]Rewrite hook not installed: no terminal to ask. Re-run init "
+            "with --yes or --distill-hook, or run 'repowise hook rewrite install'.[/dim]"
+        )
+        return
+    if yes:
         _apply_verdict(console_obj, adapter, repo_paths, enabled=True, keep_recorded=True)
         console_obj.print(
             "  [dim]Hooks now compact what your agent sees: noisy commands run "

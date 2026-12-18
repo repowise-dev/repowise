@@ -83,6 +83,10 @@ When the global entry serves another repo, agents opened in this repo still
 connect through `.mcp.json`. Point the global entry here later with
 `repowise agents add --target=claude-code --scope=user`.
 
+A run with no terminal, such as an agent or CI, writes the two user-level rows
+only with `--yes`. An install inside a git worktree never takes over an entry or
+hook that already runs a working install.
+
 Other hosts need one more command, run after `init`:
 
 | Host | Command |

@@ -17,6 +17,7 @@ from repowise.cli.mcp_config import (
     merge_mcp_entry,
     read_hooks_block,
     resolve_repowise_command,
+    running_from_worktree,
 )
 
 
@@ -119,6 +120,9 @@ def planned_global_entry(
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
+    if running_from_worktree() and not _pinned_command_missing(stored):
+        # A command that still launches never moves to a worktree's install.
+        command = stored.get("command", command)
     # A kept entry only ever gets its command and description refreshed: its
     # args (extra flags such as --tools) are the user's.
     refreshed = {**stored, "command": command, "description": fresh["description"]}
@@ -544,9 +548,10 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     """Whether to replace *cmd* with *want*.
 
     ``repin`` (init, ``agents refresh``) points the hook at the running
-    install, as the MCP registration is. The self-heal passes False and only
-    moves a command that is unpinned or whose pinned script is gone, so two
-    installs on one machine do not take turns rewriting the file.
+    install, as the MCP registration is, unless that install lives in a git
+    worktree. The self-heal passes False and only moves a command that is
+    unpinned or whose pinned script is gone, so two installs on one machine do
+    not take turns rewriting the file.
     """
     if want == cmd:
         return False
@@ -555,7 +560,9 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     if not hook_pinned_paths(want):
         return False  # nothing better to offer than what is there
     paths = hook_pinned_paths(cmd)
-    return repin or not paths or not any(Path(p).is_file() for p in paths)
+    live = bool(paths) and any(Path(p).is_file() for p in paths)
+    # A live pin never moves to a worktree's install, which is deleted with it.
+    return not live or (repin and not running_from_worktree())
 
 
 def _all_hooks(hooks: object) -> list[dict]:
