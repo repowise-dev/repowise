@@ -34,6 +34,10 @@ export function isWindowKind(value: string | null | undefined): value is Briefin
   return WINDOWS.includes(value as BriefingWindowKind);
 }
 
+/** How often, and how many times, a linked component's card is opened before the canvas can frame it. */
+const OPEN_RETRY_MS = 150;
+const OPEN_TRIES = 20;
+
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
 
 /** The window a page opens on: the link's, unless it asks for `since` with no marker. */
@@ -147,7 +151,7 @@ function SinceStatus({ since }: { since: ZoomSince }) {
  * lit components, each a button that selects its card. A component the map
  * cannot place is listed without one.
  */
-export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (cardId: string) => void }) {
+export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (cardId: string) => unknown }) {
   const t = useTranslations("zoom.since");
   const o = useTranslations("overview.since");
   const themes = since.briefing?.themes ?? [];
@@ -239,7 +243,8 @@ export function useGraphSince({
   zoomMap: ZoomMap | undefined;
   selected: ZoomNode | null;
   containerIds: ReadonlySet<string> | null;
-  open: (cardId: string) => void;
+  /** Select and fly to a card; false while the canvas cannot frame it yet. */
+  open: (cardId: string) => boolean;
 }) {
   const [on, setOn] = useQueryState(
     "since",
@@ -254,8 +259,15 @@ export function useGraphSince({
   const card = componentParam ? since.light?.cardOf.get(componentParam) : undefined;
   useEffect(() => {
     if (!card) return;
-    open(card);
-    void setComponentParam(null);
+    // The canvas lays the map out after its first frame; try again until it can frame the card.
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = () => {
+      if (open(card) || ++tries >= OPEN_TRIES) void setComponentParam(null);
+      else timer = setTimeout(attempt, OPEN_RETRY_MS);
+    };
+    attempt();
+    return () => clearTimeout(timer);
   }, [card, open, setComponentParam]);
   return {
     on,

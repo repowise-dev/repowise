@@ -139,9 +139,9 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
     (id: string) => {
       // Select first: the sheet it opens is what the fly frames beside.
       select(id);
-      flyTo(id);
+      return canvasRef.current?.flyTo(id) ?? false;
     },
-    [select, flyTo],
+    [select],
   );
   // "Since" mode: what changed lit on the map, every other card faint.
   const sinceMode = useGraphSince({ repoId, zoomMap, selected, containerIds, open: openCard });
