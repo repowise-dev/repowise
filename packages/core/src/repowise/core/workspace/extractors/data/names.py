@@ -73,8 +73,10 @@ def normalize_table_name(raw: str) -> str | None:
 # probes (``pg_*``, ``pg_catalog.*``, ``information_schema.*``, ``alembic_version``)
 # out of unmatched ``no_provider`` diagnostics. ``sys`` is the SQL Server catalog
 # (``sys.master_files``, ``sys.tables``) and MySQL's diagnostic schema;
-# ``performance_schema`` is MySQL's. MySQL's ``mysql`` schema is left out: a user
-# schema may carry that name.
+# ``performance_schema`` is MySQL's. PostgreSQL does not reserve ``sys``, so a user
+# schema of that name loses its consumer contracts; a ``sys_`` table or a ``sys``
+# column is still read. MySQL's ``mysql`` schema is left out: it is no catalog
+# another engine shares, and a user schema may carry that name.
 _SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema", "sys", "performance_schema"})
 _SYSTEM_TABLES = frozenset({"alembic_version"})
 _SYSTEM_TABLE_PREFIXES = ("pg_",)
