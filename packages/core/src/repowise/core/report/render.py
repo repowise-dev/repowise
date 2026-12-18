@@ -106,11 +106,11 @@ def render_markdown(document: dict[str, Any]) -> str:
 
 
 _CSS = """
-:root { color-scheme: light; --ink: #1d232a; --muted: #5b6672; --line: #d7dde3;
+:root { color-scheme: light; --bg: #fff; --ink: #1d232a; --muted: #5b6672; --line: #d7dde3;
   --band: #f3f5f7; --measured: #1f6f43; --inferred: #6a4d00; --declared: #23527c;
   --unresolved: #6b6b6b; --gated: #8a2f2f; }
 body { margin: 0 auto; max-width: 64rem; padding: 2rem 1rem; color: var(--ink);
-  background: #fff; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  background: var(--bg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
 h2 { font-size: 1.15rem; margin: 2rem 0 .25rem; border-bottom: 1px solid var(--line); }
 p.muted, .method { color: var(--muted); }
@@ -127,7 +127,17 @@ code { font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .b-gated { color: var(--gated); }
 ul.details { margin: .25rem 0 0; padding-left: 1.1rem; color: var(--muted); }
 .notice { background: var(--band); padding: .6rem .8rem; border-left: 3px solid var(--declared); }
-@media print { body { padding: 0; max-width: none; font-size: 11px; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --bg: #0e0e0f; --ink: #f2f2f3; --muted: #b4b4b9;
+    --line: rgba(255, 255, 255, 0.15); --band: #141416; --measured: #5ec98a;
+    --inferred: #e8b339; --declared: #7ab3e8; --unresolved: #b4b4b9;
+    --gated: #e06a5a; }
+}
+@media print { :root { color-scheme: light; --bg: #fff; --ink: #1d232a;
+    --muted: #5b6672; --line: #d7dde3; --band: #f3f5f7; --measured: #1f6f43;
+    --inferred: #6a4d00; --declared: #23527c; --unresolved: #6b6b6b;
+    --gated: #8a2f2f; }
+   body { padding: 0; max-width: none; font-size: 11px; }
   h2 { break-after: avoid; } tr { break-inside: avoid; } a { color: inherit; } }
 """
 
