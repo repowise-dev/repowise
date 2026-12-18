@@ -265,7 +265,8 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     for text in _build_scripts(root):
         lines = _CONTINUATION.sub(" ", text).splitlines()
         assignments = [_literal_assignment(line) for line in lines]
-        later = {a[0]: a[1] for a in assignments if a is not None and a[1] is not None}
+        # The last assignment decides, a computed one (None) included.
+        later = {a[0]: a[1] for a in assignments if a is not None}
         held: dict[str, str | None] = {}
         for line, assignment in zip(lines, assignments, strict=True):
             if assignment is not None:

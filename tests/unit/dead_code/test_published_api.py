@@ -965,6 +965,19 @@ def test_narrow_publishing_evidence_holds_no_app_or_fixture(tmp_path: Path) -> N
     assert held == [True, False, False, False, False]
 
 
+def test_a_command_above_its_variables_takes_the_last_value_even_a_computed_one(
+    tmp_path: Path,
+) -> None:
+    """A function defined above the assignments: the file's last value decides."""
+    (tmp_path / "build.sh").write_text(
+        'pack() {\n  dotnet pack "$SLN"\n}\nSLN=All.sln\nSLN=$(pick_solution)\npack\n'
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    _solution(tmp_path, "Other.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
 def test_a_reassigned_variable_forgets_its_older_literal(tmp_path: Path) -> None:
     _write(
         tmp_path,
