@@ -88,6 +88,28 @@ def test_a_long_description_is_capped(sample_config, sample_repo_structure, tmp_
     (tmp_path / "README.md").write_text("word " * 200 + "end.\n")
     description, _ = _render(sample_config, sample_repo_structure, tmp_path)
 
-    assert len(description) <= 301
+    assert len(description) <= 300
     assert description.endswith("…")
     assert "  " not in description
+
+
+def test_a_long_description_without_spaces_stays_within_the_cap(
+    sample_config, sample_repo_structure, tmp_path
+):
+    (tmp_path / "README.md").write_text("x" * 400 + ".\n")
+    description, _ = _render(sample_config, sample_repo_structure, tmp_path)
+
+    assert len(description) == 300
+    assert description.endswith("…")
+
+
+def test_prose_under_a_section_heading_is_not_the_description(
+    sample_config, sample_repo_structure, tmp_path
+):
+    """The first prose under "## Installation" is an install step, not what the project is."""
+    (tmp_path / "README.md").write_text("# Foo\n\n## Installation\n\nRun pip install foo.\n")
+    description, page = _render(sample_config, sample_repo_structure, tmp_path)
+    _, without = _render(sample_config, sample_repo_structure, None)
+
+    assert description == ""
+    assert page == without

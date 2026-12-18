@@ -1278,7 +1278,7 @@ def _project_description(repo_path: Any | None) -> str:
         return ""
     root = Path(repo_path)
     try:
-        text = root_description(root) or readme_opening(root)
+        text = root_description(root) or readme_opening(root, into_sections=False)
     except Exception as exc:
         log.warning(
             "overview_description_unavailable", error=str(exc), error_type=type(exc).__name__
@@ -1289,7 +1289,7 @@ def _project_description(repo_path: Any | None) -> str:
     if len(out) > _DESCRIPTION_CHARS:
         out = sentences[0]
     if len(out) > _DESCRIPTION_CHARS:
-        out = out[:_DESCRIPTION_CHARS].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        out = out[: _DESCRIPTION_CHARS - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     return out
 
 
