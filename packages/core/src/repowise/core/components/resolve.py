@@ -369,15 +369,7 @@ def resolve_components(
     declared: list[Component], derived: list[Component], file_paths: Iterable[str]
 ) -> ResolvedComponents:
     """Merge *declared* over *derived* and assign every file to at most one component."""
-    by_name = {c.name.lower(): c for c in derived}
-    merged: list[Component] = []
-    for comp in declared:
-        twin = by_name.pop(comp.name.lower(), None)
-        if twin is not None and not comp.paths:
-            comp = replace(comp, root=twin.root)
-        merged.append(comp)
-    remaining = sorted(by_name.values(), key=lambda c: c.name.lower())
-
+    merged, remaining = _merge(declared, derived)
     # A declared twin of a repo-wide derived component (a root build unit,
     # outside-build-units) annotates it without claiming first: it still takes
     # only what no deeper derived component holds.
@@ -403,6 +395,21 @@ def resolve_components(
         files={c.name: files[c.name] for c in kept},
         unassigned=unassigned,
     )
+
+
+def _merge(
+    declared: list[Component], derived: list[Component]
+) -> tuple[list[Component], list[Component]]:
+    """``(declared, derived left)``: a declared component replaces its derived
+    twin by name and, with no paths, takes the twin's root."""
+    by_name = {c.name.lower(): c for c in derived}
+    merged: list[Component] = []
+    for comp in declared:
+        twin = by_name.pop(comp.name.lower(), None)
+        if twin is not None and not comp.paths:
+            comp = replace(comp, root=twin.root)
+        merged.append(comp)
+    return merged, sorted(by_name.values(), key=lambda c: c.name.lower())
 
 
 def _under(path: str, root: str | None) -> bool:
