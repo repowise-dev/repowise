@@ -48,6 +48,13 @@ whether it or the file wins.
 > file. `repowise doctor --repair` resets bad values to their defaults (except
 > under `decisions:` and the provider selection, where it names the command).
 
+> **Git Bash on Windows.** The shell rewrites a POSIX path argument such as
+> `/app` into a path under the Git install (`C:/Program Files/Git/app`) before
+> repowise starts, so the file keeps a path nobody typed. `config set` prints
+> a one-line warning naming the fix when it sees one; run the command as
+> `MSYS_NO_PATHCONV=1 repowise config set ...`, or from PowerShell or cmd, to
+> store the path as typed.
+
 ```yaml
 provider: anthropic
 model: claude-haiku-5-5
@@ -742,7 +749,7 @@ security:
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
 | `patterns` | `[]` |  | Your own secret shapes for security check, each {name, regex, severity}. |
-| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
+| `ignore_kinds` | `[]` | `aws_access_key`, `azure_devops_pat`, `concat_sql`, `eval_call`, `exec_call`, `fstring_sql`, `git_url_credentials`, `github_token`, `gitlab_token`, `google_api_key`, `hardcoded_password`, `hardcoded_secret`, `new_function_call`, `os_system`, `pickle_loads`, `private_key_pem`, `public_env_secret`, `reject_unauthorized_false`, `slack_token`, `stripe_key`, `subprocess_shell_true`, `template_literal_sql`, `tls_verify_false`, `unsafe_deserialization`, `unsafe_inner_html`, `weak_hash` | Built-in finding kinds that security check lists as suppressed and never fails on. |
 <!-- END GENERATED settings:security -->
 
 Each pattern:
@@ -834,8 +841,9 @@ agent_provenance:
 | `kinds.dead_code_growth` | `true` |  | Record when dead code grows. |
 | `kinds.test_reach_drop` | `true` |  | Record when test reach drops. |
 | `kinds.security_finding_introduced` | `true` |  | Record when a new high-severity security finding appears. |
-| `kinds.health_regression` | `true` |  | Record when a production file falls below good health or gains a high finding. |
+| `kinds.health_regression` | `true` |  | Record when a production file falls in health or gains a high finding. |
 | `kinds.new_error_group` | `true` |  | Record when production reports an error group not seen before. |
+| `health_regression_band` | `needs_work` | `fair`, `needs_work`, `at_risk` | The mildest band a file's score must fall into to record health_regression. New high findings record it in any band. |
 | `sinks` | `[]` |  | Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl. |
 <!-- END GENERATED settings:events -->
 
@@ -1350,6 +1358,12 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - `REPOWISE_EMBEDDING_MODEL`, `REPOWISE_EMBEDDING_DIMS` and
   `REPOWISE_EMBEDDING_TIMEOUT` apply to the active embedder; [provider-prefixed
   variants](#embeddings) take precedence for theirs.
+- Each page is cut to `REPOWISE_EMBEDDING_MAX_CHARS` characters (16,000 by
+  default) before it is embedded. A model with a short input window rejects
+  longer pages, so lower it for one: about 1,000 for a 512-token model such
+  as `bge-small-en-v1.5` on a self-hosted OpenAI-compatible server. Set it
+  where `update`, `serve` and the MCP server run too, for example in
+  `.repowise/.env`. A higher value is ignored.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
@@ -1465,6 +1479,7 @@ and carries on.
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
 | `REPOWISE_EMBEDDING_DECLARED_DIMS` | unset | > 0 | Vector width an OpenAI-compatible server really returns, when it differs from the width requested. |  |
+| `REPOWISE_EMBEDDING_MAX_CHARS` | `16000` | 1-16000 | Characters of each page sent to the embedder. Lower it for a model with a short input window, such as a 512-token model on a self-hosted server. |  |
 | `REPOWISE_EMBEDDING_TIMEOUT` | unset | > 0 | Seconds one embedding request may take. Unset uses the embedder's own. |  |
 | `REPOWISE_EMBED_DOC_PREFIX` | unset |  | Text put before each document before embedding (e.g. "passage: "). |  |
 | `REPOWISE_EMBED_QUERY_PREFIX` | unset |  | Text put before each search query before embedding (e.g. "query: "). |  |
@@ -1576,6 +1591,7 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 | `REPOWISE_WEB_BUNDLE` | unset |  | Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE refuses a URL. |
 | `REPOWISE_DB_URL` | unset |  | Database to use instead of the repo's SQLite file, for example Postgres. |
 | `REPOWISE_DATABASE_URL` | unset |  | Older name for REPOWISE_DB_URL, read when that is unset. |
+| `REPOWISE_EXTERNAL_INDEXER` | off | `1`, `on`, `true`, `yes` | Another process keeps the index current, such as an indexing worker in another container: the server stops polling, stores webhook pushes without syncing, and its sync and index routes answer 409. Reads and triage keep working. A value that is not true or false counts as on, with a warning in the log. |
 | `REPOWISE_POSTGRES_KEEPALIVE` | off | `1`, `on`, `true`, `yes` | Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters. |
 | `REPOWISE_POSTGRES_KEEPALIVES_IDLE` | `60` | >= 1 | Seconds idle before the server's first keepalive probe, when REPOWISE_POSTGRES_KEEPALIVE is on. |
 | `REPOWISE_POSTGRES_KEEPALIVES_INTERVAL` | `15` | >= 1 | Seconds between keepalive probes, when REPOWISE_POSTGRES_KEEPALIVE is on. |
@@ -1774,6 +1790,8 @@ export REPOWISE_POSTGRES_COMMAND_TIMEOUT=600   # optional, seconds
 A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
 `contracts:` block that tunes cross-repo contract detection.
+
+For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
 ### `repos[].tags`
 

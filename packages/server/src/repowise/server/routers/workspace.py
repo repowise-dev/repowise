@@ -989,9 +989,11 @@ async def sync_workspace(
     scheduler, cost ledger, and live-progress hooks all work without
     special cases.
     """
+    from repowise.server.routers.repos import _refuse_when_indexing_is_external
     from repowise.server.schemas import WorkspaceSyncResult
 
     _require_workspace(ws_config)
+    _refuse_when_indexing_is_external()
 
     from sqlalchemy import select
 

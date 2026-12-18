@@ -10,9 +10,12 @@ detected, so an unmapped language never produces a false ``low_cohesion`` hit.
 A member reference is explicit (``self.x`` / ``this.x``) or, for a language
 whose map names its field declarations, implicit: a bare name that resolves to
 a field declared in the class body or to a sibling method, and that no
-parameter or local of the method rebinds. A C# ``partial`` class is never
-scored, because its other parts live in files this pass does not see, and in
-those languages only components that hold state count (``_stateful_groups``).
+parameter or local of the method rebinds. A C# ``partial`` class is scored
+from the part in this file and flagged, and the health pass clears the score
+when the repository holds another part (``clear_split_partials``). A part whose
+other half the build writes (markup code-behind, members a source generator
+completes) or that shares its file with another part is never scored. In those
+languages only components that hold state count (``_stateful_groups``).
 A Rust trait impl is not scored either: its methods are the trait's contract.
 A member a class only calls and never reads or writes (``self.x()`` on an
 inherited, abstract or trait-provided method) links the methods that call it
@@ -22,6 +25,7 @@ but is not counted as a field.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 from ....ingestion.python_overload import is_python_overload
@@ -73,15 +77,24 @@ class _MemberRefs(NamedTuple):
     contracts: frozenset[int] = frozenset()
 
 
+#: The code-behind half of a markup type. The build generates the other half
+#: from the markup, with the named elements as fields and the handlers wired.
+_CODE_BEHIND_SUFFIXES = (".xaml.cs", ".axaml.cs", ".razor.cs", ".cshtml.cs")
+
+
 def cohesion_applies(file_path: str, language: str) -> bool:
     """Whether class cohesion findings and splits apply to *file_path*.
 
     Not in test files of implicit-receiver languages: a test class groups its
     tests by the fixtures they share (a date fixture pair, a datetime pair),
     which reads as a split but is how the tests are meant to be organised.
+    Not in markup code-behind either: the markup and the half the build writes
+    from it read the members too.
     """
     lmap = get_language_map(language)
     implicit = lmap is not None and bool(lmap.field_decl_kinds)
+    if file_path.lower().endswith(_CODE_BEHIND_SUFFIXES):
+        return False
     return not (implicit and is_test_related_path(file_path, language))
 
 
@@ -185,6 +198,48 @@ def _collect_class_body(
         elif node.type not in lmap.nested_type_kinds:
             stack.extend(node.children)
     return body
+
+
+def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether a source generator writes another part of this ``partial`` type.
+
+    A ``partial`` member (method, property, event) is a declaration the
+    generator completes, and an attribute on a field (``[ObservableProperty]``)
+    asks it to write the property the methods use in the field's place. Neither part is in the
+    repository, so the cohesion graph would miss the links they make.
+    """
+    members = [m for child in class_node.children for m in child.children]
+    types = lmap.class_kinds | lmap.nested_type_kinds  # a nested partial type is no member
+    if any(m.type not in types and "partial" in _decl_words(m) for m in members):
+        return True
+    return any(
+        c.type == "attribute_list"
+        for m in members
+        if m.type in lmap.field_decl_kinds
+        for c in m.children
+    )
+
+
+def clear_split_partials(
+    classes: list[ClassComplexity], split_names: frozenset[str] | None
+) -> list[ClassComplexity]:
+    """*classes* with the cohesion score cleared on each ``partial`` type the
+    repository also declares elsewhere: in this file (two parts side by side)
+    or in another (*split_names*, from the .NET index). One part alone does not
+    show the fields and calls the other parts share. *split_names* ``None``
+    means nothing says which types are split (a pass over a change's files
+    alone), so every ``partial`` type is cleared."""
+    counts: dict[str, int] = {}
+    for cls in classes:
+        if cls.partial:
+            counts[cls.name] = counts.get(cls.name, 0) + 1
+    return [
+        replace(cls, lcom4=1, field_count=0, components=[], tcc=1.0)
+        if cls.partial
+        and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
+        else cls
+        for cls in classes
+    ]
 
 
 def _decl_words(node: Node) -> set[str]:
@@ -563,6 +618,73 @@ def _class_member_refs(
     )
 
 
+def _constructor_indices(
+    method_nodes: list[Node], method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[int]:
+    """Indices of the methods that construct the class, as LCOM4 leaves them out.
+
+    A constructor assigns every field it is handed, so linking through it joins
+    every method into one component, and a class built by constructor injection
+    always read LCOM4 1. LCOM4 (Hitz and Montazeri) and TCC (Bieman and Kang)
+    leave constructors out for this reason.
+
+    Only the declaration says so where the language has one: a constructor node
+    kind (Java ``int C()`` is a method) or a reserved name (Python ``__init__``,
+    so ``def C(self)`` is a method). A name-pattern constructor (Go ``NewX``,
+    Rust ``new`` / ``from_x``) is a free function with no receiver, so a method
+    of that name that reads its fields is an ordinary method. C++ has neither
+    and keeps the class-name match.
+    """
+    pattern = lmap.ctor_name_pattern
+    declared = bool(lmap.ctor_kinds or lmap.ctor_names)
+    return frozenset(
+        i
+        for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
+        if fc.is_constructor
+        and not (pattern is not None and pattern.fullmatch(fc.name))
+        and (not declared or node.type in lmap.ctor_kinds or fc.name in lmap.ctor_names)
+    )
+
+
+def _linking_refs(
+    members_per_method: list[set[str]],
+    method_fcs: list[FunctionComplexity],
+    constructors: frozenset[int],
+) -> list[set[str]]:
+    """Each method's references as cohesion links.
+
+    A constructor links nothing, neither through the methods it calls nor
+    through a method that names it (``this(...)``, a bare type name): it stays
+    with the class and wires whatever a split extracts, so it never belongs to
+    an extracted group.
+    """
+    ctor_names = {method_fcs[i].name for i in constructors}
+    return [
+        set() if i in constructors else members - ctor_names
+        for i, members in enumerate(members_per_method)
+    ]
+
+
+def _constructor_bridged(
+    members_per_method: list[set[str]],
+    method_names: set[str],
+    constructors: frozenset[int],
+    groups: list[CohesionGroup],
+) -> bool:
+    """Whether a constructor's fields and calls span two or more of *groups*:
+    the components it would have joined had it linked (``self.a = 1`` and
+    ``self.set_a()`` initialise the same way)."""
+    for i in constructors:
+        fields = members_per_method[i] - method_names
+        calls = members_per_method[i] & method_names
+        joined = sum(
+            1 for g in groups if fields.intersection(g.fields) or calls.intersection(g.methods)
+        )
+        if joined >= 2:
+            return True
+    return False
+
+
 def _contract_indices(
     method_nodes: list[Node],
     method_fcs: list[FunctionComplexity],
@@ -743,6 +865,7 @@ def _compute_lcom4(
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     refs: _MemberRefs | None = None,
+    constructors: frozenset[int] = frozenset(),
 ) -> tuple[int, int, list[CohesionGroup], float]:
     """Return ``(lcom4, field_count, components, tcc)`` for a class.
 
@@ -775,14 +898,16 @@ def _compute_lcom4(
         return 1, 0, [], 1.0
     if refs is None:
         refs = _explicit_refs(method_nodes, lmap)
-    members_per_method = refs.per_method
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
-    all_members: set[str] = set().union(*members_per_method)
+    all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
+    members_per_method = _linking_refs(refs.per_method, method_fcs, constructors)
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
-    tcc = _tcc([members - method_names for members in members_per_method])
+    tcc = _tcc(
+        [m - method_names for i, m in enumerate(members_per_method) if i not in constructors]
+    )
 
     if not all_members:
         return 1, field_count, [], tcc
@@ -796,7 +921,11 @@ def _compute_lcom4(
         groups = _stateful_groups(indexed, refs.contracts)
         return max(len(groups), 1), field_count, groups, tcc
     components = [g for _, g in indexed]
-    return max(sum(1 for g in components if g.fields), 1), field_count, components, tcc
+    # Methods a constructor used to join may each read one field: accessors,
+    # not responsibilities, so only components that hold state count then.
+    bridged = _constructor_bridged(refs.per_method, method_names, constructors, components)
+    counts = holds_state if bridged else (lambda g: bool(g.fields))
+    return max(sum(1 for g in components if counts(g)), 1), field_count, components, tcc
 
 
 def _collect_namespace_names(root_node: Node) -> set[str]:
@@ -944,15 +1073,19 @@ def _class_complexity(
 ) -> ClassComplexity:
     """Metrics for one class, its out-of-line methods included."""
     body = _collect_class_body(class_node, lmap, language, source_str)
+    partial = "partial" in _decl_words(class_node)
+    generated = partial and _generated_part(class_node, lmap)
     body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
     refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
-    if "partial" in _decl_words(class_node) or contract_impl:
+    if contract_impl or generated:
         lcom4, field_count, components, tcc = 1, 0, [], 1.0
     else:
-        lcom4, field_count, components, tcc = _compute_lcom4(body.methods, method_fcs, lmap, refs)
+        lcom4, field_count, components, tcc = _compute_lcom4(
+            body.methods, method_fcs, lmap, refs, _constructor_indices(body.methods, method_fcs, lmap)
+        )
     return ClassComplexity(
         name=cname,
         start_line=class_node.start_point[0] + 1,
@@ -968,6 +1101,8 @@ def _class_complexity(
         contract_impl=contract_impl,
         field_readers=_field_readers(method_fcs, refs),
         kind=class_node.type,
+        extends_class=lmap.extends_class is not None and lmap.extends_class(class_node),
+        partial=partial,
     )
 
 

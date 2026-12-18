@@ -232,6 +232,16 @@ SETTINGS: tuple[Setting, ...] = (
         reload="reindex",
     ),
     _e(
+        "REPOWISE_EMBEDDING_MAX_CHARS",
+        "int",
+        16000,
+        "Characters of each page sent to the embedder. Lower it for a model with a "
+        "short input window, such as a 512-token model on a self-hosted server.",
+        minimum=1,
+        maximum=16000,
+        reload="reindex",
+    ),
+    _e(
         "REPOWISE_EMBEDDING_TIMEOUT",
         "float",
         None,

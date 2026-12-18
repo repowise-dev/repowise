@@ -268,6 +268,11 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
+    # True when no source declares this symbol: an annotation processor, the
+    # compiler or a source generator emits it (a Lombok builder, a MapStruct
+    # ``Impl``, a record accessor). It is kept so calls resolve, and the
+    # dead-code passes never report it, since there is nothing to delete.
+    is_synthesized: bool = False
     # C# type and method declarations only: how many type parameters it
     # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
     # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
@@ -350,6 +355,9 @@ class Import:
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
+    # 1-based line of the statement, None where the extractor does not stamp it. Not
+    # compared: a statement moved by an edit above it imports the same thing.
+    line: int | None = field(default=None, compare=False)
 
     @property
     def local_names(self) -> list[str]:
@@ -854,6 +862,36 @@ class TypeReference:
     ] = "ctor_param"
 
 
+#: How a :class:`TypeMention` names its type. ``extends`` covers both
+#: superclasses and implemented interfaces. ``parameter`` declares a type
+#: parameter of that name, which shadows a type in its scope. ``member`` is a
+#: member path read in an expression (``HttpContext.Current``), which starts with
+#: a type only if the binder says so, and ``variable`` a name a body declares with
+#: no type written (``var x``, ``x => ..``) or under which a type could be misread.
+TypeMentionKind = Literal[
+    "type", "annotation", "extends", "new", "parameter", "member", "variable"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class TypeMention:
+    """A type a file names, as written, in any type position.
+
+    Unlike :class:`TypeReference`, nothing is filtered: builtin and standard
+    library types are kept, so a pass binding names to fully qualified ones
+    (:mod:`.external_calls`) sees ``Thread`` as well as ``HttpServletRequest``.
+    Filled only for languages with an extractor in
+    ``lang_helpers.type_heads.TYPE_MENTION_EXTRACTORS``; never a graph edge.
+    """
+
+    #: The name as written, generics and array marks dropped (``Map.Entry``,
+    #: ``javax.persistence.Query``, ``Thread``). A C# generic keeps its arity as
+    #: the CLR spells it (``List`1``), since ``Task`` and ``Task<T>`` are two types.
+    name: str
+    line: int
+    kind: TypeMentionKind = "type"
+
+
 @dataclass(frozen=True)
 class SchemaReference:
     """A Salesforce SObject, or a field path on one, named in a file.
@@ -898,6 +936,8 @@ class ParsedFile:
     parse_errors: list[str] = field(default_factory=list)  # non-fatal parser warnings/errors
     content_hash: str = ""  # SHA-256 hex of raw file bytes
     type_refs: list[TypeReference] = field(default_factory=list)
+    # Every type the file names, unfiltered (see ``TypeMention``).
+    type_mentions: list[TypeMention] = field(default_factory=list)
     # Top-level symbol names referenced elsewhere in this same file in a
     # non-import, non-call position (callable passed as an argument, used as
     # a type annotation, decorator target, default value, …). Populated for

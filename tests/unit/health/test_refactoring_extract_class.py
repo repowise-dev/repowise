@@ -320,7 +320,7 @@ class Worker(Base):
     assert all("log" not in g.fields for g in cls.components)
 
 
-def test_two_clusters_one_calling_an_inherited_method_still_split():
+def test_two_clusters_in_a_class_that_extends_another_are_not_split():
     src = """
 class Two extends Base {
     p1() { return this.a + this.a2 }
@@ -331,7 +331,9 @@ class Two extends Base {
     r3() { return this.b2 + this.r2() }
 }
 """
-    assert _suggest("two.ts", "typescript", src) == ["Two"]
+    # The groups are found, but the class's methods may lean on what ``Base``
+    # provides, so neither group is a class of its own.
+    assert _suggest("two.ts", "typescript", src) == []
     fc = walk_file("two.ts", "typescript", src.encode())
     assert [sorted(g.fields) for g in fc.classes[0].components] == [["a", "a2"], ["b", "b2"]]
 
@@ -363,3 +365,27 @@ impl M {
     # The inherent impl with the same two stateful clusters still splits.
     assert inherent.lcom4 == 2
     assert _suggest("lib.rs", "rust", src) == ["M"]
+
+
+_TWO_JOB_TS = """
+class Panel {
+    private a = 0
+    private a2 = 0
+    private b = 0
+    private b2 = 0
+    parseA() { return this.a + this.a2 }
+    parseA2() { return this.parseA() + this.a }
+    parseA3() { return this.a2 + this.parseA2() }
+    renderB() { return this.b + this.b2 }
+    renderB2() { return this.renderB() * this.b }
+    renderB3() { return this.b2 + this.renderB2() }
+}
+"""
+
+
+def test_a_class_that_extends_another_is_not_split():
+    """Its methods may use inherited members the cohesion graph cannot see
+    (a web component's ``this.template``, a controller's ``ModelState``)."""
+    assert _suggest("panel.ts", "typescript", _TWO_JOB_TS) == ["Panel"]
+    extended = _TWO_JOB_TS.replace("class Panel {", "class Panel extends LightningElement {")
+    assert _suggest("panel.ts", "typescript", extended) == []

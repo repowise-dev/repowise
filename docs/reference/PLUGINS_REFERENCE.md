@@ -393,7 +393,9 @@ An `event-sink` receives each event as CloudEvents JSON. Its `type` is
 `dev.repowise.<subject>.<predicate>.0.1.0` and `data["repowise.kind"]` names
 the kind: the component kinds, plus `security_finding_introduced`,
 `health_regression` and `new_error_group`, each with the file or function in
-`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)).
+`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)). A band
+drop fires `health_regression` at Needs work or worse unless the repository
+sets [`events.health_regression_band`](CONFIG.md#the-events-block).
 
 "Propagates" means the command, request or chat turn fails with the
 exception. `get(name)` with an unknown name raises `KeyError` listing the
@@ -908,9 +910,9 @@ name no repo. One that does not is called without `action`, and asked about
 repos only for a principal with a `repo_scope`. Both satisfy the `Authorizer`
 protocol.
 
-On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
-other principal, an action-aware authorizer must allow every repo it expands
-to.
+On MCP, `repo="all"` needs access to every repo it expands to. In a workspace, a tool with no `repo` parameter counts as `repo="all"`, so
+give a tool that reads one repository a `repo` parameter. A REST route declares
+its repository as `repo_id`, in the path or the query.
 
 A read-only role, with repos chosen by id:
 

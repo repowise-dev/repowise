@@ -1203,7 +1203,7 @@ repowise evidence tests                  # groups of tests that make the suite s
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`); `production` for a production file |
-| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
+| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`, the clock a profile sampled. Required when the file does not say (collapsed stacks, py-spy). | the profile's own |
 | `--allow-partial` | Store the run even when over half its entries do not map. Flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset, or `now`. | the time the file records, else unknown |
@@ -1559,10 +1559,11 @@ repowise events --since 7d --kind bus_factor_drop
 | Kind | Fires when | Evidence |
 |------|------------|----------|
 | `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
-| `health_regression` | A production file drops a band into Fair, Needs work or At risk, or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `health_regression` | A production file drops a band into Needs work or At risk (`events.health_regression_band` sets the mildest band that fires), or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
 | `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
 
 - Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- A finding in a file that git reports as renamed between the two runs is not a new one, and the file's score is compared with the one at its old path.
 - Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
 - `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.
@@ -2267,12 +2268,13 @@ Stage everything an air-gapped machine needs into `DIR`: the grammars that downl
 model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
 its version in `web/VERSION`).
 `--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
-`PIP_INDEX_URL` (run it with the target's Python version, since pip reads dependency markers for its own). It
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
 writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
 any part fails.
 
 ```bash
-repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux2014_x86_64 --python-version 3.12
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`

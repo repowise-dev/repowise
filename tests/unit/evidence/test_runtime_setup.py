@@ -47,6 +47,8 @@ def registered(monkeypatch: pytest.MonkeyPatch):
         ("bench_parse.py", True),
         ("src/parse.bench.ts", True),
         ("absl/mutex_benchmark.cc", True),
+        ("src/Quartz.Benchmark/Program.cs", True),
+        ("src/Foo.Benchmarking/Timer.cs", False),
         ("src/bench.py", False),
         ("src/benchmark_utils.md", False),
         ("tests/test_parse.py", False),

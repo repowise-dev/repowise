@@ -34,7 +34,9 @@ Every contract carries an `origin` and every link a `strategy`, each with one fi
 | 0.6 | `param_segment` | candidate | A concrete path segment meets the route's `{param}` segment (`/render/1` to `/render/{id}`) |
 | 0.5 | `host_only` | candidate | The host names a workspace service, but no route there serves the path. A service-level edge |
 | 1.0 | `gateway_route` | exact | A gateway's config forwards the path to the service |
-| 1.0 | `manual` | manual | Declared in the workspace config |
+| 1.0 | `manual` | manual | Declared in the workspace config, including explicit package dependencies |
+
+Manual `contract_type` values map to system-graph edge kinds as follows: `http` → `http`, `grpc` → `grpc`, `socket` → `socket`, `topic` → `event`, `data` → `db`, and `code` or `package` → `package`. See [manual links](../scale/WORKSPACES.md#manual-links) for an example. A manual package link asserts a dependency; it is not evidence extracted from a manifest.
 
 A relative `fetch` (no host, no base) whose own service declares the route links only there. A browser call to a Next.js route handler is not linked past it to the API the handler forwards to.
 
@@ -65,6 +67,16 @@ HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix
 Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, it links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
 
 A generic operational path (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) links only to the repo its host or base names or, with neither, to the caller's own repo. It never links to another repo by path alone.
+
+## Code contracts of Maven modules
+
+A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`, under their full Java name (`com.acme.client.Order.Builder.build`). It deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. A `skip` in the configuration of the deploy plugin is not read, so such a module is published too. With a `pom.xml` at the repo root, only the modules of its build are published, and a `<modules>` in a profile is not read. An import in another repo consumes what it names and the members below it.
+
+A removal is reported. A changed parameter is not, nor the removal of one of several overloads, which share one contract.
+
+Nothing is published by a war, a Spring Boot module, a Kotlin file, a source directory other than `src/main/java`, a class whose path reads as a test, a protected member, a field, an enum constant, a member of a type whose name two types of its file share, or a module with a `module-info.java`. A Gradle build is not read. A class whose directory is not its package gets a wrong name, which no import matches. A builder method that Lombok's `setterPrefix` renames is published without the prefix.
+
+A class that another module of its repo also holds, or that two repos publish, gets no consumer. A name that a package of another ecosystem also has goes to that package. An import of a constant consumes its type. An import of a whole package, or in a Groovy file, consumes nothing.
 
 ## Service names
 
@@ -103,16 +115,19 @@ npm, composer and Python dependencies match in two ways: a local path (`file:` s
 - **composer**: every `composer.json` up to three directories deep counts, outside `vendor/`, hidden directories, tests, fixtures and examples. This covers split packages such as `src/Illuminate/Support/composer.json`.
 - **Python**: a repo publishes the distribution its root `pyproject.toml` names and those of its `[tool.uv.workspace]` members. Dependencies are read from those `pyproject.toml` files (`[project]` and optional dependencies, Poetry dependencies and groups) and the `requirements*.txt` beside them. Names compare in PEP 503 spelling (`Acme.Core` is `acme-core`). Lock files and `setup.cfg` are not read.
 - **Maven**: repowise resolves local reactor modules, parents, properties and dependency-management versions, then links an active direct compile/runtime dependency only when exactly one workspace project publishes that `groupId:artifactId`. Test, provided, system, optional, profile-only and external dependencies create no edge. When a repo has a root `pom.xml`, only that reactor can publish.
+- **CMake** reads unconditional calls in repository-owned `CMakeLists.txt` files without running CMake. For example, `add_subdirectory(../shared shared-build)` and `FetchContent_Declare(lib SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")` both produce a `cmake_path` dependency when the directory exists in a sibling workspace repo. The most specific workspace root owns a directory. Aliases tied at that root are ambiguous and produce no link.
 
 Maven matching does **not** run Maven, read user settings, download artifacts, resolve plugins, transitive dependencies or imported BOMs, or infer generated sources.
+
+CMake matching treats relative `add_subdirectory` paths as relative to the declaring file. For `FetchContent_Declare`, only a local `SOURCE_DIR` anchored at `${CMAKE_CURRENT_SOURCE_DIR}` is supported. A bare relative path, a download destination or an earlier declaration of the same name in that file makes the match uncertain. The scanner skips those cases, build trees, vendored lists and paths that need other variable expansion.
 
 ## OpenAPI comparison boundary
 
 The [breaking-change guard](../scale/WORKSPACES.md#breaking-change-guard) compares OpenAPI schemas field by field within this boundary.
 
-Covered: OpenAPI `3.0.x`, `3.1.x` and `3.2.x` JSON/YAML documents, path/query/header/cookie parameters with default serialization, one `application/json` request body, exactly one JSON 2xx response, nested objects and arrays, primitive types, requiredness, nullability, scalar enums, and same-document `$ref`s. Request rules describe what the provider accepts and response rules what consumers receive, so requiredness, nullability and enum changes break in opposite directions on the two sides.
+Covered: OpenAPI `3.0.x`, `3.1.x` and `3.2.x` JSON/YAML documents, path/query/header/cookie parameters with default serialization, one `application/json` request body, exactly one JSON 2xx response or a `204` with no content, nested objects and arrays, `allOf` composition of objects, primitive types, requiredness, nullability, scalar enums, and same-document `$ref`s. A `readOnly` property is left out of the request and a `writeOnly` one out of the response. Keywords that bound a value, such as `maxLength`, `pattern`, `minimum` and `format`, do not change a field and are not compared. Request rules describe what the provider accepts and response rules what consumers receive, so requiredness, nullability and enum changes break in opposite directions on the two sides.
 
-Not covered: remote or cross-file references, composition, additional-properties semantics, other JSON Schema constraints, non-JSON or ambiguous media types, several different success responses, and OpenAPI 2.0. Anything outside the boundary, or a change of schema source or selected response, is a `schema_comparison_uncertain` warning, never a false removal. No network fetch happens.
+Not covered: remote or cross-file references, `oneOf`, `anyOf` and `not`, an `allOf` whose members are not all objects or define one property differently, additional-properties semantics, other JSON Schema keywords such as `discriminator`, non-JSON or ambiguous media types, several different success responses, and OpenAPI 2.0. Anything outside the boundary, or a change of schema source or selected response, is a `schema_comparison_uncertain` warning, never a false removal. No network fetch happens.
 
 ## Test impact over REST
 

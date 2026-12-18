@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -77,13 +78,32 @@ def post_gitlab_note(
 
     def run():
         with GitLabClient(api_url, token, transport=transport) as client:
-            existing = find_note(client, project, int(iid), comment_marker(key))
+            mr_iid = int(iid)
+            marker = comment_marker(key)
+            existing = find_note(client, project, mr_iid, marker)
             previous = existing.get("body") if existing else None
             body = render_comment(rows, previous=previous, key=key)
-            note, created = upsert_note(client, project, int(iid), body, existing=existing)
-        return note["id"], created
+            note, created = upsert_note(client, project, mr_iid, body, existing=existing)
+            if created:
+                return _reconcile_posted_note(client, project, mr_iid, marker, note)
+        return note["id"], "Updated"
 
     _report("merge-request note", run)
+
+
+def _reconcile_posted_note(client, project: str, mr_iid: int, marker: str, note: dict):
+    from repowise.core.forges.gitlab_api import GitLabError, reconcile_created_note
+
+    note_id = note["id"]
+    try:
+        kept_id = reconcile_created_note(client, project, mr_iid, marker, note)["id"]
+    except (GitLabError, LookupError, TypeError, AttributeError) as exc:
+        click.echo(
+            f"Could not clean up duplicate notes for merge-request note {note_id}. {exc}",
+            err=True,
+        )
+        return note_id, "Posted"
+    return kept_id, "Posted" if kept_id == note_id else "Updated"
 
 
 #: A personal access token that posts the pull-request thread; else the
@@ -149,7 +169,7 @@ def post_azure_thread(
                 previous=lambda found: found[1].get("content"),
                 not_ours=NOT_OURS,
             )
-        return answer["id"], created
+        return answer["id"], "Posted" if created else "Updated"
 
     _report("pull-request thread", run)
 
@@ -244,7 +264,7 @@ def post_bitbucket_comment(
                 previous=lambda found: current_text(client, pr, found, marker),
                 not_ours=NOT_OURS,
             )
-        return answer["id"], created
+        return answer["id"], "Posted" if created else "Updated"
 
     _report("pull-request comment", run)
 
@@ -255,16 +275,14 @@ def _reference_marker(key: str) -> str:
     return with_reference_markers(comment_marker(key)).rstrip("\n")
 
 
-def _post_with_reference_markers(
-    key, candidates, rows, *, edit, post, previous, not_ours=None
-):
+def _post_with_reference_markers(key, candidates, rows, *, edit, post, previous, not_ours):
     """The comment in reference-marker form, edited into the token's own one or posted."""
     from repowise.core.ci.summary import (
         from_reference_markers,
         render_comment,
         with_reference_markers,
     )
-    from repowise.core.forges.rest import NOT_OURS, edit_own_or_post
+    from repowise.core.forges.rest import edit_own_or_post
 
     def render(earlier: str | None) -> str:
         before = from_reference_markers(earlier) if earlier is not None else None
@@ -276,17 +294,17 @@ def _post_with_reference_markers(
         render=render,
         edit=edit,
         post=post,
-        not_ours=not_ours or NOT_OURS,
+        not_ours=not_ours,
     )
 
 
 def _report(what: str, run) -> None:
-    """Run *run* (returning the comment id and whether it was created) and say
+    """Run *run* (returning the comment id and action) and say
     on stderr what happened. Never raises."""
     from repowise.core.forges.rest import ForgeApiError
 
     try:
-        comment_id, created = run()
+        comment_id, action = run()
         comment_id = int(comment_id)  # the host's answer, printed below
     except ForgeApiError as exc:
         click.echo(f"Could not post the {what}. {exc}", err=True)
@@ -295,7 +313,51 @@ def _report(what: str, run) -> None:
         # A proxy or a page that is not the API can answer in the wrong shape.
         click.echo(f"Could not post the {what}: unexpected answer ({exc!r}).", err=True)
         return
-    click.echo(f"{'Posted' if created else 'Updated'} {what} {comment_id}.", err=True)
+    click.echo(f"{action} {what} {comment_id}.", err=True)
+
+
+@dataclass(frozen=True, slots=True)
+class CiPoster:
+    """A code host the summary comment can be posted to, behind its own flag."""
+
+    flag: str
+    help: str
+    post: Callable[..., None]
+
+    @property
+    def param(self) -> str:
+        return self.flag.removeprefix("--").replace("-", "_")
+
+
+#: Every host ``ci-summary`` posts to, in the order of ``--help``. A new host is
+#: one entry here. ``post(rows, key)`` says on stderr what it did and never raises.
+CI_POSTERS = (
+    CiPoster(
+        "--gitlab-note",
+        "In a GitLab merge-request pipeline, post the comment as one merge-request "
+        f"note that later pipelines edit in place. Needs {GITLAB_TOKEN_ENV}.",
+        post_gitlab_note,
+    ),
+    CiPoster(
+        "--azure-thread",
+        "In an Azure Repos pull-request build, post the comment as one pull-request "
+        f"thread that later runs edit in place. Needs {AZURE_TOKEN_ENV} or SYSTEM_ACCESSTOKEN.",
+        post_azure_thread,
+    ),
+    CiPoster(
+        "--bitbucket-comment",
+        "On a Bitbucket Cloud or Data Center pull request, post the comment as one "
+        f"pull-request comment that later builds edit in place. Needs {BITBUCKET_TOKEN_ENV}.",
+        post_bitbucket_comment,
+    ),
+)
+
+
+def _poster_options(command):
+    """One flag per :data:`CI_POSTERS` entry, passed to *command* as ``param``."""
+    for poster in reversed(CI_POSTERS):  # decorators apply bottom-up
+        command = click.option(poster.flag, poster.param, is_flag=True, help=poster.help)(command)
+    return command
 
 
 @click.command("ci-summary")
@@ -326,33 +388,14 @@ def _report(what: str, run) -> None:
     help="Tells this comment apart from another run's on the same pull request "
     "(the Action passes its working directory).",
 )
-@click.option(
-    "--gitlab-note",
-    is_flag=True,
-    help="In a GitLab merge-request pipeline, post the comment as one merge-request "
-    f"note that later pipelines edit in place. Needs {GITLAB_TOKEN_ENV}.",
-)
-@click.option(
-    "--azure-thread",
-    is_flag=True,
-    help="In an Azure Repos pull-request build, post the comment as one pull-request "
-    f"thread that later runs edit in place. Needs {AZURE_TOKEN_ENV} or SYSTEM_ACCESSTOKEN.",
-)
-@click.option(
-    "--bitbucket-comment",
-    is_flag=True,
-    help="On a Bitbucket Cloud or Data Center pull request, post the comment as one "
-    f"pull-request comment that later builds edit in place. Needs {BITBUCKET_TOKEN_ENV}.",
-)
+@_poster_options
 def ci_summary_command(
     summary_dir: Path,
     gates: tuple[str, ...],
     previous: Path | None,
     comment_file: Path | None,
     comment_key: str,
-    gitlab_note: bool,
-    azure_thread: bool,
-    bitbucket_comment: bool,
+    **post_to: bool,
 ) -> None:
     """Combine the gates' results: job-summary table, PR comment, verdict on stdout."""
     from repowise.core.ci.summary import (
@@ -374,10 +417,7 @@ def ci_summary_command(
                 earlier = None
         body = render_comment(rows, previous=earlier, key=comment_key)
         comment_file.write_text(body, encoding="utf-8")
-    if gitlab_note:
-        post_gitlab_note(rows, comment_key)
-    if azure_thread:
-        post_azure_thread(rows, comment_key)
-    if bitbucket_comment:
-        post_bitbucket_comment(rows, comment_key)
+    for poster in CI_POSTERS:
+        if post_to[poster.param]:
+            poster.post(rows, comment_key)
     click.echo(combined_verdict(rows))

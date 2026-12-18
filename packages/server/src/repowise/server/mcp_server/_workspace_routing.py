@@ -55,7 +55,7 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 _DENIED_REPO_MSG = "Repository is outside this credential's scope."
 
 
-def _allowed_aliases() -> set[str] | None:
+def allowed_aliases() -> set[str] | None:
     """Aliases the current principal may read, or None when no repo gate applies."""
     from repowise.server.auth import (
         Action,
@@ -128,7 +128,7 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
     if registry is None:
         return None
     roots = _repo_roots()
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     visible_roots = (
         {alias: root for alias, root in roots.items() if alias in allowed}
         if allowed is not None
@@ -207,7 +207,7 @@ def settle_missing(routes: list[Route], changed: Collection[str]) -> list[Route]
     default = registry.get_default_alias()
     repos = {r.repo for r in routes if r.repo is not None and not r.missed}
     home = next(iter(repos)) if len(repos) == 1 else default
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is not None and home not in allowed:
         return [
             replace(r, repo=None, missed=False, denial=_DENIED_REPO_MSG)
@@ -255,7 +255,7 @@ def _miss_hint(target: str) -> str:
     if head is None:
         return _MISS_HINT
     aliases = registry.get_all_aliases()
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is not None:
         aliases = [a for a in aliases if a in allowed]
     if head.casefold() in {alias.casefold() for alias in aliases}:
@@ -348,7 +348,7 @@ def default_repo_in_scope() -> bool:
     registry = _state._registry
     if registry is None:
         return True
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is None:
         return True
     return registry.get_default_alias() in allowed
@@ -360,7 +360,7 @@ def other_repo_roots() -> list[tuple[str, Path]]:
     if registry is None:
         return []
     default = registry.get_default_alias()
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     return [
         (alias, root)
         for alias, root in _repo_roots().items()

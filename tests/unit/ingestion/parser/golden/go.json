@@ -32,6 +32,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -57,6 +58,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -82,6 +84,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -105,6 +108,7 @@
     "parse_errors": [],
     "content_hash": "3b748dafeab770c2b7a9c5416d3e6524841d5d8881076775796834b6b8985ace",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -145,6 +149,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -170,6 +175,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -192,6 +198,7 @@
     "parse_errors": [],
     "content_hash": "c05f68bd02c97a5d38cb52fa529c517bbd583f7f755ff7532685b6ce2640ce84",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -232,6 +239,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -257,6 +265,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -282,6 +291,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -307,6 +317,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -332,6 +343,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -357,6 +369,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -382,6 +395,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -407,6 +421,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -432,6 +447,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -469,7 +485,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       },
       {
         "raw_statement": "\"net/http\"",
@@ -498,7 +515,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 11
       },
       {
         "raw_statement": "\"os\"",
@@ -527,7 +545,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 12
       },
       {
         "raw_statement": "\"regexp\"",
@@ -556,7 +575,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 13
       }
     ],
     "exports": [],
@@ -747,6 +767,7 @@
         "origin": "param_type"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

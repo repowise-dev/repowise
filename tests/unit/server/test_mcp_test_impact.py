@@ -408,11 +408,11 @@ async def test_the_consumer_index_is_opened_once_and_released(workspace: Path) -
 
 
 async def test_a_closed_cache_answers_again_on_the_next_call(workspace: Path) -> None:
-    """Closing releases the sessions and the lock; the next call rebuilds both."""
+    """Closing releases the sessions; the next call opens them again."""
     with _in_workspace(workspace, _FakeEnricher([BOUND])):
         first = await cross_repo_tests("backend", [PROVIDER_FILE])
         await close_test_impact_indexes()
-        assert _state._test_impact_lock is None
+        assert _state._test_impact_indexes == {}
         again = await cross_repo_tests("backend", [PROVIDER_FILE])
     assert first is not None and again is not None
     assert [r.test_id for r in again.recommendations] == [

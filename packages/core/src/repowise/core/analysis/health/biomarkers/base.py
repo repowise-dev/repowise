@@ -199,8 +199,15 @@ class BiomarkerResult:
 
 def shape_details(fn: FunctionComplexity) -> dict[str, Any]:
     """The shape facts every function-size marker stores beside its numbers:
-    the dispatch share always, the terminal share only when there is one."""
-    out: dict[str, Any] = {"dispatch_share": fn.dispatch_share}
+    the nesting, cognitive complexity and dispatch share always, the terminal
+    share only when there is one. Nesting and cognitive let the worth rule
+    (``worth._flat``) tell a flat function from a nested one whichever marker
+    measured it."""
+    out: dict[str, Any] = {
+        "max_nesting": fn.max_nesting,
+        "cognitive": fn.cognitive,
+        "dispatch_share": fn.dispatch_share,
+    }
     if fn.terminal_share:
         out["terminal_share"] = fn.terminal_share
     return out

@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from repowise.core.analysis.dead_code.constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
+    _EXEMPT_LANGUAGE_UNITS,
     _RUN_NOT_IMPORTED_LANGUAGES,
     _UNJUDGED_INTERNAL_LANGUAGES,
 )
@@ -28,6 +29,7 @@ from repowise.core.analysis.dead_code.risk_factors import (
 )
 from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
+    language_label,
     split_gated,
     verification_label,
     withheld_summary,
@@ -253,13 +255,46 @@ _IMPORTED_CODE_LANGUAGES: frozenset[str] = (
     - {"razor"}
 )
 
+#: Code languages no graph pass judges (the spec's ``dead_code_exempt``): their
+#: files, exports and private symbols are never findings, so a zero there is
+#: no clean bill. Every coverage statement reads this set.
+NOT_JUDGED_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES & REGISTRY.code_languages()
+
 #: Languages a coverage line names before it counts the rest.
 _COVERAGE_LANGUAGES_SHOWN = 4
 
 
+def judged_split(languages: Mapping[str, int]) -> tuple[list[str], dict[str, int]]:
+    """``(judged languages, {not-judged language: files})`` of a repository's
+    production *languages* (``{language: files}``, most files first, as
+    :func:`~repowise.core.persistence.crud.analysis.dead_code.production_languages`
+    returns them). Languages neither list names (data, shell, single-file
+    components) get no claim either way."""
+    judged = [lang for lang in languages if lang in _IMPORTED_CODE_LANGUAGES]
+    not_judged = {lang: n for lang, n in languages.items() if lang in NOT_JUDGED_LANGUAGES}
+    return judged, not_judged
+
+
+def not_judged_text(not_judged: Mapping[str, int], *, units: bool = True) -> str | None:
+    """``"COBOL (118 files)"`` for each not-judged language, with the unit a
+    source-text pass still judges there unless *units* is false; ``None`` when
+    there is none."""
+    if not not_judged:
+        return None
+    parts = []
+    for lang, files in not_judged.items():
+        part = f"{language_label(lang)} ({files} file{'' if files == 1 else 's'}"
+        if units and (unit := _EXEMPT_LANGUAGE_UNITS.get(lang)):
+            part += f", apart from unreachable {unit[0]} at confidence {unit[1]:g}"
+            if unit[1] < RISK_CAP_CONFIDENCE:
+                part += ", below what the index stores"
+        parts.append(part + ")")
+    return ", ".join(parts)
+
+
 def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
     """What the coverage line says of the private symbols the kind skip leaves."""
-    never = ", ".join(lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
+    never = ", ".join(language_label(lang) for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
     if listed:
         return f"other private {never} symbols" if never else ""
     if not opt_in:
@@ -267,33 +302,47 @@ def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
     return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
 
 
-def coverage_line(
-    languages: Iterable[str], *, private_listed: bool, private_opt_in: str | None
-) -> str | None:
-    """Which kinds were judged for the repo's *languages* and what no pass
-    judges, so a short or empty list never reads as a clean bill for code the
-    analysis never looked at. *languages* most files first; *private_listed*
-    says whether this reply lists unused private symbols, and *private_opt_in*
-    names the switch that would, or ``None`` when the surface never lists them.
-    ``None`` with no judged language.
-    """
-    judged = [lang for lang in dict.fromkeys(languages) if lang in _IMPORTED_CODE_LANGUAGES]
-    if not judged:
-        return None
-    named = ", ".join(judged[:_COVERAGE_LANGUAGES_SHOWN])
+def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
+    named = ", ".join(language_label(lang) for lang in judged[:_COVERAGE_LANGUAGES_SHOWN])
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
     groups = []
     for word, kinds in _MEMBER_GROUPS:
         langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
         if langs:
-            groups.append(word if len(langs) == len(judged) else f"{word} ({', '.join(langs)})")
+            labels = ", ".join(language_label(lang) for lang in langs)
+            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
     members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
     private = _private_clause(judged, private_listed, private_opt_in)
     return (
         f"Judged for {named}: unreachable files, unused exports, zombie packages. "
         f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
+
+
+def coverage_line(
+    languages: Mapping[str, int], *, private_listed: bool, private_opt_in: str | None
+) -> str | None:
+    """Which kinds were judged for the repo's *languages* (``{language:
+    production files}``, most files first) and what no pass judges, so a short
+    or empty list never reads as a clean bill for code the analysis never
+    looked at. *private_listed* says whether this reply lists unused private
+    symbols, and *private_opt_in* names the switch that would, or ``None`` when
+    the surface never lists them. ``None`` with no language either judged or
+    exempt.
+    """
+    judged = judged_split(languages)[0]
+    sentences = [_judged_sentence(judged, private_listed, private_opt_in)] if judged else []
+    if line := not_judged_line(languages):
+        sentences.append(line)
+    return " ".join(sentences) or None
+
+
+def not_judged_line(languages: Mapping[str, int]) -> str | None:
+    """``"Not judged for COBOL (118 files, ...)."`` over the repo's production
+    *languages*, or ``None`` when every one is judged or makes no claim."""
+    text = not_judged_text(judged_split(languages)[1])
+    return f"Not judged for {text}." if text else None
 
 
 def build_summary(

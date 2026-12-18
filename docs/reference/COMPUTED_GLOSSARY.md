@@ -178,7 +178,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | --- | --- | --- |
 | Security finding | A pattern or symbol-name signal. The full list of kinds is in [SECURITY.md](../layers/SECURITY.md). | `{kind: "hardcoded_secret", severity: "high", line: 12}` |
 | High severity | Dangerous execution, deserialization, shell, or a hardcoded secret or provider key. | `eval_call`, `pickle_loads`, `hardcoded_password` |
-| Medium severity | SQL construction or disabled TLS verification. | `fstring_sql`, `concat_sql`, `tls_verify_false` |
+| Medium severity | SQL construction, unfiltered deserialization in Java or C#, or disabled TLS verification. | `fstring_sql`, `concat_sql`, `unsafe_deserialization`, `tls_verify_false` |
 | Low severity | Weak hash or a security-sensitive symbol name. | `weak_hash`, `security_sensitive_symbol` |
 | Security snippet | Trimmed source line or symbol name for context. | `password = "admin"` |
 

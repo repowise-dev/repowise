@@ -32,6 +32,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -57,6 +58,7 @@
         "parent_name": "Tests",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -82,6 +84,7 @@
         "parent_name": "Tests",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -483,6 +486,7 @@
     "parse_errors": [],
     "content_hash": "7f2ffc31a658836b62dd2121ba223635e344785b3395e064dca78d501c2984b8",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -523,6 +527,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -548,6 +553,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -573,6 +579,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -598,6 +605,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -625,6 +633,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -652,6 +661,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -679,6 +689,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -706,6 +717,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -731,6 +743,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -756,6 +769,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -781,6 +795,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -808,6 +823,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -835,6 +851,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -862,6 +879,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -889,6 +907,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -910,6 +929,7 @@
     "parse_errors": [],
     "content_hash": "c682dfc3d4e80d6a43c9502e14005bc59b6c44369067e2c749f9d9c5aa1cfa27",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -950,6 +970,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -975,6 +996,7 @@
         "parent_name": "Sample",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1000,6 +1022,7 @@
         "parent_name": "Sample",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1025,6 +1048,7 @@
         "parent_name": "Sample",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1044,6 +1068,7 @@
     "parse_errors": [],
     "content_hash": "bbb679ab71454ae077c451b23854fcf1de2e04d48543bc608bde83a20b1d63bc",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -1084,6 +1109,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1109,6 +1135,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1136,6 +1163,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1163,6 +1191,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1190,6 +1219,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1215,6 +1245,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1240,6 +1271,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1265,6 +1297,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1292,6 +1325,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1317,6 +1351,7 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": 0,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1356,7 +1391,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "using System.IO;",
@@ -1385,7 +1421,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 8
       },
       {
         "raw_statement": "using System.Net.Http;",
@@ -1414,7 +1451,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "using System.Threading.Tasks;",
@@ -1443,7 +1481,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       },
       {
         "raw_statement": "using Microsoft.EntityFrameworkCore;",
@@ -1472,7 +1511,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 11
       }
     ],
     "exports": [],
@@ -1651,6 +1691,143 @@
         "type_name": "List",
         "line": 75,
         "origin": "method_param"
+      }
+    ],
+    "type_mentions": [
+      {
+        "name": "Task",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 17,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 19,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "HttpClient",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 25,
+        "kind": "type"
+      },
+      {
+        "name": "u",
+        "line": 27,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "DbContext",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 33,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 35,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 41,
+        "kind": "type"
+      },
+      {
+        "name": "p",
+        "line": 43,
+        "kind": "variable"
+      },
+      {
+        "name": "DbContext",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "List`1",
+        "line": 49,
+        "kind": "type"
+      },
+      {
+        "name": "id",
+        "line": 51,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 57,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 60,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 67,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 69,
+        "kind": "variable"
+      },
+      {
+        "name": "List`1",
+        "line": 75,
+        "kind": "type"
+      },
+      {
+        "name": "x",
+        "line": 78,
+        "kind": "variable"
+      },
+      {
+        "name": "Task",
+        "line": 84,
+        "kind": "type"
+      },
+      {
+        "name": "Task`1",
+        "line": 84,
+        "kind": "type"
+      },
+      {
+        "name": "r",
+        "line": 86,
+        "kind": "variable"
       }
     ],
     "local_refs": [],

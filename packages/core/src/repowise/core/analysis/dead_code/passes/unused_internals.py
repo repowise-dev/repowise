@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
-from ..apex_reachability import is_apex_entry_member
 from ..cobol_paragraphs import unreachable_paragraph_findings
 from ..constants import _UNJUDGED_INTERNAL_LANGUAGES, _is_fixture_path
 from ..contract_methods import is_contract_method
@@ -186,6 +185,9 @@ class UnusedInternalPass:
         # non-callable kinds bypass the call-edge pass by design.
         if "." in sym_name:
             return False
+        # No source declares a generator's output, as in the export pass.
+        if node_data.get("is_synthesized"):
+            return False
         if node_data.get("kind") in _non_importable_kinds(node_data.get("language", "unknown")):
             return False
         # Type kinds have no call edges; the export pass still judges them.
@@ -202,7 +204,7 @@ class UnusedInternalPass:
             return False
 
         # A private ``@future`` or ``@TestVisible`` Apex member: the platform or a test calls it.
-        if is_apex_entry_member(node_data):
+        if self.ctx._apex().reached_by_runtime(node_data):
             return False
         # A private ``@PostConstruct`` or ``@Scheduled`` method is called by
         # the container, as in the export pass.
