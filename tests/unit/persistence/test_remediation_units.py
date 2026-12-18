@@ -493,7 +493,10 @@ def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, v
         f"verdict: sized, precision: {precision}, n: {n}, source: audit}}\n",
     )
     assert finding_precision.verdict("dead_code", "unused_export", "python") == (verdict, reason)
-    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "preview")
+    assert finding_precision.verdict("dead_code", "unused_export", "java") == (
+        "observation",
+        "preview",
+    )
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
@@ -501,7 +504,10 @@ def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) 
         tmp_path,
         "  - {layer: security, kind: eval_call, family: '*', verdict: sized, source: benchmark}\n",
     )
-    assert finding_precision.verdict("security", "eval_call", "python") == ("observation", "no_audit_numbers")
+    assert finding_precision.verdict("security", "eval_call", "python") == (
+        "observation",
+        "no_audit_numbers",
+    )
     assert load_finding_precision().verdict("nothing", "x", None) == ("observation", "no_row")
 
 
@@ -816,3 +822,54 @@ async def test_a_unit_carries_its_hotspot_and_defect_window_facts(ctx) -> None:
     )
     assert unit["facts"]["hotspot"] is True and unit["facts"]["fix_count_6m"] == 3
     assert unit_risk_level(unit) == "high"
+
+
+async def test_a_function_unit_carries_its_own_code_lines(ctx) -> None:
+    """A sizer sizes the function, not its file: the NLOC its own findings measured."""
+    from repowise.core.persistence.models import HealthFinding
+
+    ctx.session.add(
+        HealthFinding(
+            repository_id=ctx.repository_id,
+            file_path="src/core.py",
+            biomarker_type="long_method",
+            severity="high",
+            function_name="run",
+            details_json=json.dumps({"nloc": 48}),
+        )
+    )
+    await ctx.session.flush()
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["function_nloc"] == 48
+
+
+async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch) -> None:
+    """A file the reach walk leaves unreached is untested; a reached one names its tests."""
+    from repowise.core.analysis.test_reach import db
+    from repowise.core.analysis.test_reach.model import ReachedBy, ReachRow
+
+    async def test_files(*_a):
+        return frozenset({"tests/test_x.py"})
+
+    async def reaching(_s, _r, paths, **_k):
+        return {
+            p: ReachRow("reached", ReachedBy(["tests/test_x.py"], "import", total=1))
+            for p in paths
+            if p == "src/core.py"
+        }
+
+    monkeypatch.setattr(db, "cached_test_files", test_files)
+    monkeypatch.setattr(db, "any_tests_reaching", reaching)
+    units, _ = await collect_units(ctx, load_finding_precision())
+    looked = [u for u in units if u["tests"]["basis"] == "graph" and u["locations"]]
+    assert looked
+    for unit in looked:
+        if unit["locations"][0]["path"] == "src/core.py":
+            assert unit["tests"]["reaching"] == ["tests/test_x.py"]
+            assert unit["tests"]["missing"] is False
+    assert not [u for u in units if u["tests"]["basis"] == "unknown" and u["locations"]]
