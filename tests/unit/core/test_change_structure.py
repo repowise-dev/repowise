@@ -51,7 +51,9 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
                 "def _private():\n    return 2\n"
             ),
             "src/lib/old_name.py": "def moved_file():\n    return 3\n",
+            "src/lib/util.py": "def shared():\n    return 5\n\n\ndef stays():\n    return 6\n",
             "tests/test_api.py": "def helper():\n    return 4\n",
+            "examples/demo/requirements.txt": "flask\n",
         },
     )
     _git(root, "add", ".")
@@ -60,7 +62,11 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
         root,
         {
             "pyproject.toml": _PYPROJECT.format(deps='"requests>=2", "httpx"'),
-            "src/lib/api.py": "def public(a, b):\n    return a + b\n",
+            "src/lib/api.py": (
+                "def public(a, b):\n    return a + b\n\n\ndef shared():\n    return 5\n"
+            ),
+            "src/lib/util.py": "def stays():\n    return 6\n",
+            "examples/demo/requirements.txt": "flask\ndjango\n",
             "src/web/new.py": "from src.lib.api import public\n",
             "tests/test_api.py": "X = 1\n",
         },
@@ -84,6 +90,7 @@ async def test_without_an_index_files_and_dependencies_are_read_from_git(repo):
     }
     deps = [r for r in item.details if r["kind"] == "dependency"]
     assert [(r["change"], r["name"], r["ecosystem"]) for r in deps] == [("added", "httpx", "pypi")]
+    # An example's manifest declares nothing the product depends on.
     assert item.value["manifests"] == ["pyproject.toml"]
     # The index facts say why they are missing rather than reading as none.
     assert item.value["links"] is None and item.value["api"] is None
@@ -113,7 +120,8 @@ async def test_public_api_changes_count_only_in_production_code(tmp_path, repo):
         await engine.dispose()
     item = evidence.item("structure")
     api = {(r["symbol"], r["change"]) for r in item.details if r["kind"] == "api"}
-    # The private function and the test helper are gone too, but neither is API.
+    # The private function and the test helper are gone too, but neither is API,
+    # and `shared` moved to another of the change's files.
     assert api == {("public", "signature"), ("gone", "removed")}
     assert item.status == "attention" and item.value["api"] == 2
     # The contract lane now compares signatures for the checklist too.
@@ -171,3 +179,47 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
         ("web/new.py", "lib/api.py"),
     ]
     assert rows[0]["from_component"] == "lib" and rows[0]["to_component"] == "web"
+
+
+def test_a_list_cut_short_says_so():
+    files = [{"kind": "file", "status": "added", "path": f"f{i}.py"} for i in range(st.MAX_ROWS + 3)]
+    facts = st.StructureFacts(files=files, dependencies=[], links=[], api=None, api_reason="too many")
+    item = _structure(EvidenceInputs(structure=facts)).to_dict()
+    assert item["value"]["files"]["added"] == st.MAX_ROWS + 3
+    assert sum(r["kind"] == "file" for r in item["details"]) == st.MAX_ROWS
+    notes = [(r["fact"], r["reason"]) for r in item["details"] if r["kind"] == "note"]
+    assert notes == [("api", "too many"), ("files", f"listing the first {st.MAX_ROWS} of {st.MAX_ROWS + 3}")]
+
+
+def _pf(path: str, *symbols: tuple[str, str]):
+    from types import SimpleNamespace
+
+    def sym(sid: str, kind: str):
+        name = sid.rsplit("::", 1)[-1]
+        parent = sid.split("::")[-2] if sid.count("::") > 1 else None
+        return SimpleNamespace(
+            id=sid, name=name, kind=kind, visibility="public", parent_name=parent,
+            signature=f"def {name}()", start_line=1, end_line=2,
+        )
+
+    return SimpleNamespace(
+        file_info=SimpleNamespace(path=path), symbols=[sym(f"{path}::{s}", k) for s, k in symbols]
+    )
+
+
+def test_a_move_pairs_on_the_qualified_name_not_the_bare_one():
+    base = [
+        _pf("a.py", ("Client", "class"), ("Client::connect", "method"), ("helper", "function")),
+        _pf("b.py", ("Server", "class"), ("Server::connect", "method")),
+    ]
+    head = [
+        _pf("a.py", ("Client", "class")),
+        _pf("b.py", ("Server", "class"), ("Server::connect", "method")),
+        _pf("c.py", ("helper", "function")),
+    ]
+    inputs = st.ApiInputs({"links": []}, base, head, st.public_ids(base), ("a.py", "b.py", "c.py"))
+    rows = st.api_rows(st.api_impact(inputs), inputs)
+    # `helper` moved to c.py; `Server::connect` surviving does not hide `Client::connect`.
+    assert [(r["symbol_id"], r["change"], r["callers"]) for r in rows] == [
+        ("a.py::Client::connect", "removed", None)
+    ]

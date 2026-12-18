@@ -392,7 +392,7 @@ def test_structure_lines_put_what_may_break_first():
              "from_component": "web", "to_component": "lib"},
             {"kind": "api", "change": "signature", "symbol_id": "lib/y.py::f",
              "reason": "added the required `b`"},
-            {"kind": "note", "fact": "links", "reason": "the indexed graph"},
+            {"kind": "note", "fact": "api", "reason": "over the 200-file ceiling"},
         ]
     }
     assert structure_lines(item) == [
@@ -400,4 +400,5 @@ def test_structure_lines_put_what_may_break_first():
         "file renamed: b.py (from a.py)",
         "dependency added: httpx [pypi, pyproject.toml]",
         "new link web -> lib: web/x.py imports lib/y.py",
+        "api: over the 200-file ceiling",
     ]

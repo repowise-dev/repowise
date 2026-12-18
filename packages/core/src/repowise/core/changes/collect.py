@@ -1020,12 +1020,13 @@ def _change_commits(repo_root: str, revspec: str | None, row: Any) -> list[str]:
     return _read(repo_root, ["rev-list", span]).split()
 
 
-async def _production(session: Any, repo_id: str, paths: Sequence[str]) -> list[str]:
+async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -> list[str]:
     """*paths* whose ``code_origin`` is production: stored, else read from the path."""
     from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.code_origin import origins_of
 
-    origins = origins_of(paths, await stored_origins(session, repo_id, list(paths)))
+    stored = await stored_origins(session, repo_id, list(paths)) if session is not None else {}
+    origins = origins_of(paths, stored)
     return [p for p in paths if origins[p] == "production"]
 
 
@@ -1058,19 +1059,13 @@ async def _structure(
 ) -> Any:
     """The change's :class:`~.structure.StructureFacts`; the index facts read
     unknown without a *session*."""
-    from repowise.core.analysis.change_health.sources import GitRevisionSource
     from repowise.core.changes import structure as st
 
-    source = GitRevisionSource(root)
     files = st.file_rows(manifest)
-    entries = st.touched_manifests(manifest)
-    deps, deps_reason = None, None
-    try:
-        base = pair.base_sha or None
-        head = None if pair.working_tree else pair.head_sha
-        deps = await asyncio.to_thread(st.dependency_rows, source, base, head, entries)
-    except Exception as exc:  # a manifest the parsers cannot read costs this fact only
-        deps_reason = f"could not be read: {type(exc).__name__}"
+    # A fixture's or an example's manifest declares nothing the product depends on.
+    kept = set(await _production(session, repo_id, [e.path for e in st.touched_manifests(manifest)]))
+    entries = [e for e in st.touched_manifests(manifest) if e.path in kept]
+    deps, deps_reason = await _dependencies(root, pair, entries)
     facts = {
         "files": files,
         "manifests": [e.path for e in entries],
@@ -1081,11 +1076,7 @@ async def _structure(
         return st.StructureFacts(**facts, links_reason=NO_INDEX, api_reason=NO_INDEX)
     added = [r["path"] for r in files if r["status"] == "added"]
     links = await _guard(_production_links(session, repo_id, root, added, manifest))
-    if isinstance(api, st.ApiInputs):
-        api_rows, api_reason = st.api_rows(st.api_impact(api), api), None
-    else:
-        api_rows = None
-        api_reason = api.reason if isinstance(api, Unavailable) else "not compared"
+    api_rows, api_reason = _api_facts(api)
     return st.StructureFacts(
         **facts,
         links=None if isinstance(links, Unavailable) else links,
@@ -1093,6 +1084,30 @@ async def _structure(
         api=api_rows,
         api_reason=api_reason,
     )
+
+
+async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[Any, str | None]:
+    """``(rows, None)``, or ``(None, why)`` when the manifests could not be read."""
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+    from repowise.core.changes.structure import dependency_rows
+
+    head = None if pair.working_tree else pair.head_sha
+    try:
+        rows = await asyncio.to_thread(
+            dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
+        )
+    except Exception as exc:  # a manifest the parsers cannot read costs this fact only
+        return None, f"could not be read: {type(exc).__name__}"
+    return rows, None
+
+
+def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The public API rows from the parsed sides, or ``None`` and why they were not compared."""
+    from repowise.core.changes import structure as st
+
+    if isinstance(api, st.ApiInputs):
+        return st.api_rows(st.api_impact(api), api), None
+    return None, api.reason if isinstance(api, Unavailable) else "not compared"
 
 
 __all__ = [

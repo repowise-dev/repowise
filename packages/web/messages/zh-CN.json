@@ -431,7 +431,7 @@
       "structureMayBreak": "可能影响调用方",
       "structureRemoved": "已删除",
       "structureSignature": "签名已变更",
-      "structureCallers": "{count, plural, =0 {本仓库中没有调用方} other {本仓库中 # 个调用方}}",
+      "structureCallers": "{count, plural, =0 {本次变更之外没有生产代码调用方} other {本次变更之外 # 个生产代码调用方}}",
       "structureFiles": "文件",
       "structureFile": "{status, select, added {新增} removed {删除} renamed {重命名} other {变更}}",
       "structureFrom": "原路径 {path}",
@@ -442,6 +442,7 @@
       "structureImports": "导入",
       "structureOnMap": "在图中查看",
       "structureOnMapHint": "在知识图中打开每个组件里本次变更触及的一个文件。",
+      "structureNotRead": "{fact, select, api {公共 API} links {组件之间的链接} dependencies {依赖} files {文件} other {此项}}：{reason}",
       "structureNothing": "没有新增、删除或重命名的文件，没有依赖变更，也没有公共 API 变更。",
       "detailOutcomes": "后续结果",
       "outcomesRevertedBy": "被以下提交回滚",
@@ -496,7 +497,7 @@
         "unresolved": "未知"
       },
       "evidenceLine": {
-        "structure": "{files, plural, =0 {没有新增、删除或重命名的文件} other {# 个文件新增、删除或重命名}}{deps, plural, =0 {} other {；# 个新依赖}}{links, plural, =0 {} other {；组件之间 # 条新链接}}{api, plural, =0 {} other {；# 处可能影响调用方的公共 API 变更}}",
+        "structure": "{files, plural, =0 {没有新增、删除或重命名的文件} other {# 个文件新增、删除或重命名}}{deps, plural, =0 {} other {；# 个新依赖}}{deps_removed, plural, =0 {} other {；移除 # 个依赖}}{links, plural, =0 {} other {；组件之间 # 条新链接}}{api, plural, =0 {} other {；# 处可能影响调用方的公共 API 变更}}",
         "unknown": "未知：{reason}",
         "unknownBare": "未知",
         "components_touched": "{count} 个组件：{names}{more, plural, =0 {} other {等另外 # 个}}",

@@ -41,10 +41,6 @@ MAX_ROWS = 50
 #: Statuses the files fact lists; a plain edit is the files table's business.
 _SHAPE_STATUSES = ("added", "deleted", "renamed")
 
-#: What a link row says it was read from.
-LINKS_BASIS = "the indexed graph, for files the change added that it still holds"
-
-
 @dataclass(frozen=True, slots=True)
 class ApiInputs:
     """Both sides' production parses and the graph the contract lane compares over."""
@@ -237,24 +233,44 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
     return {"links": [{"source": s, "target": t, "edge_type": "calls"} for s, t in found]}
 
 
+def _parsed_sides(source: Any, pair: Any, production: Sequence[str]) -> tuple[list, list]:
+    """``(base, head)`` parses of *production*; blocking (git reads and parsing)."""
+    wanted = set(production)
+    heads = [c.head_path for c in pair.changes if c.head_path in wanted]
+    bases = [c.base_path for c in pair.changes if c.base_path and c.path in wanted]
+    head_raw = _head_bytes(source, None if pair.working_tree else pair.head_sha, heads)
+    base_raw = source.read(pair.base_sha, bases) if pair.base_sha and bases else {}
+    # The contract lane pairs symbols by id, which carries the path: a renamed
+    # file's base side is read under its new name, so its symbols pair.
+    rename = pair.rename_map()
+    base_raw = {rename.get(p, p): raw for p, raw in base_raw.items()}
+    base, head = _parse(base_raw), _parse(head_raw)
+    # A file read on one side only, because the other side failed to parse or
+    # was rejected, would read every symbol as removed (or none as changed):
+    # such a file is compared on neither side. A deleted file has no head side.
+    base_ok, head_ok = {pf.file_info.path for pf in base}, {pf.file_info.path for pf in head}
+    lost = (set(head_raw) - head_ok) | {p for p in set(base_raw) - base_ok if p in head_raw}
+    return (
+        [pf for pf in base if pf.file_info.path not in lost],
+        [pf for pf in head if pf.file_info.path not in lost],
+    )
+
+
 async def api_inputs(
     session: Any, repo_id: str, source: Any, pair: Any, production: Sequence[str]
 ) -> ApiInputs | str:
     """Both sides of the change's *production* files, parsed, with their callers;
     or why the comparison is not made."""
+    import asyncio
+
+    from repowise.core.analysis.change_health.analyzer import language_for
+
+    # Only files a parser reads count toward the ceiling.
+    production = [p for p in production if language_for(p) is not None]
     if len(production) > MAX_PARSED_FILES:
-        return f"{len(production)} production files changed, over the {MAX_PARSED_FILES}-file ceiling"
-    rename = pair.rename_map()
-    wanted = set(production)
-    heads = [c.head_path for c in pair.changes if c.head_path in wanted]
-    bases = [c.base_path for c in pair.changes if c.base_path and (c.head_path or c.base_path) in wanted]
-    head_raw = _head_bytes(source, None if pair.working_tree else pair.head_sha, heads)
-    base_raw = source.read(pair.base_sha, bases) if pair.base_sha and bases else {}
-    # The contract lane pairs symbols by id, which carries the path: a renamed
-    # file's base side is read under its new name, so its symbols pair.
-    base_raw = {rename.get(p, p): raw for p, raw in base_raw.items()}
-    base_parsed, head_parsed = _parse(base_raw), _parse(head_raw)
-    graph = await _callers_graph(session, repo_id, sorted(set(heads) | set(base_raw)))
+        return f"{len(production)} production code files changed, over the {MAX_PARSED_FILES}-file ceiling"
+    base_parsed, head_parsed = await asyncio.to_thread(_parsed_sides, source, pair, production)
+    graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
         graph, base_parsed, head_parsed, public_ids(base_parsed), tuple(production)
     )
@@ -276,17 +292,29 @@ def api_impact(inputs: ApiInputs) -> Any:
 def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     """``{kind: api, change, path, symbol, symbol_id, effect, reason, callers}`` for
     each public symbol the change removed, or whose signature changed in a way
-    not known to be safe. A symbol that reappears under the same name in
-    another of the change's files moved, and is left out."""
+    not known to be safe. A symbol that reappears under the same qualified name
+    (``Class::method``) in another of the change's files, public there too,
+    moved, and is left out. ``callers`` counts production callers outside the
+    change in the index; a removed symbol has none left there to count, so it
+    reads ``None``."""
     from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
     from repowise.core.analysis.signature_effect import EFFECT_COMPATIBLE, EFFECT_NONE
 
-    landed = {(s.name, s.kind) for pf in inputs.head_parsed for s in pf.symbols or ()}
+    head_public = public_ids(inputs.head_parsed)
+    # Public symbols at head, by file, to tell a move from a removal.
+    landed = {
+        (_local(s.id), s.kind, pf.file_info.path)
+        for pf in inputs.head_parsed
+        for s in pf.symbols or ()
+        if s.id in head_public
+    }
     rows = []
     for c in impact.changes:
         if c.symbol_id not in inputs.public:
             continue
-        if c.change == CHANGE_REMOVED and (c.name, c.kind) not in landed:
+        local = _local(c.symbol_id)
+        moved = any(n == local and k == c.kind and p != c.file for n, k, p in landed)
+        if c.change == CHANGE_REMOVED and not moved:
             effect = None
         elif c.change == CHANGE_SIGNATURE and c.signature_effect not in (
             EFFECT_NONE,
@@ -304,14 +332,20 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
                 "symbol_id": c.symbol_id,
                 "effect": effect,
                 "reason": c.signature_reason,
-                "callers": c.outside_production_callers_total,
+                "callers": None
+                if c.change == CHANGE_REMOVED
+                else c.outside_production_callers_total,
             }
         )
     return rows
 
 
+def _local(symbol_id: str) -> str:
+    """A symbol id without its file: ``Class::method``."""
+    return symbol_id.split("::", 1)[-1]
+
+
 __all__ = [
-    "LINKS_BASIS",
     "MAX_MANIFESTS",
     "MAX_PARSED_FILES",
     "MAX_ROWS",

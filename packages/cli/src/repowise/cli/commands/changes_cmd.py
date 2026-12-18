@@ -174,6 +174,8 @@ _STRUCTURE_ROWS = {
     "link": lambda r: (
         f"new link {r['from_component']} -> {r['to_component']}: {r['from']} imports {r['to']}"
     ),
+    # Why a fact was not read, or where its list was cut short.
+    "note": lambda r: f"{r['fact']}: {r['reason']}",
 }
 
 

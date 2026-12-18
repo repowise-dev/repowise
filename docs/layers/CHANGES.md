@@ -147,17 +147,20 @@ code's shape, with no model involved:
 - Public API it removed, or whose signature it changed in a way not known to
   be safe for callers. Only production files count, by their `code_origin`;
   a test, example or tooling file never does. A symbol that reappears under
-  the same name in another of the change's files moved and is left out. Each
-  row names how many callers in this repository the symbol has.
+  the same qualified name in another of the change's files moved and is left
+  out. A changed signature names how many production callers outside the
+  change it has in the index.
 
 Only a public API change makes the item ask for attention; the rest describes.
-The `contracts` item compares the same parses, so `contract_break` rules in a
+When the API could not be compared (no index, or more than 200 production code
+files), the item reads unknown and says why. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files
-and 20 manifests per side. On the five repositories it was validated on
-(Python, Go, JavaScript, Java and this one), the facts took a median of 0.2 to
-0.9 seconds per change, on top of the checklist's own build.
+and 20 manifests per side. A list longer than 50 rows says where it was cut. On
+the five repositories it was validated on (Python, Go, JavaScript, Java and
+this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
+the checklist's own build.
 
 ### Suspects
 

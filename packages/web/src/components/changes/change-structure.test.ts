@@ -24,6 +24,10 @@ describe("on the map", () => {
     ]);
     expect(mapTargets({ ...components, status: "unknown" })).toEqual([]);
     expect(mapTargets(undefined)).toEqual([]);
+    // A removed file is not on the map: the next changed file stands in.
+    expect(mapTargets(components, new Set(["datasette/views/table.py", "datasette/utils/asgi.py"]))).toEqual([
+      { name: "views", path: "datasette/views/row.py" },
+    ]);
   });
 
   it("focuses the knowledge graph on the file's stable id", () => {

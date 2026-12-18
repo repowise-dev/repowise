@@ -16,12 +16,20 @@ export function mapHref(repoId: string, path: string): string {
   return `/repos/${repoId}/knowledge-graph?focus=${encodeURIComponent(`zm:F:${path}`)}`;
 }
 
-/** Each touched component with the first of its changed files, for an "on the map" link. */
-export function mapTargets(components: EvidenceItem | undefined): { name: string; path: string }[] {
+/**
+ * Each touched component with the first of its changed files the change did
+ * not remove (a removed file is not on the map), for an "on the map" link.
+ */
+export function mapTargets(
+  components: EvidenceItem | undefined,
+  removed: ReadonlySet<string> = new Set(),
+): { name: string; path: string }[] {
   if (!components || components.status === "unknown") return [];
-  return (components.details as Row[])
-    .filter((r) => !r.outside && typeof r.name === "string" && Array.isArray(r.files) && r.files.length > 0)
-    .map((r) => ({ name: String(r.name), path: String((r.files as unknown[])[0]) }));
+  return (components.details as Row[]).flatMap((r) => {
+    if (r.outside || typeof r.name !== "string" || !Array.isArray(r.files)) return [];
+    const path = (r.files as unknown[]).map(String).find((f) => !removed.has(f));
+    return path ? [{ name: r.name, path }] : [];
+  });
 }
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
@@ -38,12 +46,14 @@ async function MayBreak({ rows }: { rows: Row[] }) {
   const t = await getTranslations("views.changes");
   return (
     <Group title={t("structureMayBreak")}>
-      {rows.map((r) => (
-        <li key={String(r.symbol_id)}>
+      {rows.map((r, i) => (
+        <li key={`${i}-${String(r.symbol_id)}`}>
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
           {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
-          <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: Number(r.callers ?? 0) })}</span>
+          {typeof r.callers === "number" && (
+            <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: r.callers })}</span>
+          )}
         </li>
       ))}
     </Group>
@@ -108,9 +118,8 @@ async function OnTheMap({ repoId, targets }: { repoId: string; targets: { name: 
   const t = await getTranslations("views.changes");
   return (
     <div className="space-y-1">
-      <h3 className={HEAD} title={t("structureOnMapHint")}>
-        {t("structureOnMap")}
-      </h3>
+      <h3 className={HEAD}>{t("structureOnMap")}</h3>
+      <p className="text-xs text-[var(--color-text-tertiary)]">{t("structureOnMapHint")}</p>
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         {targets.map((c) => (
           <Link key={c.name} href={mapHref(repoId, c.path)} className={LINK}>
@@ -137,8 +146,11 @@ export async function ChangeStructure({
   repoId: string;
 }) {
   const t = await getTranslations("views.changes");
-  const targets = mapTargets(components);
-  if (item.status === "unknown") {
+  const removed = new Set(
+    (item.details as Row[]).filter((r) => r.kind === "file" && r.status === "removed").map((r) => String(r.path)),
+  );
+  const targets = mapTargets(components, removed);
+  if (item.value == null) {
     return (
       <OverviewSection title={t("detailStructure")}>
         <p className="text-xs text-[var(--color-text-tertiary)]">{evidenceValueText(t, item)}</p>
@@ -147,8 +159,11 @@ export async function ChangeStructure({
   }
   const rows = item.details as Row[];
   const of = (kind: string) => rows.filter((r) => r.kind === kind);
-  const [api, files, deps, links] = [of("api"), of("file"), of("dependency"), of("link")];
-  const empty = api.length + files.length + deps.length + links.length === 0;
+  const [api, files, deps, links, notes] = [of("api"), of("file"), of("dependency"), of("link"), of("note")];
+  const value = (item.value ?? {}) as Record<string, unknown>;
+  // "Nothing changed" only when every fact was read: an unread one has a note instead.
+  const allRead = value.dependencies != null && value.links != null && value.api != null;
+  const empty = allRead && api.length + files.length + deps.length + links.length === 0;
   return (
     <OverviewSection title={t("detailStructure")} description={t("structureNote")}>
       <div className="space-y-3">
@@ -158,6 +173,15 @@ export async function ChangeStructure({
         {deps.length > 0 && <Dependencies rows={deps} />}
         {links.length > 0 && <Links rows={links} />}
         {targets.length > 0 && <OnTheMap repoId={repoId} targets={targets} />}
+        {notes.length > 0 && (
+          <ul className="space-y-0.5 text-xs text-[var(--color-text-tertiary)]">
+            {notes.map((r, i) => (
+              <li key={`${i}-${String(r.fact)}`}>
+                {t("structureNotRead", { fact: String(r.fact), reason: String(r.reason ?? "") })}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </OverviewSection>
   );

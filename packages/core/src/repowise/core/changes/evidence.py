@@ -21,7 +21,8 @@ Detail rows a policy reads have fixed keys (the local change policy in
   to_component}`` (an import between two components through a file the change
   added), ``api`` ``{change, path, symbol, symbol_id, effect, reason, callers}``
   (a public symbol removed, or its signature changed in a way not known to be
-  safe), and ``note`` ``{fact, reason}`` saying how a fact was read or why not.
+  safe), and ``note`` ``{fact, reason}`` saying why a fact was not read or
+  where its list was cut short.
   The value counts every row, so a capped list still reports the totals;
 * ``components_touched``: ``{name, source, owner, criticality, tags, files,
   bus_factor}``; ``owner`` is a team name or ``None``, ``bus_factor`` an int
@@ -287,7 +288,8 @@ def _structure(inputs: EvidenceInputs) -> EvidenceItem:
         kind,
         label,
         # Only what may break for someone asks for a look; the rest describes.
-        "attention" if facts.api else "ok",
+        # Public API not compared leaves the item partly known.
+        "attention" if facts.api else ("unknown" if facts.api is None else "ok"),
         "measured",
         _structure_value(facts),
         details + _structure_notes(facts),
@@ -310,14 +312,26 @@ def _structure_value(facts: StructureFacts) -> dict[str, Any]:
 
 
 def _structure_notes(facts: StructureFacts) -> list[dict[str, Any]]:
-    """How each index fact was read, or why it was not."""
-    from repowise.core.changes.structure import LINKS_BASIS
+    """Why a fact was not read, and where a list was cut short."""
+    from repowise.core.changes.structure import MAX_MANIFESTS, MAX_ROWS
 
-    notes = (
+    notes = [
         ("dependencies", facts.dependencies_reason),
-        ("links", facts.links_reason if facts.links is None else LINKS_BASIS),
+        ("links", facts.links_reason),
         ("api", facts.api_reason),
-    )
+    ]
+    if len(facts.manifests) > MAX_MANIFESTS:
+        notes.append(
+            ("dependencies", f"read the first {MAX_MANIFESTS} of {len(facts.manifests)} manifests")
+        )
+    for fact, rows in (
+        ("files", facts.files),
+        ("dependencies", facts.dependencies),
+        ("links", facts.links),
+        ("api", facts.api),
+    ):
+        if rows and len(rows) > MAX_ROWS:
+            notes.append((fact, f"listing the first {MAX_ROWS} of {len(rows)}"))
     return [{"kind": "note", "fact": f, "reason": r} for f, r in notes if r]
 
 

@@ -431,7 +431,7 @@
       "structureMayBreak": "May break callers",
       "structureRemoved": "removed",
       "structureSignature": "signature changed",
-      "structureCallers": "{count, plural, =0 {no caller in this repo} one {# caller in this repo} other {# callers in this repo}}",
+      "structureCallers": "{count, plural, =0 {no production caller outside this change} one {# production caller outside this change} other {# production callers outside this change}}",
       "structureFiles": "Files",
       "structureFile": "{status, select, added {added} removed {removed} renamed {renamed} other {changed}}",
       "structureFrom": "from {path}",
@@ -442,6 +442,7 @@
       "structureImports": "imports",
       "structureOnMap": "On the map",
       "structureOnMapHint": "Opens the knowledge graph at a file this change touched in each component.",
+      "structureNotRead": "{fact, select, api {Public API} links {Links between components} dependencies {Dependencies} files {Files} other {This fact}}: {reason}",
       "structureNothing": "No file added, removed or renamed, no dependency change and no public API change.",
       "detailOutcomes": "Outcomes",
       "outcomesRevertedBy": "Reverted by",
@@ -496,7 +497,7 @@
         "unresolved": "not known"
       },
       "evidenceLine": {
-        "structure": "{files, plural, =0 {No file added, removed or renamed} one {# file added, removed or renamed} other {# files added, removed or renamed}}{deps, plural, =0 {} one {; # new dependency} other {; # new dependencies}}{links, plural, =0 {} one {; # new link between components} other {; # new links between components}}{api, plural, =0 {} one {; # public API change that may break callers} other {; # public API changes that may break callers}}",
+        "structure": "{files, plural, =0 {No file added, removed or renamed} one {# file added, removed or renamed} other {# files added, removed or renamed}}{deps, plural, =0 {} one {; # new dependency} other {; # new dependencies}}{deps_removed, plural, =0 {} one {; # dependency dropped} other {; # dependencies dropped}}{links, plural, =0 {} one {; # new link between components} other {; # new links between components}}{api, plural, =0 {} one {; # public API change that may break callers} other {; # public API changes that may break callers}}",
         "unknown": "Not known: {reason}",
         "unknownBare": "Not known",
         "components_touched": "{count, plural, one {# component} other {# components}}: {names}{more, plural, =0 {} other { and # more}}",
