@@ -138,15 +138,21 @@ export function commitFiltersQuery(current: URLSearchParams, patch: Partial<Hist
 /**
  * The query to send a reader to when the default window came back empty:
  * the same parameters with the whole history. Null when the window was
- * picked (kept as asked), when the default window holds commits, or when the
- * repo has none at all (the page's own empty state covers that).
+ * picked (kept as asked), when another filter narrows the list, when the
+ * default window holds commits, or when the repo has none at all (the page's
+ * own empty state covers that).
  */
 export function widenEmptyDefault(
   sp: Params,
   windowTotal: number,
   repoTotal: number,
 ): string | null {
-  if (one(sp.window) !== undefined || windowTotal > 0 || repoTotal === 0) return null;
+  const picked = one(sp.window);
+  if ((picked && (WINDOWS as readonly string[]).includes(picked)) || windowTotal > 0 || repoTotal === 0) return null;
+  // Only the landing view widens. Under another filter the empty month is
+  // that filter's answer, and a click on it must not move the window.
+  const f = parseCommitFilters(sp);
+  if (f.impact !== "all" || f.hotspots || f.author || f.area) return null;
   const current = new URLSearchParams();
   for (const [k, v] of Object.entries(sp)) {
     for (const item of Array.isArray(v) ? v : v === undefined ? [] : [v]) current.append(k, item);

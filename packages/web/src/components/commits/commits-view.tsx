@@ -101,7 +101,7 @@ export async function CommitsView({
     : null;
   if (widened !== null) redirect(`${base}/commits?${widened}`);
 
-  if (!firstPage || (stats?.total_commits ?? firstPage.total) === 0) {
+  if (!firstPage || (stats?.total_commits ?? recent?.total ?? firstPage.total) === 0) {
     return (
       <EmptyState
         title={t("emptyTitle")}

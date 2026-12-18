@@ -73,10 +73,16 @@ describe("commit filters", () => {
 
   it("widens an empty default window to all time, and only that", () => {
     // Last commit older than a month: the default opened on an empty list.
-    expect(widenEmptyDefault({ commit: "abc", author: "a@b" }, 0, 3)).toBe("commit=abc&author=a%40b&window=all");
+    expect(widenEmptyDefault({ commit: "abc" }, 0, 3)).toBe("commit=abc&window=all");
+    // Under another filter the empty month is that filter's answer.
+    for (const sp of [{ hotspots: "1" }, { health: "worse" }, { author: "a@b" }, { area: "src" }]) {
+      expect(widenEmptyDefault(sp, 0, 3)).toBeNull();
+    }
     expect(widenEmptyDefault({}, 0, 3)).toBe("window=all");
     // A window the reader picked stays, even when empty.
     expect(widenEmptyDefault({ window: "month" }, 0, 3)).toBeNull();
+    // A window the page cannot read is no pick: it opened on the month.
+    expect(widenEmptyDefault({ window: "decade" }, 0, 3)).toBe("window=all");
     expect(widenEmptyDefault({}, 2, 3)).toBeNull();
     // No commits at all: the page's own empty state says why.
     expect(widenEmptyDefault({}, 0, 0)).toBeNull();
