@@ -116,8 +116,9 @@ def test_as_commit_id_accepts_only_hex_commit_ids() -> None:
     from repowise.cli.helpers import as_commit_id
 
     assert as_commit_id("a" * 40) == "a" * 40
-    assert as_commit_id("DeadBee") == "DeadBee"
-    for bad in ("--output=x", "-abcdef0", "abc123", "a" * 41, "HEAD", "", None, 7):
+    assert as_commit_id("a" * 64) == "a" * 64
+    assert as_commit_id("DeadBee") == "deadbee"
+    for bad in ("--output=x", "-abcdef0", "abc123", "a" * 65, "HEAD", "", None, 7):
         assert as_commit_id(bad) is None
 
 
@@ -171,6 +172,34 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
+    import os
+    import time
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    backup = wt / ".repowise.bak.20261210"
+    stale_seed = wt / ".repowise-seed-old"
+    backup.mkdir()
+    stale_seed.mkdir()
+    three_days_ago = time.time() - 3 * 86400
+    os.utime(stale_seed, (three_days_ago, three_days_ago))
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False, dry_run=True
+    )
+    assert backup.is_dir()
+    assert stale_seed.is_dir()
+    assert not (wt / ".repowise").exists()
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert not backup.exists()
+    assert not stale_seed.exists()
+
+
 def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) -> None:
     import repowise.cli.worktree as worktree
     from repowise.cli.commands.update_cmd.command import _prepare_repo
@@ -185,6 +214,33 @@ def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) ->
     _prepare_repo(repo)
 
     assert calls and calls[0]["require_ancestor"] is False
+
+
+@pytest.mark.parametrize(("full", "says"), [(False, "caught up"), (True, "rebuilt in full")])
+def test_update_dry_run_in_an_unindexed_worktree_writes_nothing(
+    base_repo: Path, tmp_path: Path, capsys, full: bool, says: str
+) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome, run_update
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+
+    outcome = run_update(
+        path=str(wt),
+        provider_name=None,
+        model=None,
+        since=None,
+        reasoning=None,
+        cascade_budget=None,
+        dry_run=True,
+        workspace=False,
+        no_workspace=True,
+        repo_alias=None,
+        full=full,
+    )
+
+    assert outcome == UpdateOutcome.DRY_RUN
+    assert not (wt / ".repowise").exists()
+    assert says in " ".join(capsys.readouterr().out.split())
 
 
 def test_refused_seed_does_not_promise_a_full_init(

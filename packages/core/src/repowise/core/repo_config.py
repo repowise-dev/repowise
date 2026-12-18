@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,8 @@ MANIFEST_BASENAME = "decisions.yaml"
 CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
     "traversal": frozenset({"exclude_patterns"}),
     "git_history": frozenset({"commit_limit", "follow_renames"}),
-    "health": frozenset({"assertions", "coverage", "refactoring"}),
+    # ``health`` holds switches for parts of the health pass (duplication).
+    "health": frozenset({"assertions", "coverage", "health", "refactoring"}),
     "generation": frozenset(
         {
             "provider",
@@ -45,7 +47,28 @@ CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
     # update after every init into a full rebuild. `managed_checkout` says how
     # the server keeps the checkout current, not what the index holds.
     "state_only": frozenset(
-        {"distill", "editor_files", "editor_setup", "events", "hooks", "managed_checkout", "mcp"}
+        {
+            # Where git keeps blame's commit graph: every row is the same either way.
+            "commit_graph",
+            # Opt-in contract extraction keeps its own stamp in contracts.json;
+            # wiki.db does not depend on it.
+            "contracts",
+            "distill",
+            "editor_files",
+            "editor_setup",
+            "events",
+            # Caps read by `evidence add`; the index does not depend on them.
+            "evidence",
+            "hooks",
+            "managed_checkout",
+            "mcp",
+            # Read by a process when it starts (the MCP cache warmup).
+            "performance",
+            # Plugin settings, read by a plugin's source when it syncs.
+            "plugins",
+            # Version history kept per page: trims old rows, never changes a page.
+            "wiki",
+        }
     ),
 }
 
@@ -77,6 +100,30 @@ class RepoConfigError(ValueError):
 def get_repowise_dir(repo_path: Path | str) -> Path:
     """Return the repo-local ``.repowise`` directory."""
     return Path(repo_path) / ".repowise"
+
+
+def user_config_dir() -> Path:
+    """The user-level ``~/.repowise``: machine-wide config and caches (not created)."""
+    return Path.home() / ".repowise"
+
+
+def is_user_config_dir(path: Path | str) -> bool:
+    """Whether *path* is :func:`user_config_dir`, which is never a repository index."""
+    from repowise.core.git_head import same_path
+
+    return same_path(path, user_config_dir())
+
+
+def has_repo_index(repo_path: Path | str) -> bool:
+    """Whether *repo_path* holds its own ``.repowise/`` index directory.
+
+    The home folder's ``.repowise/`` is :func:`user_config_dir`, so a server
+    started in home, or a walk up that reaches it, finds no index there. A
+    repository rooted at home itself would share that directory, so it has
+    no index of its own.
+    """
+    index_dir = get_repowise_dir(repo_path)
+    return index_dir.is_dir() and not is_user_config_dir(index_dir)
 
 
 def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
@@ -136,23 +183,29 @@ def save_repo_config(repo_path: Path | str, config: dict[str, Any]) -> None:
     for "no provider, no coverage settings, defaults everywhere".
     """
     import os
-    import tempfile
+    import stat
 
     import yaml  # type: ignore[import-untyped]
 
-    from repowise.core.fsutils import replace_with_retry
+    from repowise.core.fsutils import make_temp_file, replace_with_retry
 
     cfg_dir = get_repowise_dir(repo_path)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     target = cfg_dir / CONFIG_FILENAME
     payload = yaml.dump(config, default_flow_style=False, sort_keys=False)
 
-    fd, tmp_name = tempfile.mkstemp(dir=str(cfg_dir), prefix=".config.", suffix=".tmp")
+    try:
+        keep_mode: int | None = stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        keep_mode = None
+    fd, tmp_name = make_temp_file(cfg_dir, prefix=".config.", suffix=".tmp", mode=0o666)
     try:
         # No explicit newline: the previous writer used the platform default,
         # and config_fingerprint hashes raw bytes, so pinning LF here would
         # move the fingerprint of every existing Windows config on first save.
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if keep_mode is not None and os.name != "nt":
+                os.chmod(tmp_name, keep_mode)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -273,6 +326,37 @@ def config_fingerprint(repo_path: Path | str) -> str:
     return h.hexdigest()
 
 
+def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
+    """Move state.json's config fingerprints past a config.yaml write that changes nothing.
+
+    *before* is ``(config_fingerprint, config_dependency_fingerprints)`` read
+    ahead of the write. Only a fingerprint that still matched it moves, so a
+    real config change waiting for the next update is still seen.
+    """
+    from repowise.core.fsutils import atomic_write_text
+
+    state_path = get_repowise_dir(repo_path) / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(state, dict):
+        return
+    old_fp, old_deps = before
+    changed = False
+    if state.get("config_fingerprint") == old_fp:
+        state["config_fingerprint"] = config_fingerprint(repo_path)
+        changed = True
+    stored = state.get("config_dependency_fingerprints")
+    if isinstance(stored, dict):
+        for bucket, value in config_dependency_fingerprints(repo_path).items():
+            if stored.get(bucket) == old_deps.get(bucket) and value != old_deps.get(bucket):
+                stored[bucket] = value
+                changed = True
+    if changed:
+        atomic_write_text(state_path, json.dumps(state, indent=2))
+
+
 def health_rules_fingerprint(repo_path: Path | str) -> str:
     """:func:`config_fingerprint`, degraded to an empty string when unreadable.
 
@@ -310,6 +394,13 @@ def config_dependency_fingerprints(
     }
     grouped["other"] = {key: config[key] for key in sorted(config) if key not in known}
 
+    # The stored commit rows are scored without the ``.riskignore`` paths, so an
+    # edit to it re-walks the commit window. Added only when it has patterns, so
+    # a repository without one keeps the bucket hash it had.
+    riskignore = _riskignore_for_fingerprint(repo_path)
+    if riskignore:
+        grouped["git_history"] = {**grouped["git_history"], ".riskignore": list(riskignore)}
+
     rules_path = get_repowise_dir(repo_path) / "health-rules.json"
     grouped["health"] = {
         "config": grouped["health"],
@@ -324,6 +415,18 @@ def config_dependency_fingerprints(
         ).hexdigest()
         for name, value in grouped.items()
     }
+
+
+def _riskignore_for_fingerprint(repo_path: Path | str) -> tuple[str, ...]:
+    """The repository's ``.riskignore`` patterns; none when git cannot say where the root is."""
+    import subprocess
+
+    from repowise.core.analysis.change_risk.service import user_riskignore_patterns
+
+    try:
+        return user_riskignore_patterns(str(repo_path))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ()
 
 
 def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[str] | None:
@@ -411,8 +514,10 @@ def save_repo_env_key(
     value: str | None,
     *,
     ensure_gitignored: bool = True,
-) -> None:
+) -> bool:
     """Set (``value``) or remove (``value=None``) ``env_var`` in ``.repowise/.env``.
+
+    Returns whether the file already had a line for ``env_var``.
 
     The reusable filesystem primitive behind both the CLI's key persistence and
     the server's ``set_api_key``, kept here (next to :func:`load_repo_env`) so
@@ -437,22 +542,18 @@ def save_repo_env_key(
     found = False
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            # Match both `KEY=` and `export KEY=` forms for the target var.
-            bare = (
-                stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
-            )
-            if bare.startswith(f"{env_var}="):
-                found = True
-                if value is not None:
-                    existing_lines.append(f"{env_var}={value}")
-                # value is None: drop the line (removal).
-            else:
+            if not _sets_env_key(line, env_var):
                 existing_lines.append(line)
+                continue
+            # The first line takes the value and a repeat is dropped: the
+            # readers disagree on which of two lines wins. value is None drops it.
+            if value is not None and not found:
+                existing_lines.append(f"{env_var}={value}")
+            found = True
 
     if value is None:
         if not found:
-            return  # nothing to remove, don't create an empty file
+            return False  # nothing to remove, don't create an empty file
     elif not found:
         existing_lines.append(f"{env_var}={value}")
 
@@ -463,6 +564,20 @@ def save_repo_env_key(
         comment="repowise API keys (local)",
         ignore=ensure_gitignored and value is not None,
     )
+    return found
+
+
+def _sets_env_key(line: str, env_var: str) -> bool:
+    """Whether a ``.env`` *line* sets *env_var*, in the ``KEY=`` or ``export KEY=`` form.
+
+    The readers strip ``KEY = value``, and Windows folds names to upper case.
+    """
+    stripped = line.strip()
+    bare = stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
+    if "=" not in bare:
+        return False
+    key = bare.partition("=")[0].strip()
+    return key.upper() == env_var.upper() if os.name == "nt" else key == env_var
 
 
 def write_private_file(
@@ -567,6 +682,7 @@ def _git_ignores(repo_path: Path | str, pattern: str) -> bool:
             ["git", "check-ignore", "-v", "--no-index", pattern],
             cwd=repo_path,
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=10,
         )

@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repowise"
-version = "0.61.0"
-description = "The codebase intelligence layer for your AI coding agent — dependency graph, git history, dead code, decisions, and code health, exposed over MCP"
+version = "0.64.1"
+description = "Open source index for coding agents. Up to 99% fewer files opened, plus the callers, tests, history, performance and production errors behind every function."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
@@ -28,7 +28,8 @@ classifiers = [
 
 # ---------------------------------------------------------------------------
 # Core dependencies — everything needed for analysis + generation + CLI + server,
-# including all LLM provider SDKs (anthropic, openai, google-genai, litellm).
+# including the direct LLM provider SDKs (anthropic, openai, google-genai).
+# litellm is the `litellm` extra below.
 # ---------------------------------------------------------------------------
 dependencies = [
     # HTTP client
@@ -46,14 +47,26 @@ dependencies = [
     "tree-sitter-dart>=0.1,<1",
     "tree-sitter-kotlin>=1,<2",
     "tree-sitter-ruby>=0.23,<1",
-    "tree-sitter-c-sharp>=0.23,<1",
+    # 0.25 renames nodes the C# queries and extractors read (tuple patterns,
+    # extension blocks, file-scoped namespaces); lift the bound once they read both.
+    "tree-sitter-c-sharp>=0.23,<0.25",
     "tree-sitter-swift>=0.7.4,<0.8",
     "tree-sitter-scala>=0.23,<1",
     "tree-sitter-php>=0.23,<1",
     "tree-sitter-pascal>=0.11,<1",
-    # No standalone Python wheel exists for COBOL. This pack supplies the
-    # maintained ABI-14 grammar and caches it on first use.
-    "tree-sitter-language-pack>=1.14,<2",
+    # No standalone Python wheel exists for COBOL, Apex, Tcl, SOQL or SOSL.
+    # This pack loads them, from repowise-grammars when it holds them for the
+    # installed pack release and otherwise from a download on first use. The
+    # upper bound is the release repowise-grammars is built from (PACK_VERSION
+    # in scripts/build_grammar_wheels.py), so a newer pack never leaves that
+    # wheel unused. A bound, not a pin: macOS 14 has no 1.29 wheel and can keep
+    # an older pack.
+    "tree-sitter-language-pack>=1.14,<=1.29.0",
+    # Those grammars prebuilt as the pack's own cache for that release, so
+    # nothing downloads at runtime. Only where a platform wheel is
+    # published: a glibc or macOS too old for it gets the any wheel, which holds
+    # no libraries and leaves the download in place.
+    "repowise-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64'))",
     "tree-sitter-luau>=1.2,<2",
     "tree-sitter-bash>=0.23,<1",
     "tree-sitter-gdscript>=6.1,<7",
@@ -72,7 +85,6 @@ dependencies = [
     "sqlglot>=26,<28",
     # Dependency graph
     "networkx>=3.3,<4",
-    "scipy>=1.11,<2",
     # Template rendering
     "jinja2>=3.1,<4",
     # File filtering
@@ -80,7 +92,7 @@ dependencies = [
     # Structured logging
     "structlog>=24,<25",
     # Database (async)
-    "sqlalchemy[asyncio]>=2.0,<3",
+    "sqlalchemy[asyncio]>=2.0.42,<3",
     "aiosqlite>=0.20,<1",
     "alembic>=1.13,<2",
     # Data validation
@@ -91,8 +103,15 @@ dependencies = [
     "gitpython>=3.2.1,<4",
     # YAML parsing
     "pyyaml>=6.0,<7",
-    # Vector search (LanceDB — pure Python wheel)
-    "lancedb>=0.12,<1",
+    # Version ordering (PEP 440) for advisory ranges
+    "packaging>=23",
+    # Vector search: exact cosine over .repowise/vectors. numpy has wheels
+    # for CPython 3.14 from 2.3.3 on; graph-extra's graspologic (3.12 and
+    # older only) holds 3.11/3.12 below 2. Without the split, uv.lock keeps one
+    # numpy for every Python and 3.13+ builds 1.26 from source (it crashes on
+    # Windows when MinGW is the compiler on PATH).
+    "numpy>=1.26,<3; python_version < '3.13'",
+    "numpy>=2.3.3,<3; python_version >= '3.13'",
     # CLI
     "click>=8.1,<9",
     "rich>=13,<14",
@@ -103,24 +122,38 @@ dependencies = [
     "mcp>=1.30.0,<2",
     "apscheduler>=3.10,<4",
     "cryptography>=50.0.0,<51",
-    # LLM providers (bundled — no extras needed)
+    # LLM providers. Every built-in provider but litellm runs on these.
     "anthropic>=0.40,<1",
     "openai>=1.50,<3",
     "google-genai>=1.0,<2",
-    "litellm>=1.90.7,<2",
 ]
 
 [project.optional-dependencies]
+# The `litellm` provider only (about 215 MB with what it pulls in). Choosing
+# that provider in `repowise init` or `repowise config set provider litellm`
+# offers to install it; repowise.core.extras has the command for each way
+# repowise can be installed.
+litellm = [
+    "litellm>=1.90.7,<2",
+]
 postgres = [
     "pgvector>=0.3,<1",
     "asyncpg>=0.29,<1",
 ]
+# graspologic declares Python <3.13; on 3.13+ communities use Louvain.
 graph-extra = [
-    "graspologic>=3.4,<4",
+    "graspologic>=3.4,<4; python_version < '3.13'",
+]
+# In-process local embeddings (`repowise reindex --embedder fastembed`): ONNX
+# runtime + a ~65 MB model, no server, no key. Never a default dependency.
+# Python 3.12 and older only: the extra dates from when graph-extra held
+# numpy below 2 on every Python. On 3.13+ fastembed installs on its own.
+local-embed = [
+    "fastembed>=0.7,<1; python_version < '3.13'",
 ]
 dev = [
-    "pytest>=8,<9",
-    "pytest-asyncio>=0.23,<1",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.3,<2",
     "pytest-snapshot>=0.9,<1",
     "pytest-xdist>=3.5,<4",
     "pytest-timeout>=2.3,<3",
@@ -130,6 +163,8 @@ dev = [
     "mypy>=1.11,<2",
     "types-networkx>=3.3,<4",
     "build>=1.0",
+    # The litellm provider's tests.
+    "litellm>=1.90.7,<2",
 ]
 
 [project.scripts]
@@ -158,7 +193,10 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "repowise.core.ingestion" = ["queries/*.scm"]
-"repowise.core.generation" = ["templates/*.j2"]
+# Recursive: the keyless stubs and onboarding templates live in subfolders, and
+# a build that skips MANIFEST.in (a plain source copy) would otherwise ship
+# without them, failing every keyless module, flow and overview page.
+"repowise.core.generation" = ["templates/**/*.j2"]
 # Bundled copy of docs/CHANGELOG.md so the CLI `whats-new` / post-upgrade panel
 # and the web what's-new view work offline from the installed wheel. Lives in
 # core (the neutral home shared by cli + server). Kept in sync with the
@@ -170,6 +208,16 @@ namespaces = true
 # Generated from plugins/shared/commands/ by scripts/gen_plugin_content.py and
 # pinned by tests/unit/cli/test_plugin_content.py.
 "repowise.cli.agent_targets" = ["_data/codex_prompts/*.md"]
+# Gradle init script that applies JaCoCo for `repowise evidence setup`'s workstation command.
+"repowise.core.test_runners" = ["_data/*.gradle"]
+# Per-model benchmark rows the output-savings estimate is calibrated from.
+"repowise.core.savings" = ["_data/output_calibration.json"]
+# The remediation report's selling gate: which (layer, kind, language family) it sells.
+"repowise.core.report.remediation" = ["_data/finding_precision.yaml"]
+# Runtime and framework end-of-life snapshot read by repowise.core.inventory.eol.
+"repowise.core.inventory" = ["_data/eol.json"]
+# .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
+"repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
@@ -179,12 +227,17 @@ members = [
     "packages/core",
     "packages/cli",
     "packages/server",
+    "packages/grammars",
 ]
+
+[tool.uv.sources]
+# Built from source here, with no libraries: tests exercise the download path.
+repowise-grammars = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "pytest>=8,<9",
-    "pytest-asyncio>=0.23,<1",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.3,<2",
     "pytest-snapshot>=0.9,<1",
     "pytest-xdist>=3.5,<4",
     "pytest-timeout>=2.3,<3",
@@ -194,6 +247,8 @@ dev = [
     "mypy>=1.11,<2",
     "types-networkx>=3.3,<4",
     "httpx>=0.27,<1",
+    # The litellm provider's tests.
+    "litellm>=1.90.7,<2",
 ]
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ from repowise.core.generation.context_assembler import (
 )
 from repowise.core.generation.models import GenerationConfig
 from repowise.core.ingestion.models import (
+    Import,
     ParsedFile,
 )
 
@@ -88,6 +89,32 @@ def test_assemble_file_page_returns_context(
     assert ctx.language == "python"
 
 
+def test_assemble_file_page_deduplicates_import_statements_before_truncating(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    imports = [
+        Import(
+            raw_statement=f"import module_{i}",
+            module_path=f"module_{i}",
+            imported_names=[f"module_{i}"],
+            is_relative=False,
+            resolved_file=None,
+        )
+        for i in range(30)
+    ]
+    imports.insert(0, dataclasses.replace(imports[0], module_path="alias"))
+    parsed = dataclasses.replace(sample_parsed_file, imports=imports)
+    ctx = ContextAssembler(sample_config).assemble_file_page(
+        parsed,
+        sample_graph,
+        graph_metrics["pagerank"],
+        graph_metrics["betweenness"],
+        graph_metrics["community"],
+        sample_source_bytes,
+    )
+    assert ctx.imports == [f"import module_{i}" for i in range(30)]
+
+
 def test_assemble_file_page_does_not_retain_source(
     sample_config, sample_parsed_file, sample_graph, graph_metrics
 ):
@@ -139,6 +166,31 @@ def test_assemble_file_page_dependents_from_graph(
         sample_source_bytes,
     )
     assert "another.py" in ctx.dependents
+    assert ctx.dependents == sorted(ctx.dependents)
+
+
+def test_assemble_file_page_dependents_ignore_in_edge_order(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    """A graph patch re-adds re-resolved files' edges last; the page must not see it."""
+    path = sample_parsed_file.file_info.path
+    pages = []
+    for importers in (("a.py", "b.py", "c.py"), ("c.py", "a.py", "b.py")):
+        graph = sample_graph.copy()
+        for importer in importers:
+            graph.add_node(importer, node_type="file")
+            graph.add_edge(importer, path, edge_type="imports")
+        pages.append(
+            ContextAssembler(sample_config).assemble_file_page(
+                sample_parsed_file,
+                graph,
+                graph_metrics["pagerank"],
+                graph_metrics["betweenness"],
+                graph_metrics["community"],
+                sample_source_bytes,
+            ).dependents
+        )
+    assert pages[0] == pages[1]
 
 
 def test_assemble_file_page_dependencies_from_graph(
@@ -204,7 +256,7 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
     )
 
     assert ctx.dependencies == ["imported.py", "type_provider.py"]
-    assert ctx.dependents == ["importer.py", "framework_entrypoint.py"]
+    assert ctx.dependents == ["framework_entrypoint.py", "importer.py"]
 
 
 def test_assemble_file_page_token_budget_respected(

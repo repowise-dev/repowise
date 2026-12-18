@@ -15,9 +15,31 @@ from repowise.core.analysis.health.queue.order import DUE_TIERS, Tier
 from repowise.core.analysis.next_call import ActionCommand
 
 #: Bumped when ranking, eligibility or the item shape changes meaning.
-FIX_FIRST_MODEL_VERSION = 3
+#:
+#: 4: a measured hotspot carries its function's measured row (next step, why,
+#: self share as gain, drivers, tests, one verify command) and leads the queue
+#: when its run is an entry point, load test or production run and a rule named
+#: its next step (the largest self share leads); without a next step it is
+#: listed, never first.
+#:
+#: 5 (0.64): every measured hotspot with a next step lifts by its measured share
+#: (#6946), a production statement row's N+1 step leads through the loop it
+#: confirms (#6912), a measured hotspot with no next step is labelled and counted
+#: ``investigate``, not ``now`` (#6951, #6954), and a measured item carries its
+#: database time (#7012).
+#:
+#: 6: a finding item is sized from the lines its fix touches (a share of the
+#: function's code lines, or a condition's terms), not a default ``M``.
+FIX_FIRST_MODEL_VERSION = 6
 
-FixTier = Tier
+#: The tier a measured hotspot with no next step is labelled (``perf_units._perf_unit``):
+#: no rule names what its time is, so a person reads the function before
+#: acting; on the 297-row labelled corpus half of them had no fix to make. It
+#: ranks where its value tier puts it (``queue.order`` reads the unit's tier,
+#: never this label), is never due, and is the item ``get_health`` leaves out
+#: (``crud.agent_hidden``).
+INVESTIGATE_TIER = "investigate"
+FixTier = Literal[Tier, "investigate"]
 FIX_TIERS: tuple[str, ...] = get_args(FixTier)
 
 FixKind = Literal["refactor", "perf_fix", "finding"]
@@ -59,6 +81,7 @@ FixExclusion = Literal[
     "history_only",
     "vendored",
     "docs_example",
+    "data",
     "deprecated",
     "gated_off",
     "cold_path",
@@ -146,6 +169,9 @@ class FixGain:
 class FixEffortEstimate:
     bucket: FixEffort
     basis: str
+    #: The lines ``bucket`` was sized from (``worth.fix_lines``); ``None`` when
+    #: a plan sized the item or nothing did.
+    lines: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +202,15 @@ class FixVerify:
     basis: FixFactBasis
     #: What to do before the edit when no test reaches it.
     prerequisite: str | None = None
+    #: How a performance item's change is timed (``perf_measure.verify_measure``);
+    #: left out of the wire dict when there is none.
+    measure: dict[str, Any] | None = None
+    #: How many reaching tests ``command`` runs when capped below ``tests_total``;
+    #: left out of the wire dict when ``None``.
+    command_tests: int | None = None
+    #: True when ``commands_for_tests`` widened function selectors to their
+    #: containing files, so ``command`` runs at least ``command_tests`` tests.
+    command_widened: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,7 +252,14 @@ class FixItem:
     value: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if out["verify"]["measure"] is None:
+            del out["verify"]["measure"]
+        if out["verify"]["command_tests"] is None:
+            del out["verify"]["command_tests"]
+        if not out["verify"]["command_widened"]:
+            del out["verify"]["command_widened"]
+        return out
 
     def compact(self) -> dict[str, Any]:
         """The projection a list renders; the full item is one lookup away."""
@@ -317,6 +359,7 @@ __all__ = [
     "FIX_LEVELS",
     "FIX_SCOPES",
     "FIX_TIERS",
+    "INVESTIGATE_TIER",
     "FixAction",
     "FixConfidence",
     "FixContext",

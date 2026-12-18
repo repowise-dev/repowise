@@ -41,6 +41,7 @@ async def persist_git(
     commit_rows = getattr(summary, "commit_rows", None)
     if commit_rows:
         await upsert_git_commits_bulk(session, repo_id, commit_rows)
+        await _flag_linked_fixes(session, repo_id)
 
     commit_file_rows = getattr(summary, "commit_file_rows", None)
     if commit_file_rows:
@@ -48,7 +49,7 @@ async def persist_git(
     await clear_attribution_if_disabled(session, repo_id)
     if summary is not None:
         with timed(timings, "persist.changes"):
-            await _rebuild_changes(session, repo_id)
+            await _rebuild_changes(session, repo_id, getattr(summary, "commit_limit", None))
 
     # Per fix-commit x file rows (with their SZZ candidates). The prune keeps a
     # re-index of an already-indexed repo from leaving behind events that have
@@ -92,7 +93,21 @@ async def persist_git(
         )
 
 
-async def _rebuild_changes(session: Any, repo_id: str) -> None:
+async def _flag_linked_fixes(session: Any, repo_id: str) -> None:
+    """A linked bug issue marks its commit a fix, as the update does.
+
+    The rows were just written by the git rule, so with no links there is
+    nothing to do.
+    """
+    from repowise.core.persistence.crud.issue_links import load_tracker_fixes
+    from repowise.core.pipeline.incremental.commits import reconcile_issue_fix_flags
+
+    tracker_fixes = await load_tracker_fixes(session, repo_id)
+    if tracker_fixes:
+        await reconcile_issue_fix_flags(session, repo_id, tracker_fixes)
+
+
+async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None) -> None:
     """Change records from the same history, after the commit labels they read."""
     from repowise.core.changes.store import refresh_changes
     from repowise.core.persistence.models import Repository
@@ -103,7 +118,9 @@ async def _rebuild_changes(session: Any, repo_id: str) -> None:
         logger.debug("changes_repo_lookup_failed", repo_id=repo_id, error=str(exc))
         return
     if repo is not None and repo.local_path:
-        await refresh_changes(session, repo_id, repo.local_path, rebuild=True)
+        await refresh_changes(
+            session, repo_id, repo.local_path, rebuild=True, commit_limit=commit_limit
+        )
 
 
 async def replace_git_history(

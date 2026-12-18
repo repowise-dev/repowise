@@ -18,6 +18,7 @@ from sqlalchemy import bindparam, delete, insert, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import _new_uuid, _now_utc
 
 _VALID_JOB_STATUSES = frozenset(
@@ -84,6 +85,8 @@ class UpsertGate:
       the rows that change was about. Build it from a SELECT in the same call,
       after any write the caller makes to that table, and exclude any key the
       caller then deletes.
+    - *stamp* is written on every changed row and never compared, such as an
+      ``updated_at`` that ``update_fn`` sets: an unchanged row keeps its own.
     """
 
     key_column: Any
@@ -92,6 +95,7 @@ class UpsertGate:
     float_columns: frozenset[str] = field(default_factory=frozenset)
     float_atol: float = 0.0
     prefetched: dict[Any, tuple] | None = None
+    stamp: dict[str, Any] = field(default_factory=dict)
 
 
 def _gate_unchanged(gate: UpsertGate, index: dict[str, int], item: Any, stored: tuple) -> bool:
@@ -280,7 +284,7 @@ def _sort_gated_items(
             continue
         values = gate.item_values_fn(item)
         if values.keys() <= index.keys():
-            rewrites.append((key, values))
+            rewrites.append((key, {**values, **gate.stamp}))
             continue
         surviving.append(item)
         gated_keys.append(key)
@@ -417,15 +421,9 @@ async def _batch_delete_in(
 
     Returns how many were removed.
     """
-    items = list(values)
     removed = 0
-    for start in range(0, len(items), _BATCH_SIZE):
-        chunk = items[start : start + _BATCH_SIZE]
-        if not chunk:
-            continue
-        result = await session.execute(
-            delete(model).where(*prefilter, column.in_(chunk))
-        )
+    for chunk in chunked(list(dict.fromkeys(values))):
+        result = await session.execute(delete(model).where(*prefilter, column.in_(chunk)))
         removed += int(result.rowcount or 0)
     await session.flush()
     return removed

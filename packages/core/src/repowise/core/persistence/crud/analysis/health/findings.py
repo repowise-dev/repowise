@@ -21,10 +21,11 @@ from .....analysis.health.governance import GOVERNANCE_BIOMARKERS
 from .....analysis.health.rows import detail_map
 from .....analysis.health.scoring import ADVISORY_DIMENSION
 from .....analysis.health.worth import LowPriority, finding_priorities
-from ....batches import chunked
+from ....batches import chunked, scalars_in
 from ....models import HealthFinding, _new_uuid, _now_utc
 from ..._shared import _BATCH_SIZE
 from ...graph import get_test_file_paths
+from .._notes import KEEP, next_note
 from ..shown import gated_counts, shown
 from .exclude import _filter_excluded_paths, health_exclude_spec
 
@@ -253,10 +254,14 @@ async def update_health_finding_status(
     session: AsyncSession,
     finding_id: str,
     status: str,
+    note: Any = KEEP,
 ) -> HealthFinding | None:
+    """Set *finding_id*'s triage status, with the *note* saying why (see
+    :func:`.._notes.next_note`)."""
     f = await session.get(HealthFinding, finding_id)
     if f is None:
         return None
+    f.status_note = next_note(f.status, status, f.status_note, note)
     f.status = status
     await session.flush()
     return f
@@ -352,8 +357,6 @@ async def get_health_findings(
         )
     if file_path is not None:
         q = q.where(HealthFinding.file_path == file_path)
-    if file_paths is not None:
-        q = q.where(HealthFinding.file_path.in_(list(file_paths)))
     if dimension is not None:
         # Older rows predate the split and carry a NULL dimension that homes
         # under "defect"; fold those in so a defect filter never drops them.
@@ -372,10 +375,11 @@ async def get_health_findings(
         threshold = order.get(min_severity, 0)
         allowed = [k for k, v in order.items() if v >= threshold]
         q = q.where(HealthFinding.severity.in_(allowed))
-    q = q.order_by(HealthFinding.health_impact.desc())
-    result = await session.execute(q)
+    # Read in pieces when scoped, so the impact order is applied again over all.
+    found = await scalars_in(session, q, HealthFinding.file_path, file_paths)
+    found.sort(key=lambda f: f.health_impact, reverse=True)
     kept = _filter_excluded_paths(
-        list(result.scalars().all()),
+        found,
         await health_exclude_spec(session, repository_id),
     )
     # A filter that drops some of a function's findings would misread its

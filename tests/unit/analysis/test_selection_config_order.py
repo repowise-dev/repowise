@@ -13,13 +13,13 @@ def test_namers_are_sorted_deterministically_regardless_of_source_order() -> Non
     docs = ["docs/guide.md"]
     sources_a = [
         ("pyproject.toml", '[tool.pytest]\ndoctest-glob = "*.md"\n'),
-        ("src/alpha.py", 'GUIDE = "guide.md"\n'),
-        ("src/beta.py", 'GUIDE = "guide.md"\n'),
+        ("src/alpha.py", 'GUIDE = "docs/guide.md"\n'),
+        ("src/beta.py", 'GUIDE = "docs/guide.md"\n'),
     ]
     sources_b = [
         ("pyproject.toml", '[tool.pytest]\ndoctest-glob = "*.md"\n'),
-        ("src/beta.py", 'GUIDE = "guide.md"\n'),
-        ("src/alpha.py", 'GUIDE = "guide.md"\n'),
+        ("src/beta.py", 'GUIDE = "docs/guide.md"\n'),
+        ("src/alpha.py", 'GUIDE = "docs/guide.md"\n'),
     ]
     result_a = file_namers(docs, sources_a)["docs/guide.md"]
     result_b = file_namers(docs, sources_b)["docs/guide.md"]

@@ -15,10 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GraphNode,
     Page,
@@ -50,6 +49,7 @@ from repowise.server.routers._repo_pricing import (
 from repowise.server.routers._repo_settings import repo_response, save_settings, stored_settings
 from repowise.server.routers._repo_summary import _freshness_for, _summary_rows_for
 from repowise.server.routers.page_archive import router as page_archive_router
+from repowise.server.scheduler import EXTERNAL_INDEXER_ENV, external_indexer
 from repowise.server.schemas import (
     JobAcceptedResponse,
     RepoCreate,
@@ -60,6 +60,7 @@ from repowise.server.schemas import (
     RepoSummaryRow,
     RepoUpdate,
 )
+from repowise.server.services.overview_payload import docs_split
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,13 @@ async def _has_active_job(session: AsyncSession, repo_id: str) -> bool:
 
 
 async def _enqueue_index_job(request: Request, session_factory, repo_id: str) -> str | None:
-    """Create and launch an ``initial_index`` job unless one is already active."""
+    """Create and launch an ``initial_index`` job unless one is already active.
+
+    ``None`` too when another process does the indexing, so registering a
+    repository still works on such a server.
+    """
+    if external_indexer():
+        return None
     async with get_session(session_factory) as session:
         if await _has_active_job(session, repo_id):
             return None
@@ -390,6 +397,23 @@ async def _drop_repo_routing(app_state: Any, repo_id: str) -> None:
         logger.debug("registry_row_delete_failed", extra={"repo_id": repo_id})
 
 
+async def _clear_repo_vectors(app_state: Any, repo_id: str) -> None:
+    from repowise.server.search_helpers import resolve_repo_vector_store
+
+    try:
+        # create=True: a keyless server opens the store too. Its search
+        # resolver skips keyless stores, and a later keyed open would serve
+        # the deleted rows.
+        store = await resolve_repo_vector_store(app_state, repo_id, create=True)
+        if store is None:
+            return
+        stored = await store.list_page_ids()
+        if stored:
+            await store.delete_many(sorted(stored))
+    except Exception:
+        logger.warning("repo_vector_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
+
+
 @router.delete("/{repo_id}", response_model=RepoDeletedResponse)
 async def delete_repo(
     repo_id: str,
@@ -412,6 +436,11 @@ async def delete_repo(
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
         await repo_fts.delete_many(page_ids)
+
+    # Clear the repo's vector rows too (pages and decisions alike: the store
+    # belongs to this repository). Left in place, semantic search kept
+    # returning pages the database no longer has.
+    await _clear_repo_vectors(app_state, repo_id)
 
     # Delete repository — CASCADE handles all child ORM tables
     await crud.delete_repository(session, repo_id)
@@ -443,43 +472,20 @@ async def get_repo_stats(
         ),
         0,
     )
-    avg_confidence = float(
-        await _scalar_or(
-            session, select(func.avg(Page.confidence)).where(Page.repository_id == repo_id), 0.0
-        )
+    # The page figures Overview shows, from the same reader.
+    docs = await docs_split(session, repo_id)
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
-    doc_coverage_pct = avg_confidence * 100
-    dead_export_count = await _scalar_or(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
-        0,
-    )
-
-    # Compute true freshness score from actual page freshness statuses
-    total_pages = await _scalar_or(
-        session, select(func.count(Page.id)).where(Page.repository_id == repo_id), 0
-    )
-    fresh_pages = await _scalar_or(
-        session,
-        select(func.count(Page.id)).where(
-            Page.repository_id == repo_id,
-            Page.freshness_status == "fresh",
-        ),
-        0,
-    )
-    freshness_score = (fresh_pages / total_pages * 100) if total_pages > 0 else doc_coverage_pct
+    dead_export_count = len(unused_exports)
 
     return RepoStatsResponse(
         file_count=file_count,
         symbol_count=symbol_count,
         entry_point_count=entry_point_count,
-        doc_coverage_pct=doc_coverage_pct,
-        freshness_score=freshness_score,
+        doc_coverage_pct=docs["doc_coverage_pct"],
+        freshness_score=docs["freshness_score"],
         dead_export_count=dead_export_count,
     )
 
@@ -495,13 +501,29 @@ def _accepted(job_id: str) -> JobAcceptedResponse:
     return JobAcceptedResponse(job_id=job_id, stream_token=mint_stream_token(job_id))
 
 
+def _refuse_when_indexing_is_external() -> None:
+    """Raise 409 when another process keeps the index current.
+
+    Two writers on one index race, and the update lock cannot always see a
+    writer in another container, so such a server starts no job at all.
+    """
+    if external_indexer():
+        raise HTTPException(
+            status_code=409,
+            detail=f"This server starts no index jobs: {EXTERNAL_INDEXER_ENV} is set, "
+            "so another process keeps the index current",
+        )
+
+
 async def _ensure_no_active_job(session: AsyncSession, repo_id: str) -> None:
-    """Raise 409 if a pending/running job already holds this repo.
+    """Raise 409 if a pending/running job already holds this repo, or if this
+    server starts no jobs (``REPOWISE_EXTERNAL_INDEXER``).
 
     The active-job guard is repo-wide: overlapping runs share a process-global
     cancel-token slot, so a second concurrent job is refused rather than started.
     Shared by every job-launching endpoint.
     """
+    _refuse_when_indexing_is_external()
     if await _has_active_job(session, repo_id):
         raise HTTPException(
             status_code=409, detail="A job is already in progress for this repository"
@@ -617,7 +639,9 @@ async def generate_estimate(
     gen_config = _build_generation_config(repo_path, job_config, wiki_style)
 
     # Price with the repo's configured provider/model, if one resolves.
-    _client, provider_name, model_name, provider_error = resolve_provider(str(repo_path), provider)
+    _client, provider_name, model_name, provider_error = resolve_provider(
+        str(repo_path), provider, repo_id=repo_id
+    )
     priced_with = {"name": provider_name, "model": model_name, "error": provider_error}
 
     session_factory = _resolve_repo_session_factory(request.app.state, repo_id)
@@ -690,6 +714,7 @@ async def index_repo(
     from repowise.server.repo_db import ensure_repo_registration
 
     repo = await _get_repo_or_404(session, repo_id)
+    _refuse_when_indexing_is_external()
 
     # Carry settings (e.g. a wiki_style chosen at registration) into the
     # repo-local row this call may be creating; an existing row is never
@@ -741,7 +766,7 @@ async def preflight_index(
 
     exclude_patterns = _repo_exclude_patterns(repo, repo_path)
 
-    provider = await probe_provider(repo_path)
+    provider = await probe_provider(repo_path, repo_id)
 
     try:
         file_count = await asyncio.to_thread(count_files, repo_path, exclude_patterns)
@@ -904,6 +929,32 @@ async def _is_indexed_file(session: AsyncSession, repo_id: str, file_path: str) 
     return bool(await crud.get_health_metrics(session, repo_id, file_paths=[file_path]))
 
 
+# Credential-bearing file names refused wherever they appear in the path
+# (not just the first segment): indexed or not, the file-content endpoint must
+# never hand these out. Ordinary source and config files stay readable.
+_CREDENTIAL_FILE_NAMES = frozenset(
+    {
+        ".env",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "secrets.yml",
+        "secrets.yaml",
+        "secrets.json",
+    }
+)
+
+
+def _is_credential_file_name(name: str) -> bool:
+    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
+
+    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
+    """
+    folded = name.casefold()
+    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
+
+
 @router.get("/{repo_id}/file-content")
 async def get_file_content(
     repo_id: str,
@@ -922,7 +973,12 @@ async def get_file_content(
     # Backs up the index membership test below. Only credential directories are
     # named; other dot-paths (e.g. `.github/`) are indexed and readable.
     segments = file_path.replace("\\", "/").split("/")
-    if segments and segments[0] in (".git", ".repowise"):
+    if segments and segments[0].casefold() in (".git", ".repowise"):
+        raise HTTPException(status_code=400, detail="Invalid file path")
+
+    # Credential-bearing names are refused in any directory, not only at the
+    # root: ``config/.env`` or ``deploy/id_rsa`` is as sensitive as ``.env``.
+    if any(_is_credential_file_name(segment) for segment in segments if segment):
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     # Cheap containment first: an out-of-tree probe shouldn't cost three queries.

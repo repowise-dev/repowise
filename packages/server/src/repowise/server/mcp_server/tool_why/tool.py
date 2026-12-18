@@ -45,22 +45,20 @@ async def get_why(
     reference: dict[str, Any] | None = None,
     include: list[str] | None = None,
 ) -> dict:
-    """Why this code is shaped this way — decision records + evidence commits.
+    """Why this code is shaped this way: decision records and evidence commits.
 
-    Call before a refactor or pattern divergence. Query: a question, a file
-    path, a question with ``targets``, or nothing (decision dashboard).
-    A path gets the rules in force first, then labelled background records.
-    ``authority: accepted`` means somebody signed the decision;
-    ``answer_basis`` names the strongest evidence lane, and only
-    ``decision`` is a ruling.
+    Call before a refactor or pattern divergence. A path gets the rules in
+    force first, then labelled background records. `authority: accepted`
+    means somebody signed the decision; `answer_basis` names the strongest
+    evidence lane, and only `decision` is a ruling.
 
     Args:
-        query: question, file/module path, or omit for the dashboard.
-        targets: file paths to anchor the search.
-        id: decision or ``ev_...`` evidence id from any tool.
-        reference: structured evidence reference.
-        repo: usually omitted.
-        include: ``["history"]``: a path's origin story, commits, episodes.
+        query: A question, a file or module path, or omit for the decision dashboard.
+        targets: File paths to anchor a question.
+        id: Decision or `ev_...` evidence id from any tool.
+        reference: Structured evidence reference.
+        repo: Usually omitted.
+        include: ["history"]: a path's origin story, commits, episodes.
     """
     ignored: list[dict[str, Any]] = []
     # A list, not a generator, so every unknown value is named.
@@ -147,9 +145,9 @@ async def _without_question(
     # --- repo="all": search decisions across ALL repos ---
     if repo == "all":
         if not query:
-            response = _unsupported_repo_all("get_why (health dashboard)")
-            response["error"] += " To search all repositories, pass a query."
-            return response
+            return _unsupported_repo_all(
+                "get_why (health dashboard)", across="pass a query to search them all"
+            )
         return _stamp_answer_basis(_lean(await _why_workspace_search(query)))
 
     # --- Mode 1: No query → the targets, or the health dashboard ---

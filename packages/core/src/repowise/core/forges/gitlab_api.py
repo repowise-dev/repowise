@@ -6,45 +6,53 @@ API root, which GitLab CI exposes as ``CI_API_V4_URL``. The token goes in a
 A CI job token does not: GitLab does not let it write merge-request notes.
 
 Errors raise :class:`GitLabError` with a message that says what to check.
+A busy or briefly failing GitLab (429, a 5xx, a dropped connection) is
+retried with backoff first (:mod:`.rest`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import Any
-from urllib.parse import quote, urlsplit
+from typing import Any, ClassVar
+from urllib.parse import quote
 
 import httpx
 
+from .rest import ForgeApi, ForgeApiError, edit_own_or_post
+
 #: Largest page GitLab serves.
 PER_PAGE = 100
-
-_STATUS_HINTS = {
-    401: "GitLab rejected the token (401): it is missing, expired or revoked.",
-    403: (
-        "The token may not do this (403): it needs the api scope and at least the "
-        "Reporter role on the project."
-    ),
-    404: (
-        "GitLab found nothing at {path} (404): check the API URL, project and merge "
-        "request, and that the token can see the project."
-    ),
-}
+#: The one answer to an edit that moves on to a new note: the note was deleted.
+#: GitLab lets a Maintainer's token edit other people's notes, so a refused edit
+#: can't tell whose note it is. :func:`find_note` checks the author instead, and a
+#: 403 on the token's own note is an error.
+_DELETED = frozenset({404})
 
 
-class GitLabError(Exception):
+class GitLabError(ForgeApiError):
     """A GitLab request failed; ``status`` is the HTTP status, ``None`` when unreachable."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
 
-
-class GitLabClient:
+class GitLabClient(ForgeApi):
     """Requests against one GitLab API root (``https://gitlab.example.com/api/v4``).
 
     *transport* stands in for the network in tests.
     """
+
+    label = "GitLab"
+    error = GitLabError
+    status_hints: ClassVar[Mapping[int, str]] = {
+        401: "GitLab rejected the token (401): it is missing, expired or revoked.",
+        403: (
+            "The token may not do this (403): it needs the api scope and at least the "
+            "Reporter role on the project."
+        ),
+        404: (
+            "GitLab found nothing at {path} (404): check the API URL, project and merge "
+            "request, and that the token can see the project."
+        ),
+    }
+    not_json_hint = "check that the API URL ends in /api/v4"
 
     def __init__(
         self,
@@ -54,95 +62,29 @@ class GitLabClient:
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self.api_url = api_url.rstrip("/")
-        self._http = httpx.Client(
-            headers={"PRIVATE-TOKEN": token}, timeout=timeout, transport=transport
+        super().__init__(
+            api_url,
+            {"PRIVATE-TOKEN": token},
+            timeout=timeout,
+            transport=transport,
+            secrets=(token,),
         )
-
-    def close(self) -> None:
-        self._http.close()
-
-    def __enter__(self) -> GitLabClient:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.close()
-
-    def request(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: Mapping[str, Any] | None = None,
-        json: Any = None,
-    ) -> Any:
-        """The decoded JSON of ``<api_url>/<path>``; raises :class:`GitLabError`."""
-        response = self._send(method, f"{self.api_url}/{path.lstrip('/')}", path, params, json)
-        return _decode(response, path)
 
     def paginate(self, path: str, *, params: Mapping[str, Any] | None = None) -> Iterator[Any]:
         """Every item of a list endpoint, page by page, following GitLab's ``Link`` header."""
-        url: str | None = f"{self.api_url}/{path.lstrip('/')}"
+        url: str | None = self.url(path)
         query: Mapping[str, Any] | None = {"per_page": PER_PAGE, **(params or {})}
         while url:
-            response = self._send("GET", url, path, query, None)
-            page = _decode(response, path)
+            response = self.send("GET", url, path, query, None)
+            page = self.decode(response, path)
             if not isinstance(page, list):
                 raise GitLabError(f"GitLab's answer to {path} was not a list.")
             yield from page
             url = response.links.get("next", {}).get("url")
             # The next link carries the whole query.
             query = None
-            if url and not _same_origin(url, self.api_url):
-                raise GitLabError(f"GitLab sent a next page on another host: {url}")
-
-    def _send(
-        self,
-        method: str,
-        url: str,
-        path: str,
-        params: Mapping[str, Any] | None,
-        json: Any,
-    ) -> httpx.Response:
-        try:
-            response = self._http.request(method, url, params=params, json=json)
-        except httpx.HTTPError as exc:
-            raise GitLabError(f"Could not reach GitLab at {self.api_url}: {exc}") from exc
-        if response.is_success:
-            return response
-        status = response.status_code
-        if status in _STATUS_HINTS:
-            message = _STATUS_HINTS[status].format(path=path)
-        else:
-            message = f"GitLab answered {status} to {method} {path}: {_reason(response)}"
-        raise GitLabError(message, status)
-
-
-def _decode(response: httpx.Response, path: str) -> Any:
-    try:
-        return response.json()
-    except ValueError as exc:
-        raise GitLabError(
-            f"GitLab's answer to {path} was not JSON: check that the API URL ends in /api/v4."
-        ) from exc
-
-
-def _same_origin(url: str, api_url: str) -> bool:
-    a, b = urlsplit(url), urlsplit(api_url)
-    return (a.scheme, a.netloc) == (b.scheme, b.netloc)
-
-
-def _reason(response: httpx.Response) -> str:
-    """GitLab's own message (``message`` or ``error``), else the start of the body."""
-    try:
-        doc = response.json()
-    except ValueError:
-        return response.text[:200] or response.reason_phrase
-    if isinstance(doc, dict):
-        reason = doc.get("message") or doc.get("error_description") or doc.get("error")
-        if reason:
-            return str(reason)
-    return str(doc)[:200]
+            if url:
+                self.on_this_host(url)
 
 
 def project_path(project: int | str) -> str:
@@ -154,24 +96,24 @@ def _notes_path(project: int | str, mr_iid: int) -> str:
     return f"{project_path(project)}/merge_requests/{int(mr_iid)}/notes"
 
 
+def _matching_notes(
+    client: GitLabClient, path: str, marker: str, author_id: int
+) -> Iterator[dict[str, Any]]:
+    for note in client.paginate(path, params={"sort": "asc", "order_by": "created_at"}):
+        if (
+            not note.get("system")
+            and (note.get("author") or {}).get("id") == author_id
+            and str(note.get("body") or "").startswith(marker)
+        ):
+            yield note
+
+
 def find_note(
     client: GitLabClient, project: int | str, mr_iid: int, marker: str
 ) -> dict[str, Any] | None:
-    """The token's own note on the merge request whose body starts with *marker*.
-
-    Only the token's own: anyone can post a note that starts with the marker.
-    """
+    """The token's own note on the merge request whose body starts with *marker*."""
     me = client.request("GET", "user")["id"]
-    for note in client.paginate(
-        _notes_path(project, mr_iid), params={"sort": "asc", "order_by": "created_at"}
-    ):
-        if (
-            not note.get("system")
-            and (note.get("author") or {}).get("id") == me
-            and str(note.get("body") or "").startswith(marker)
-        ):
-            return note
-    return None
+    return next(_matching_notes(client, _notes_path(project, mr_iid), marker, me), None)
 
 
 def create_note(client: GitLabClient, project: int | str, mr_iid: int, body: str) -> dict[str, Any]:
@@ -184,6 +126,39 @@ def update_note(
     return client.request(
         "PUT", f"{_notes_path(project, mr_iid)}/{int(note_id)}", json={"body": body}
     )
+
+
+def reconcile_created_note(
+    client: GitLabClient, project: int | str, mr_iid: int, marker: str, created: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep the lowest note ID if concurrent pipelines created the same summary.
+
+    When that is another pipeline's note, it takes this run's text before the
+    new note goes, so the newer result is the one that stays.
+    The POST response identifies the token's author. Take a snapshot of all
+    matching pages before deleting so deletions do not shift the pagination.
+    """
+    path = _notes_path(project, mr_iid)
+    author_id = created["author"]["id"]
+    created_id = created["id"]
+    if type(author_id) is not int or type(created_id) is not int:
+        raise GitLabError("GitLab did not identify the newly posted note or its author.")
+    notes = {created_id: created}
+    for note in _matching_notes(client, path, marker, author_id):
+        if type(note.get("id")) is int:
+            notes[note["id"]] = note
+    oldest_id = min(notes)
+    if oldest_id != created_id:
+        notes[oldest_id] = update_note(client, project, mr_iid, oldest_id, created["body"])
+    # This run's own note goes last, so when a delete fails it still exists.
+    for note_id in sorted(notes.keys() - {oldest_id}, key=lambda found: (found == created_id, found)):
+        note_path = f"{path}/{note_id}"
+        try:
+            client.send("DELETE", client.url(note_path), note_path, None, None)
+        except GitLabError as exc:
+            if exc.status != 404:
+                raise
+    return notes[oldest_id]
 
 
 def upsert_note(
@@ -199,10 +174,11 @@ def upsert_note(
     Returns the note and whether it was created. A note deleted since it was
     found is replaced by a new one.
     """
-    if existing is not None:
-        try:
-            return update_note(client, project, mr_iid, existing["id"], body), False
-        except GitLabError as exc:
-            if exc.status != 404:
-                raise
-    return create_note(client, project, mr_iid, body), True
+    return edit_own_or_post(
+        () if existing is None else (existing,),
+        previous=lambda note: note.get("body"),
+        render=lambda _previous: body,
+        edit=lambda note, text: update_note(client, project, mr_iid, note["id"], text),
+        post=lambda text: create_note(client, project, mr_iid, text),
+        not_ours=_DELETED,
+    )

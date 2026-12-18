@@ -14,7 +14,8 @@ calibration.
 ## The model
 
 A plain L2-logistic over standardized, `log1p`-compressed Kamei change metrics
-(`la`, `ld`, `nf`, `nd`, `ns`, `entropy`, `exp`):
+(`la`, `ld`, `nf`, `nd`, `ns`, `entropy`, `exp`), with `la`/`ld` and the entropy
+counting each file's lines by its `code_origin` (`line_share` in `features.py`):
 `logit = intercept + sum(coef_i * z_i)`. Every feature's contribution is exact
 and reported as a driver. `exp` is optional; when the author cannot be
 resolved it is `null` and contributes zero, since `0` is a real value (first
@@ -77,7 +78,10 @@ reach_term = 2 * min(transitive_dependents / 20, 1) # 0-2
 score      = min(file_term + reach_term, 10)
 ```
 
-Bands: `localized` below 4, `moderate` 4 to below 7, `broad` 7 and up.
+Bands: `localized` below 4, `moderate` 4 to below 7, `broad` 7 and up. The
+reach term saturates at 20 dependents, so the non-test dependent count also
+floors the band: over 25 is at least `moderate`, over 200 is `broad` (the counts
+the review verdict calls small and wide).
 Deterministic and uncalibrated. Co-change evidence is reported beside it and
 never enters it. `overall_risk_score` is an exact deprecated alias, described
 by `overall_risk_score_compatibility`.

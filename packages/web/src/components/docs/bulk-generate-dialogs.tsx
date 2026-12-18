@@ -43,16 +43,17 @@ export function BulkWriteButton({
 }
 
 /**
- * One calm line at the docs landing while no page carries model prose yet,
- * typically an index built without a model key. It says what the reader is
- * looking at and offers the same bulk action as the bar, where the reader
- * meets the question rather than only in the header.
+ * The docs landing's model ask while no page carries model prose yet and no
+ * model was found on this machine (with one, the docs model step's band asks
+ * instead). It says what a model adds and offers the same bulk action as the
+ * bar, which steps aside while this shows.
  */
 export function NoProseNotice({
   pages,
   count,
   running,
   onClick,
+  link,
   className,
 }: {
   /** The page list; the line renders only while none carries model prose. */
@@ -61,6 +62,8 @@ export function NoProseNotice({
   count: number;
   running: boolean;
   onClick: () => void;
+  /** The page's hosted tip, folded in as a quiet link (one ask per page). */
+  link?: { label: string; href: string } | undefined;
   className?: string;
 }) {
   const t = useTranslations("docs");
@@ -69,12 +72,18 @@ export function NoProseNotice({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[var(--color-text-secondary)]",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-[color-mix(in_srgb,var(--color-model)_30%,transparent)] bg-[var(--color-model-muted)] px-3 py-2.5 text-xs text-[var(--color-text-secondary)]",
         className,
       )}
     >
-      <p className="min-w-0">{t("explorer.noProse", { count })}</p>
-      <button
+      <div className="min-w-0">
+        <p className="text-sm text-[var(--color-text-primary)]">{t("explorer.modelAsk")}</p>
+        <p className="mt-0.5">
+          {t("explorer.modelAskSub", { count })}
+        </p>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <button
         type="button"
         onClick={onClick}
         disabled={running}
@@ -83,6 +92,17 @@ export function NoProseNotice({
         <Sparkles aria-hidden className="h-3.5 w-3.5" />
         {t("bulk.buttonShort")}
       </button>
+        {link && (
+          <a
+            href={link.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--color-text-tertiary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          >
+            {link.label}
+          </a>
+        )}
+      </div>
     </div>
   );
 }

@@ -14,7 +14,7 @@ from pathlib import Path
 import click
 
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_json, emit_no_index, format_option
 
 
 async def _suspects(root: Path, symptom, since, until, limit: int) -> dict | None:
@@ -78,13 +78,14 @@ def suspects_command(
         _suspects(root, Symptom(text=symptom, files=files, trace=trace_text, at=until), since, until, limit)
     )
     if got is None:
-        console.print("No index found. Run `repowise init` first.")
-        raise SystemExit(1)
+        emit_no_index(fmt)
     if fmt == "json":
         emit_json(got)
         return
     from rich.markup import escape
     from rich.table import Table
+
+    from repowise.core.persistence.crud import LISTED_ID_CHARS
 
     window = got["window"]
     console.print(
@@ -100,7 +101,7 @@ def suspects_command(
         )
         table.add_row(
             str(row["rank"]),
-            escape(row.get("ref") or row["id"][:19]),
+            escape(row.get("ref") or row["id"][:LISTED_ID_CHARS]),
             (row["merged_at"] or "")[:10],
             escape(row["title"][:70]),
             signals,

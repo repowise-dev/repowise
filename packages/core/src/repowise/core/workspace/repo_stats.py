@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.persistence.crud.tombstoned_pages import LIVE_PAGE_SQL
 
 _log = logging.getLogger("repowise.workspace.repo_stats")
 
@@ -113,10 +115,12 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
     row = c.execute("SELECT COUNT(*) FROM wiki_symbols").fetchone()
     result["symbol_count"] = int(row[0]) if row else 0
 
-    # Pages, fresh pages, and mean page confidence * 100. The last is named
-    # doc_coverage_pct on the wire; it is not a share of files documented.
+    # Pages, fresh pages, and mean page confidence * 100, over the pages the
+    # wiki holds (Overview's population). The last is named doc_coverage_pct
+    # on the wire; it is not a share of files documented.
     pages, fresh, confidence = c.execute(
         "SELECT COUNT(*), SUM(freshness_status = 'fresh'), AVG(confidence) FROM wiki_pages"
+        f" WHERE {LIVE_PAGE_SQL}"
     ).fetchone()
     result["page_count"] = pages
     result["fresh_page_count"] = int(fresh or 0)
@@ -126,11 +130,35 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
     # of the codebase (module_health, extract-demo-data). The earlier
     # churn_percentile >= 90 predicate never matched: churn_percentile is
     # stored on a 0.0-1.0 scale and only scaled to 0-100 at the API layer.
-    try:
-        row = c.execute("SELECT COUNT(*) FROM git_metadata WHERE is_hotspot = 1").fetchone()
-        result["hotspot_count"] = row[0] if row else 0
-    except sqlite3.OperationalError:
-        _log.debug("No hotspot flags in this index")  # table or column may not exist
+    hotspots = _hotspot_count(c)
+    if hotspots is not None:
+        result["hotspot_count"] = hotspots
+
+
+#: Hotspots in the Code Health list's scope (its held origins left out), the
+#: count every other surface quotes: ``services.hotspots.count_hotspots`` in SQL.
+_HOTSPOTS_SHOWN = (
+    "SELECT COUNT(*) FROM git_metadata g LEFT JOIN health_file_metrics h"
+    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
+    " WHERE g.is_hotspot = 1 AND CASE"
+    " WHEN h.code_origin IS NOT NULL AND h.code_origin != '' THEN h.code_origin"
+    " WHEN h.is_test = 1 THEN 'test' ELSE 'production' END"
+    f" NOT IN ({','.join('?' * len(MAP_HELD_ORIGINS))})"
+)
+_HOTSPOT_FLAGS = "SELECT COUNT(*) FROM git_metadata WHERE is_hotspot = 1"
+
+
+def _hotspot_count(c: sqlite3.Cursor) -> int | None:
+    """The shown hotspot count; the flag count on a store from before health
+    rows carried an origin; ``None`` with no hotspot flags at all."""
+    for sql, params in ((_HOTSPOTS_SHOWN, MAP_HELD_ORIGINS), (_HOTSPOT_FLAGS, ())):
+        try:
+            row = c.execute(sql, params).fetchone()
+        except sqlite3.OperationalError:
+            continue
+        return row[0] if row else 0
+    _log.debug("No hotspot flags in this index")  # table or column may not exist
+    return None
 
 
 def read_repo_health_score(db_path: Path) -> float | None:
@@ -182,12 +210,31 @@ def db_stamp(db_path: Path) -> str:
     return "|".join(parts)
 
 
+#: Bump when a figure :func:`member_stats` returns changes what it counts. A
+#: stored row of another version no longer matches :func:`stats_stamp`: it is
+#: not served, and the next workspace refresh rewrites it.
+MEMBER_STATS_VERSION = 2
+_STATS_STAMP_PREFIX = f"v{MEMBER_STATS_VERSION}|"
+
+
+def stats_stamp(db_path: Path) -> str:
+    """The stamp a stored member-stats row must carry to be served: the
+    :data:`MEMBER_STATS_VERSION` that computed it and :func:`db_stamp`."""
+    return f"{_STATS_STAMP_PREFIX}{db_stamp(db_path)}"
+
+
+def stats_of_another_version(stored_stamp: str | None) -> bool:
+    """Whether a stored stats stamp was written by another
+    :data:`MEMBER_STATS_VERSION`. A row with no stats has none to be stale."""
+    return stored_stamp is not None and not stored_stamp.startswith(_STATS_STAMP_PREFIX)
+
+
 def stamped_member_stats(db_path: Path) -> tuple[str, dict[str, Any]] | None:
-    """``(db stamp, member stats)``, or None when a write landed mid-read twice
-    running (the repo is then read live until its next refresh)."""
+    """``(stats stamp, member stats)``, or None when a write landed mid-read
+    twice running (the repo is then read live until its next refresh)."""
     for _ in range(2):
-        before = db_stamp(db_path)
+        before = stats_stamp(db_path)
         stats = member_stats(db_path)
-        if db_stamp(db_path) == before:
+        if stats_stamp(db_path) == before:
             return before, stats
     return None

@@ -423,6 +423,24 @@ class TestRouterDslContracts:
         )
         assert _providers(tmp_path)["http::GET::/deep"].meta["framework"] == "express"
 
+    def test_express_setting_reads_are_not_routes(self) -> None:
+        from repowise.core.workspace.extractors.base import ScanContext
+        from repowise.core.workspace.extractors.http.express import ExpressDialect
+
+        src = (
+            "const app = express();\n"
+            "var fn = app.get('etag fn');\n"
+            "if (app.get('env') === 'production') {}\n"
+            "if (app.get('trust proxy fn')(addr)) {}\n"
+            "app.get('/users/:id', show);\n"
+            "router.get('*', fallback);\n"
+        )
+        contracts = ExpressDialect().extract(ScanContext("r", "lib/app.js", ".js", src))
+        assert [c.contract_id for c in contracts] == [
+            "http::GET::/users/{param}",
+            "http::GET::/{param}",
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Fixtures built from real parser output, never hand-written ids
@@ -583,6 +601,87 @@ class TestAiohttpContracts:
             "http::PATCH::/users/{param}",
         }
         assert ids["http::GET::/health"].meta["framework"] == "aiohttp"
+
+    def test_route_table_decorators_with_an_explicit_method(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+api = web.RouteTableDef()
+
+@api.route("GET", "/items/{id}", name="item")
+@api.route('*', '/hooks')
+@api.route("VIEW", "/custom")
+async def handle(request):
+    return web.Response()
+
+@api.view("/all")
+class AllMethods(web.View):
+    pass
+
+app = web.Application()
+app.add_routes(api)
+""",
+            encoding="utf-8",
+        )
+        ids = _providers(tmp_path)
+        assert set(ids) == {
+            "http::GET::/items/{param}",
+            "http::*::/hooks",
+            "http::VIEW::/custom",
+            "http::*::/all",
+        }
+        assert ids["http::GET::/items/{param}"].line == 5
+
+    def test_reused_local_table_names_emit_each_decorator_once(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+def users():
+    routes = web.RouteTableDef()
+    @routes.route("GET", "/me")
+    async def me(request):
+        return web.Response()
+    return routes
+
+def roles():
+    routes = web.RouteTableDef()
+    @routes.get("/roles")
+    async def list_roles(request):
+        return web.Response()
+    return routes
+
+app = web.Application()
+app.add_routes(users())
+app.add_routes(roles())
+""",
+            encoding="utf-8",
+        )
+        contracts = HttpExtractor().extract(tmp_path, "api")
+        assert sorted(c.contract_id for c in contracts if c.role == "provider") == [
+            "http::GET::/me",
+            "http::GET::/roles",
+        ]
+
+    def test_route_decorators_need_a_bound_table_and_literal_arguments(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            """\
+from aiohttp import web
+
+routes = web.RouteTableDef()
+
+# @routes.route("GET", "/retired")
+@other.route("GET", "/unrelated")
+@routes.route(METHOD, "/unknown")
+@routes.route("POST", PATH)
+@routes.route("PUT", "/prefix/" + suffix)
+async def handle(request):
+    return web.Response()
+""",
+            encoding="utf-8",
+        )
+        assert _providers(tmp_path) == {}
 
     def test_a_file_that_does_not_import_aiohttp_is_not_read(self, tmp_path: Path) -> None:
         (tmp_path / "web.py").write_text(

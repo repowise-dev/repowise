@@ -18,7 +18,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis import owners as _fold
-from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import json_field
 from repowise.core.analysis.knowledge_matrix import build_knowledge_matrix
 from repowise.core.analysis.owners import (
@@ -31,9 +30,8 @@ from repowise.core.analysis.owners import (
 from repowise.core.analysis.owners_summary import build_owner_summary
 from repowise.core.author_identity import IdentityResolver
 from repowise.core.persistence.crud import code_file_rows
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GitCommit,
     GitMetadata,
     HealthFileMetric,
@@ -87,19 +85,8 @@ async def _git_rows(session: AsyncSession, repo_id: str) -> list[dict[str, Any]]
 
 async def _load_owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
     git_rows = await _git_rows(session, repo_id)
-    dead_rows = (
-        await session.execute(
-            select(
-                DeadCodeFinding.primary_owner,
-                DeadCodeFinding.file_path,
-                DeadCodeFinding.lines,
-            ).where(
-                DeadCodeFinding.repository_id == repo_id,
-                DeadCodeFinding.kind.not_in(excluded_types()),
-                ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-            )
-        )
-    ).all()
+    # The findings the Dead code page counts, so a person's dead lines add up to it.
+    dead_rows, _outside = await shown_production_findings(session, repo_id)
     commit_rows = (
         await session.execute(
             select(

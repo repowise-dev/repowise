@@ -41,6 +41,8 @@ _PARSE_EXEMPT = {
         "its error-node and enclosing-symbol helpers only while building ingestion facts"
     ),
     "ingestion.languages.registry": "folded in by value through grammar_choices()",
+    "platform.offline": "decides whether a grammar may download, not what a loaded one parses",
+    "extras": "writes the install command in a grammar-mismatch message, not what a loaded one parses",
     "ingestion.language_configs": "grammars reads it only for its grammar-gap reports",
     "ingestion.models": "types for ingestion's call sites and synthesized symbols",
     "ingestion.extractors.synthetic_symbols._helpers": (
@@ -58,6 +60,7 @@ _WALK_EXEMPT = {
     ),
     "ingestion.extractors": "package re-export of extractors.helpers.node_text, which is hashed",
     "ingestion.special_handlers": "reads the configured SQL dialect, which keys the walk",
+    "ingestion.language_configs": "folded in by value: the import kinds the body digest drops",
     "lazy_exports": "complexity/__init__ binds the walker's names on first use; no walk logic",
     "test_paths": "class_analysis.cohesion_applies, which the scorer calls, not the walk",
 }

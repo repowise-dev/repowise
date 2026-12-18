@@ -9,6 +9,7 @@ from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.commands.status_cmd import _format_relative_time, _query_repo_counts
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     get_head_commit,
@@ -188,11 +189,18 @@ def workspace_add(
 
     # Validate path exists
     if not repo_path.exists():
-        raise click.ClickException(f"Path does not exist: {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} does not exist. Pass the path of a git repository to add.",
+            reason="invalid_path",
+        )
 
     # Validate it is a git repo
     if not (repo_path / ".git").exists():
-        raise click.ClickException(f"Not a git repository (no .git found): {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} is not a git repository (no .git in it). "
+            "Pass the folder that holds the repo's .git.",
+            reason="not_a_git_repository",
+        )
 
     # Default alias to directory name
     if alias is None:
@@ -200,9 +208,10 @@ def workspace_add(
 
     # Validate alias is not already in workspace
     if ws_config.get_repo(alias) is not None:
-        raise click.ClickException(
-            f"Alias '{alias}' already exists in this workspace. "
-            "Use --alias to specify a different name."
+        raise reasoned_error(
+            f"This workspace already has a repo with the alias '{alias}'.",
+            reason="alias_exists",
+            next_step=f"repowise workspace add {path} --alias <another-name>",
         )
 
     # Build a relative path from ws_root
@@ -214,28 +223,32 @@ def workspace_add(
 
     entry = RepoEntry(path=rel_path, alias=alias)
 
-    # One lock domain (#5341): adding indexes a repo — the same work a
-    # concurrent `repowise update` or workspace pass would do on it — so the
+    # One lock domain (#5341): adding indexes a repo, the same work a
+    # concurrent `repowise update` or workspace pass would do on it, so the
     # add takes the workspace lock and the new repo's per-repo lock for the
     # whole add (config save, index, cross-repo hooks). A held lock fails
     # fast with a retryable message instead of racing the other writer on
-    # the same index. The workspace being added to is guarded explicitly:
-    # the added repo may live outside it, where a walk-up would find none.
+    # the same index. A deferred add would strand the request, since no
+    # later pass runs it. The workspace being added to is guarded
+    # explicitly: the added repo may live outside it, where a walk-up would
+    # find none.
     locks = try_acquire_update_locks(repo_path, get_head_commit(repo_path), workspace_root=ws_root)
     if locks.blocking_owner is not None:
         owner = locks.blocking_owner
         scope = "workspace" if locks.blocking_scope == "workspace" else "repo"
-        raise click.ClickException(
+        raise reasoned_error(
             f"Cannot add '{alias}': another update is already running "
-            f"(pid {owner.get('pid')}, holding the {scope} lock). "
-            "Wait for it to finish and run `repowise workspace add` again."
+            f"(pid {owner.get('pid')}, holding the {scope} lock).",
+            reason="update_running",
+            next_step=f"wait for it to finish, then run repowise workspace add {path} again",
         )
 
     try:
         try:
             ws_config.add_repo(entry)
         except ValueError as exc:
-            raise click.ClickException(str(exc)) from exc
+            # Only a duplicate alias, which the check above has normally caught.
+            raise reasoned_error(str(exc), reason="alias_exists") from exc
 
         ws_config.save(ws_root)
         console.print(f"[green]✓[/green] Added repo '{alias}' ({rel_path}) to workspace.")
@@ -273,6 +286,23 @@ def workspace_add(
 # ---------------------------------------------------------------------------
 
 
+def _require_alias(ws_config, alias: str) -> None:
+    """Refuse an alias the workspace does not list, naming the ones it does."""
+    if ws_config.get_repo(alias) is not None:
+        return
+    aliases = ws_config.repo_aliases()
+    if not aliases:
+        raise reasoned_error(
+            "This workspace has no repos yet.",
+            reason="unknown_alias",
+            next_step="repowise workspace add <path>",
+        )
+    raise reasoned_error(
+        f"No repo in this workspace has the alias '{alias}'. Its aliases: {', '.join(aliases)}.",
+        reason="unknown_alias",
+    )
+
+
 @workspace_group.command("remove")
 @click.argument("alias")
 def workspace_remove(alias: str) -> None:
@@ -283,16 +313,18 @@ def workspace_remove(alias: str) -> None:
     """
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    _require_alias(ws_config, alias)
 
     is_default = alias == ws_config.default_repo
 
     removed = ws_config.remove_repo(alias)
     if removed is None:
-        raise click.ClickException(f"Failed to remove repo '{alias}'.")
+        # Gone between the check above and the write, e.g. the file was edited.
+        raise reasoned_error(
+            f"No repo in this workspace has the alias '{alias}' any more.",
+            reason="unknown_alias",
+            next_step="repowise workspace list",
+        )
 
     ws_config.save(ws_root)
     console.print(f"[green]✓[/green] Removed repo '{alias}' from workspace.")
@@ -448,10 +480,7 @@ def workspace_set_default(alias: str) -> None:
     """Change the default (primary) repo in the workspace."""
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    _require_alias(ws_config, alias)
 
     previous_default = ws_config.default_repo
 

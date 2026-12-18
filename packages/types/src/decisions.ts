@@ -7,7 +7,9 @@
  * adapters fill defaults before passing data to components.
  */
 
-import type { DecisionRecentInfo } from "./generated/http.js";
+import type { DecisionLinkedIssue, DecisionRecentInfo } from "./generated/http.js";
+
+export type { DecisionLinkedIssue };
 
 // ---------------------------------------------------------------------------
 // Shared vocabulary
@@ -344,6 +346,11 @@ export interface DecisionRecord {
   /** How it came into force. Rows of the `recent` lane only. */
   recent?: DecisionRecentInfo | null;
   /**
+   * Tracker issues the evidence commits link to, from a configured issue
+   * source. Detail endpoint only; absent when none is stored.
+   */
+  linked_issues?: DecisionLinkedIssue[] | null;
+  /**
    * True when the stored decision text is blank and `decision` carries the
    * title fallback. Acceptance reads the stored text, so this is what predicts
    * the "no decision text" refusal. Optional for back-compat.
@@ -511,11 +518,12 @@ export const DECISION_LANE_FILTERS = [
 export type DecisionLaneFilter = (typeof DECISION_LANE_FILTERS)[number];
 
 /**
- * Which decision prompt for the reader's agent. The first three are about the
+ * Which decision prompt for the reader's agent. The first four are about the
  * repository; the rest are about one record and need its id.
  */
 export type DecisionAgentPromptKind =
   | "discover"
+  | "review_all"
   | "add"
   | "agreements"
   | "review"
@@ -530,6 +538,9 @@ export type { DecisionRecentInfo } from "./generated/http.js";
 
 /** `GET .../decisions/agent-prompt?kind=`: the prompt served, its text and the records it names. */
 export type { DecisionAgentPromptResponse } from "./generated/http.js";
+
+/** `GET /api/repos/{id}/decisions/health`: stale, background and ungoverned hotspots. */
+export type { DecisionHealthResponse } from "./generated/http.js";
 
 /**
  * Records per review lane.

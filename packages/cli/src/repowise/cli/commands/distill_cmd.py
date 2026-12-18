@@ -22,8 +22,9 @@ command and be run as the program.
 
 from __future__ import annotations
 
+import json
 import os
-import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +33,9 @@ import click
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.agent_adapters.base import SHELL_POSIX, dialect_for_hook_source
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import find_repowise_repo_root
+from repowise.core.command_runner import UnrenderableCommandError, render_command
 
 
 @click.command(
@@ -53,8 +56,23 @@ from repowise.cli.helpers import find_repowise_repo_root
         "syntax is run by a POSIX shell rather than cmd.exe."
     ),
 )
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="json: print compiler/type-checker/linter diagnostics as structured records.",
+)
+@click.option(
+    "--file",
+    "files",
+    multiple=True,
+    help="With --format json, keep only diagnostics for this file (repeatable).",
+)
 @click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
-def distill_command(source: str, command: tuple[str, ...]) -> None:
+def distill_command(
+    source: str, fmt: str, files: tuple[str, ...], command: tuple[str, ...]
+) -> None:
     """Run COMMAND and print a distilled rendering of its output.
 
     Examples:
@@ -65,31 +83,38 @@ def distill_command(source: str, command: tuple[str, ...]) -> None:
 
         repowise distill npm run build
 
+        repowise distill --format json --file src/app.ts -- npx tsc --noEmit
+
     Noise (pass parades, progress spam, hint boilerplate) is dropped; errors,
     failures, and summaries always survive. Dropped content is stored in
     .repowise/ and referenced by an inline ``[repowise#<ref>: ...]`` marker —
     restore it with ``repowise expand <ref>``. On any filter problem the raw
     output is printed unchanged. The command's exit code is preserved.
     """
-    # Only a command handed over as ONE token carries shell syntax of its
-    # own — that is the shape the hook wraps a chain or a pipeline in, and the
-    # shape a user quotes deliberately. A multi-token argv is the same command
-    # in either dialect, and rendering it for this host is what has always
-    # worked, so the POSIX shell — and the refusal when there is none — stays
-    # confined to exactly the commands that need it.
-    needs_posix_shell = (
-        dialect_for_hook_source(source) == SHELL_POSIX
-        and sys.platform == "win32"
-        and len(command) == 1
-    )
+    if files and fmt != "json":
+        raise click.UsageError("--file only applies with --format json")
+    # A POSIX command line on Windows runs in the POSIX shell that sent it.
+    # A multi-token argv is not the same command in cmd.exe: cmd keeps no
+    # quotes, so `find . -name "*.py"` reaches MSYS `find` with `*.py` unquoted
+    # and it globs, and `%NAME%` cannot be carried at all. Only the single
+    # token the hook wraps a chain or pipeline in carries shell syntax cmd.exe
+    # would misread outright, so only that shape refuses when no POSIX shell
+    # can be found; a multi-token argv falls back to this host's shell.
+    posix_dialect = dialect_for_hook_source(source) == SHELL_POSIX and sys.platform == "win32"
+    shell_exe = _posix_shell() if posix_dialect else None
+    needs_posix_shell = posix_dialect and (len(command) == 1 or shell_exe is not None)
     try:
-        command_str = _render_command(command)
+        # shlex.join quotes each token for the POSIX shell that will read it.
+        command_str = (
+            shlex.join(command)
+            if needs_posix_shell and len(command) > 1
+            else render_command(command)
+        )
     except UnrenderableCommandError as exc:
         # Refusing is the safe half of the trade: running a command the user
         # did not type is worse than not running one they did.
         raise click.ClickException(str(exc)) from exc
     if needs_posix_shell:
-        shell_exe = _posix_shell()
         if shell_exe is None:
             # cmd.exe would accept most of these and mean something else by
             # them, which is the failure this whole path exists to avoid. Not
@@ -117,9 +142,51 @@ def distill_command(source: str, command: tuple[str, ...]) -> None:
     if proc.stderr:
         output = output + ("\n" if output and not output.endswith("\n") else "") + proc.stderr
 
-    text = _distill_or_raw(output, command_str, proc.returncode, source)
-    _echo_safely(text)
-    sys.exit(proc.returncode)
+    if fmt == "json":
+        _echo_safely(json.dumps(_diagnostics_json(output, proc.returncode, files)))
+    else:
+        _echo_safely(_distill_or_raw(output, command_str, proc.returncode, source))
+    if proc.returncode:
+        # The wrapped command's exit passes through (failing tests exit 1).
+        # Distill itself did its job, so telemetry records ok and notes the child.
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(child_exit_nonzero=True)
+        raise IntendedExit(proc.returncode, "ok")
+
+
+def _diagnostics_json(output: str, exit_code: int, files: tuple[str, ...]) -> dict:
+    """Structured diagnostics, paths repo-relative POSIX, filtered to *files*."""
+    from repowise.core.distill.diagnostics import parse_diagnostics
+    from repowise.core.fsutils import repo_relative
+    from repowise.core.git_hooks import git_root
+
+    cwd = Path.cwd()
+    # The checkout the tool ran in: a parent's .repowise (nested worktree) is the wrong root.
+    root = git_root(cwd) or cwd
+
+    def rel(path: str) -> str:
+        # cwd-relative if it exists there, else repo-relative if it exists there.
+        if not Path(path).exists() and (root / path).exists():
+            path = str(root / path)
+        return repo_relative(path, root, resolve=True) or path
+
+    result = parse_diagnostics(output, exit_code)
+    for d in result["diagnostics"]:
+        d["file"] = rel(d["file"])
+    if files:
+        wanted = {rel(f) for f in files}
+        # A path we cannot place (the tool ran after `cd x`) may be a wanted file: keep it.
+        diags = [
+            d
+            for d in result["diagnostics"]
+            if d["file"] in wanted or not (root / d["file"]).exists()
+        ]
+        result["diagnostics"], result["source"] = diags, diags[0]["source"] if diags else None
+        if result["status"] == "errors" and not diags:
+            # The asked-about files are clean even if others are not.
+            result["status"] = "clean"
+    return result
 
 
 #: Shells that read a POSIX command line from ``-c``. An allowlist rather
@@ -177,89 +244,6 @@ def _under_system32(path: str) -> bool:
         return os.path.normcase(os.path.abspath(path)).startswith(prefix)
     except (OSError, ValueError):
         return False
-
-
-# cmd.exe consumes these before the child ever sees them. ``^`` escapes each
-# one for exactly one round of parsing, which is all ``cmd /c`` does.
-_CMD_METACHARS = frozenset('"&|<>^()')
-
-# A ``%NAME%`` pair cmd.exe would expand. Percent expansion happens in a pass
-# before caret handling, so there is nothing to escape it with.
-_CMD_VAR_RE = re.compile(r"%(\w+)%")
-
-
-class UnrenderableCommandError(Exception):
-    """A token cmd.exe cannot be handed over without changing the command."""
-
-
-def _render_command(tokens: tuple[str, ...]) -> str:
-    """Rejoin click's pre-split tokens into one shell command string.
-
-    A single token is passed through untouched: the user quoted the whole
-    command themselves, so shell syntax in it is what they asked for.
-
-    Multiple tokens are an argv the shell must not reinterpret.
-    ``list2cmdline`` alone is not enough on Windows: it quotes for the C
-    runtime's argv parser, which only cares about spaces and quotes, so a
-    token like ``--grep=a&whoami`` comes back unquoted and cmd.exe reads the
-    ``&`` as a command separator.
-
-    So the arguments are caret-escaped — cmd strips one layer and hands the
-    literal text to the child, and because every ``"`` is escaped too, cmd
-    never enters a quoted state where the carets would stop working. The
-    executable is the exception: it keeps real grouping quotes, because cmd
-    resolves the program name before caret processing and a caret-escaped
-    quote is not a grouping quote, which would split ``C:\\Program
-    Files\\...`` at its first space.
-
-    Two shapes cannot be rendered at all and raise rather than run something
-    the user did not type. Both are rejected, not escaped, because cmd offers
-    no escape for either:
-
-    - ``%NAME%`` naming a variable that exists. cmd substitutes it and then
-      re-parses the result, so a value carrying a metacharacter is command
-      execution, not just substitution. Undefined names pass through
-      untouched, which is what keeps ``git log --format=%h%n%s`` working.
-    - A newline or carriage return. cmd truncates the command line at a
-      newline and silently drops a bare CR, so the child would receive a
-      quietly different argv.
-    """
-    if len(tokens) == 1:
-        return tokens[0]
-    if sys.platform != "win32":
-        import shlex
-
-        return shlex.join(tokens)
-
-    for token in tokens:
-        if "\n" in token or "\r" in token:
-            raise UnrenderableCommandError(
-                "cmd.exe cannot carry a newline inside an argument; "
-                "quote the whole command as one argument to run it verbatim"
-            )
-        for name in _CMD_VAR_RE.findall(token):
-            if name in os.environ:
-                raise UnrenderableCommandError(
-                    f"cmd.exe would expand %{name}% and change this command; "
-                    "quote the whole command as one argument to run it verbatim"
-                )
-
-    exe = tokens[0]
-    # Windows paths cannot contain `"`, so plain quoting is unambiguous. A `/`
-    # is quoted too: unquoted, cmd reads `./.venv/Scripts/python.exe` (the
-    # spelling a Git Bash command arrives in) as the program `.` and a switch.
-    if '"' not in exe and (
-        any(ch.isspace() for ch in exe) or any(ch in _CMD_METACHARS or ch == "/" for ch in exe)
-    ):
-        head = f'"{exe}"'
-    else:
-        head = _caret_escape(subprocess.list2cmdline([exe]))
-    rest = _caret_escape(subprocess.list2cmdline(tokens[1:]))
-    return f"{head} {rest}" if rest else head
-
-
-def _caret_escape(rendered: str) -> str:
-    return "".join("^" + ch if ch in _CMD_METACHARS else ch for ch in rendered)
 
 
 def _distill_or_raw(output: str, command_str: str, exit_code: int, source: str = "cli") -> str:

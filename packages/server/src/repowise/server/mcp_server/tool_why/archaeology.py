@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.changed_lines import shallow_roots
+from repowise.core.changelist import without_changelist_number
 from repowise.server.mcp_server._why_relevance import floor_ranked
 
 _GIT_LOG_FORMAT = "--format=%H\t%an\t%ai\t%s"
@@ -34,8 +35,10 @@ async def _git_archaeology_fallback(
     result["cross_references"] = unique_refs
 
     # --- Layer 3: Live git log (when local repo exists) ---
+    from repowise.server.mcp_server import _state
+
     git_log_results = []
-    if repo_root and (Path(repo_root) / ".git").exists():
+    if repo_root and _state.git_available() and (Path(repo_root) / ".git").exists():
         git_log_results = await _run_git_log(repo_root, file_path, stem)
     result["git_log"] = git_log_results
 
@@ -236,7 +239,7 @@ def _parse_git_log(
                 "commit": parts[0],
                 "author": parts[1],
                 "date": parts[2][:10],
-                "message": parts[3],
+                "message": without_changelist_number(parts[3]),
                 "source": source,
             }
         )

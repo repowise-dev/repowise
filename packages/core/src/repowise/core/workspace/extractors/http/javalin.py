@@ -61,6 +61,9 @@ _DOTTED_RE = re.compile(rf"(?<![\w.])([A-Za-z_]\w*)((?:\s*\.\s*routes)?)\s*\.\s*
 _CHAIN_LINK_RE = re.compile(r"\s*\.\s*([A-Za-z_]\w*)\s*\(")
 # ApiBuilder's bare calls: `path("/api", ...)`, `get("/x", h)`, `get(h)`, `get {`.
 _BARE_RE = re.compile(rf"(?<![\w.])(path|{_VERBS})\s*([({{])")
+# `<name>`: a path parameter that may hold slashes, the way `{name}` is one that
+# may not. Javalin spells both; the contract key knows only `{name}`.
+_ANGLE_PARAM_RE = re.compile(r"<([^<>/]+)>")
 
 
 def _is_handler(arg: str) -> bool:
@@ -80,7 +83,7 @@ class _Reader:
 
     def add(self, offset: int, verb: str, path: str) -> None:
         if verb.upper() in HTTP_METHODS and path:
-            self.routes[offset] = (verb.upper(), path)
+            self.routes[offset] = (verb.upper(), _ANGLE_PARAM_RE.sub(r"{\1}", path))
 
     def read(self, offset: int, verb: str, paren: int, scopes: list[PrefixScope] | None) -> int:
         """Record the route whose argument list opens at *paren*; return where it ends.

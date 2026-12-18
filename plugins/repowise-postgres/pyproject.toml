@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repowise-postgres"
+version = "0.1.0"
+description = "Production statement statistics from Postgres pg_stat_statements as repowise evidence."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+# PyPI keyword and GitHub topic repowise plugins share, so people can find yours.
+keywords = ["repowise-plugin", "postgres", "pg_stat_statements"]
+# 0.64 adds the batch note the first sync uses to say it stored a baseline.
+dependencies = ["repowise>=0.64", "psycopg[binary]>=3.1,<4"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Source = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-postgres"
+
+# repowise imports repowise_postgres and calls register() once per process.
+[project.entry-points."repowise.plugins"]
+postgres = "repowise_postgres:register"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repowise_postgres"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -20,6 +20,7 @@ from repowise.core.git_refs import (
     list_branches,
     remote_name,
     resolve,
+    tracked_paths,
 )
 
 
@@ -182,6 +183,19 @@ class TestChangedFiles:
 
     def test_a_non_repository_yields_nothing(self, tmp_path: Path) -> None:
         assert changed_files(str(tmp_path / "nowhere_at_all"), "main", "feat") == []
+
+    def test_preserves_unicode_and_literal_paths_when_quote_path_is_enabled(self, tmp_path: Path) -> None:
+        root = tmp_path / "unicode_repo"
+        root.mkdir()
+        _run(root, "init", "-b", "main")
+        _run(root, "config", "core.quotePath", "true")
+        _run(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "base")
+        base = _run(root, "rev-parse", "HEAD").strip()
+        _commit(root, "caf\u00e9.py", "x = 1\n", "add unicode")
+        _commit(root, "plain name.py", "y = 2\n", "add plain")
+
+        assert changed_files(str(root), base, "HEAD") == ["caf\u00e9.py", "plain name.py"]
+        assert set(changed_files(str(root), base, "HEAD")) == set(tracked_paths(str(root)))
 
 
 class TestAheadBehind:
@@ -354,3 +368,34 @@ def test_remote_name_unescapes_a_name_with_spaces(tmp_path: Path) -> None:
 def test_remote_name_is_empty_without_a_remote(tmp_path: Path) -> None:
     _run(tmp_path, "init", "-b", "main")
     assert remote_name(str(tmp_path)) == ""
+
+
+def test_deleted_paths_match_ls_files_from_the_root_and_from_a_folder(tmp_path):
+    from repowise.core.git_refs import deleted_paths
+
+    repo = tmp_path / "r"
+    (repo / "pkg" / "sub").mkdir(parents=True)
+    _run(repo, "init", "-q")
+    for name in ("top.py", "pkg/a.py", "pkg/sub/b.py", "pkg/keep.py", "other.py"):
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    _run(repo, "add", "-A")
+    _run(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
+    for name in ("top.py", "pkg/a.py", "pkg/sub/b.py"):
+        (repo / name).unlink()
+    # Staged and unstaged edits and an untracked file are not deletions.
+    (repo / "pkg" / "keep.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "pkg" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    _run(repo, "add", "other.py")
+
+    def listed(where: Path) -> frozenset[str]:
+        out = _run(where, "ls-files", "--deleted", "-z")
+        return frozenset(p for p in out.split("\0") if p)
+
+    assert deleted_paths(str(repo)) == listed(repo) == {"top.py", "pkg/a.py", "pkg/sub/b.py"}
+    assert deleted_paths(str(repo / "pkg")) == listed(repo / "pkg") == {"a.py", "sub/b.py"}
+
+
+def test_deleted_paths_is_none_outside_a_repository(tmp_path):
+    from repowise.core.git_refs import deleted_paths
+
+    assert deleted_paths(str(tmp_path)) is None

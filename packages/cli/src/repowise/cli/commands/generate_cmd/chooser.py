@@ -94,7 +94,19 @@ def choose_cascade(
         if mode == default:
             default_choice = str(idx)
 
-    picked = Prompt.ask("  Cascade", choices=choices, default=default_choice, console=console)
+    try:
+        picked = Prompt.ask("  Cascade", choices=choices, default=default_choice, console=console)
+    except EOFError:
+        # stdin claimed a terminal and had nothing to read: Windows reports
+        # NUL as a tty, which is how an agent's run gets here.
+        from repowise.cli.errors import reasoned_error
+
+        raise reasoned_error(
+            "generate asked which summary pages to rewrite and there is no terminal "
+            "to answer, so nothing was generated. --unwritten skips the question.",
+            reason="prompt_no_tty",
+            next_step="repowise generate --unwritten",
+        ) from None
     return _CASCADE_MODES[int(picked) - 1]
 
 

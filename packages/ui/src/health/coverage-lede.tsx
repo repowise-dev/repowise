@@ -68,7 +68,7 @@ export function CoverageLede({
     <div className="flex flex-col gap-6">
       <PageLede
         label="Line coverage"
-        value={pct == null ? "—" : `${pct.toFixed(1)}%`}
+        value={pct == null ? "—" : `${roundToTenth(pct).toFixed(1)}%`}
         {...(band ? { valueColor: band.color, band } : {})}
         unit="of coverable lines"
         layout="beside"
@@ -226,6 +226,15 @@ function StaleNotice({ summary }: { summary: CoverageSummary }) {
 }
 
 /**
+ * One decimal, rounded half up. The headline and the trend sentence both use
+ * it, so the same figure never reads two ways (`toFixed` would print 92.35 as
+ * 92.3 while this gives 92.4).
+ */
+function roundToTenth(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/**
  * Line coverage across the retained reports, on the full 0 to 100 scale so a
  * small move reads as small. Neutral ink: a direction is not a verdict, and
  * the sentence says which way it went.
@@ -233,7 +242,7 @@ function StaleNotice({ summary }: { summary: CoverageSummary }) {
 function CoverageTrend({ values }: { values: number[] }) {
   // Rounded before subtracting, so the delta is the gap between the two
   // figures the sentence prints.
-  const round = (v: number) => Math.round(v * 10) / 10;
+  const round = roundToTenth;
   const first = round(values[0]!);
   const last = round(values[values.length - 1]!);
   const delta = round(last - first);

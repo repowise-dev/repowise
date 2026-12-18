@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -126,6 +127,7 @@ class _MockRegistry:
     ):
         self._contexts = contexts
         self._default_alias = default_alias
+        self._repo_ids: dict[str, str] = {}
         self.workspace_root = workspace_root
         self.ws_config = SimpleNamespace(
             repos=[
@@ -159,6 +161,14 @@ class _MockRegistry:
             if repo in identities:
                 return entry.alias
         raise ValueError(f"Unknown repo '{repo}'. Available: {self.get_all_aliases()}")
+
+    async def ensure_repo_ids(self) -> None:
+        for alias, ctx in self._contexts.items():
+            async with ctx.session_factory() as session:
+                self._repo_ids[alias] = await session.scalar(select(Repository.id))
+
+    def repo_id(self, alias: str) -> str | None:
+        return self._repo_ids.get(alias)
 
     def match_checkout(self, repo):
         # Exact identities resolve above; worktree matching has its own tests.
@@ -671,7 +681,7 @@ async def test_unsupported_repo_all_get_context(workspace_mcp):
 
     result = await get_context(targets=["src/api/server.py"], repo="all")
     assert "error" in result
-    assert "not supported" in result["error"]
+    assert "not repo='all'" in result["error"]
 
 
 @pytest.mark.asyncio
@@ -689,7 +699,7 @@ async def test_unsupported_repo_all_returns_error_dict(workspace_mcp, tool_name,
     tool = getattr(mcp_server, tool_name)
     result = await tool(repo="all", **kwargs)
 
-    assert result["error"].startswith(f"repo='all' is not supported for {tool_name}.")
+    assert result["error"] == f"{tool_name} reads one repo at a time, not repo='all'."
 
 
 # ---------------------------------------------------------------------------

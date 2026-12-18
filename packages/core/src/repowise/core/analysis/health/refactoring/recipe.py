@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 from .annotations import RiskKind
 from .batches import stage_batches
-from .render import NAME_PLACEHOLDER, TYPE_PLACEHOLDER
+from .render import ASYNC_NOTE_LEAD, NAME_PLACEHOLDER, TYPE_PLACEHOLDER
 
 RecipeAction = Literal[
     "extract",
@@ -72,6 +72,7 @@ _STRATEGY_SUMMARY: dict[str, str] = {
     "buffer_string_accumulation": "Join the string once instead of growing it in a loop",
     "shrink_lock_scope": "Move the I/O out of the locked section",
     "push_reduction_into_query": "Let the query do the reduction",
+    "reduce_measured_self_time": "Cut the work a measured run spends in this function",
 }
 
 Step = dict[str, Any]
@@ -174,7 +175,7 @@ _RENAME_EACH = RENAME_NOTE.replace("The helper's name", "Each stage's helper nam
     "rename it", "rename each one"
 )
 #: The placeholder ``helper_naming.placeholder_names`` writes, in any casing.
-_PLACEHOLDER = re.compile(r"_?extracted_?[hH]elper_?\d*")
+_PLACEHOLDER = re.compile(r"_?extracted[_-]?helper[_-]?\d*", re.IGNORECASE)
 
 
 def _rename_note(plan: Mapping[str, Any], helpers: int) -> str | None:
@@ -206,10 +207,18 @@ def _extract_step(
         if anchors
         else f"lines {where['start']}-{where['end']} of `{host}`"
     )
+    them = "it" if anchors else "them"
     text = (
         f"Move {lines} into a new helper `{name}` in the same scope, and replace "
-        f"{'it' if anchors else 'them'} with one call to it."
+        f"{them} with one call to it."
     )
+    place = _dict(symbol.get("place_after"))
+    if symbol.get("kind") == "paragraph" and place.get("name"):
+        call = _dict(plan.get("call_site")).get("new_text") or f"PERFORM {name}"
+        text = (
+            f"Move {lines} into a new paragraph `{name}` after `{place['name']}`, and "
+            f"replace {them} with `{call}`."
+        )
     if note:
         text += " " + note
     return _step(
@@ -227,6 +236,7 @@ def _extract_step(
             "signature_text": symbol.get("signature_text"),
             "return_text": symbol.get("return_text"),
             "notes": _extract_notes(plan, symbol, is_async),
+            **({"place_after": place} if place else {}),
         },
         **({"call_site": plan["call_site"]} if _dict(plan.get("call_site")) else {}),
     )
@@ -248,8 +258,10 @@ def _extract_notes(
     plan: Mapping[str, Any], symbol: Mapping[str, Any], is_async: bool
 ) -> list[str]:
     notes = _strs(symbol.get("notes"))
-    if is_async and not symbol.get("signature_text"):
-        notes.append("The lines await, so declare the helper async and await its call.")
+    # A C# plan says which async form; a row stored without it gets this one.
+    said = any(n.startswith(ASYNC_NOTE_LEAD) for n in notes)
+    if is_async and not symbol.get("signature_text") and not said:
+        notes.append(f"{ASYNC_NOTE_LEAD}, so declare the helper async and await its call.")
     if symbol.get("kind") == "method" and not symbol.get("signature_text"):
         notes.append(
             "The lines use their object, so make the helper a method of the same object."
@@ -549,8 +561,13 @@ def _preconditions(d: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def verify_check(validation: Any) -> dict[str, Any]:
-    """The ``verify`` postcondition for a plan's (or a shared profile's) validation."""
+    """The ``verify`` postcondition for a plan's (or a shared profile's) validation.
+
+    A performance plan whose unit has a workload to time also carries
+    ``measure`` (``perf_measure.verify_measure``); every other check has none.
+    """
     validation = _dict(validation)
+    measure = _dict(validation.get("measure"))
     if not validation:
         text = "The tests that exercise the change pass; add one if none does."
         return {"kind": "verify", "text": text}
@@ -570,6 +587,7 @@ def verify_check(validation: Any) -> dict[str, Any]:
         "commands": _strs(validation.get("commands")),
         "basis": validation.get("basis"),
         **({"reasons": validation["reasons"]} if _dict(validation.get("reasons")) else {}),
+        **({"measure": measure} if measure else {}),
     }
 
 

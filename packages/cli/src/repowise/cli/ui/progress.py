@@ -115,6 +115,10 @@ _PHASE_LABELS: dict[str, str] = {
     "doc_drift": "Checking documentation drift…",
     "checkpoint.index": "Saving a resume checkpoint…",
     "checkpoint.analysis": "Saving a resume checkpoint…",
+    "checkpoint.graph": "  ↳ Saving the graph and symbols",
+    "checkpoint.git": "  ↳ Saving file history",
+    "checkpoint.symbols": "  ↳ Saving symbol complexity",
+    "checkpoint.analysis_rows": "  ↳ Saving health, dead code and decisions",
     "knowledge_graph.skeleton": "Building the knowledge graph…",
     "knowledge_graph.enrich": "  ↳ Naming layers and building the tour",
     "generation": "Generating pages…",
@@ -123,10 +127,12 @@ _PHASE_LABELS: dict[str, str] = {
     "embedding": "Embedding pages for semantic search…",
     "vector_store": "Opening the search index…",
     "persist": "Saving to the database…",
+    "persist.sites": "  ↳ Reading statement sites and routes",
     "savings": "Recovering token savings from agent history…",
     "state": "Writing index state…",
     "views": "Refreshing agent views…",
     "editor_files": "Writing editor files…",
+    "first_look": "Writing the repo report…",
 }
 
 # What a phase counts, so every number on screen has a unit. A phase missing

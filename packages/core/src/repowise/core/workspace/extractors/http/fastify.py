@@ -190,9 +190,7 @@ class FastifyDialect:
             module = f.module if spec is None else resolve_module(ctx.rel_path, spec)
             exported, within = f.site(reg.offset, reg.receiver) or (None, "")
             prefix = (
-                None
-                if within is None or reg_prefix is None
-                else compose_prefix(within, reg_prefix)
+                None if within is None or reg_prefix is None else compose_prefix(within, reg_prefix)
             )
             if module is None:
                 if spec and prefix != "":

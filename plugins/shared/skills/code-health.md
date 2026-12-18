@@ -9,7 +9,7 @@ codex:
   dir: code-health
   frontmatter: |
     name: code-health
-    description: Use when the user asks about code health, code quality, complexity, technical debt, risky or hard-to-maintain files, what to refactor next, untested hotspots, or coverage gaps in a Repowise-indexed codebase (.repowise/ directory exists). Also use for before/after health reads when planning or finishing a refactor.
+    description: Code health, complexity, tech debt, risky files, coverage gaps and what to refactor next.
 ---
 
 # Code Health with Repowise
@@ -38,6 +38,7 @@ not just *bigger*.
 - `"refactoring"` — deterministic, ranked refactoring suggestions (by impact/effort).
 - `"coverage"` — surface coverage data when it's been ingested.
 - `"trend"` — recent health snapshots + declining / predicted-decline signal.
+- `"errors"`: stored production error groups (Sentry, OpenTelemetry), most users first, with the function each was raised in or why none is named; with `"suspects"`, the changes to read for each. No targets needed.
 
 `include` adds blocks; `only=[...]` subtracts them.
 {{end}}

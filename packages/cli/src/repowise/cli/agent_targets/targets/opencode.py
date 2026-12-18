@@ -64,7 +64,13 @@ from pathlib import Path
 
 from repowise.core.agents import identity
 
-from ..formats.server_entry import RENAME_HINT, RemoteServerEntryError, ServerSpec
+from ..formats.server_entry import (
+    RENAME_HINT,
+    RemoteServerEntryError,
+    ServerSpec,
+    agents_remove_command,
+    read_servers,
+)
 from ..types import (
     Capability,
     DoctorReport,
@@ -76,6 +82,7 @@ from ..types import (
     InstallOptions,
     Registration,
     Scope,
+    ServerMap,
     WriteResult,
 )
 
@@ -227,10 +234,11 @@ def server_entry(scope: Scope, repo_path: Path | None = None) -> dict:
 
     Scope decides the invocation, following the rule the whole codebase uses. A
     project ``opencode.json`` is committed, so it carries the bare ``repowise``
-    command and names its repo by absolute path. The user file is per machine
-    and serves every workspace, so it pins the absolute binary of the install
-    that wrote it -- a PATH shadow cannot hijack it -- and passes **no** repo
-    path, letting the server resolve the repo it was launched in. That bare
+    command whenever that launches and names its repo by absolute path. The
+    user file is per machine and serves every workspace, so it pins the
+    absolute binary of the install that wrote it -- a PATH shadow cannot hijack
+    it -- and passes **no** repo path, letting the server resolve the repo it
+    was launched in. That bare
     ``repowise mcp`` form is not novel: it is what ``.mcp.json``, the README and
     both plugins have always emitted.
     """
@@ -795,6 +803,26 @@ class OpenCodeTarget:
         return [
             str(config_path(scope, repo)),
             str(instructions_path(scope, repo)),
+        ]
+
+    def server_maps(self, repo_path: Path | None = None) -> list[ServerMap]:
+        """``mcp`` in every OpenCode config, user and project, both spellings.
+
+        A ``.jsonc`` file with comments reads as empty, so a copy there goes
+        uncounted rather than guessed at.
+        """
+        scopes: list[tuple[Scope, Path | None]] = [(Scope.USER, None)]
+        if repo_path is not None:
+            scopes.append((Scope.PROJECT, repo_path))
+        return [
+            ServerMap(
+                path,
+                scope,
+                read_servers(path, "mcp"),
+                remove_command=agents_remove_command(ID, scope.value),
+            )
+            for scope, repo in scopes
+            for path in config_paths(scope, repo)
         ]
 
     def doctor(self, repo_path: Path | None = None) -> DoctorReport:

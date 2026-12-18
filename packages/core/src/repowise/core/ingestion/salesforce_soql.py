@@ -12,12 +12,12 @@ child object behind a relationship name are not read.
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import lru_cache
 
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Node, Parser
 
 from .models import FileInfo, ParsedFile, SchemaReference, Symbol
 from .parser_helpers import _find_enclosing_symbol
+from .symbol_identity import module_symbol_id
 
 _QUERY_METHODS = frozenset(
     {
@@ -45,19 +45,12 @@ def _text(node: Node | None) -> str:
     return node.text.decode("utf-8", errors="replace") if node is not None and node.text else ""
 
 
-@lru_cache(maxsize=2)
-def _language(grammar: str) -> Language | None:
-    try:
-        from tree_sitter_language_pack import get_language
-
-        return get_language(grammar)  # type: ignore[arg-type]
-    except Exception:
-        return None
-
-
 def _parser(grammar: str) -> Parser | None:
     """A fresh parser per use: a ``Parser`` is not safe to share across threads."""
-    language = _language(grammar)
+    # Deferred: the parser package imports this module.
+    from .parser.grammars import get_embedded_grammar
+
+    language = get_embedded_grammar(grammar)
     return Parser(language) if language is not None else None
 
 
@@ -311,7 +304,7 @@ def _database_call(node: Node, emit: _Emit) -> None:
 
 def _collector(path: str, symbols: list[Symbol]) -> tuple[list[SchemaReference], _Emit]:
     ranges = sorted(((s.start_line, s.end_line, s.id) for s in symbols), key=lambda t: (t[0], -t[1]))
-    module = f"{path}::__module__"
+    module = module_symbol_id(path)
     refs: list[SchemaReference] = []
 
     def emit(node: Node, obj: str, field_path: tuple[str, ...]) -> None:

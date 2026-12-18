@@ -72,6 +72,7 @@ from repowise.core.analysis.health.queue.eligibility import (
     Verdict,
     dead_spans,
     finding_verdict,
+    observation,
     path_verdict,
     perf_fix_verdict,
     refactor_verdict,
@@ -239,14 +240,15 @@ def _judge_file_shape(shape: list[Any], scope: Verdict, files: _Files) -> dict[A
     return out
 
 
-def _shape_verdicts(shape: list[Any], files: _Files) -> tuple[dict[int, Verdict], Any | None]:
+def _shape_verdicts(
+    shape: list[Any], files: _Files, keep_tests: bool = False
+) -> tuple[dict[int, Verdict], Any | None]:
     """Each code-shape finding's verdict, by ``id``, and the lead of the
     eligible ones: the one rule the queue and the stored judgement share."""
 
-    def first_step(finding: Any) -> bool:
-        return files.first_step(finding) is not None
-
-    verdicts = {id(f): finding_verdict(f, files, first_step) for f in shape}
+    verdicts = {
+        id(f): finding_verdict(f, files, files.concrete, keep_tests=keep_tests) for f in shape
+    }
     return verdicts, primary_finding([f for f in shape if verdicts[id(f)].eligible])
 
 
@@ -319,7 +321,7 @@ def build_fix_first(
     units, planned_files = _refactor_units(refactoring, plans, gate, judged)
     units += _perf_units(performance, gate, symbol_lines)
     units += _finding_units(split, planned_files, gate, validate)
-    ordered = order(units)
+    ordered = measured_lead(order(units))
     if item_id is not None:
         shown = [(i, u) for i, u in enumerate(ordered) if u.id == item_id]
     else:
@@ -338,6 +340,94 @@ def build_fix_first(
         by_improves={k: by_improves.get(k, 0) for k in FIX_IMPROVES},
         basis=dict(basis) if basis is not None else _basis(metrics),
     )
+
+
+def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
+    """*ordered* with the measured items that carry a next step lifted: the
+    largest leads, the rest follow it ahead of every static estimate.
+
+    Founder rule (0.63, evidence D2): a function a leading run (an entry point,
+    a load test or production; never unit tests or benchmarks) measured above
+    the lead bar, carrying a next step a rule fired on, is the first thing to
+    fix. A measured cost with a concrete step outranks every static estimate.
+
+    Founder rule (F-L39-6, 2026-12-05): measured production share lifts the
+    function, so every other such hotspot follows the first by its share, not
+    by static value: ahead of each static item, and of a stepless measured
+    item only when its run measured it larger. Only a hotspot whose row acts
+    lifts (it carries the step): the run's verdict is the one unambiguous
+    reading. An ``investigate`` row does not; on the 297-row labelled corpus
+    half of them had no fix to make.
+
+    Measured items with no step (they may not lead) of one value band and
+    tier keep the places the order gave them, filled by the self share each
+    one's run measured, largest first, so file churn never puts a 4% function
+    above a 10% one. The band and tier order stays as :func:`order` set it.
+
+    Founder rule (decision a32439c7): a database loop cause a production
+    statement row confirmed with its N+1 step leads when no hotspot may, and
+    otherwise lifts after every hotspot that may lead. A share of statement
+    time is no share of a profile's self time, so the two never interleave
+    and a window item never passes a profile's measured item.
+    """
+    ordered = _stepless_by_share(ordered)
+    queue = [
+        ordered[i]
+        for i in sorted(
+            (i for i, u in enumerate(ordered) if _lifts(u)), key=lambda i: _lift_key(ordered[i], i)
+        )
+    ]
+    if not queue:
+        return ordered
+    out, queue = [queue[0]], queue[1:]
+    lifted = {id(u) for u in out + queue}
+    at = {id(u): i for i, u in enumerate(ordered)}
+    for p, u in enumerate(ordered):
+        # Each held item goes in as soon as nothing it may not pass stands
+        # between here and its own place; at its own place it always does.
+        ready = [c for c in queue if not _blocked(c, ordered[p : at[id(c)]])]
+        out += ready
+        queue = [c for c in queue if all(c is not r for r in ready)]
+        if id(u) not in lifted:
+            out.append(u)
+    return out + queue
+
+
+def _blocked(lifted: _Unit, between: list[_Unit]) -> bool:
+    """Whether *between* holds a stepless measured item *lifted* may not pass:
+    one its run measured at least as large (a window item passes none)."""
+    return any(
+        w.measured_share is not None
+        and not _lifts(w)
+        and (lifted.measured_share is None or w.measured_share >= lifted.measured_share)
+        for w in between
+    )
+
+
+def _stepless_by_share(ordered: list[_Unit]) -> list[_Unit]:
+    """*ordered* with each value band and tier's stepless measured items in
+    the places the order gave them, largest self share first."""
+    stepless: dict[tuple[int, str], list[int]] = defaultdict(list)
+    for i, u in enumerate(ordered):
+        if u.measured_share is not None and not u.may_lead:
+            stepless[(u.value, u.tier)].append(i)
+    ordered = list(ordered)
+    for slots in stepless.values():
+        by_share = sorted((ordered[i] for i in slots), key=lambda u: -(u.measured_share or 0.0))
+        for i, unit in zip(slots, by_share, strict=True):
+            ordered[i] = unit
+    return ordered
+
+
+def _lifts(u: _Unit) -> bool:
+    """A measured hotspot with a next step, or a statement-confirmed cause."""
+    return (u.measured_share is not None and u.may_lead) or u.window_share is not None
+
+
+def _lift_key(u: _Unit, i: int) -> tuple[int, float, int]:
+    if u.measured_share is not None and u.may_lead:
+        return (0, -u.measured_share, i)
+    return (1, -(u.window_share or 0.0), i)
 
 
 def _refactor_units(
@@ -362,7 +452,9 @@ def _refactor_units(
         steps = list(details.get("steps") or [])
         gain = _num(field(row, "recoverable_health"))
         if verdict.eligible:
-            verdict = refactor_verdict(gain, steps, files, path, concrete)
+            verdict = refactor_verdict(
+                gain, steps, files, path, concrete, keep_tests=gate.keep_tests
+            )
             gate.exclude(verdict, path, steps[0].get("target_symbol") if steps else None)
         if not verdict.eligible:
             _record(judged, row, Judgement(verdict.reason))
@@ -405,12 +497,14 @@ def _perf_units(
 
 
 def _interventions(performance: Rows) -> dict[tuple[str, str], list[Any]]:
-    """Open performance rows by (file, intervention symbol)."""
+    """Open performance rows by (file, intervention symbol). An observation
+    (a marker with no fix strategy) is no unit of the queue, so it is left out
+    uncounted."""
     # Ceiling: grouped by the intervention as stored, until persistence writes
     # one row per intervention.
     groups: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for row in performance:
-        if _open(row):
+        if _open(row) and not observation(row):
             path = field(row, "file_path") or ""
             groups[(path, field(row, "intervention_symbol") or path)].append(row)
     return groups
@@ -438,7 +532,7 @@ def _finding_units(
             continue
         # A finding that is no candidate leaves the file's others to compete;
         # the file is counted under its own lead's reason when none is left.
-        verdicts, eligible = _shape_verdicts(shape, files)
+        verdicts, eligible = _shape_verdicts(shape, files, gate.keep_tests)
         if eligible is None:
             culprit = _culprit(shape, lead, verdicts)
             gate.exclude(verdicts[id(culprit)], path, field(culprit, "function_name"))

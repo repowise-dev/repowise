@@ -128,6 +128,43 @@ def _truncate_body(body: str) -> str:
     return encoded[:_MAX_COMMIT_BODY_BYTES].decode("utf-8", errors="ignore")
 
 
+def body_was_cut(body: str) -> bool:
+    """Whether a stored *body* reached the byte ceiling, so its end is missing.
+
+    :func:`_truncate_body` drops at most three bytes of a split UTF-8
+    sequence, so a cut body keeps at least the ceiling less three bytes.
+    """
+    return len(body.encode("utf-8")) >= _MAX_COMMIT_BODY_BYTES - 3
+
+
+#: Where a cut body may end cleanly: after a sentence's closing mark (and any
+#: closing quote, bracket or emphasis), at a blank line, or before a list item.
+#: A lone newline is not one, so a hard-wrapped paragraph never ends at a wrap.
+#: A period that numbers a list item (``2.`` opening a line) or closes a
+#: dotted abbreviation (``e.g.``) is not a sentence end.
+_BODY_BREAK = re.compile(
+    r"(?<!\n\d)(?<!\n\d\d)(?<!^\d)(?<!^\d\d)(?<!\.\w)[.!?][\"')\]`*_]*(?=\s)"
+    r"|\n[ \t]*\r?\n"
+    r"|\n(?=[ \t]*(?:[-*+]|\d+[.)])[ \t])"
+)
+
+
+def whole_body(body: str) -> str:
+    """*body* without the partial sentence a cut at the byte ceiling left at its end.
+
+    The stored body is cut at a byte count, mid-sentence and often mid-word,
+    and the miners quote it verbatim, so a decision mined from that tail ended
+    mid-word. A body under the ceiling is returned unchanged, as is a cut body
+    with no clean end to fall back to. Applied where the body is read rather
+    than where it is stored, so existing indexes benefit and a stored body
+    still reads as cut by its length.
+    """
+    if not body or not body_was_cut(body):
+        return body
+    end = max((m.end() for m in _BODY_BREAK.finditer(body)), default=0)
+    return body[:end].rstrip() if end else body
+
+
 # Co-change pair extraction widens the window because individual files
 # may only co-change a handful of times in 500 commits. On low-churn repos
 # the 500-commit window produced 0 co-change pairs every run; 2000 commits
@@ -356,12 +393,21 @@ HOTSPOT_HALFLIFE_DAYS: float = 180.0
 #: v4: a per-file walk widens a file's names only through its own renames, not
 #: those of other files in the same commit. A shallow clone's cut commit
 #: credits no author and counts as neither churn nor a file's origin.
-GIT_HISTORY_VERSION: int = 4
+#: v5: one person counts once across names and emails (mailmap applied) in a
+#: file's owners, top authors, bus factor and blame owners (#6045), and bot
+#: accounts count toward neither ownership nor the contributor count (#6051).
+#: v6: a commit a coding agent authored counts, in a file's owners, top
+#: authors, bus factor and blame owners, for the human its ``Co-authored-by``
+#: trailer or its committer names; with neither it stays the agent's.
+GIT_HISTORY_VERSION: int = 6
 GIT_HISTORY_VERSION_KEY = "git_history_version"
 #: Stored under :data:`GIT_HISTORY_VERSION_KEY` by ``repowise attribution
 #: backfill`` so the next update re-walks history to label the newly bound
 #: commits, and can say so instead of reporting a rules change.
 GIT_HISTORY_BACKFILL_REWALK = "attribution-backfill"
+#: Stored the same way when a stored bug or incident issue link came or went on
+#: a commit the index already holds, so its fix counts are read again.
+GIT_HISTORY_ISSUE_LINKS_REWALK = "issue-links"
 
 
 def git_history_stale(state: dict[str, Any]) -> bool:
@@ -373,6 +419,32 @@ def git_history_stale(state: dict[str, Any]) -> bool:
     do not change.
     """
     return state.get(GIT_HISTORY_VERSION_KEY) != GIT_HISTORY_VERSION
+
+
+def request_history_rewalk(repo_path: Any, marker: str) -> bool:
+    """Make the next ``repowise update`` re-read git history once; False when there is no index.
+
+    Replaces a current stamp in ``.repowise/state.json`` with *marker*, which
+    the update reads as stale and names as the reason. A stamp already stale
+    is left alone: that walk reads everything again too.
+    """
+    import json
+    from pathlib import Path
+
+    from repowise.core.fsutils import atomic_write_text
+
+    state_path = Path(repo_path) / ".repowise" / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict):
+        return False
+    if state.get(GIT_HISTORY_VERSION_KEY) != GIT_HISTORY_VERSION:
+        return True
+    state[GIT_HISTORY_VERSION_KEY] = marker
+    atomic_write_text(state_path, json.dumps(state, indent=2))
+    return True
 
 # Absolute activity floors for hotspot classification (issue #361). The
 # churn percentile is repo-relative, so on a quiet repo "top quartile"
@@ -423,6 +495,12 @@ _GRAPH_PACK_WINDOW_OPTIONS: tuple[str, ...] = (
 # executor thread — for large files the commit-based ownership estimate is
 # used as a fallback instead.
 _MAX_BLAME_SIZE_BYTES: int = 100 * 1024  # 100 KB
+
+# A production file up to this size is still blamed, for its functions' owner
+# and last change only (``git_function_blame.history_only``): the file owner
+# and the health biomarkers keep the cap above. Without it a function in a
+# large module has no owner at all.
+_MAX_FUNCTION_BLAME_SIZE_BYTES: int = 512 * 1024  # 512 KB
 
 # Maximum seconds to wait for a single file's git indexing.  If exceeded the
 # file is recorded with whatever data was collected before the timeout and the

@@ -14,6 +14,7 @@ import pytest
 from repowise.core.analysis import security_gate
 from repowise.core.analysis.changed_lines import changed_lines
 from repowise.core.analysis.doc_drift.render import render_sarif as doc_drift_sarif
+from repowise.core.analysis.security.patterns import RULE_KINDS
 from repowise.core.analysis.security_gate import (
     evaluate,
     fingerprint_of,
@@ -24,7 +25,6 @@ from repowise.core.analysis.security_gate import (
     scan_change,
     write_baseline,
 )
-from repowise.core.analysis.security_scan import _PATTERNS, _SPANNING_PATTERNS
 from repowise.core.ci.baseline import read_baseline, read_entries
 
 KEY = "AKIA" + "QZXNRTVYWMPKLBHG"
@@ -316,6 +316,50 @@ def test_no_raw_secret_in_any_format(repo, tmp_path):
             assert raw not in text
 
 
+def test_a_secret_is_shown_by_kind_and_place_only(repo, tmp_path):
+    password = "Zq9XjW7vK3pLm2Nb"  # made up for this test
+    _write(repo, "cfg.py", f"AWS_KEY = '{KEY}'\npassword = '{password}'\nos.system(cmd)\n")
+    _commit(repo, "secrets")
+    scan = _scan(repo)
+    assert {f["kind"] for f in scan.findings} >= {"aws_access_key", "hardcoded_password"}
+    gate = evaluate(scan.findings)
+    baseline = tmp_path / "b.json"
+    write_baseline(baseline, scan.findings)
+    outputs = [
+        json.dumps(scan.findings),
+        json.dumps(gate.to_dict()),
+        render_markdown(gate, label="main...HEAD", files_scanned=1, commits_scanned=1),
+        "\n".join(github_annotations(scan.findings, gate)),
+        json.dumps(render_sarif(scan.findings, tool_version="0")),
+        json.dumps(render_gitlab(scan.findings)),
+        baseline.read_text(encoding="utf-8"),
+    ]
+    for text in outputs:
+        assert "AWS_KEY" not in text and "****" not in text
+        for value in (KEY[4:], password):
+            for at in range(len(value) - 2):
+                assert value[at : at + 3] not in text
+    # A pattern finding with no secret on its line keeps its line text.
+    assert "os.system(cmd)" in outputs[0]
+    assert "cfg.py:2" in outputs[2]
+    # An entry an older version wrote loses its snippet when the file is rewritten.
+    old = {"fingerprint": "f1", "file_path": "a.py", "kind": "hardcoded_password"}
+    write_baseline(baseline, [], keep=[{**old, "snippet": f"password = '{password[:4]}****'"}])
+    assert read_entries(baseline) == [{**old, "snippet": ""}]
+
+
+def test_the_trim_never_keeps_a_secrets_characters_without_their_marker():
+    from repowise.core.analysis.security_scan import masked_snippet, shown_snippet
+
+    value = "Zq9XjW7vK3pLm2Nb"  # made up for this test
+    # Every column the 120-character cut can land on around the redaction.
+    for pad in range(80, 130):
+        snippet = masked_snippet(f"run({'a' * pad}); password = '{value}'")
+        shown = shown_snippet("os_system", snippet)
+        for at in range(len(value) - 2):
+            assert value[at : at + 3] not in shown, pad
+
+
 def test_annotations_are_capped_escaped_and_skip_the_baseline():
     rows = [_row(path=f"src/a,b:{i}.py", snippet=f"eval({i})") for i in range(12)]
     rows.append(_row("weak_hash", "low", snippet="md5"))
@@ -355,8 +399,7 @@ def test_sarif_shares_doc_drifts_envelope():
 
 
 def test_every_gating_kind_has_a_sarif_rule():
-    kinds = {kind for _, kind, _ in [*_PATTERNS, *_SPANNING_PATTERNS]}
-    assert kinds == set(security_gate._RULE_TEXT)
+    assert set(security_gate._RULE_TEXT) == RULE_KINDS
 
 
 def test_only_high_entropy_shapes_hash_their_material():
