@@ -384,6 +384,8 @@ def save_prune_hold(repo_path: Path, state: dict, exc: PruneHoldError) -> None:
     record_prune_refusal(state, exc.failed_steps)
     save_state(repo_path, state)
     console.print(f"[yellow]{exc}[/yellow]")
+
+
 def _rescore_stale_findings(
     repo_path: Any,
     graph_builder: Any,

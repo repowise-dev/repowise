@@ -219,7 +219,6 @@ async def persist_result(
     from repowise.core.persistence.crud import (
         record_unindexed_submodules,
         take_deleted_decision_vector_ids,
-        upsert_generation_job,
     )
     from repowise.core.pipeline import (
         persist_analysis,
@@ -409,27 +408,8 @@ async def persist_result(
             await session.commit()
 
         if not repair_prune:
-            # Record a completed GenerationJob so the web UI can show
-            # "last synced" / "last re-indexed" timestamps.
-            now = datetime.now(UTC)
-            _pages = result.generated_pages or []
-            page_count = len(_pages)
-            # A page that fell back to its stub has a row, so it counts towards the
-            # total, but the model never wrote it. Counting it as completed is what
-            # would let a run that lost half its pages report a clean sweep to the
-            # web UI, which reads this row rather than the job checkpoint.
-            stub_fallbacks = count_stub_fallbacks(_pages)
-            job = await upsert_generation_job(
-                session,
-                repository_id=repo.id,
-                status="completed",
-                total_pages=page_count,
-                config={"mode": "full_resync", "source": "cli_init"},
-            )
-            job.completed_pages = page_count - stub_fallbacks
-            job.failed_pages = stub_fallbacks
-            job.started_at = now
-            job.finished_at = now
+            # A held prune records the job only after publication, below.
+            await _record_completed_init_job(session, repo.id, result.generated_pages)
             # Commit boundary 5 of 5: the generation job record.
             with timed(timings, "persist.commit.job"):
                 await session.commit()
@@ -508,16 +488,17 @@ async def persist_result(
             await engine.dispose()
 
 
-
-
 async def _record_completed_init_job(session: Any, repo_id: str, pages: list | None) -> None:
-    from datetime import UTC, datetime
-
+    """Record a completed GenerationJob so the web UI can show "last synced"."""
     from repowise.core.persistence.crud import upsert_generation_job
 
     now = datetime.now(UTC)
     pages = pages or []
     page_count = len(pages)
+    # A page that fell back to its stub has a row, so it counts towards the
+    # total, but the model never wrote it. Counting it as completed is what
+    # would let a run that lost half its pages report a clean sweep to the
+    # web UI, which reads this row rather than the job checkpoint.
     stub_fallbacks = count_stub_fallbacks(pages)
     job = await upsert_generation_job(
         session,
@@ -526,7 +507,6 @@ async def _record_completed_init_job(session: Any, repo_id: str, pages: list | N
         total_pages=page_count,
         config={"mode": "full_resync", "source": "cli_init"},
     )
-    # A persisted fallback stub is not a completed page.
     job.completed_pages = page_count - stub_fallbacks
     job.failed_pages = stub_fallbacks
     job.started_at = now
