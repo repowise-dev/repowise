@@ -8,6 +8,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.ui.brand import OK, WARN
 from repowise.cli.ui.glyphs import glyph
 
@@ -89,8 +90,9 @@ def _apply_default_verdict(
             "'repowise hook rewrite install' to turn it on.[/dim]"
         )
         return
-    if not yes and not sys.stdin.isatty():
-        # The hook is user-level: unasked, it is not ours to write.
+    if not yes and not stdin_is_console():
+        # The hook is user-level: unasked, it is not ours to write. Not
+        # ``isatty()``, which is true for ``< NUL`` on Windows.
         console_obj.print(
             "  [dim]Rewrite hook not installed: no terminal to ask. Re-run init "
             "with --yes or --distill-hook, or run 'repowise hook rewrite install'.[/dim]"
