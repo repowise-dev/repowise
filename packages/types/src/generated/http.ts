@@ -732,6 +732,7 @@ export interface ChangeBriefingResponse {
   shape: BriefingShape;
   other_changes: number;
   ranked: BriefingRanked[];
+  roots?: Record<string, string>;
   coverage: BriefingCoverage;
   prose?: string | null;
   prose_status: string;

@@ -348,6 +348,8 @@ class ChangeBriefingResponse(BaseModel):
     other_changes: int
     #: Every component the window touched, highest score first.
     ranked: list[BriefingRanked]
+    #: ``{component: directory}`` for every component of the repository, touched or not.
+    roots: dict[str, str] = {}
     coverage: BriefingCoverage
     #: Markdown, written by the repository's model; null until written or without one.
     prose: str | None = None

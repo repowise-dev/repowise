@@ -254,6 +254,9 @@ def build_briefing(
             }
             for rc in ranked
         ],
+        # Every component's directory, touched or not, so a map lighting one
+        # can leave a quiet component nested inside it faint.
+        "roots": {n: c["root"] for n, c in facts.components.items() if c.get("root")},
         "coverage": {
             "changes": facts.coverage.changes,
             "structure_read": facts.coverage.structure_read,
