@@ -335,7 +335,10 @@ async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFa
 
 async def _fix_first(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     # An action names the item and links to its full read; it carries no tests.
-    queue = await load_fix_first(session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False)
+    # The queue's due items only: a backlog item never takes a head slot.
+    queue = await load_fix_first(
+        session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False, part="queue"
+    )
     return {"fix_first": queue.items}
 
 

@@ -133,8 +133,12 @@ FIX_FIRST_ORDER = "value band (size, reach) > tier > worth x confidence / effort
 def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict[str, Any]:
     """Core's queue in the compact projection, its counts, and the call for one full item.
 
+    ``items`` pages the due queue (``model.FixPart``); ``include=["backlog"]``
+    pages the backlog instead, labelled ``list``. The backlog is never mixed
+    into the queue: a queue page names it by ``backlog_call`` alone, so a
+    repository with nothing due answers with an empty queue, not later work.
     ``lead`` is the queue's first item, whatever page ``items`` is;
-    ``items_total`` is the eligible queue the items were cut from, starting at
+    ``items_total`` is the list the items were cut from, starting at
     ``cursor``. Only the lead carries ``next_call``: it is the bulk of a compact
     item, every item's is one ``fix_id`` call away, and without it a named page
     of 25 fits the default budget. A due lead carries its ``first_step`` and
@@ -155,8 +159,14 @@ def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict
     # ``_meta.health_analysis`` the analysed commit and time; the model
     # version is for reading a stored queue back, not for the agent.
     del block["totals"]["excluded"], block["basis"], block["model_version"]
-    block["counts"] = full.counts(shown=len(page.items)).as_dict()
-    block["items_total"] = full.totals.eligible
+    counts = full.counts(shown=len(page.items))
+    block["counts"] = counts.as_dict()
+    part = req.fix_first_part
+    block["items_total"] = counts.due if part == "queue" else counts.eligible - counts.due
+    if part == "backlog":
+        block["list"] = part
+    elif counts.eligible > counts.due:
+        block["backlog_call"] = health_call(repo=req.repo, only=["fix_first"], include=["backlog"])
     block["cursor"] = req.fix_first_cursor
     if full.lead is not None:
         block["detail_call"] = f"get_health(fix_id={full.lead.id!r})"
@@ -167,7 +177,7 @@ def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict
             "fix_first",
             start=req.fix_first_cursor,
             shown=len(page.items),
-            total=full.totals.eligible,
+            total=block["items_total"],
             limit=req.fix_first_cap,
         )
     return block

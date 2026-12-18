@@ -576,9 +576,11 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 
 | Field | Meaning |
 |-------|---------|
-| `lead` | The queue's first item, with `next_call` |
-| `items` | Up to 5: `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
-| `items_total`, `cursor` | Eligible items, and the page start |
+| `lead` | The queue's first due item, with `next_call`; `null` when nothing is due |
+| `items` | Up to 5 due items (`now`, `next`): `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
+| `items_total`, `cursor` | Items in the list paged (due items, or the backlog), and the page start |
+| `backlog_call` | The call that lists the backlog (`later` and `investigate` items), when there is one. Never mixed into `items` |
+| `list` | `backlog` on a page of the backlog (`include=["backlog"]`) |
 | `counts` | The funnel. See below |
 | `tier` | `now` (safe to start), `next` (needs judgment), `later` |
 | `kind` | `refactor` (one file's composed refactoring), `perf_fix` (one intervention and its sinks), `finding` (code-shape, no plan) |
@@ -586,7 +588,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `by_improves`, `detail_call` | Rollup. Call that opens the lead |
 | `order` | The sort key in one line. `gain` is not the key |
 
-- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25.
+- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25. Add `include=["backlog"]` to page the backlog instead.
 - **Due items:** a `now`/`next` lead carries `first_step` (`action`, `line`, `file`) and `verify` (`command`, or `prerequisite` when no test reaches it). `get_health(fix_id=...)` returns one in full.
 - **`counts`:** `inventory`, `in_scope`, `eligible`, `due`, `shown`, `excluded` (by reason: `gated_off`, `unreachable`, `history_only`), `gated` (always 0). Lists named in `only` carry the same object as `top_findings_counts`, `performance_opportunities_counts`, `refactoring_plans_counts`.
 - Always production code, whatever `scope`. `limit` never changes the lead.
@@ -636,6 +638,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `untested_complexity` | Functions by CRAP: `crap`, `ccn`, `coverage_basis`, and `coverage_pct` (measured) or `coverage_tier` (`direct`, `reached`, `none`, with `include=["unverified"]`) |
 | `doc_drift` | `findings` (document, line, wrong `target`, `reason`, `kind`, `confidence`, `suggestion`), `findings_total`, `documents`, `basis`. Evidence to check, not a proven defect |
 | `errors` | Stored production error groups. See [errors](#errors) |
+| `backlog` | `fix_first` pages its backlog (`later`, `investigate`) in place of its due queue, labelled `list: "backlog"` |
 | `semantics` | `_meta.health_semantics`: legend for deficit points and percentiles |
 | `what_if` | Up to 10 worst files (or targets) with `ceiling` (score with no structure deduction), `target_out_of_reach`, `fix_all_structure` gains, top 3 `findings` and `top_fixes`, each with `points` and `gain` |
 | `unverified`, `recipe` | Provisional and gated findings. `plan.recipe` with `plan_id` |

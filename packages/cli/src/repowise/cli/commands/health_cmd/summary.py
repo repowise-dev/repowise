@@ -14,26 +14,39 @@ from repowise.cli.helpers import console
 
 def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
     """What to fix first, as core ranks it: title, where, why, effort, how to
-    verify. ``loaded`` is the queue's head and the items' stored counts."""
+    verify. ``loaded`` is the head of the due queue and the items' stored
+    counts. The backlog (``later`` items) is counted on its own line, never
+    listed among the queue's items."""
     from rich.markup import escape
 
     if loaded is None:
         return
     queue, counts = loaded
+    backlog = max(counts.eligible - counts.due, 0)
+    backlog_line = (
+        f"[dim]Backlog: {backlog:,} lower-priority item{'s' if backlog != 1 else ''}, "
+        'kept apart from the queue (Code Health page; MCP get_health include=["backlog"]).[/dim]'
+    )
     if not queue.items:
-        console.print("\n[bold]Fix first[/bold]: nothing eligible in the stored analysis.")
+        if backlog:
+            console.print("\n[bold]Fix first[/bold]: nothing due in the stored analysis.")
+            console.print(backlog_line)
+        else:
+            console.print("\n[bold]Fix first[/bold]: nothing eligible in the stored analysis.")
         return
     shown = queue.items
     console.print(
-        f"\n[bold]Fix first[/bold] [dim]({counts.shown} of {counts.eligible:,} eligible items, "
-        f"{counts.due:,} due; {counts.inventory:,} in the inventory, tests, tooling and "
+        f"\n[bold]Fix first[/bold] [dim]({len(shown)} of {counts.due:,} due; "
+        f"{counts.inventory:,} in the inventory, tests, tooling and "
         "history-only files left out)[/dim]"
     )
-    for item in shown:
+    # Numbered by place in the queue: a backlog item between two due ones
+    # holds a rank but no place here.
+    for place, item in enumerate(shown, 1):
         target = item.target
         where = target.file_path + (f":{target.line_start}" if target.line_start else "")
         console.print(
-            f" {item.rank + 1}. [bold]{escape(item.title)}[/bold] "
+            f" {place}. [bold]{escape(item.title)}[/bold] "
             f"[dim]{item.tier} · effort {item.effort.bucket} · {item.gain.text}[/dim]"
         )
         console.print(f"    [cyan]{escape(where)}[/cyan]")
@@ -43,6 +56,8 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
             console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}{note}")
         for line in _measure_lines(item.verify.measure):
             console.print(line)
+    if backlog:
+        console.print(backlog_line)
 
 
 def _pytest_targets(command: str) -> list[str] | None:
