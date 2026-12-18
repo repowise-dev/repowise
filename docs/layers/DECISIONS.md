@@ -154,8 +154,12 @@ background until someone confirms it (`repowise decision confirm ID`).
 | Agent entry | `agent` | `repowise decision add --agent <slug>` | No | Always |
 
 `repowise init` mines the history window once. `repowise update` re-reads added
-or modified ADRs and inline markers on changed files. Deleting an ADR does not
-delete its decision record. `update` makes no model call for decisions unless
+or modified ADRs and inline markers on changed files. Every `init` and `update`
+checks each ADR record against its file at HEAD. A renamed ADR keeps its record,
+which points at the new path. A deleted ADR's record is deprecated, out of
+force and out of the review queue, and `get_why` shows it as background
+labelled with the commit and date that removed the file. If the file comes
+back, so does the record. `update` makes no model call for decisions unless
 `decision config update-mining --on`. A committed ADR whose status says
 `accepted` or `approved` and that names what it governs is in force on its own,
 with the file recorded as the signer. The same decision found by two sources

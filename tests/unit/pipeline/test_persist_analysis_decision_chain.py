@@ -92,6 +92,7 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
         "detect_supersessions_and_conflicts",
         "recompute_decision_staleness",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
         "refresh_governance_findings",
     ]
@@ -113,6 +114,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
             "detect_supersessions_and_conflicts",
             "recompute_decision_staleness",
             "apply_revert_supersession",
+            "apply_adr_presence",
             "apply_head_artifact_check",
             "refresh_governance_findings",
         }
@@ -135,6 +137,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         "detect_supersessions_and_conflicts",
         "recompute_decision_staleness",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
         "refresh_governance_findings",
     ]

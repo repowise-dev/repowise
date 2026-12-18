@@ -455,6 +455,19 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     # The docs update replaces them when it re-mines (see ``upsert_decisions``).
 
 
+async def follow_adr_files(ctx: IncrementalPersist) -> None:
+    # The full decision persist runs this in its lifecycle pass; the post-commit
+    # hook's updates never reach that, and a deleted ADR must not stay in force.
+    from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
+
+    await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
+
+
+def _files_came_or_went(ctx: IncrementalPersist) -> bool:
+    """Whether a file was added, deleted or renamed: only then can an ADR move."""
+    return any(fd.status != "modified" for fd in ctx.file_diffs or [])
+
+
 def _left_index(ctx: IncrementalPersist) -> set[str]:
     """Documents the change detector dropped as no longer indexable, though on disk.
 
@@ -646,6 +659,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         range_scoped=True,
     ),
     Step("Decision purge", purge_retired_decisions),
+    Step("ADR file check", follow_adr_files, when=_files_came_or_went),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
     Step("Document sections persist", persist_document_sections, guarded=False),

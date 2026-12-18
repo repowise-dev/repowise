@@ -6,7 +6,8 @@ from typing import Any
 
 from sqlalchemy import func, or_, select
 
-from repowise.core.persistence.crud.authority import accepted_decision_ids
+from repowise.core.analysis.decisions.adr_presence import REMOVED_FROM_TREE
+from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionEvidence, GitMetadata, GraphNode, WikiSymbol
 from repowise.core.test_paths import is_test_related_path
@@ -22,6 +23,7 @@ from repowise.server.mcp_server._helpers import (
 from repowise.server.mcp_server._query_shape import _WORD_CHAIN_RE, _identifier_shaped, path_tokens
 from repowise.server.mcp_server._why_evidence import _decision_commits
 from repowise.server.mcp_server.tool_why.caps import _DECISION_CORPUS_LIMIT
+from repowise.server.mcp_server.tool_why.projection import bounded
 
 
 async def _git_metadata_for(session: Any, repository_id: Any, file_path: str) -> Any | None:
@@ -235,9 +237,41 @@ async def _attach_response_decision_evidence(
                 visit(child)
 
     visit(result)
-    await _attach_decision_evidence(
-        session, [record for record in records if record.id in ids]
-    )
+    served = [record for record in records if record.id in ids]
+    await _attach_decision_evidence(session, served)
+    await _label_removed_adrs(session, result, served)
+
+
+async def _label_removed_adrs(session: Any, result: dict[str, Any], records: list) -> None:
+    """Say on each served row whose ADR file was deleted which commit removed it.
+
+    The row is history, so its decision text is bounded as background is: the
+    label replaces detail rather than adding to it.
+    """
+    retired = [r.id for r in records if r.source == "adr" and r.status == "deprecated"]
+    if not retired:
+        return
+    notes = {
+        did: note.removeprefix("removed ")
+        for did, note in (await deprecation_notes(session, retired)).items()
+        if note.startswith(REMOVED_FROM_TREE)
+    }
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            label = notes.get(value.get("id")) if "title" in value else None
+            if label:
+                value["removed"] = label
+                if isinstance(value.get("decision"), str):
+                    value["decision"] = bounded(value["decision"])
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    if notes:
+        visit(result)
 
 
 async def _hydrate_response_decision_evidence(

@@ -40,8 +40,9 @@ def _project_decision(decision: dict) -> dict:
         total = decision.get("affected_files_total", len(files))
         if total > len(out["affected_files"]):
             out["affected_files_total"] = total
-    if decision.get("still_true"):
-        out["still_true"] = decision["still_true"]
+    for key in ("still_true", "removed"):
+        if decision.get(key):
+            out[key] = decision[key]
     return _with_trust(out, decision)
 
 
@@ -123,7 +124,7 @@ def project(payload: dict) -> dict:
     ==================  ===========================================
     search mode kept    query, decisions (id / title / status /
                         decision / rationale / affected_files head
-                        / still_true), related_documentation
+                        / still_true / removed), related_documentation
                         (title / page_type / snippet), episodes
                         (kind / subject / recorded / evidence /
                         still_true)
@@ -390,7 +391,8 @@ def _render(projected: dict) -> None:
     if decisions:
         console.print("\n[bold]Decisions[/bold]")
         for d in decisions:
-            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({d.get('status', '')})[/dim]")
+            state = f"removed {d['removed']}" if d.get("removed") else d.get("status", "")
+            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({state})[/dim]")
             if d.get("decision"):
                 console.print(f"    {d['decision']}")
             if d.get("rationale"):

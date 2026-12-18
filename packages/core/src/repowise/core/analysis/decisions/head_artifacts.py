@@ -77,6 +77,14 @@ class HeadTree:
         path = path.strip("/")
         return self._tracked(path) or self._on_disk(path) or self._moved(path)
 
+    def current(self, path: str) -> str | None:
+        """Where the file *path* is at HEAD: itself, the path it was renamed to, or None."""
+        path = path.strip("/")
+        if path in self._index.files or self._on_disk(path):
+            return path
+        moved = self._trail.resolve(path)
+        return moved if moved in self._index.files else None
+
     def _tracked(self, path: str) -> bool:
         if self._here(path) or self._here(self._trail.resolve(path)):
             return True
