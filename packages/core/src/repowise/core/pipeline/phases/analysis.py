@@ -338,17 +338,7 @@ async def _run_health_analysis(
             report.coverage_provenance = coverage_provenance
 
         if progress:
-            findings_count = len(report.findings)
-            avg = report.kpis.get("average_health", 10.0)
-            worst = report.kpis.get("worst_performer_score", 10.0)
-            hotspots = shown_hotspot_count(
-                git_meta_map, {m.file_path: m.code_origin for m in report.metrics}
-            )
-            progress.on_message(
-                "info",
-                f"→ {findings_count} health findings · avg {avg}/10 · worst {worst}/10"
-                + (f" · {hotspots:,} hotspots" if hotspots else ""),
-            )
+            progress.on_message("info", _health_summary(report, git_meta_map))
 
         _phase_done(progress, "health")
         return report
@@ -357,6 +347,19 @@ async def _run_health_analysis(
             progress.on_message("warning", f"Health analysis skipped: {exc}")
         _phase_done(progress, "health")
         return None
+
+
+def _health_summary(report: Any, git_meta_map: dict[str, dict]) -> str:
+    """The health phase's closing line. Its hotspot count is the one every
+    surface quotes: the scored files' origins are known only from here."""
+    avg = report.kpis.get("average_health", 10.0)
+    worst = report.kpis.get("worst_performer_score", 10.0)
+    hotspots = shown_hotspot_count(
+        git_meta_map, {m.file_path: m.code_origin for m in report.metrics}
+    )
+    return f"→ {len(report.findings)} health findings · avg {avg}/10 · worst {worst}/10" + (
+        f" · {hotspots:,} hotspots" if hotspots else ""
+    )
 
 
 async def _run_session_discovery(
