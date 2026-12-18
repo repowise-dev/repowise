@@ -388,23 +388,35 @@ def sizeof_arrays(fn_node: Node) -> list[tuple[int, str]]:
     while stack:
         node = stack.pop()
         stack.extend(node.named_children)
-        if node.type == "array_declarator" and _local_declarator(node):
-            name = node.child_by_field_name("declarator")
-            if name is not None and name.type == "identifier":
-                arrays.add(node_text(name))
+        if node.type == "array_declarator":
+            name = _local_array_name(node)
+            if name is not None:
+                arrays.add(name)
         elif node.type == "sizeof_expression":
-            value = node.child_by_field_name("value")
-            while value is not None and value.type == "parenthesized_expression":
-                value = value.named_children[0] if value.named_children else None
-            if value is not None and value.type == "identifier":
-                sites.append((node.start_point[0] + 1, node_text(value)))
+            name = _sizeof_name(node)
+            if name is not None:
+                sites.append((node.start_point[0] + 1, name))
     return [(line, name) for line, name in sites if name in arrays]
 
 
-def _local_declarator(node: Node) -> bool:
-    """Whether declarator *node* sits in a local ``declaration``, not a
-    parameter (already a pointer) or a struct field."""
+def _local_array_name(node: Node) -> str | None:
+    """The name array declarator *node* gives a local of a ``declaration``,
+    None in a parameter (already a pointer), a struct field or a nested
+    dimension (``m[2]`` of ``m[2][3]``)."""
+    name = node.child_by_field_name("declarator")
+    if name is None or name.type != "identifier":
+        return None
     parent = node.parent
-    while parent is not None and (parent.type in _DECLARATOR_WRAPPERS or parent.type == _INIT_DECLARATOR):
+    while parent is not None and (
+        parent.type in _DECLARATOR_WRAPPERS or parent.type == _INIT_DECLARATOR
+    ):
         parent = parent.parent
-    return parent is not None and parent.type in _DECL_KINDS
+    return node_text(name) if parent is not None and parent.type in _DECL_KINDS else None
+
+
+def _sizeof_name(node: Node) -> str | None:
+    """The plain name ``sizeof name`` / ``sizeof(name)`` measures, else None."""
+    value = node.child_by_field_name("value")
+    while value is not None and value.type == "parenthesized_expression":
+        value = value.named_children[0] if value.named_children else None
+    return node_text(value) if value is not None and value.type == "identifier" else None

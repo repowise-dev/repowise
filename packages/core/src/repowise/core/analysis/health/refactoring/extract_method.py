@@ -863,21 +863,26 @@ def _type_parameters(
     if language != "java" or fn_node is None:
         return None
     decl = next((c for c in fn_node.named_children if c.type == "type_parameters"), None)
-    if decl is None:
+    names = _type_parameter_names(decl) if decl is not None else []
+    if not names:
         return None
-    # ``@A T extends M``: the name is the parameter's first type identifier.
-    names = [
-        next(c.text.decode() for c in tp.named_children if c.type == "type_identifier")
-        for tp in decl.named_children
-        if tp.type == "type_parameter"
-        and any(c.type == "type_identifier" for c in tp.named_children)
-    ]
     rows = (fn_node.text or b"").decode(errors="replace").split("\n")
     top = fn_node.start_point[0] + 1
     text = "\n".join(rows[extraction.start_line - top : extraction.end_line - top + 1])
     text += " " + " ".join(s.type or "" for s in slots)
     used = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
-    return decl.text.decode() if names and used.search(text) else None
+    return decl.text.decode() if used.search(text) else None
+
+
+def _type_parameter_names(decl: Any) -> list[str]:
+    """The names a Java ``type_parameters`` node declares: each parameter's
+    first type identifier (``@A T extends M`` gives ``T``)."""
+    out = []
+    for tp in decl.named_children:
+        name = next((c for c in tp.named_children if c.type == "type_identifier"), None)
+        if tp.type == "type_parameter" and name is not None:
+            out.append(name.text.decode())
+    return out
 
 
 def _undeclared_outputs_note(analysis: FunctionAnalysis, extraction: Extraction) -> list[str]:
@@ -977,9 +982,7 @@ def _writable_spans(
         reason = _unwritable(analysis, x, language, def_lines, borrows)
         if reason is None and tied is not None:
             reason = _tied_to_caller(analysis, x, tied)
-        if reason is None and any(
-            x.start_line <= line <= x.end_line and name in x.params for line, name in sized
-        ):
+        if reason is None and _sizes_a_passed_array(x, sized):
             reason = ARRAY_DECAYS
         if reason is None:
             kept.append(x)
@@ -1003,6 +1006,12 @@ def _unwritable(
     if borrows and _borrow_conflict(x, borrows):
         return BORROW_CONFLICT
     return None
+
+
+def _sizes_a_passed_array(x: Extraction, sized: list[tuple[int, str]]) -> bool:
+    """Whether *x* takes ``sizeof`` of a local array it passes to its helper
+    (*sized* from :func:`sizeof_arrays`)."""
+    return any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized)
 
 
 def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals) -> str | None:
