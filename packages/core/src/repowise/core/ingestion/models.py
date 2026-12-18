@@ -352,6 +352,9 @@ class Import:
     # Python: ``import b`` / ``import a.b`` (not ``from``) whose bound name no
     # module-level code mentions, so it cannot fail at import inside a cycle.
     module_form: bool = False
+    # Java / Kotlin: every imported name appears only in comments (Javadoc / KDoc)
+    # and never in code, so Break Cycle prefers cutting this import over code uses.
+    doc_only: bool = False
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None

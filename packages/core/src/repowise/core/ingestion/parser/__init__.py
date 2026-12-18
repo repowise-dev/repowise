@@ -282,7 +282,7 @@ class ASTParser:
         )
         symbols = _finalize_symbols(extracted, root, src, file_info)
         _restore_kotlin_annotations(symbols, recovered_annotations)
-        imports = _extract_imports(matches, config, file_info, src)
+        imports = _extract_imports(matches, config, file_info, src, symbols=symbols)
         imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
         # An SFC's markup tags (``<Foo />``) are component calls the TS buffer lost.
