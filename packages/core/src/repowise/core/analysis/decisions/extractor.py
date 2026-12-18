@@ -155,8 +155,11 @@ _MARKERS_PER_CALL = 5
 
 # "ADR-0007: " or "ADR 0004：" before an ADR's title.
 _ADR_TITLE_PREFIX_RE = re.compile(r"^ADR[-\s]*\d+[:：\s-]*", re.IGNORECASE)
-# The status word: "**Accepted**, 2026-09-02" -> "accepted", "已采用。" -> "已采用".
-_STATUS_WORD_RE = re.compile(r"[^\W\d_]+")
+# A status's first word ends at whitespace or CJK punctuation; decoration
+# around it goes: "**Accepted**, 2026" -> "accepted", "已采用。" -> "已采用".
+# "Accepted/Rejected" stays one word and maps to nothing.
+_STATUS_SPLIT_RE = re.compile(r"[\s，。、；（(]+")
+_STATUS_EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
 
 
 def _adr_title(front_matter_title: str, body: str) -> str:
@@ -183,8 +186,8 @@ def _adr_status(declared: str) -> str:
     An undeclared status stays ``proposed``: a committed ADR is the one
     artifact allowed to accept its own decision, so a draft must not.
     """
-    m = _STATUS_WORD_RE.search(declared.lower())
-    return _ADR_STATUS_MAP.get(m.group() if m else "", "proposed")
+    words = (_STATUS_EDGE_RE.sub("", w) for w in _STATUS_SPLIT_RE.split(declared.lower()))
+    return _ADR_STATUS_MAP.get(next((w for w in words if w), ""), "proposed")
 
 
 _TAG_KEYWORDS = {

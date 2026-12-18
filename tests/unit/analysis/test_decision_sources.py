@@ -522,3 +522,30 @@ def test_a_backtick_fence_inside_a_tilde_fence_does_not_close_it():
     sections = split_headings("# T\n\n## Context\n\n~~~\n```\n## Decision\nx\n~~~\n")
 
     assert "decision" not in sections
+
+
+def test_a_longer_fence_holds_a_shorter_one():
+    from repowise.core.analysis.decisions.adr import split_headings
+
+    sections = split_headings("## Context\n\n````md\n```\n## Status\nAccepted\n```\n````\n")
+
+    assert set(sections) == {"context"}
+
+
+def test_status_reads_the_first_word_past_decoration():
+    from repowise.core.analysis.decisions.extractor import _adr_status
+
+    assert _adr_status("**Accepted**, 2026-09-02") == "active"
+    assert _adr_status("已接受，2026-07-21。") == "active"
+    assert _adr_status("Accepted/Rejected") == "proposed"
+
+
+def test_page_names_and_annotated_link_lists():
+    from repowise.core.analysis.decisions.adr import is_adr_page, is_decision_prose
+
+    assert not is_adr_page("0001-index.md")  # an ADR about indexes
+    assert is_adr_page("adr-template-example.md")
+    assert not is_decision_prose(
+        "- [ADR 1](1.md) explains why we adopted Redis.\n"
+        "- [ADR 2](2.md) explains why we kept Postgres.\n"
+    )

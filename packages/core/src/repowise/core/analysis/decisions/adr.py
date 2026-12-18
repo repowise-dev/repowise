@@ -89,11 +89,13 @@ def is_adr_page(fname: str) -> bool:
     """True for a README, index, overview or template page, which is no ADR."""
     stem = fname.rsplit(".", 1)[0].lower()
     words = [w for w in _STEM_TOKEN_RE.findall(stem) if w not in ("adr", "adrs")]
+    # "0001-index.md" is an ADR about indexes; "0000-overview.md" is a page.
+    numbered = any(int(n) for n in _FIRST_NUMBER_RE.findall(stem))
     if not words:  # "adr.md" describes ADRs; "0007.md" is one
         return not _FIRST_NUMBER_RE.search(stem)
-    if "template" in words and not _FIRST_NUMBER_RE.search(stem):
-        return True
-    return len(words) == 1 and words[0] in _ADR_PAGE_STEMS
+    if numbered:
+        return False
+    return "template" in words or (len(words) == 1 and words[0] in _ADR_PAGE_STEMS)
 
 
 def is_adr_shaped_name(fname: str) -> bool:
@@ -139,7 +141,7 @@ def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
 # populate during the deterministic (LLM-free) parse.
 _ADR_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 _ADR_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # Section names that never nest: "### Consequences" under "## Decision Outcome"
 # (MADR) is its own section, not part of the decision.
 _SECTION_KEYS = frozenset(
@@ -255,7 +257,9 @@ def find_adr_files(repo_path: Path, restrict_to_files: Collection[str] | None = 
             if not d.endswith((".egg-info", ".dist-info"))
             and not ignore.match_file(f"{rel_dir}/{d}/" if rel_dir else f"{d}/")
         ]
-        if _ADR_DIR_FILE in filenames:
+        if _ADR_DIR_FILE in filenames and not ignore.match_file(
+            f"{rel_dir}/{_ADR_DIR_FILE}" if rel_dir else _ADR_DIR_FILE
+        ):
             named = _read_adr_dir_file(repo_path, dirpath)
             if named:
                 named_dirs.add(named)
@@ -336,13 +340,18 @@ def heading_key(raw: str) -> str:
 
 
 def _fence(line: str, fence: str | None) -> str | None:
-    """The code fence open after *line*: ``` and ~~~ each close only their own."""
+    """The code fence open after *line*.
+
+    A fence closes only on a run of its own character at least as long, so
+    a ```` example holding a ``` block stays one fence.
+    """
     m = _FENCE_RE.match(line)
     if not m:
         return fence
     if fence is None:
         return m.group(1)
-    return None if m.group(1) == fence else fence
+    run = m.group(1)
+    return None if run[0] == fence[0] and len(run) >= len(fence) else fence
 
 
 def split_headings(text: str) -> dict[str, str]:
@@ -471,11 +480,19 @@ def is_decision_prose(text: str) -> bool:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return False
-    listing = sum(
-        1 for ln in lines if ln.startswith("|") or not _LINK_RE.sub("", ln).strip(" -*+.0123456789")
-    )
+    listing = sum(1 for ln in lines if _is_listing_line(ln))
     words = _LINK_RE.sub("", "\n".join(ln for ln in lines if not ln.startswith("|")))
     return listing * 2 < len(lines) and len(words.strip()) >= _MIN_PROSE_CHARS
+
+
+def _is_listing_line(line: str) -> bool:
+    """A table row, a bare link, or a list item that leads with a link."""
+    item = line.lstrip(" -*+.0123456789")
+    return (
+        line.startswith("|")
+        or not _LINK_RE.sub("", line).strip(" -*+.0123456789")
+        or (item != line and bool(_LINK_RE.match(item)))
+    )
 
 
 def bullets(text: str) -> list[str]:
