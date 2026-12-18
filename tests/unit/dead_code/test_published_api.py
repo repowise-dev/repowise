@@ -10,7 +10,7 @@ from repowise.core.analysis.dead_code.published_api import (
     BuildFacts,
     demote_published_api,
 )
-from repowise.core.analysis.published_packages import _python_package_dirs
+from repowise.core.analysis.published_packages import _python_package_dirs, jvm_published
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
 
 
@@ -997,6 +997,184 @@ def test_a_reassigned_variable_forgets_its_older_literal(tmp_path: Path) -> None
     assert _held(tmp_path, "src/Internal/Api.cs", "src/Single/Api.cs") == [False, True]
 
 
+def _releasing_build(root: Path, release: dict[str, str]) -> None:
+    """A Gradle build whose modules apply only a convention plugin from outside the repository."""
+    _write(
+        root,
+        {
+            "settings.gradle": "include 'core', 'app', 'integration-tests/web'\n",
+            "build.gradle": "plugins { id 'org.acme.parent' }\n",
+            "core/build.gradle": "plugins { id 'org.acme.library' }\n",
+            "core/src/main/java/org/acme/Core.java": "public class Core {}\n",
+            "app/build.gradle": "plugins { id 'org.acme.library'\n id 'application' }\n",
+            "integration-tests/web/build.gradle": "plugins { id 'org.acme.library' }\n",
+            "fixture/settings.gradle": "",
+            "fixture/lib/build.gradle": "plugins { id 'java-library' }\n",
+            **release,
+        },
+    )
+
+
+_RELEASED = (
+    "core/src/main/java/org/acme/Core.java",
+    "app/src/main/java/App.java",
+    "integration-tests/web/src/main/java/W.java",
+    "fixture/lib/src/main/java/F.java",
+    "config/License.java",
+)
+
+
+def test_a_build_that_ci_releases_publishes_its_library_projects(tmp_path: Path) -> None:
+    """The release is set up by a plugin from another repository, so CI running a
+    publishing task stands in for each module's own build. Apps, tests, another
+    build and the aggregating root are not library projects."""
+    _releasing_build(
+        tmp_path,
+        {".github/workflows/release.yml": "    steps:\n      - run: ./gradlew publishToSonatype closeAndRelease\n"},
+    )
+    assert _demoted(tmp_path, "java", *_RELEASED) == [True, False, False, False, False]
+
+
+def test_installing_locally_or_printing_a_publish_task_releases_nothing(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/workflows/ci.yml": (
+                "    steps:\n      - name: ./gradlew publish\n"
+                "        run: ./gradlew build publishToMavenLocal\n      - run: echo ./gradlew publish\n"
+                "      - run: ./gradlew build -x publish publishMavenPublicationToMavenLocal\n"
+                "      - run: ./gradlew :client:publish\n"
+                "      - run: ./gradlew publish -x publish\n"
+                "      - run: ./gradlew --dry-run publish\n"
+                "      - run: ./gradlew -p tools publish\n"
+                "      - run: ./gradlew build # publish\n"
+                "      - uses: gradle/actions/setup-gradle@v4 # publish\n"
+            )
+        },
+    )
+    assert _demoted(tmp_path, "java", *_RELEASED) == [False] * len(_RELEASED)
+
+
+def test_a_release_plugin_in_the_build_logic_releases_the_build(tmp_path: Path) -> None:
+    """By version catalog alias, by coordinate, or the signing plugin; a commented-out one does not count."""
+    for build_logic, released in (
+        ("dependencies { implementation libs.io.github.gradle.nexus.publish.plugin }\n", True),
+        ('dependencies { implementation("com.vanniktech:gradle-maven-publish-plugin:0.30.0") }\n', True),
+        ("plugins { id 'signing' }\n", True),
+        ("// implementation libs.io.github.gradle.nexus.publish.plugin\n", False),
+        ("repositories { maven { url 'https://nexus-staging.example.com/repo' } }\n", False),
+    ):
+        root = tmp_path / str(len(list(tmp_path.iterdir())))
+        _releasing_build(root, {"buildSrc/build.gradle": build_logic})
+        assert _demoted(root, "java", _RELEASED[0]) == [released]
+
+
+def test_an_app_that_signs_its_own_jar_releases_no_sibling(tmp_path: Path) -> None:
+    """A module's own script, or a build the root settings never composes in, is
+    not the build's release setup; an included build's is."""
+    _releasing_build(
+        tmp_path,
+        {
+            "app/build.gradle": "plugins { id 'application'\n id 'signing' }\n",
+            "tools/settings.gradle.kts": "",
+            "tools/build.gradle.kts": "plugins {\n    signing\n}\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+    _write(tmp_path, {"settings.gradle": "includeBuild('tools')\ninclude 'core', 'app'\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:
+    """Spring Boot by catalog alias, Ktor, or a script naming the class it runs."""
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/workflows/release.yml": "      - run: ./gradlew publish\n",
+            "boot/build.gradle.kts": "plugins { alias(libs.plugins.spring.boot) }\n",
+            "ktor/build.gradle.kts": 'plugins { id("io.ktor.plugin") }\n',
+            "cli/build.gradle.kts": 'plugins { id("org.acme.library") }\nkotlin { mainClass.set("acme.Main") }\n',
+        },
+    )
+    assert _demoted(
+        tmp_path, "kotlin", _RELEASED[0], "boot/src/main/kotlin/A.kt", "ktor/src/main/kotlin/A.kt", "cli/src/main/kotlin/A.kt"
+    ) == [True, False, False, False]
+
+
+def test_a_repository_plugin_publish_task_releases_the_build(tmp_path: Path) -> None:
+    _releasing_build(tmp_path, {".github/workflows/publish.yml": "      run: ./gradlew artifactoryPublish -Pkey=x\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def test_a_single_project_build_that_releases_publishes_its_root(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "settings.gradle.kts": 'rootProject.name = "lib"\n',
+            "build.gradle.kts": 'plugins { id("org.acme.library") }\n',
+            "src/main/java/A.java": "public class A {}\n",
+            ".github/workflows/release.yml": "      - run: ./gradlew publishToMavenCentral\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", "src/main/java/A.java") == [True]
+
+
+def test_a_project_script_named_for_the_project_is_its_build_file(tmp_path: Path) -> None:
+    """Settings may point a project at ``<name>.gradle`` with ``buildFileName``. A folder
+    with two scripts, or with no sources, holds no project of its own."""
+    _write(
+        tmp_path,
+        {
+            "settings.gradle": "rootProject.name = 'acme'\n",
+            "web/acme-web.gradle": "plugins { id 'maven-publish' }\n",
+            "web/src/main/java/A.java": "public class A {}\n",
+            "two/one.gradle": "plugins { id 'maven-publish' }\n",
+            "two/other.gradle": "plugins { id 'java' }\n",
+            "two/src/main/java/B.java": "public class B {}\n",
+            "gradle/publish.gradle": "apply plugin: 'maven-publish'\n",
+        },
+    )
+    facts = BuildFacts(repo_root=tmp_path)
+    assert _demoted(tmp_path, "java", "web/src/main/java/A.java", "two/src/main/java/B.java") == [True, False]
+    assert jvm_published(facts)["web"] == "acme-web"
+    assert "gradle" not in jvm_published(facts)
+
+
+def test_a_type_its_library_marks_internal_stays_reported(tmp_path: Path) -> None:
+    """It ships in the jar, but the library tells its users not to touch it. Jenkins'
+    NoExternalUse marks the extensions Jenkins loads itself, so it is no such mark."""
+    sources = "src/main/java/org/acme"
+    _write(
+        tmp_path,
+        {
+            "pom.xml": "<project><artifactId>lib</artifactId><distributionManagement></distributionManagement></project>",
+            f"{sources}/Hidden.java": "package org.acme;\nimport a.Internal;\n/** {@link X} */\n@Internal\npublic final class Hidden {}\n",
+            f"{sources}/Guarded.java": "package org.acme;\n@API(status = INTERNAL, since = \"1.0\")\npublic class Guarded {}\n",
+            f"{sources}/Marked.java": "package org.acme;\n@ApiStatus.Internal @Deprecated\npublic interface Marked {}\n",
+            f"{sources}/Jenkins.java": "package org.acme;\n@Restricted(NoExternalUse.class)\npublic class Jenkins {}\n",
+            f"{sources}/Shipped.java": "package org.acme;\n// @Internal\n@Experimental\npublic class Shipped {}\n",
+            f"{sources}/Holder.java": "package org.acme;\n@Internal\nclass Helper {}\npublic class Holder {}\n",
+            f"{sources}/Kept.java": "package org.acme\nimport a.Internal\n@Internal fun helper() = 1\nclass Kept\n",
+            f"{sources}/Plugin.java": (
+                'package org.acme;\n@API(status = INTERNAL, consumers = {"org.acme.spi"})\npublic class Plugin {}\n'
+            ),
+            f"{sources}/Fun.java": "package org.acme\n@Internal\nfun interface Fun\n",
+            f"{sources}/Quoted.java": (
+                'package org.acme;\n@SuppressWarnings("@Internal") @API(status = STABLE, since = "INTERNAL")\n'
+                "public class Quoted {}\n"
+            ),
+        },
+    )
+    findings = [
+        _export(f"{sources}/{name}.java", name)
+        for name in ("Hidden", "Guarded", "Marked", "Jenkins", "Shipped", "Holder", "Kept", "Plugin", "Fun", "Quoted")
+    ]
+    findings.append(_export(f"{sources}/Hidden.java", None))
+    findings[-1].kind = DeadCodeKind.UNREACHABLE_FILE
+    demote_published_api(findings, {f.file_path: "java" for f in findings}, BuildFacts(repo_root=tmp_path))
+    assert [f.confidence == PUBLISHED_API_CONFIDENCE for f in findings] == [
+        False, False, False, True, True, True, True, False, False, True, False,
+    ]
 def test_a_separator_inside_quotes_does_not_cut_the_pack_command(tmp_path: Path) -> None:
     (tmp_path / "build.sh").write_text('dotnet pack -p:DefineConstants="A;B" src/Lib/Lib.csproj\n')
     _project(tmp_path, "src/Lib/Lib.csproj")
