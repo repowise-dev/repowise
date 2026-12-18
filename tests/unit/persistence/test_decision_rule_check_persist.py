@@ -333,3 +333,24 @@ async def test_a_proposed_record_is_a_plan_and_is_not_read_as_unbuilt(session, r
     await recompute_decision_staleness(session, _REPO_ID, {}, repo)
 
     assert rec.rule_check is None
+
+
+async def test_a_failed_git_read_keeps_a_stored_unbuilt_reading(session, repo: Path, monkeypatch):
+    import repowise.core.analysis.decisions.rule_check as rule_check
+
+    rec = await _accepted(
+        session,
+        decision="Retries back off through `RetryBudget` and stop at `MAX_RETRY_WINDOW`.",
+        files=["src/retry.py"],
+        moved=("x",),
+    )
+    await recompute_decision_staleness(session, _REPO_ID, {}, repo)
+    assert rec.rule_check == "drifted"
+
+    monkeypatch.setattr(rule_check, "unbuilt_rules", lambda *a, **k: None)
+    await recompute_decision_staleness(session, _REPO_ID, {}, repo)
+
+    assert (rec.rule_check, rec.rule_check_basis) == (
+        "drifted",
+        "not_in_code:MAX_RETRY_WINDOW, RetryBudget",
+    )

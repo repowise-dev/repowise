@@ -298,8 +298,11 @@ async def _recheck_rules(
     """
     moved, settled = _moved_in_force(decisions, rule_files)
     # A verdict on a record that no longer qualifies is cleared, unless a
-    # reading below gives it a new one.
-    found: dict[str, RuleCheck | None] = {d.id: None for d in settled}
+    # reading below gives it a new one. A ``not_in_code`` reading on a record
+    # with files is left to that reading, so a failed git read keeps it.
+    found: dict[str, RuleCheck | None] = {
+        d.id: None for d in settled if not (rule_files.get(d.id) and _read_unbuilt(d))
+    }
     try:
         found.update(await _churn_verdicts(session, moved, rule_files, landings, grants, repo_path))
         found.update(
@@ -314,8 +317,15 @@ async def _recheck_rules(
 
 
 def _store_verdict(dec: DecisionRecord, found: RuleCheck | None, now: datetime) -> None:
-    """Write *found* on *dec*; ``updated_at`` moves only when the verdict does."""
+    """Write *found* on *dec*; ``updated_at`` moves only when the verdict does.
+
+    An unbuilt reading is taken again at every HEAD, so the commit it was read
+    at is kept until the reading changes: restamping it would rewrite the row
+    on every index.
+    """
     verdict = (found.verdict, found.basis) if found else (None, None)
+    if (dec.rule_check, dec.rule_check_basis) == verdict and _read_unbuilt(dec):
+        return
     if (dec.rule_check, dec.rule_check_basis) != verdict:
         dec.rule_check, dec.rule_check_basis = verdict
         if found is not None:
@@ -372,7 +382,7 @@ async def _unbuilt_verdicts(
     stored ``not_in_code`` the check no longer finds is cleared, so a record
     whose files moved is read for churn again on the next run.
     """
-    from repowise.core.analysis.decisions.rule_check import NOT_IN_CODE, RuleClaim, unbuilt_rules
+    from repowise.core.analysis.decisions.rule_check import RuleClaim, unbuilt_rules
 
     read = [d for d in decisions if rule_files.get(d.id) and _describes_code(d, found)]
     if not read:
@@ -388,14 +398,19 @@ async def _unbuilt_verdicts(
         for d in read
     }
     unbuilt = unbuilt_rules(repo_path, claims, await _code_file_test(session, repository_id))
+    if unbuilt is None:  # git could not answer: every stored reading stands
+        return {}
     # A stored reading the check no longer makes, and no other verdict replaced.
     kept = unbuilt.keys() | found.keys()
-    cleared = {d.id: None for d in read if d.id not in kept and _read_unbuilt(d, NOT_IN_CODE)}
+    cleared = {d.id: None for d in read if d.id not in kept and _read_unbuilt(d)}
     return {**cleared, **unbuilt}
 
 
-def _read_unbuilt(dec: DecisionRecord, unbuilt: str) -> bool:
-    return (dec.rule_check_basis or "").startswith(unbuilt)
+def _read_unbuilt(dec: DecisionRecord) -> bool:
+    """Whether *dec*'s stored verdict is the reading that its code is not there."""
+    from repowise.core.analysis.decisions.lifecycle import RULE_NOT_IN_CODE
+
+    return (dec.rule_check_basis or "").startswith(RULE_NOT_IN_CODE)
 
 
 def _describes_code(dec: DecisionRecord, found: dict[str, RuleCheck | None]) -> bool:
@@ -435,11 +450,14 @@ async def _code_file_test(session: AsyncSession, repository_id: str) -> Callable
     from repowise.core.code_origin import path_origin
     from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 
+    # ``.txt`` is prose and build input alike (``CMakeLists.txt``, ``requirements.txt``).
+    prose = DOC_EXTENSIONS - {".txt"}
+
     stored = await stored_origins(session, repository_id, None)
 
     def holds_code(path: str) -> bool:
         origin = stored.get(path) or path_origin(path)
-        return origin not in _NOT_RULE_ORIGINS and classification_token(path) not in DOC_EXTENSIONS
+        return origin not in _NOT_RULE_ORIGINS and classification_token(path) not in prose
 
     return holds_code
 

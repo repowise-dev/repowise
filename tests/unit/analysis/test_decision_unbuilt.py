@@ -124,7 +124,42 @@ def test_a_removal_decision_names_what_should_be_gone() -> None:
     assert built_anchors(["Remove `doc_tier` and `is_deterministic` from responses"]) == set()
 
 
-def test_git_failing_calls_nothing_unbuilt(tmp_path: Path) -> None:
+def test_git_failing_answers_none_never_a_clean_tree(tmp_path: Path) -> None:
     claim = RuleClaim(texts=(_LOCK_ADR,), quotes=(), scope=(), anchor=datetime.now(UTC))
 
-    assert unbuilt_rules(tmp_path, {"d": claim}, _production) == {}
+    assert unbuilt_rules(tmp_path, {"d": claim}, _production) is None
+
+
+def test_two_anchors_overlapping_in_one_line_are_both_found(repo: Path) -> None:
+    _commit(repo, {"src/budget.ts": "const retry_budget_window = 1;\n"})
+    claim = RuleClaim(
+        texts=("Retries use `retry_budget` and `budget_window`.",),
+        quotes=(),
+        scope=(),
+        anchor=datetime.now(UTC),
+    )
+
+    assert unbuilt_rules(repo, {"d": claim}, _production) == {}
+
+
+@pytest.mark.parametrize(
+    "span",
+    ["text/event-stream", "async/await", "~/.app/config.yaml", "/api/users/", "src/handlers"],
+)
+def test_a_span_that_names_no_repository_path_is_not_an_anchor(span: str) -> None:
+    assert built_anchors([f"Serve `{span}` from the handler."]) == set()
+
+
+def test_a_file_path_reads_by_its_name_and_a_tracked_file_counts(repo: Path) -> None:
+    assert built_anchors(["State lives in `.app/state/index.db`."]) == {"index.db"}
+    _commit(repo, {"src/schema/index.db": "", "src/lock.ts": "pruneStale();\n"})
+    text = "State lives in `.app/state/index.db`, created with `O_EXCL`; `pruneStale()` clears it."
+
+    assert _verdict(repo, text) is None  # only O_EXCL is missing
+
+
+def test_a_call_is_named_by_its_callee() -> None:
+    assert built_anchors(["Load with `get_user(id)` and store with `save_user(user)`."]) == {
+        "get_user",
+        "save_user",
+    }

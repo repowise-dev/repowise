@@ -188,12 +188,24 @@ _URL_RE = re.compile(r"^\w+://")
 
 
 def _path_anchor(span: str) -> str | None:
-    """The literal head of a path a rule names: ``.app/locks/<name>.lock`` is ``.app/locks/``."""
+    """What of a repository path a rule names code would hold, or None.
+
+    A folder (``.app/locks/<name>.lock`` is ``.app/locks/``) reads whole; a file
+    by its name (``.app/state/index.db`` is ``index.db``), since code joins a
+    path from parts. A home or absolute path, a URL, and a ``type/subtype`` or
+    ``this/that`` pair name no repository path.
+    """
     span = span.strip().strip("\"'")
     if "/" not in span or any(c.isspace() for c in span) or _URL_RE.match(span):
         return None
+    if span[0] in "~/":
+        return None
     head = _PATH_STOP_RE.split(span, maxsplit=1)[0].removeprefix("./")
-    return head if len(head.strip("./")) >= 4 else None
+    if head.endswith("/") and len(head.strip("./")) >= 4:
+        return head
+    name = head.rsplit("/", 1)[-1]
+    stem, dot, ext = name.rpartition(".")
+    return name if head == span.removeprefix("./") and dot and stem and ext.isalnum() else None
 
 
 def _anchor_of(token: str) -> str | None:
@@ -207,14 +219,18 @@ def _literal_anchor(lit: str) -> bool:
     """Whether a stated literal is one code would hold verbatim.
 
     One with a digit or a placeholder is an example value; an identifier-shaped
-    one is read as a name.
+    one is read as a name, and a call (``get_user(id)``) by its callee.
     """
     return (
         len(lit) >= 4
-        and not any(c.isdigit() or c.isspace() or c in "/<>" for c in lit)
+        and not any(c.isdigit() or c.isspace() or c in "/<>()" for c in lit)
         and not _PATH_STOP_RE.search(lit)
         and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
     )
+
+
+#: A call's argument list: ``get_user(id)`` names ``get_user``.
+_CALLEE_RE = re.compile(r"\(.*\)$")
 
 
 def _bare_names(text: str) -> set[str]:
@@ -234,7 +250,8 @@ def _bare_names(text: str) -> set[str]:
 def _anchors_in(sentence: str) -> set[str]:
     spans = _BACKTICK_RE.findall(sentence)
     out = {a for s in spans if (a := _path_anchor(s))}
-    out |= {a for i in cited_identifiers(f"`{s}`" for s in spans) if (a := _anchor_of(i))}
+    callees = (_CALLEE_RE.sub("", s) for s in spans)
+    out |= {a for i in cited_identifiers(f"`{s}`" for s in callees) if (a := _anchor_of(i))}
     out |= _bare_names(_BACKTICK_RE.sub(" ", sentence))
     out |= {s for lit in cited_literals([sentence]) if _literal_anchor(s := lit.strip("\"'"))}
     return out
@@ -774,6 +791,23 @@ def _tracked(repo: str, head: str) -> list[str] | None:
 _ERE_SPECIAL_RE = re.compile(r"([.\[\]()*+?{}|^$\\])")
 
 
+#: Characters of one ``grep`` pattern: Windows caps a whole command line at 32k.
+_PATTERN_CHARS = 16_000
+
+
+def _pattern_chunks(anchors: list[str]) -> Iterable[list[str]]:
+    chunk: list[str] = []
+    size = 0
+    for anchor in anchors:
+        if chunk and size + len(anchor) * 2 > _PATTERN_CHARS:  # escaping at most doubles it
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(anchor)
+        size += len(anchor) * 2 + 1
+    if chunk:
+        yield chunk
+
+
 def _found_in(repo: str, head: str, anchors: list[str]) -> set[tuple[str, str]] | None:
     """``(path, anchor)`` for each file at *head* whose text holds an anchor; None if git failed.
 
@@ -783,8 +817,7 @@ def _found_in(repo: str, head: str, anchors: list[str]) -> set[tuple[str, str]] 
     slower over a large tree.
     """
     rows: set[tuple[str, str]] = set()
-    for at in range(0, len(anchors), _ARGV_CHUNK):
-        chunk = anchors[at : at + _ARGV_CHUNK]
+    for chunk in _pattern_chunks(anchors):
         either = "|".join(_ERE_SPECIAL_RE.sub(r"\\\1", a) for a in chunk)
         shown = run_git(["grep", "-z", "-o", "-I", "-E", "-e", either, head, "--"], repo)
         if shown.returncode > 1:  # 1 is "no match"
@@ -805,9 +838,9 @@ def _found_in(repo: str, head: str, anchors: list[str]) -> set[tuple[str, str]] 
 
 
 def _a_tracked_path(anchor: str, tracked: list[str]) -> bool:
-    """Whether *anchor* is a path the tree holds: a file, or a folder some file sits in."""
+    """Whether *anchor* is a path the tree holds: a folder some file sits in, or a file's name."""
     if "/" not in anchor:
-        return False
+        return any(p == anchor or p.endswith("/" + anchor) for p in tracked)
     rooted = "/" + anchor.lstrip("/")
     return any(("/" + p).find(rooted) >= 0 for p in tracked)
 
@@ -818,7 +851,7 @@ def unbuilt_rules(
     holds_code: Callable[[str], bool],
     *,
     head: str = "HEAD",
-) -> dict[str, RuleCheck]:
+) -> dict[str, RuleCheck] | None:
     """``drifted`` for each claim whose code is not in the repository at *head*.
 
     A rule in force describes code. When at least :data:`UNBUILT_MIN` of the
@@ -829,20 +862,22 @@ def unbuilt_rules(
     caller's *holds_code* turns away tests, docs and data, so a spec or the
     record's own ADR cannot hold the code up.
 
-    Claims the check clears are absent from the result, as is every claim when
-    git cannot answer. One blob read of the claims' files, then one ``ls-tree``
+    Claims the check clears are absent from the result; None when git cannot
+    answer, so a caller never reads a failed read as code that landed. One blob read of the claims' files, then one ``ls-tree``
     and one ``grep`` over the tree for the anchors those files lack, for all
     claims together.
     """
     repo = str(repo_path)
-    head_sha = _rev_parse(repo, head) if claims else None
+    if not claims:
+        return {}
+    head_sha = _rev_parse(repo, head)
     wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
-    if not wanted:
-        return {}
+    if wanted is None:
+        return None
     anchors = {a for names in wanted.values() for a in names}
-    absent = _absent_from_tree(repo, head_sha, anchors, holds_code)
+    absent = _absent_from_tree(repo, head_sha, anchors, holds_code) if anchors else set()
     if absent is None:
-        return {}
+        return None
     out: dict[str, RuleCheck] = {}
     for cid, names in wanted.items():
         missing = sorted(names & absent)
@@ -861,7 +896,32 @@ def _absent_from_tree(
     if found is None:
         return None
     present = {anchor for path, anchor in found if holds_code(path)}
-    return {a for a in anchors - present if not _a_tracked_path(a, tracked)}
+    # A folder counts wherever it is; a file only as code (not ``tests/src/x.py``).
+    code_files = [p for p in tracked if holds_code(p)]
+    absent = {
+        a for a in anchors - present if not _a_tracked_path(a, tracked if a.endswith("/") else code_files)
+    }
+    return _confirm_absent(repo, head, absent, holds_code)
+
+
+def _confirm_absent(
+    repo: str, head: str, absent: set[str], holds_code: Callable[[str], bool]
+) -> set[str] | None:
+    """*absent* less any anchor a grep of its own finds.
+
+    One alternation reports the longest of two anchors that overlap in a line
+    (``foo_bar`` in ``foo_bar_baz`` hides ``bar_baz``), so each anchor read as
+    absent is asked again alone. Few are: only those a record's own files lacked.
+    """
+    out: set[str] = set()
+    for anchor in sorted(absent):
+        shown = run_git(["grep", "-z", "-l", "-I", "-F", "-e", anchor, head, "--"], repo)
+        if shown.returncode > 1:
+            return None
+        paths = (spec.split(":", 1)[-1] for spec in shown.stdout.split("\0") if spec.strip())
+        if not any(holds_code(p) for p in paths):
+            out.add(anchor)
+    return out
 
 
 def _not_in_scope(
