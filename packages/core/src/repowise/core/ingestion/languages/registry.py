@@ -359,10 +359,6 @@ class LanguageRegistry:
         """Union of test-fixture filename stems (conftest, spec_helper, …)."""
         return frozenset(p for s in self._specs.values() for p in s.test_fixture_stems)
 
-    def suite_anchor_stems(self) -> frozenset[str]:
-        """Union of test-suite anchor stems for the tour's closing stop."""
-        return frozenset(p for s in self._specs.values() for p in s.suite_anchor_stems)
-
     def descriptor_filenames(self) -> frozenset[str]:
         """Union of declaration-descriptor filenames (module-info.java, …)."""
         return frozenset(f for s in self._specs.values() for f in s.descriptor_filenames)

@@ -166,7 +166,7 @@ def test_pyproject_scripts_and_dist_init(tmp_path: Path) -> None:
                 '[project]\nname = "my-tool"\n[project.scripts]\nmytool = "my_tool.cli:main"\n'
             ),
             "src/my_tool/__init__.py": "from .core import thing\n",
-            "src/my_tool/cli.py": "def main():\n    pass\n",
+            "src/my_tool/cli.py": "from .core import thing\n\ndef main():\n    thing()\n",
             "src/my_tool/core.py": "def thing():\n    pass\n",
             "run.py": "print('x')\n",
         },

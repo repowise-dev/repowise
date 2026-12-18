@@ -75,11 +75,13 @@ if TYPE_CHECKING:
 # Directory segments that mark every file beneath them as test material,
 # whatever the filename. ``__test__`` is the Jest variant of ``__tests__``;
 # ``integration_test`` is the directory Flutter's integration tests must live in;
-# ``testsuite`` is the one-word suite directory (``gcc/testsuite/``, ``flask/testsuite/``).
+# ``testsuite`` is the one-word suite directory (``gcc/testsuite/``, ``flask/testsuite/``);
+# ``itests`` is the one-word integration suite directory (jbang's scripts its
+# integration tests run, Apache Karaf's and Camel's ``itests/``).
 # Ceiling: a product package named ``testsuite`` (a library for running suites)
 # reads as test material too; none seen so far.
 _TEST_DIR_TOKENS: frozenset[str] = frozenset(
-    {"test", "tests", "__tests__", "__test__", "e2e", "integration_test", "testsuite"}
+    {"test", "tests", "__tests__", "__test__", "e2e", "integration_test", "testsuite", "itests"}
 )
 
 # A compound segment (``e2e-tests``, ``pkg_tests``, ``client-e2e``) is a test
@@ -650,12 +652,6 @@ def _is_test_project_dir(seg: str, dir_suffixes: tuple[str, ...]) -> bool:
     ``org.foo.tests.model/``) reads only by its last word, as before.
     """
     return any(f".{word}" in dir_suffixes for word in seg.split(".")[1:])
-
-
-def is_test_project_dir(segment: str) -> bool:
-    """Whether one directory segment is a .NET test project (``Foo.Tests``,
-    ``Quartz.Tests.Integration``), by the languages' declared suffixes."""
-    return _is_test_project_dir(segment, _conventions().dir_suffixes)
 
 
 def _in_test_project(segments: list[str]) -> bool:
