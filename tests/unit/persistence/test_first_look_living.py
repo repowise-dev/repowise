@@ -174,3 +174,27 @@ async def test_an_item_whose_file_left_production_is_neither_carried_nor_resolve
     data = (await build_living(async_session, rid, tmp_path)).to_json()
     assert perf["id"] not in _items(data)
     assert perf["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
+
+
+async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays(
+    async_session, tmp_path
+) -> None:
+    rid = await _seed(async_session)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    cycle, secret = _rule(first, "import_cycle"), _rule(first, "hardcoded_password")
+    await mark_item(async_session, rid, secret["id"], "done")
+    await async_session.execute(
+        update(HealthFileMetric)
+        .where(
+            HealthFileMetric.repository_id == rid,
+            HealthFileMetric.file_path.in_(["web/b.ts", "src/settings.py"]),
+        )
+        .values(code_origin="vendored")
+    )
+    await async_session.commit()
+
+    data = (await build_living(async_session, rid, tmp_path)).to_json()
+    assert cycle["id"] not in _items(data)
+    assert cycle["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
+    # Security lists every origin, so the answered secret is still read.
+    assert _items(data)[secret["id"]]["status"] == "done"
