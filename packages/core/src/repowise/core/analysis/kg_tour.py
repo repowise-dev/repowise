@@ -493,10 +493,6 @@ class _TourContext:
         order = compute_layer_order(file_layers, import_edges)
 
         pagerank = graph_builder.pagerank() or {}
-        imports: dict[str, list[str]] = defaultdict(list)
-        for src, dst in import_edges:
-            if not (is_external(src) or is_external(dst)):
-                imports[src].append(dst)
         barrels = {
             pf.file_info.path
             for pf in parsed_files
@@ -515,10 +511,19 @@ class _TourContext:
             file_layers=file_layers,
             order=order,
             pagerank=pagerank,
-            imports=imports,
+            imports=_internal_adjacency(import_edges),
             barrels=barrels,
             by_layer=by_layer,
         )
+
+
+def _internal_adjacency(import_edges: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """``src -> [dst, ...]`` over repo-internal import edges."""
+    imports: dict[str, list[str]] = defaultdict(list)
+    for src, dst in import_edges:
+        if not (is_external(src) or is_external(dst)):
+            imports[src].append(dst)
+    return imports
 
 
 @dataclass(frozen=True)
@@ -545,14 +550,7 @@ def _test_home(ctx: _TourContext) -> _TestHome | None:
     tests = {p for p in code if path_origin(p) == "test"}
     if not tests:
         return None
-    tests_under: Counter[str] = Counter()
-    code_under: Counter[str] = Counter()
-    for p in code:
-        for folder in _folders_above(p):
-            code_under[folder] += 1
-            tests_under[folder] += p in tests
-    trees = {d for d, n in tests_under.items() if n >= _TEST_TREE_SHARE * code_under[d]}
-    trees = {d for d in trees if _parent_folder(d) not in trees}
+    trees, tests_under = _test_trees(code, tests)
     if trees:
         home = min(trees, key=lambda d: (-tests_under[d], d.count("/"), d))
         here = {p for p in tests if p.startswith(f"{home}/")}
@@ -567,6 +565,18 @@ def _test_home(ctx: _TourContext) -> _TestHome | None:
         folders_elsewhere=len({_parent_folder(p) for p in tests - here}),
         is_tree=bool(trees),
     )
+
+
+def _test_trees(code: list[str], tests: set[str]) -> tuple[set[str], Counter[str]]:
+    """The outermost test trees among *code*'s folders, and tests per folder."""
+    tests_under: Counter[str] = Counter()
+    code_under: Counter[str] = Counter()
+    for p in code:
+        for folder in _folders_above(p):
+            code_under[folder] += 1
+            tests_under[folder] += p in tests
+    trees = {d for d, n in tests_under.items() if n >= _TEST_TREE_SHARE * code_under[d]}
+    return {d for d in trees if _parent_folder(d) not in trees}, tests_under
 
 
 def _folders_above(path: str) -> list[str]:
@@ -808,9 +818,7 @@ def _walk_step_basis(
     if path in flow.swapped_depth:
         depth = flow.swapped_depth[path]
         imports = "1 import" if depth == 1 else f"{depth} imports"
-        return depth, (
-            f"Where the walk reaches the {layer} layer, {imports} from where it starts."
-        )
+        return depth, f"Where the walk reaches the {layer} layer, {imports} from where it starts."
     if path == flow.hotspot_added:
         return 0, (
             "A top churn hotspot — one of the most frequently changed files "

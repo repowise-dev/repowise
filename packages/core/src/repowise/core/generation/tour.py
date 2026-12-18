@@ -229,6 +229,15 @@ def _bfs_depths(
     return depth
 
 
+def _scored_seeds(
+    scored: list[tuple[float, str]], pagerank: Mapping[str, float], documented: set[str]
+) -> list[str]:
+    """Every documented file the entry scorer names (a flag or an entry-style
+    name), best score then PageRank first: the seeds without a curated list."""
+    ranked = sorted(scored, key=lambda t: (-t[0], -pagerank.get(t[1], 0.0), t[1]))
+    return [path for s, path in ranked if s >= 3.0 and path in documented]
+
+
 def _entry_seeds(
     entry_paths: Sequence[str], adjacency: Mapping[str, list[str]], documented: set[str]
 ) -> list[str]:
@@ -305,11 +314,11 @@ def build_tour(
     # mere +1 for being shallow or high-PageRank does NOT make a file a seed —
     # otherwise every root file would seed the walk and flatten all depths.
     scored = score_entry_points(parsed_files, pagerank)
-    if entry_paths is not None:
-        seeds = _entry_seeds(entry_paths, adjacency, documented)
-    else:
-        ranked = sorted(scored, key=lambda t: (-t[0], -pagerank.get(t[1], 0.0), t[1]))
-        seeds = [path for s, path in ranked if s >= 3.0 and path in documented]
+    seeds = (
+        _entry_seeds(entry_paths, adjacency, documented)
+        if entry_paths is not None
+        else _scored_seeds(scored, pagerank, documented)
+    )
     # Whether the seeds are genuine entry points (flag/filename evidence) or
     # just the best-available anchor — the step reasons must not overclaim.
     genuine_entries = bool(seeds)
