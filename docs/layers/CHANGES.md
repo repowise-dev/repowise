@@ -226,10 +226,12 @@ changes, each naming its change.
   manifest, once each, and kept. A change's kept checklist supplies them
   when it has one. A change whose structure cannot be read is counted in
   `coverage.structure_failed` and its facts are unknown.
-- The prose is written once per set of changes and depth and kept, only once
-  the structure is read; it is written again only once more summaries have
-  landed for the same changes. A failed call is tried again after 10 minutes.
-- The REST route and the dashboard answer at once with what is ready and
+- The prose is written once the structure is read, and kept under exactly
+  what the model read: it is written again only when the changes, their
+  summaries or their structure differ. Two markers over the same changes share
+  one. A failed call is tried again after 10 minutes, and no call is made
+  while an index runs.
+- The REST route answers at once with what is ready and
   carry on reading in the background (`coverage.structure_pending`,
   `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during
   an index or update.
@@ -313,7 +315,7 @@ as correct when its file set matches the forge's:
 | CLI `changes brief` | `[--window 7d\|30d] [--since T] [--depth plain\|technical] [--format table\|json]`. What changed in a window, its components ranked; the model's prose when one is configured. Waits for the structure reads and the prose |
 | CLI `report changes` | The change management report for a period, see [REPORTS.md](REPORTS.md#the-change-report-period) |
 | REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset`; each row carries `headline` when the change has a summary |
-| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`: `window`, `themes` (the top components with their `signals` and changes), `might_break`, `shape`, `ranked` (every touched component with its `score` and `highlight`), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
+| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`: `window`, `themes` (the top components with their `signals` and changes), `might_break` and `might_break_total`, `shape` (with `links_total`), `ranked` (every touched component with its `score` and `highlight`), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
 | REST summary | `GET /api/repos/{id}/changes/summary`: a period's changes counted by health kind |
 | REST detail | `GET /api/repos/{id}/changes/{change_id}`: `summary` and `headline` when the change has one; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
 | MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files; `headline` stands in for `title` when it is no longer. `include=["full_doc"]` adds the rest of the summary |

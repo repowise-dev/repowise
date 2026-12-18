@@ -49,6 +49,10 @@ def test_prose_is_held_to_its_rules():
     assert text.endswith(f"{br.MIGHT_BREAK}\n\n{br.NOTHING_BREAKS}")
     kept = br.clean_prose(f"{br.MIGHT_BREAK}\n\n- `a` changed [pr-7]", {"pr-7"})
     assert kept.count(br.MIGHT_BREAK) == 1
+    # Left out by the model while measured facts exist: the facts are listed, never "nothing".
+    row = {"kind": "api", "change_id": "pr-7", "change": "removed", "symbol": "get", "path": "api.py"}
+    filled = br.clean_prose("## The short version\n- x", {"pr-7"}, [row])
+    assert "public get in api.py removed [pr-7]" in filled and br.NOTHING_BREAKS not in filled
 
 
 @pytest.fixture

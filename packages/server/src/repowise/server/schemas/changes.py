@@ -309,6 +309,8 @@ class BriefingShape(BaseModel):
     files_added: list[dict[str, Any]]
     dependencies: list[dict[str, Any]]
     links: list[dict[str, Any]]
+    #: Every new link in the window; ``links`` lists the first 20.
+    links_total: int = 0
 
 
 class BriefingRanked(BaseModel):
@@ -339,6 +341,8 @@ class ChangeBriefingResponse(BaseModel):
     themes: list[BriefingTheme]
     #: Public API the window removed or changed in a way not known to be safe.
     might_break: list[dict[str, Any]]
+    #: Every breaking row in the window; ``might_break`` lists the first 20.
+    might_break_total: int = 0
     shape: BriefingShape
     #: Changes outside the themes.
     other_changes: int

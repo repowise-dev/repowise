@@ -538,6 +538,7 @@ export interface BriefingShape {
   files_added: Record<string, unknown>[];
   dependencies: Record<string, unknown>[];
   links: Record<string, unknown>[];
+  links_total?: number;
 }
 
 /** One of the window's top-ranked components and the changes behind it. */
@@ -727,6 +728,7 @@ export interface ChangeBriefingResponse {
   depth: "plain" | "technical";
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
+  might_break_total?: number;
   shape: BriefingShape;
   other_changes: number;
   ranked: BriefingRanked[];

@@ -691,11 +691,15 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
     for an agent: ranked themes, what might break, the shape of the code, and
     the model's prose when one is configured."""
     from repowise.core.changes.briefing import Request, briefing
+    from repowise.server.mcp_server._meta import served_root
 
+    root = served_root(repository)
+    if not root:  # no checkout to read the changes' structure from
+        return None
     full = await briefing(
         session_factory,
         repository.id,
-        repository.local_path,
+        root,
         Request(window="7d", depth="technical"),
         wait=BRIEFING_WAIT_SECONDS,
     )
@@ -719,12 +723,12 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
             "dependencies": [
                 f"{d['change']} {d['name']} ({d['ecosystem']})" for d in shape["dependencies"]
             ],
-            "links": len(shape["links"]),
+            "links": shape["links_total"],
         },
         "prose_status": full["prose_status"],
     }
-    if len(full["might_break"]) > BRIEFING_BREAKING:
-        out["might_break_total"] = len(full["might_break"])
+    if full["might_break_total"] > BRIEFING_BREAKING:
+        out["might_break_total"] = full["might_break_total"]
     if full["coverage"]["structure_pending"]:
         out["structure_pending"] = full["coverage"]["structure_pending"]
     if full["prose"]:

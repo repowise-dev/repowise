@@ -182,6 +182,14 @@ async def _component_of(
     session: Any, repo_id: str, repo_root: Path, paths: set[str]
 ) -> dict[str, str]:
     """``{path: component name}`` under the repository's catalog; unassigned paths are absent."""
+    return (await components_of(session, repo_id, repo_root, paths))[0]
+
+
+async def components_of(
+    session: Any, repo_id: str, repo_root: Path | str, paths: Iterable[str]
+) -> tuple[dict[str, str], list[Any]]:
+    """``({path: component name}, the catalog's components)``. *paths* are
+    resolved themselves, so a path the index no longer holds still lands."""
     from repowise.core.components import resolve_components
     from repowise.core.components.store import load_repo_components
 
@@ -189,7 +197,7 @@ async def _component_of(
     mine = resolve_components(
         [c for c in known if c.declared], [c for c in known if not c.declared], paths
     )
-    return {path: name for name, files in mine.files.items() for path in files}
+    return {path: name for name, files in mine.files.items() for path in files}, known
 
 
 # -- public API -------------------------------------------------------------------
@@ -370,6 +378,7 @@ __all__ = [
     "api_impact",
     "api_inputs",
     "api_rows",
+    "components_of",
     "dependency_rows",
     "file_rows",
     "link_rows",

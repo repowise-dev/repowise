@@ -22,9 +22,8 @@ Structure facts cost a git read per change and a parse of both sides for the
 API comparison, so they are read for the window's largest changes only
 (:data:`STRUCTURE_CHANGES`, by production lines, plus every change that edits
 a dependency manifest), once each: :func:`fill_shapes` keeps them in
-``change_shapes``, and a change's kept checklist supplies them when it has
-one. :func:`window_facts` only reads what is kept; :class:`Coverage` says how
-many were read and how many are still to read.
+``change_shapes``. :func:`window_facts` only reads what is kept, and
+:class:`Coverage` says how many were read and how many are still to read.
 """
 
 from __future__ import annotations
@@ -124,8 +123,9 @@ def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[t
     added = (r["path"] for r in shape.files if r["status"] == "added")
     yield from ((c, "files_added") for p in added if (c := component_of.get(p)))
     for row in shape.links or ():
-        yield row["from_component"], "links"
-        yield row["to_component"], "links"
+        # Each end as the catalog names it now; the kept name when it no longer resolves.
+        yield component_of.get(row["from"], row["from_component"]), "links"
+        yield component_of.get(row["to"], row["to_component"]), "links"
     for fact, signal, key in _PLACED_FACTS:
         for row in getattr(shape, fact) or ():
             if c := component_of.get(row.get(key) or ""):
@@ -240,26 +240,6 @@ def is_visible(summary: Mapping[str, Any] | None) -> bool | None:
 def shape_from_facts(facts: Any) -> Shape:
     """A :class:`~.structure.StructureFacts` as the ranking reads it."""
     return Shape(list(facts.files), facts.dependencies, facts.links, facts.api)
-
-
-def kept_shape(row: Any) -> Shape | None:
-    """The structure kept on the change's checklist, or ``None`` when none is kept."""
-    from repowise.core.changes.collect import cached_evidence
-
-    evidence = cached_evidence(row)
-    item = evidence.item("structure") if evidence is not None else None
-    if item is None or not isinstance(item.value, Mapping):
-        return None
-    rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for d in item.details:
-        rows[d.get("kind", "")].append(d)
-    value = item.value
-    return Shape(
-        rows["file"],
-        None if value.get("dependencies") is None else rows["dependency"],
-        None if value.get("links") is None else rows["link"],
-        None if value.get("api") is None else rows["api"],
-    )
 
 
 def structure_targets(
@@ -382,52 +362,28 @@ class WindowFacts:
         return self.by_id[change_id]
 
 
-async def _components(
-    session: Any, repo_id: str, repo_root: Path | str, paths: list[str]
-) -> tuple[dict[str, str], dict[str, dict[str, str | None]]]:
-    """``(component_of, components)`` over the repository's catalog; the
-    window's own paths are resolved too, as a deleted file is still in it."""
-    from repowise.core.components import resolve_components
-    from repowise.core.components.store import load_repo_components
-
-    known = (await load_repo_components(session, repo_id, repo_root)).resolved.components
-    mine = resolve_components(
-        [c for c in known if c.declared], [c for c in known if not c.declared], paths
-    )
-    component_of = {p: name for name, files in mine.files.items() for p in files}
-    info = {c.name: {"title": c.title, "root": c.root} for c in known}
-    return component_of, info
-
-
 async def window_facts(
     session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
 ) -> WindowFacts:
     """Read what the ranking needs about *rows*, the window's stored changes."""
     from repowise.core.changes.collect import file_origins
+    from repowise.core.changes.structure import components_of
     from repowise.core.changes.summary import summaries_for
     from repowise.core.persistence.crud import get_change_shapes
 
     rows = list(rows)
     files = {r.change_id: stored_files(r) for r in rows}
-    paths = sorted({f["path"] for fs in files.values() for f in fs})
-    origins = await file_origins(session, repo_id, paths)
-    component_of, components = await _components(session, repo_id, repo_root, paths)
+    stored = await get_change_shapes(session, repo_id, [r.head_sha for r in rows], SHAPE_VERSION)
+    shapes = {r.change_id: shape_of(stored[r.head_sha]) for r in rows if r.head_sha in stored}
+    # Every path a file list or a structure fact names, resolved under the
+    # catalog as it is now, so a renamed component never ranks.
+    paths = {f["path"] for fs in files.values() for f in fs}
+    paths |= {p for s in shapes.values() for p in _shape_paths(s)}
+    origins = await file_origins(session, repo_id, sorted(paths))
+    component_of, known = await components_of(session, repo_id, repo_root, sorted(paths))
     summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
     lines = {r.change_id: production_lines(files[r.change_id], origins, component_of) for r in rows}
-    totals = {cid: sum(v.values()) for cid, v in lines.items()}
-    stored = await get_change_shapes(session, repo_id, [r.head_sha for r in rows], SHAPE_VERSION)
-    shapes = {
-        r.change_id: s
-        for r in rows
-        if (s := kept_shape(r) or (shape_of(stored[r.head_sha]) if r.head_sha in stored else None))
-    }
-    pending = structure_targets(rows, totals, shapes)
-    # Paths a structure fact names that the window's file lists did not (a
-    # capped list, a link's other end) are resolved too.
-    extra = sorted({p for s in shapes.values() for p in _shape_paths(s)} - set(component_of))
-    if extra:
-        more, _ = await _components(session, repo_id, repo_root, extra)
-        component_of |= more
+    pending = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, shapes)
     changes = [
         ChangeFacts(
             change_id=r.change_id,
@@ -436,7 +392,7 @@ async def window_facts(
             lines=lines[r.change_id],
             headline=(summaries.get(r.head_sha) or {}).get("headline"),
             visible=is_visible(summaries.get(r.head_sha)),
-            shape=shapes.get(r.change_id),
+            shape=production_shape(shapes.get(r.change_id), origins),
             head_sha=r.head_sha,
         )
         for r in rows
@@ -449,12 +405,24 @@ async def window_facts(
         len(pending),
         failed,
     )
+    components = {c.name: {"title": c.title, "root": c.root} for c in known}
     return WindowFacts(rows, changes, component_of, components, summaries, coverage, pending)
+
+
+def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape | None:
+    """*shape* with only production files: a test or doc a change added is no
+    new part of the code. Links and API rows are production already."""
+    if shape is None:
+        return None
+    files = [r for r in shape.files if origins.get(r["path"]) == "production"]
+    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed)
 
 
 def _shape_paths(shape: Shape) -> Iterable[str]:
     for row in shape.files:
         yield row["path"]
+    for row in shape.links or []:
+        yield from (row["from"], row["to"])
     for row in (shape.dependencies or []) + (shape.api or []):
         if p := row.get("manifest") or row.get("path"):
             yield p

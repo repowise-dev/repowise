@@ -30,7 +30,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,7 @@ from repowise.core.changes.ranking import (
     rank_components,
     window_facts,
 )
+from repowise.core.utc import as_utc
 
 logger = structlog.get_logger(__name__)
 
@@ -104,12 +105,6 @@ class Window:
     anchor: datetime | None = None
 
 
-def _utc(moment: datetime | None) -> datetime | None:
-    if moment is None:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
-
-
 async def resolve_window(
     session: Any, repo_id: str, kind: str, since: datetime | None = None
 ) -> Window | None:
@@ -122,17 +117,18 @@ async def resolve_window(
 
     from repowise.core.persistence.models import Change
 
-    newest = _utc(
+    newest = as_utc(
         await session.scalar(
             select(func.max(Change.merged_at)).where(Change.repository_id == repo_id)
         )
     )
     if newest is None:
         return None
+    start = as_utc(since)
     if kind == SINCE:
-        if since is None:
+        if start is None:
             raise ValueError("a 'since' window needs a start")
-        start = since if since.tzinfo else since.replace(tzinfo=UTC)
+        # UTC throughout: SQLite drops an offset, so 10:00+05:30 would read as 10:00 UTC.
         return Window(SINCE, start, anchor=newest)
     if kind not in WINDOW_DAYS:
         raise ValueError(f"unknown window {kind!r}; one of {', '.join([*WINDOW_DAYS, SINCE])}")
@@ -149,12 +145,12 @@ async def window_rows(session: Any, repo_id: str, window: Window) -> list[Any]:
     return rows
 
 
-def window_key(facts: WindowFacts) -> str:
-    """What a kept briefing is keyed by: the window's changes and which of them
-    have a summary, so a briefing is written again once more summaries land."""
-    ids = sorted(r.change_id for r in facts.rows)
-    summarized = sorted(r.head_sha for r in facts.rows if r.head_sha in facts.summaries)
-    raw = "\n".join(ids) + "\n--\n" + "\n".join(summarized)
+def window_key(facts: WindowFacts, depth: str) -> str:
+    """What a kept briefing is keyed by: the very material the model reads at
+    *depth*, under this prompt. A window whose changes, summaries, structure or
+    components moved is a new briefing; two markers over the same changes share one."""
+    ranked = rank_components(facts.changes, facts.component_of)
+    raw = f"{PROMPT_VERSION}\n{depth}\n{material(facts, ranked, depth)}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -162,7 +158,7 @@ def window_key(facts: WindowFacts) -> str:
 
 
 def _iso(moment: datetime | None) -> str | None:
-    moment = _utc(moment)
+    moment = as_utc(moment)
     return moment.isoformat() if moment else None
 
 
@@ -211,11 +207,13 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
 
 def _shape(facts: WindowFacts) -> dict[str, Any]:
     files = _fact_rows(facts, "files")
+    links = _fact_rows(facts, "links")
     return {
         "files": {s: sum(r["status"] == s for r in files) for s in ("added", "removed", "renamed")},
         "files_added": [r for r in files if r["status"] == "added"][:FACT_ROWS],
         "dependencies": _fact_rows(facts, "dependencies")[:FACT_ROWS],
-        "links": _fact_rows(facts, "links")[:FACT_ROWS],
+        "links": links[:FACT_ROWS],
+        "links_total": len(links),
     }
 
 
@@ -225,6 +223,7 @@ def build_briefing(
     """The briefing every surface serves, before any prose."""
     themes = [rc for rc in ranked if rc.highlight]
     in_themes = {cid for rc in themes for cid in rc.changes}
+    breaking = _fact_rows(facts, "api")
     production = sum(1 for c in facts.changes if any(v > 0 for v in c.lines.values()))
     return {
         "window": {
@@ -237,7 +236,8 @@ def build_briefing(
         },
         "depth": depth,
         "themes": [_theme(facts, rc) for rc in themes],
-        "might_break": _fact_rows(facts, "api")[:FACT_ROWS],
+        "might_break": breaking[:FACT_ROWS],
+        "might_break_total": len(breaking),
         "shape": _shape(facts),
         "other_changes": len(facts.rows) - len(in_themes),
         "ranked": [
@@ -275,7 +275,8 @@ def _material_line(facts: WindowFacts, change_id: str, depth: str) -> str:
     return "- " + " | ".join(parts)
 
 
-def _signals_text(signals: Mapping[str, int]) -> str:
+def signals_text(signals: Mapping[str, int]) -> str:
+    """A component's counts in words, largest signal first, the empty ones left out."""
     names = (
         ("lines", "production lines"),
         ("changes", "changes"),
@@ -284,7 +285,7 @@ def _signals_text(signals: Mapping[str, int]) -> str:
         ("dependencies", "dependency changes"),
         ("breaking", "public API changes"),
     )
-    return ", ".join(f"{signals[k]} {label}" for k, label in names if signals.get(k))
+    return ", ".join(f"{signals[k]:,} {label}" for k, label in names if signals.get(k))
 
 
 def _fact_text(row: Mapping[str, Any]) -> str:
@@ -302,17 +303,16 @@ def _fact_text(row: Mapping[str, Any]) -> str:
     return f"file {row.get('status')}: {row.get('path')}"
 
 
-def material(
-    window: Window, facts: WindowFacts, ranked: Sequence[RankedComponent], depth: str
-) -> str:
+def material(facts: WindowFacts, ranked: Sequence[RankedComponent], depth: str) -> str:
     """What the model reads: ranked components with their changes, then the facts."""
+    merged = sorted(_iso(c.merged_at) or "" for c in facts.changes)
     out = [
-        f"Window: {len(facts.rows)} changes merged from {_iso(window.since)} "
-        f"to {_iso(window.until or window.anchor)}; {len(ranked)} components changed."
+        f"Window: {len(facts.rows)} changes merged from {merged[0][:10]} to {merged[-1][:10]};"
+        f" {len(ranked)} components changed."
     ]
     listed: set[str] = set()
     for i, rc in enumerate([r for r in ranked if r.highlight], 1):
-        out.append(f"\n### {rc.name} (rank {i}: {_signals_text(rc.signals)})")
+        out.append(f"\n### {rc.name} (rank {i}: {signals_text(rc.signals)})")
         out += [_material_line(facts, cid, depth) for cid in rc.changes[:MATERIAL_CHANGES]]
         listed.update(rc.changes[:MATERIAL_CHANGES])
     others = [c for c in facts.changes if c.change_id not in listed][:MATERIAL_OTHERS]
@@ -336,13 +336,15 @@ def _facts_section(facts: WindowFacts, title: str, kinds: Sequence[str]) -> list
 _CITATION = re.compile(r"\[([A-Za-z]+-[0-9A-Za-z._-]+)\]")
 
 
-def clean_prose(text: str, known: set[str]) -> str:
+def clean_prose(text: str, known: set[str], breaking: Sequence[Mapping[str, Any]] = ()) -> str:
     """The model's briefing held to the rules: no em dashes, no citation of a
-    change outside the window, and a "Might break for you" section always."""
+    change outside the window, and a "Might break for you" section always,
+    written from the measured *breaking* rows when the model left it out."""
     text = text.strip().replace(" — ", ", ").replace("—", ", ")
     text = _CITATION.sub(lambda m: m.group(0) if m.group(1) in known else "", text)
     if MIGHT_BREAK.lower() not in text.lower():
-        text += f"\n\n{MIGHT_BREAK}\n\n{NOTHING_BREAKS}"
+        rows = [f"- {_fact_text(r)} [{r['change_id']}]" for r in breaking[:FACT_ROWS]]
+        text += f"\n\n{MIGHT_BREAK}\n\n" + ("\n".join(rows) or NOTHING_BREAKS)
     return text
 
 
@@ -381,9 +383,12 @@ class Request:
             raise ValueError(f"unknown depth {self.depth!r}; one of {', '.join(DEPTHS)}")
 
 
+#: What a briefing task ends with: ``(window key, prose)``, or ``None``.
+_Done = tuple[str, str] | None
+
 #: Work under way in this process, one per repository, window and depth, so
 #: readers asking for the same briefing share one.
-_TASKS: dict[tuple[str, str, str, str], asyncio.Task[str | None]] = {}
+_TASKS: dict[tuple[str, str, str, str], asyncio.Task[_Done]] = {}
 
 
 def prose_wanted(repo_root: Path | str) -> bool:
@@ -395,51 +400,52 @@ def prose_wanted(repo_root: Path | str) -> bool:
 
 async def _read(
     factory: Any, repo_id: str, root: Path, req: Request
-) -> tuple[Window | None, WindowFacts | None, str | None]:
-    """``(window, facts, kept prose)`` as stored now."""
+) -> tuple[Window | None, WindowFacts | None, str | None, str | None]:
+    """``(window, facts, key, kept prose)`` as stored now."""
     from repowise.core.persistence.crud import get_change_briefing
     from repowise.core.persistence.database import get_session
 
     async with get_session(factory) as session:
         window = await resolve_window(session, repo_id, req.window, req.since)
         if window is None:
-            return None, None, None
+            return None, None, None, None
         rows = await window_rows(session, repo_id, window)
         facts = await window_facts(session, repo_id, root, rows)
-        kept = None
-        if rows:
-            kept = await get_change_briefing(
-                session, repo_id, window_key(facts), req.depth, PROMPT_VERSION
-            )
-    return window, facts, kept
+        if not rows:
+            return window, facts, None, None
+        key = window_key(facts, req.depth)
+        kept = await get_change_briefing(session, repo_id, key, req.depth, PROMPT_VERSION)
+    return window, facts, key, kept
 
 
-async def _complete(factory: Any, repo_id: str, root: Path, req: Request) -> str | None:
+async def _complete(factory: Any, repo_id: str, root: Path, req: Request) -> tuple[str, str] | None:
     """Read the structure still missing, then write and keep the prose when a
-    model is configured; returns the prose (``None`` without one)."""
+    model is configured; returns ``(key, prose)``, the key naming the window
+    of changes the prose is about (``None`` without prose)."""
     from repowise.core.persistence.database import get_session
+    from repowise.core.pipeline.commit_health_drain import _run_active
 
-    window, facts, kept = await _read(factory, repo_id, root, req)
-    if facts is None or not facts.rows:
-        return None
-    if facts.pending:
+    _, facts, key, kept = await _read(factory, repo_id, root, req)
+    if facts is not None and facts.pending:
         async with get_session(factory) as session:
             await fill_shapes(session, repo_id, root, facts.pending)
-        window, facts, kept = await _read(factory, repo_id, root, req)
-    # Prose written before the structure is read would say nothing breaks, and
-    # be kept: it waits until the shapes are kept (after a running index).
-    if kept or facts is None or facts.pending or window is None or not prose_wanted(root):
-        return kept
-    if _recently_failed(req, repo_id):
+        _, facts, key, kept = await _read(factory, repo_id, root, req)
+    if key is None or facts is None:
         return None
-    prose = await _write_and_keep(factory, repo_id, root, req, window, facts)
+    # Prose written before the structure is read would say nothing breaks, and
+    # be kept; and nothing is spent or written beside a running index.
+    if kept or facts.pending or not prose_wanted(root) or _run_active(root):
+        return (key, kept) if kept else None
+    if time.monotonic() - _FAILED.get(key, -RETRY_SECONDS) < RETRY_SECONDS:
+        return None
+    prose = await _write_and_keep(factory, repo_id, root, req, facts, key)
     if prose is None:
-        _FAILED[_key(repo_id, req)] = time.monotonic()
-    return prose
+        _FAILED[key] = time.monotonic()
+    return (key, prose) if prose else None
 
 
 async def _write_and_keep(
-    factory: Any, repo_id: str, root: Path, req: Request, window: Window, facts: WindowFacts
+    factory: Any, repo_id: str, root: Path, req: Request, facts: WindowFacts, key: str
 ) -> str | None:
     from repowise.core.changes.summary import build_provider
     from repowise.core.generation.cost_tracker import CostTracker
@@ -452,10 +458,10 @@ async def _write_and_keep(
         return None
     ranked = rank_components(facts.changes, facts.component_of)
     with provider._cost_tracker.record_as(OPERATION):
-        raw = await write_prose(provider, material(window, facts, ranked, req.depth), req.depth)
+        raw = await write_prose(provider, material(facts, ranked, req.depth), req.depth)
     if not raw:
         return None
-    text = clean_prose(raw, {r.change_id for r in facts.rows})
+    text = clean_prose(raw, {r.change_id for r in facts.rows}, _fact_rows(facts, "api"))
     if _run_active(root):  # the store is the index's until it finishes; serve, do not keep
         return text
     with contextlib.suppress(Exception):  # a busy store: the next reader writes it again
@@ -463,7 +469,7 @@ async def _write_and_keep(
             await keep_change_briefing(
                 session,
                 repo_id,
-                window_key(facts),
+                key,
                 req.depth,
                 PROMPT_VERSION,
                 text,
@@ -473,9 +479,9 @@ async def _write_and_keep(
     return text
 
 
-#: When a model call for a key last failed; it is not tried again for :data:`RETRY_SECONDS`,
-#: so a reader polling a failing briefing does not pay for a call per poll.
-_FAILED: dict[tuple[str, str, str, str], float] = {}
+#: When the model call for a briefing key last failed; it is not tried again for
+#: :data:`RETRY_SECONDS`, so a reader polling a failing briefing does not pay per poll.
+_FAILED: dict[str, float] = {}
 RETRY_SECONDS = 600.0
 
 
@@ -483,18 +489,13 @@ def _key(repo_id: str, req: Request) -> tuple[str, str, str, str]:
     return (repo_id, req.window, _iso(req.since) or "", req.depth)
 
 
-def _recently_failed(req: Request, repo_id: str) -> bool:
-    at = _FAILED.get(_key(repo_id, req))
-    return at is not None and time.monotonic() - at < RETRY_SECONDS
-
-
-def _finished(key: tuple[str, str, str, str], task: asyncio.Task[str | None]) -> None:
+def _finished(key: tuple[str, str, str, str], task: asyncio.Task[_Done]) -> None:
     if _TASKS.get(key) is task:
         _TASKS.pop(key, None)
     _result(task)  # an error is logged whether or not a reader waited for it
 
 
-def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[str | None]:
+def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[_Done]:
     task = _TASKS.get(key)
     if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
         task = asyncio.create_task(start())
@@ -503,15 +504,15 @@ def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[str | None
     return task
 
 
-async def _waited(task: asyncio.Task[str | None], wait: float | None) -> bool:
+async def _waited(task: asyncio.Task[_Done], wait: float | None) -> bool:
     """Whether *task* finished within *wait* seconds (``None``: however long it takes)."""
     if wait is None or wait > 0:
         await asyncio.wait({task}, timeout=wait)
     return task.done()
 
 
-def _result(task: asyncio.Task[str | None]) -> str | None:
-    """A finished task's prose; a failed one is logged and has none."""
+def _result(task: asyncio.Task[_Done]) -> _Done:
+    """A finished task's ``(key, prose)``; a failed one is logged and has none."""
     if task.cancelled():
         return None
     if exc := task.exception():
@@ -521,7 +522,7 @@ def _result(task: asyncio.Task[str | None]) -> str | None:
 
 
 def _status(
-    task: asyncio.Task[str | None] | None, wanted: bool, prose: str | None, pending: bool
+    task: asyncio.Task[_Done] | None, wanted: bool, prose: str | None, pending: bool
 ) -> str:
     if prose:
         return "ready"
@@ -549,27 +550,36 @@ async def briefing(
     ``coverage.structure_pending`` and ``prose_status: "writing"``.
     """
     root = Path(repo_root)
-    window, facts, kept = await _read(factory, repo_id, root, req)
+    window, facts, key, kept = await _read(factory, repo_id, root, req)
     if facts is None:
         return None
     wanted = bool(facts.rows) and prose_wanted(root)
     task = _start(factory, repo_id, root, req, facts, wanted and not kept)
     if task is not None and await _waited(task, wait):
-        window, facts, kept = await _read(factory, repo_id, root, req)
-        kept = kept or _result(task)
+        window, facts, key, kept = await _read(factory, repo_id, root, req)
+        done = _result(task)
+        # Prose about another set of changes (one landed meanwhile) is not this window's.
+        kept = kept or (done[1] if done and done[0] == key else None)
     if window is None or facts is None:  # the changes were dropped meanwhile
         return None
     out = build_briefing(
         window, facts, rank_components(facts.changes, facts.component_of), req.depth
     )
     out["prose"] = kept
-    out["prose_status"] = _status(task, wanted, kept, bool(facts.pending)) if facts.rows else "none"
+    waiting = bool(facts.pending) or _index_running(root)
+    out["prose_status"] = _status(task, wanted, kept, waiting) if facts.rows else "none"
     return out
+
+
+def _index_running(root: Path) -> bool:
+    from repowise.core.pipeline.commit_health_drain import _run_active
+
+    return _run_active(root)
 
 
 def _start(
     factory: Any, repo_id: str, root: Path, req: Request, facts: WindowFacts, prose: bool
-) -> asyncio.Task[str | None] | None:
+) -> asyncio.Task[_Done] | None:
     """The task reading what is still to read and writing the prose; ``None``
     when nothing is left to do."""
     if not facts.rows or not (facts.pending or prose):

@@ -478,22 +478,12 @@ async def _brief(root: Path, req: object) -> dict | bool | None:
         return await briefing(create_session_factory(session.bind), repo_id, root, req, wait=None)
 
 
-def _signal_text(signals: dict) -> str:
-    names = (
-        ("lines", "production lines"),
-        ("changes", "changes"),
-        ("files_added", "files added"),
-        ("links", "new links"),
-        ("dependencies", "dependency changes"),
-        ("breaking", "public API changes"),
-    )
-    return ", ".join(f"{signals[k]:,} {label}" for k, label in names if signals.get(k))
-
-
 def _theme_lines(themes: list[dict], plain: bool) -> list[str]:
+    from repowise.core.changes.briefing import signals_text
+
     lines = []
     for i, t in enumerate(themes, 1):
-        lines.append(f"{i}. {t['title'] or t['component']}: {_signal_text(t['signals'])}")
+        lines.append(f"{i}. {t['title'] or t['component']}: {signals_text(t['signals'])}")
         for c in t["changes"]:
             # Plain reads the summary's headline where there is one.
             text = (c["headline"] or c["title"]) if plain else c["title"]
@@ -526,7 +516,7 @@ def brief_lines(out: dict) -> list[str]:
     deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
     lines.append(
         f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
-        f" renamed; dependencies {deps}; {len(shape['links'])} new link(s) between components."
+        f" renamed; dependencies {deps}; {shape['links_total']} new link(s) between components."
     )
     lines += _break_lines(out["might_break"])
     if out["other_changes"]:

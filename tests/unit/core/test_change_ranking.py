@@ -93,37 +93,24 @@ def test_the_rank_is_relative_so_one_huge_change_does_not_drown_the_rest():
     assert shares["d"] == 0.0
 
 
-def test_a_kept_checklist_supplies_the_shape():
-    evidence = {
-        "schema_version": 0,
-        "change_id": "pr-1",
-        "revspec": None,
-        "generated_at": "2026-01-01T00:00:00+00:00",
-        "items": [
-            {
-                "kind": "structure",
-                "label": "Shape of the change",
-                "status": "attention",
-                "basis": "measured",
-                "value": {"files": {"added": 1}, "dependencies": None, "links": 0, "api": 1},
-                "details": [
-                    {"kind": "file", "status": "added", "path": "a.py"},
-                    {"kind": "api", "change": "removed", "path": "b.py", "symbol": "f"},
-                    {"kind": "note", "fact": "dependencies", "reason": "could not be read"},
-                ],
-                "source": "git",
-            }
-        ],
-    }
-    from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
+def test_only_production_files_a_change_added_are_new_parts():
+    shape = rk.Shape(
+        files=[
+            {"kind": "file", "status": "added", "path": "src/new.py"},
+            {"kind": "file", "status": "added", "path": "tests/test_new.py"},
+        ]
+    )
+    got = rk.production_shape(shape, {"src/new.py": "production", "tests/test_new.py": "test"})
+    assert [r["path"] for r in got.files] == ["src/new.py"]
+    assert rk.production_shape(None, {}) is None
 
-    evidence["schema_version"] = EVIDENCE_SCHEMA_VERSION
-    shape = rk.kept_shape(SimpleNamespace(evidence_json=json.dumps(evidence)))
-    assert shape is not None
-    assert shape.files == [{"kind": "file", "status": "added", "path": "a.py"}]
-    assert shape.dependencies is None and shape.links == []
-    assert shape.api == [{"kind": "api", "change": "removed", "path": "b.py", "symbol": "f"}]
-    assert rk.kept_shape(SimpleNamespace(evidence_json=None)) is None
+
+def test_a_link_lands_in_the_component_its_ends_belong_to_now():
+    shape = rk.Shape(
+        links=[{"kind": "link", "from_component": "old-web", "to_component": "core", "from": "w.py", "to": "c.py"}]
+    )
+    ranked = rk.rank_components([_change("pr-1", {}, shape=shape)], {"w.py": "web", "c.py": "core"})
+    assert {r.name for r in ranked} == {"web", "core"}
 
 
 def test_structure_is_read_for_the_largest_changes_and_every_manifest_edit(monkeypatch):

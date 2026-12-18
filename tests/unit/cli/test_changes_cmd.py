@@ -415,7 +415,7 @@ def test_brief_prints_themes_shape_and_what_might_break():
                     "changes": [{"id": "pr-7", "title": "feat: ranges", "headline": "Downloads resume"}]}],
         "might_break": [{"change_id": "pr-7", "symbol": "get", "path": "api/routes.py", "change": "removed"}],
         "shape": {"files": {"added": 1, "removed": 0, "renamed": 0}, "files_added": [],
-                  "dependencies": [{"change": "added", "name": "httpx"}], "links": []},
+                  "dependencies": [{"change": "added", "name": "httpx"}], "links": [], "links_total": 0},
         "other_changes": 1,
     }
     lines = brief_lines(out)
