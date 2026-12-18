@@ -274,6 +274,13 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/app/_vendors/client.py", "production"),
         ("src/app/my_vendor/client.py", "production"),
         ("src/app/_vendor.py", "production"),
+        # Lower-case vendor/ at any depth; another spelling needs a library folder below it
+        ("app/vendor/assets/javascripts/select2.js", "vendored"),
+        ("Vendor/AFNetworking/AFHTTPClient.m", "vendored"),
+        ("ios/App/Vendor/SDWebImage/SDImageCache.m", "vendored"),
+        ("src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/Create.cshtml", "production"),
+        ("src/Presentation/Nop.Web/Views/Vendor/Info.cshtml", "production"),
+        ("src/main/java/com/shop/Vendor.java", "production"),
         # A library copied in under its release below a lib/ or libs/ shelf
         ("libs/reveal.js/6.0.1/plugin/notes/notes.js", "vendored"),
         ("media/libs/highlight.js/11.3.1/highlight.js", "vendored"),

@@ -77,11 +77,22 @@ if TYPE_CHECKING:
 # ``integration_test`` is the directory Flutter's integration tests must live in;
 # ``testsuite`` is the one-word suite directory (``gcc/testsuite/``, ``flask/testsuite/``);
 # ``itests`` is the one-word integration suite directory (jbang's scripts its
-# integration tests run, Apache Karaf's and Camel's ``itests/``).
+# integration tests run, Apache Karaf's and Camel's ``itests/``);
+# ``test-d`` is where tsd reads a package's type tests from by default.
 # Ceiling: a product package named ``testsuite`` (a library for running suites)
 # reads as test material too; none seen so far.
 _TEST_DIR_TOKENS: frozenset[str] = frozenset(
-    {"test", "tests", "__tests__", "__test__", "e2e", "integration_test", "testsuite", "itests"}
+    {
+        "test",
+        "tests",
+        "__tests__",
+        "__test__",
+        "e2e",
+        "integration_test",
+        "testsuite",
+        "itests",
+        "test-d",
+    }
 )
 
 # A compound segment (``e2e-tests``, ``pkg_tests``, ``client-e2e``) is a test
