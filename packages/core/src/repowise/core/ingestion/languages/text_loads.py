@@ -51,7 +51,8 @@ _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-
 #: resource: ``<ui:param name="x.js">`` names a parameter.
 #: XML allows no ``<`` in a tag, so each attempt stops at the next one.
 _FACES_TAG_RE = re.compile(rb"""<[\w-]+:(\w+)\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
-_FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*["']([\w./-]+)["']""")
+_FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
+_LITERAL_RESOURCE_RE = re.compile(rb"[\w./-]*")
 _FACES_RESOURCE_EL_RE = re.compile(
     rb"""#\{\s*resource\s*\[\s*['"](?:([\w.-]+):)?([\w./-]+)['"]\s*\]\s*\}"""
 )
@@ -126,7 +127,11 @@ def _faces_resource_scripts(text: bytes) -> Iterator[str]:
     """
     pairs: list[tuple[bytes | None, bytes | None]] = []
     for tag in _FACES_TAG_RE.finditer(text):
-        attrs = dict(_FACES_ATTR_RE.findall(tag.group()))
+        attrs = {
+            key: double + single for key, double, single in _FACES_ATTR_RE.findall(tag.group())
+        }
+        if not all(map(_LITERAL_RESOURCE_RE.fullmatch, attrs.values())):
+            continue  # a computed library or name: which file it is is unknown
         if b"library" in attrs or tag.group(1).endswith(b"Script"):
             pairs.append((attrs.get(b"library"), attrs.get(b"name")))
     pairs += _FACES_RESOURCE_EL_RE.findall(text)

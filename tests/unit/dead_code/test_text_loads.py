@@ -239,6 +239,7 @@ def test_a_faces_page_loads_a_script_from_its_resources(tmp_path: Path, written:
     [
         '<h:outputScript library="vendor" name="progress.js"/>',
         '<ui:param name="progress.js" value="x"/>',
+        '<h:outputScript library="#{skin.library}" name="progress.js"/>',
     ],
 )
 def test_another_library_or_a_parameter_loads_nothing(tmp_path: Path, written: str) -> None:
