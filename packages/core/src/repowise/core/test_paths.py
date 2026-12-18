@@ -109,12 +109,16 @@ _TEST_DIR_HEAD_PAIRS: frozenset[tuple[str, str]] = frozenset(
 # ``ABTests/``, ``PenTests/``) reads as a test tree too; none seen so far.
 _CAMEL_TESTS_HEAD_RE = re.compile(r"[A-Za-z0-9]Tests$")
 
-# Gradle QA builds keep integration suites and the plugins they load in their
-# own projects: ``qa/<project>/src/<source set>/<java|resources|...>``. The full
-# JVM source-set shape is required, so a ``qa/`` package of tooling
-# (``packages/qa/cli/src/main.ts``) stays production.
-_TEST_PROJECT_CONTAINER = "qa"
-_JVM_SOURCE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala", "resources"})
+# Gradle builds keep integration suites and the apps or plugins they load in
+# their own projects, in a folder named for the suite:
+# ``qa/<project>/src/<source set>/<java|resources|...>``, and spring-boot's
+# ``smoke-test/<app>/src/main/java`` sample apps that exist only for that suite.
+# The full JVM source-set shape is required, so a ``qa/`` package of tooling
+# (``packages/qa/cli/src/main.ts``) or a ``smoke-test/src/cli.ts`` stays
+# production. Exact names only: ``assets_smoke_test/`` is an example project.
+_TEST_PROJECT_CONTAINERS: frozenset[str] = frozenset({"qa", "smoke-test", "integration-test"})
+_JVM_CODE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala"})
+_JVM_SOURCE_ROOTS: frozenset[str] = _JVM_CODE_ROOTS | {"resources"}
 
 # GitHub's repository-metadata directory; see ``_classify``.
 _REPO_METADATA_DIR = ".github"
@@ -625,18 +629,38 @@ def _has_test_layout(
     return (
         _in_test_project(segments)
         or _in_test_suite_module(segments)
+        or _in_separated_test_source_set(segments)
         or any(_contains_run(segments, needle) for needle in rules.dir_paths)
         or any(
             _has_wildcard_pair(segments, original, prefix_seg, camel_suffix)
             for prefix_seg, camel_suffix in rules.dir_wildcards
         )
-        or any(seg.endswith(dir_suffixes) for seg in original)
+        or any(_is_test_project_dir(seg, dir_suffixes) for seg in original)
     )
+
+
+def _is_test_project_dir(seg: str, dir_suffixes: tuple[str, ...]) -> bool:
+    """Whether a .NET project folder is named for tests: ``Foo.Tests/``, or a
+    dotted name with a test word that is not last (``Quartz.Tests.Unit/``,
+    ``Akka.Tests.Performance/``, ``Foo.Tests.Shared/``).
+
+    Each word after the first dot must equal a suffix's word in its case, so
+    ``Foo.Testing/`` (a shipped helper library) and ``Foo.Contest/`` stay
+    production, and a lowercase dotted folder (an Eclipse bundle,
+    ``org.foo.tests.model/``) reads only by its last word, as before.
+    """
+    return any(f".{word}" in dir_suffixes for word in seg.split(".")[1:])
+
+
+def is_test_project_dir(segment: str) -> bool:
+    """Whether one directory segment is a .NET test project (``Foo.Tests``,
+    ``Quartz.Tests.Integration``), by the languages' declared suffixes."""
+    return _is_test_project_dir(segment, _conventions().dir_suffixes)
 
 
 def _in_test_project(segments: list[str]) -> bool:
     return any(
-        seg == _TEST_PROJECT_CONTAINER
+        seg in _TEST_PROJECT_CONTAINERS
         and segments[i + 2] == "src"
         and segments[i + 4] in _JVM_SOURCE_ROOTS
         for i, seg in enumerate(segments[:-4])
@@ -647,6 +671,24 @@ def _in_test_suite_module(segments: list[str]) -> bool:
     return any(
         tuple(_words(seg)[-2:]) in _TEST_DIR_HEAD_PAIRS and "src" in segments[i + 1 :]
         for i, seg in enumerate(segments)
+    )
+
+
+def _in_separated_test_source_set(segments: list[str]) -> bool:
+    """``src/integration-test/java``: a Gradle source set whose name ends in the
+    word test, spelt with a separator. The camel form (``src/integrationTest``)
+    is the registry's ``src/*Test`` wildcard. A JVM code root must sit below, so
+    a JS or Python ``src/ab-test/`` feature folder stays production; ``resources``
+    is not one here, because other ecosystems name folders that too, so the
+    set's resources stay production. Ceiling: a production Gradle source set
+    whose name ends in ``test`` (``src/ab-test/java``) reads as test, as
+    ``src/abTest/java`` already does."""
+    return any(
+        segments[i] == "src"
+        and len(words := _words(segments[i + 1])) > 1
+        and words[-1] in ("test", "tests")
+        and segments[i + 2] in _JVM_CODE_ROOTS
+        for i in range(len(segments) - 2)
     )
 
 

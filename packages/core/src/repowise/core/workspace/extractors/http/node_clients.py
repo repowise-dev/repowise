@@ -120,6 +120,7 @@ _LIBRARIES = {lib.package: lib for lib in _LIBRARY_LIST}
 # A library's specifier in quotes, so `ky` is not read out of every word holding it.
 _SPECIFIERS = tuple(f"{q}{package}{q}" for package in _LIBRARIES for q in "'\"")
 _GLOBALS = tuple((g, lib) for lib in _LIBRARY_LIST for g in lib.globals)
+_GLOBAL_NAMES = tuple(g for g, _ in _GLOBALS)
 # Qualifiers a client is called through: its own class, the browser global, Vue.
 _QUALIFIER_RE = re.compile(r"(?:this|window|Vue)\s*\.\s*$")
 
@@ -377,7 +378,7 @@ def _bind_wrapped_clients(content: str, clients: dict[str, _Client]) -> None:
 
 def file_client_names(ctx: ScanContext) -> frozenset[str]:
     """The local names *ctx* can call an HTTP client library or instance through."""
-    if not _should_scan_clients(ctx.content, ctx):
+    if not _should_scan_clients(ctx):
         return frozenset()
     return frozenset(_file_clients(ctx, _imports(ctx.content), file_strings(ctx)).callable)
 
@@ -581,11 +582,16 @@ class FieldScope:
                     settled[name] = text
 
 
-def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
+def _should_scan_clients(ctx: ScanContext) -> bool:
+    """Whether *ctx* can call a client: it names a library, or imports with one exported.
+
+    Read through the file's token memo, so the readers asking per file
+    (client calls, thin wrappers) search the text once.
+    """
     return (
-        any(s in content for s in _SPECIFIERS)
-        or any(name in content for name, _ in _GLOBALS)
-        or (_MOUNT_ANY in ctx.mounts and ("import" in content or "require" in content))
+        ctx.has_any(_SPECIFIERS)
+        or ctx.has_any(_GLOBAL_NAMES)
+        or (_MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")))
     )
 
 
@@ -670,7 +676,7 @@ def _extract_client_call_contract(
 def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     """Consumer contracts for the library and instance calls in *ctx*, and the names read."""
     content = ctx.content
-    if not _should_scan_clients(content, ctx):
+    if not _should_scan_clients(ctx):
         return [], frozenset()
     strings = file_strings(ctx)
     if strings is None:

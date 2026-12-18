@@ -315,6 +315,15 @@ def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
     return generated if _holds_changes(repo_path, (":(exclude).repowise", *ours)) else None
 
 
+def _untracked_counts(path: str) -> bool:
+    """Whether an untracked *path* is a change: source, or a managed file.
+
+    A managed file (``.vscode/mcp.json``) is not source, but the user's own
+    entry in it is their change. The callers leave repowise-only ones out.
+    """
+    return is_candidate_source_path(path) or path in MANAGED_FILES
+
+
 def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     """Whether *pathspecs* hold a change the uncommitted-change score would read.
 
@@ -328,10 +337,7 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     if not status.strip():
         return False
     for line in status.splitlines():
-        path = line[3:].strip()
-        # A managed file (.vscode/mcp.json) is not source, but the user's own
-        # entry in it is their change; the caller drops repowise-only ones.
-        if line.startswith("??") and (is_candidate_source_path(path) or path in MANAGED_FILES):
+        if line.startswith("??") and _untracked_counts(line[3:].strip()):
             return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
@@ -360,7 +366,7 @@ def extract_worktree_features(
     root = _git(["rev-parse", "--show-toplevel"], repo_path, check=False).strip() or repo_path
     numstat = _git(["diff", "--numstat", "HEAD"], root, check=False)
     untracked = untracked_diffs(root, exclude_patterns)
-    untracked = {p: d for p, d in untracked.items() if is_candidate_source_path(p)}
+    untracked = {p: d for p, d in untracked.items() if _untracked_counts(p)}
     rows = [f"{len(diff.new_lines)}\t0\t{path}" for path, diff in untracked.items()]
     if rows:
         numstat = numstat.rstrip("\n") + "\n" + "\n".join(rows)

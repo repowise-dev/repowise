@@ -108,8 +108,18 @@ key, MCP returns `error: "no_provider"`.
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
 
+Not every type applies to every language. Extract Class needs classes, so Go,
+C and COBOL get none, and C and COBOL have no methods for Move Method to move. Split File moves a file's top-level
+symbols into new files, so it seldom applies where a file holds one type (most
+Java, C# and Apex files), which routes to Extract Class instead, and never to a
+COBOL program, whose paragraphs share one WORKING-STORAGE and run through
+`PERFORM ... THRU`. A COBOL program gets Extract Paragraph (an Extract Method
+plan) and Extract Helper.
+
 Each detector reports nothing when a signal it needs is missing, so a gap means
-"no suggestion", never a guessed one. The same commit gives the same plans and
+"no suggestion", never a guessed one. The per-file detectors skip a file whose
+code origin is vendored or generated: a copied library changes upstream, and
+generated code changes in its generator's input. The same commit gives the same plans and
 the same ids.
 
 ### Plans and opportunities

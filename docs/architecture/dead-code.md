@@ -152,10 +152,19 @@ only at `>= 0.7` with no risk factor.
   live.
 - **C#**: a file a .NET reference assembly (`ref/*.cs`) lists is never
   reported; packaged projects are held at `0.30` by `published_api.py`.
-- **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): an
-  EF Core migration or model snapshot (a `Migration` or `ModelSnapshot`
-  subclass in a file that imports EF's namespace, alone in its file) is never
-  reported, because the migrator finds it in its assembly.
+- **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
+  Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
+  class carrying an attribute the repository declares and its own generator looks up by name
+  (`ForAttributeWithMetadataName("Ns.FooAttribute")`), an
+  Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
+  `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
+  imports the platform namespace), a PowerShell `[Cmdlet]`, an MSBuild
+  task a project file's `<UsingTask TaskName>` names, a class a project
+  property named for a type (`...TypeName`) names by its full name, and an EF
+  Core migration or model snapshot (a `Migration` or `ModelSnapshot` subclass
+  in a file that imports EF's namespace, which the migrator finds in its
+  assembly), are never reported when every top-level type of their file is one
+  of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
@@ -330,11 +339,14 @@ The code decides. Read the named modules when a list here disagrees.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
-- **Published libraries** (held at `0.30`). A packed .NET project or one with
-  a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
+- **Published libraries** (held at `0.30`). A packed .NET project (one that
+  opts into packing, or a library a CI workflow or root build script runs
+  `dotnet pack` on, by name or through the solution it names) or one with a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
   that builds no program (not its `main` or `internal/` packages), a Rust
   crate with a library target and no `publish = false`, a Maven or Gradle
-  module that deploys (not a war, Spring Boot or `application` module), a
+  module that deploys (not a war, Spring Boot or `application` module), also
+  through a `buildSrc` or `build-logic` convention plugin that applies
+  `maven-publish`, a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules), a `package.json` that is not `private` and names an
   entry, and a C/C++ library a CMake `install(TARGETS)` installs.
