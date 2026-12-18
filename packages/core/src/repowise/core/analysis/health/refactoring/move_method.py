@@ -281,11 +281,14 @@ def _uses_own_state(classes: list[Any], parent: str, name: str, line: int | None
 
 
 def _binds_method(cls: Any, name: str) -> bool:
-    """Whether *cls* holds method *name* in place: a contract impl, a method
-    that uses an instance field of the class (an injected repository or
+    """Whether *cls* holds method *name* in place: a contract impl, a
+    constructor, a method that uses an instance field of the class (an injected repository or
     client, read by bare name in Java), or a cohesion component with fields or
     outside calls that contains it."""
     if getattr(cls, "contract_impl", False):
+        return True
+    # A constructor builds this class: it never moves, whatever it reads.
+    if any(m.name == name and m.is_constructor for m in getattr(cls, "methods", ())):
         return True
     # ``getattr``: a walk cached before the field existed reads as no signal.
     # Ceiling: only languages with class analysis fill it (Go emits no classes,

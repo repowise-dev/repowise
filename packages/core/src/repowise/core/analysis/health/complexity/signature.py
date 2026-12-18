@@ -165,7 +165,8 @@ def is_constructor(fn_node: Node, name: str, lmap: LanguageNodeMap) -> bool:
     if sig is not None and sig.type in lmap.ctor_kinds:
         return True
     parts = name.split("::")
-    if len(parts) >= 2 and parts[-1] == parts[-2]:
+    # ``C<T>::C`` is a class template's out-of-line constructor.
+    if len(parts) >= 2 and parts[-1] == parts[-2].split("<", 1)[0]:
         return True
     return name == _enclosing_type_name(fn_node)
 

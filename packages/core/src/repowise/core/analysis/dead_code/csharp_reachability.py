@@ -52,6 +52,7 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
 from ...ingestion.type_names import bare_type_name
 from .constants import VIEW_COMMENT, VIEW_SUFFIXES, never_flag_match
 from .csharp_scans import TAG_HELPER_CONTRACT, read_scans
@@ -67,7 +68,7 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 #: A string literal (kept, so a ``//`` in a URL is not a comment) or a comment.
 #: Verbatim and raw strings are not lexed; a quote inside one can leave a later
 #: comment on the same line unblanked, which only costs a finding.
-_STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*(?:.*?\*/|.*)|//[^\n]*', re.DOTALL)
+_STRING_OR_COMMENT = re.compile(STRING_OR_COMMENT_PATTERN.encode(), re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
 #: An ending a use leaves off: ``[NotNullWhen(...)]`` names
