@@ -572,8 +572,8 @@ async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
 
     Returns True if deleted, False if not found.
 
-    NOTE: The caller should clean up the FTS index *before* calling this,
-    since the CASCADE will delete Page rows and we lose the page IDs.
+    Collect page IDs before the cascade and remove any separate search
+    entries after the caller commits the deletion.
 
     ``PageVersion`` is swept explicitly first. Its ``page_id`` foreign key is
     declared without ``ondelete="CASCADE"``, so the cascade that removes the
