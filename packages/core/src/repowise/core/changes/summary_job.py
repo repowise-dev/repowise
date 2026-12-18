@@ -5,7 +5,12 @@ update has committed. It waits until no update or init runs, holds the per-repo
 summary lock, summarises the newest changes that have no summary, and exits. An
 update that starts meanwhile wins the store: the run stops writing and the
 update starts the next one, which picks up what is left. Bounded: one run per
-repo, and a run exits after :data:`RUN_SECONDS` whatever it is doing.
+repo, it waits at most :data:`WAIT_SECONDS` for the index, and once it starts
+calling the model it exits after :data:`RUN_SECONDS` whatever it is doing. The
+cap starts after the wait on purpose: the run is spawned while its own update
+still holds the lock, and that update's later steps (page generation among
+them) can outlast the cap. Holding the summary lock while waiting blocks no
+one, since any other run would wait on the same index.
 
 Run as ``python -m repowise.core.changes.summary_job <repo_path> <repo_id>``.
 """
@@ -27,7 +32,8 @@ BACKGROUND_ENV = "REPOWISE_CHANGE_SUMMARIES_BACKGROUND"
 WAIT_SECONDS = 1800.0
 POLL_SECONDS = 2.0
 
-#: Past this a run exits wherever it is; kept summaries stay kept.
+#: Past this, counted from the end of the wait, a run exits wherever it is;
+#: kept summaries stay kept.
 RUN_SECONDS = 900.0
 
 #: A reader that finds changes without a summary starts a run at most this
