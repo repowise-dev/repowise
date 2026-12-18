@@ -124,6 +124,9 @@ export function formatCost(usd: number): string {
 
 export type RelativeTimeUnit = "now" | "s" | "m" | "h" | "d" | "w" | "mo" | "y";
 
+/** A mean Gregorian month, for the "mo" bucket. */
+const DAYS_PER_MONTH = 30.44;
+
 /** The bucket `formatRelativeTime` picks, for hosts that word it themselves. */
 export function relativeTimeParts(date: string | Date): { unit: RelativeTimeUnit; value: number } {
   const d = parseDate(date);
@@ -134,7 +137,6 @@ export function relativeTimeParts(date: string | Date): { unit: RelativeTimeUnit
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
   const weeks = Math.floor(days / 7);
-  const months = Math.floor(days / 30);
 
   if (seconds < 10) return { unit: "now", value: 0 };
   if (seconds < 60) return { unit: "s", value: seconds };
@@ -142,8 +144,10 @@ export function relativeTimeParts(date: string | Date): { unit: RelativeTimeUnit
   if (hours < 24) return { unit: "h", value: hours };
   if (days < 7) return { unit: "d", value: days };
   if (weeks < 5) return { unit: "w", value: weeks };
-  if (months < 12) return { unit: "mo", value: months };
-  return { unit: "y", value: Math.floor(months / 12) };
+  // Months and years round to the nearer one: flooring called 54 days "1mo"
+  // where a day count beside it said 54d. Capped so 360 days is not "12mo".
+  if (days < 365) return { unit: "mo", value: Math.min(11, Math.round(days / DAYS_PER_MONTH)) };
+  return { unit: "y", value: Math.max(1, Math.round(days / 365)) };
 }
 
 /** Wording per bucket, `{value}` standing for the count. Plain strings, so a
