@@ -45,41 +45,20 @@ async def apply_adr_presence(
     session: Any, repository_id: str, repo_path: Path | str | None
 ) -> dict[str, int]:
     """Follow renamed ADRs, retire deleted ones, restore ones that came back. Idempotent."""
-    from sqlalchemy import select
-
     from repowise.core.persistence.crud.authority import deprecation_notes
-    from repowise.core.persistence.models import DecisionRecord
 
     result = {"moved": 0, "removed": 0, "restored": 0}
     if not repo_path or not Path(repo_path).exists():
         return result
-    query = select(DecisionRecord).where(
-        DecisionRecord.repository_id == repository_id,
-        DecisionRecord.source == "adr",
-        DecisionRecord.evidence_file.is_not(None),
-        DecisionRecord.status.not_in(("dismissed", "superseded")),
-    )
-    records = list((await session.execute(query)).scalars().all())
+    records = await _adr_records(session, repository_id)
     # Git is asked nothing on a store without ADR records.
-    if not records or is_shallow(str(repo_path)):
-        return result
-    # Only a live record's missing file pays for the rename walk: a retired one
-    # whose file is still gone would otherwise pay it on every run.
-    live = [[rec.evidence_file] for rec in records if rec.status != "deprecated"]
-    tree = _head_tree(Path(repo_path), live)
+    tree = _tree_for(Path(repo_path), records) if records else None
     if tree is None:
         return result
-    deprecated = [rec.id for rec in records if rec.status == "deprecated"]
-    notes = await deprecation_notes(session, deprecated)
+    notes = await deprecation_notes(session, [r.id for r in records if r.status == "deprecated"])
 
     for rec in records:
-        if rec.status == "deprecated":
-            back = tree.current(rec.evidence_file)
-            if back is not None and notes.get(rec.id, "").startswith(REMOVED_FROM_TREE):
-                await _restore(session, rec, back)
-                result["restored"] += 1
-            continue
-        outcome = await _follow_or_retire(session, rec, tree, repo_path)
+        outcome = await _judge(session, rec, tree, notes.get(rec.id, ""), repo_path)
         if outcome:
             result[outcome] += 1
 
@@ -87,6 +66,44 @@ async def apply_adr_presence(
         await session.flush()
         logger.info("decisions.adr_presence", **result)
     return result
+
+
+def _tree_for(root: Path, records: list[Any]) -> HeadTree | None:
+    """HEAD's tree for *records*, or None on a shallow clone or a git failure."""
+    if is_shallow(str(root)):
+        return None
+    # Only a live record's missing file pays for the rename walk: a retired one
+    # whose file is still gone would otherwise pay it on every run.
+    return _head_tree(root, [[r.evidence_file] for r in records if r.status != "deprecated"])
+
+
+async def _adr_records(session: Any, repository_id: str) -> list[Any]:
+    """ADR records this pass may move, retire or restore: not dismissed or superseded."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import DecisionRecord
+
+    query = select(DecisionRecord).where(
+        DecisionRecord.repository_id == repository_id,
+        DecisionRecord.source == "adr",
+        DecisionRecord.evidence_file.is_not(None),
+        DecisionRecord.status.not_in(("dismissed", "superseded")),
+    )
+    return list((await session.execute(query)).scalars().all())
+
+
+async def _judge(
+    session: Any, rec: Any, tree: HeadTree, note: str, repo_path: Path | str
+) -> str | None:
+    """What happened to *rec*'s file: ``moved``, ``removed``, ``restored`` or None."""
+    if rec.status != "deprecated":
+        return await _follow_or_retire(session, rec, tree, repo_path)
+    # A deprecation somebody else wrote is theirs to undo.
+    back = tree.current(rec.evidence_file)
+    if back is None or not note.startswith(REMOVED_FROM_TREE):
+        return None
+    await _restore(session, rec, back)
+    return "restored"
 
 
 async def _follow_or_retire(

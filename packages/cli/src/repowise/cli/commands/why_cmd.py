@@ -365,6 +365,13 @@ def _only_points_at_history(payload: dict) -> bool:
     )
 
 
+def _state(decision: dict) -> str:
+    """A removed ADR's record says when its file left; any other says its status."""
+    if decision.get("removed"):
+        return f"removed {decision['removed']}"
+    return decision.get("status", "")
+
+
 def _render(projected: dict) -> None:
     from rich.table import Table
 
@@ -391,8 +398,7 @@ def _render(projected: dict) -> None:
     if decisions:
         console.print("\n[bold]Decisions[/bold]")
         for d in decisions:
-            state = f"removed {d['removed']}" if d.get("removed") else d.get("status", "")
-            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({state})[/dim]")
+            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({_state(d)})[/dim]")
             if d.get("decision"):
                 console.print(f"    {d['decision']}")
             if d.get("rationale"):
