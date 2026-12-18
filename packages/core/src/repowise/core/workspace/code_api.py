@@ -809,7 +809,7 @@ def build_code_surface(
                     confidence=origin_confidence(_ORIGIN),
                     origin=_ORIGIN,
                     line=call.line,
-                    # The method or class that holds the call, so a link names it.
+                    # So a link names the function that holds the call.
                     symbol_id=call.caller_symbol_id,
                     meta={
                         "package": package.name,

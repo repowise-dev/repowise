@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from repowise.core.workspace.contracts import (
     Contract,
     ContractLink,
+    consumer_caller_key,
     normalize_contract_id,
     same_service,
 )
@@ -113,8 +114,7 @@ class MatchState:
             normalize_contract_id(consumer.contract_id),
             consumer.repo,
             consumer.file_path,
-            # Two functions of a file that call one export are two links.
-            (consumer.symbol_id or "") if consumer.contract_type == "code" else "",
+            consumer_caller_key(consumer.contract_type, consumer.symbol_id),
             provider.repo,
             provider.file_path,
             normalize_contract_id(provider.contract_id) if via_alias else "",

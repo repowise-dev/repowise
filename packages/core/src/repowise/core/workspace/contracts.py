@@ -286,6 +286,16 @@ class ContractLink:
         )
 
 
+def consumer_caller_key(contract_type: str, symbol_id: str | None) -> str:
+    """The part of a consumer's key that names its calling function.
+
+    A ``code`` consumer is one per function that holds the call, so two
+    functions of one file are two consumers. Every other contract type is one
+    per file, so its part is empty.
+    """
+    return (symbol_id or "") if contract_type == "code" else ""
+
+
 @dataclass
 class ContractStore:
     """Top-level container for contract data, serialized to JSON."""

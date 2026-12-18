@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger("repowise.workspace.repo_index")
 
-#: Declare no method (their Javadoc).
+#: These interfaces declare no method (their Javadoc), so they hide no overload.
 _MARKER_SUPERTYPES = frozenset({"java.io.Serializable", "java.lang.Cloneable"})
 
 # Node-id prefix ingestion gives an import target it could not resolve inside
