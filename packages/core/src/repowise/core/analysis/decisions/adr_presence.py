@@ -16,21 +16,28 @@ window would look like a deletion.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import structlog
 
-from repowise.core.analysis.decisions.head_artifacts import HeadTree, _head_tree
+from repowise.core.analysis.decisions.head_artifacts import HeadTree, _history_renames
 from repowise.core.analysis.decisions.reverts import _git_out
-from repowise.core.git_refs import is_shallow
+from repowise.core.git_refs import is_shallow, tracked_paths_at
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["REMOVED_FROM_TREE", "apply_adr_presence", "removed_label"]
+__all__ = ["REMOVED_FROM_TREE", "apply_adr_presence", "removed_here", "removed_label"]
 
 #: How the reason of a retirement written here starts. Readers key on it.
 REMOVED_FROM_TREE = "removed from the tree"
+
+
+def removed_here(note: tuple[str, str]) -> bool:
+    """Whether a ``(reason, signer kind)`` deprecation is this pass's: file-signed, labelled."""
+    reason, kind = note
+    return kind == "import" and reason.startswith(REMOVED_FROM_TREE)
 
 
 def removed_label(repo_path: Path | str, path: str) -> str:
@@ -57,7 +64,7 @@ async def apply_adr_presence(
     notes = await deprecation_notes(session, [r.id for r in records if r.status == "deprecated"])
 
     for rec in records:
-        outcome = await _judge(session, rec, tree, notes.get(rec.id, ""), repo_path)
+        outcome = await _judge(session, rec, tree, notes.get(rec.id, ("", "")), repo_path)
         if outcome:
             result[outcome] += 1
 
@@ -71,9 +78,17 @@ def _tree_for(root: Path, records: list[Any]) -> HeadTree | None:
     """HEAD's tree for *records*, or None on a shallow clone or a git failure."""
     if is_shallow(str(root)):
         return None
+    tracked = tracked_paths_at(str(root), "HEAD")  # the commit, not the index
+    if not tracked:
+        return None  # an empty answer is a git failure more often than an empty tree
+    tree = HeadTree(tracked, root=root)
     # Only a live record's missing file pays for the rename walk: a retired one
     # whose file is still gone would otherwise pay it on every run.
-    return _head_tree(root, [[r.evidence_file] for r in records if r.status != "deprecated"])
+    if all(tree.current(r.evidence_file) for r in records if r.status != "deprecated"):
+        return tree
+    renames = _history_renames(str(root))
+    # Without renames a moved ADR would read as deleted.
+    return None if renames is None else HeadTree(tracked, renames, root)
 
 
 async def _adr_records(session: Any, repository_id: str) -> list[Any]:
@@ -92,14 +107,15 @@ async def _adr_records(session: Any, repository_id: str) -> list[Any]:
 
 
 async def _judge(
-    session: Any, rec: Any, tree: HeadTree, note: str, repo_path: Path | str
+    session: Any, rec: Any, tree: HeadTree, note: tuple[str, str], repo_path: Path | str
 ) -> str | None:
     """What happened to *rec*'s file: ``moved``, ``removed``, ``restored`` or None."""
     if rec.status != "deprecated":
         return await _follow_or_retire(session, rec, tree, repo_path)
-    # A deprecation somebody else wrote is theirs to undo.
-    back = tree.current(rec.evidence_file)
-    if back is None or not note.startswith(REMOVED_FROM_TREE):
+    # A deprecation somebody else wrote is theirs to undo, and only a committed
+    # file signs: an uncommitted one is one machine's copy.
+    back = tree.current(rec.evidence_file, committed=True)
+    if back is None or not removed_here(note):
         return None
     return "restored" if await _restore(session, rec, back) else None
 
@@ -111,6 +127,7 @@ async def _follow_or_retire(
     from repowise.core.persistence.crud.authority import (
         AcceptanceRefusedError,
         deprecate_decision,
+        recent_authority,
     )
 
     old = rec.evidence_file
@@ -119,18 +136,38 @@ async def _follow_or_retire(
         return None
     if new is not None:
         return "moved" if await _move_evidence(session, rec, old, new) else None
+    reason = removed_label(repo_path, tree.last_name(old))
+    rows = await recent_authority(session, rec.id, limit=1)
     try:
-        await deprecate_decision(
-            session,
-            rec,
-            reason=removed_label(repo_path, old),
-            artifact=old,
-            kind="import",
-        )
+        if rows:
+            # The scope and evidence it was accepted on, so a record whose own
+            # scope was pruned since can still be withdrawn.
+            await _log(session, rec, rows[0], "deprecated", "dismissed", old, reason)
+        else:
+            await deprecate_decision(session, rec, reason=reason, artifact=old, kind="import")
     except AcceptanceRefusedError:
         # Pinned: a person holds it as law, and only a person retires it.
         return None
     return "removed"
+
+
+async def _log(
+    session: Any, rec: Any, basis: Any, action: str, currency: str, path: str, note: str
+) -> None:
+    """Append *action* for *rec*, signed by *path*, on the scope *basis* was accepted on."""
+    from repowise.core.persistence.crud.authority import record_acceptance
+
+    await record_acceptance(
+        session,
+        rec,
+        action=action,
+        currency=currency,
+        artifact=path,
+        kind="import",
+        note=note,
+        scope=json.loads(basis.scope_json or "[]") or None,
+        evidence=json.loads(basis.evidence_json or "[]") or None,
+    )
 
 
 async def _move_evidence(session: Any, rec: Any, old: str, new: str) -> bool:
@@ -179,12 +216,13 @@ async def _move_evidence(session: Any, rec: Any, old: str, new: str) -> bool:
 async def _restore(session: Any, rec: Any, path: str) -> bool:
     """Undo this pass's retirement of *rec*, whose file is back at *path*.
 
-    False when it could not: the path is taken, or the log refused the grant.
+    A decision is put back in force only when it was in force (``active``) right
+    before the file left; one that was under review stays retired for a person.
+    False when nothing was restored.
     """
     from repowise.core.persistence.crud.authority import (
         AcceptanceRefusedError,
-        is_accepted,
-        record_acceptance,
+        recent_authority,
     )
     from repowise.core.persistence.decision_graph import sync_links_from_record
     from repowise.core.persistence.models import DecisionCandidateMeta
@@ -193,18 +231,14 @@ async def _restore(session: Any, rec: Any, path: str) -> bool:
         session, rec, rec.evidence_file, path
     ):
         return False
-    if await is_accepted(session, rec.id):
-        # The tracked file granted it once and is back to grant it again.
+    rows = await recent_authority(session, rec.id, limit=2)
+    if rows:
+        before = rows[1] if len(rows) > 1 else None
+        if before is None or before.currency != "active":
+            return False
+        note = "accepted by a tracked decision record back in the tree"
         try:
-            await record_acceptance(
-                session,
-                rec,
-                action="accepted",
-                currency="active",
-                artifact=path,
-                kind="import",
-                note="accepted by a tracked decision record back in the tree",
-            )
+            await _log(session, rec, before, "accepted", "active", path, note)
         except AcceptanceRefusedError:
             return False
         return True

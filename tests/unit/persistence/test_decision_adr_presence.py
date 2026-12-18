@@ -100,7 +100,7 @@ async def test_deleting_one_adr_among_several_retires_only_its_record(async_sess
     assert cache.status == "deprecated"
     assert queue.status == auth.status == "proposed"
     notes = await deprecation_notes(async_session, [cache.id])
-    assert notes[cache.id] == f"{REMOVED_FROM_TREE} in {sha[:12]} on {day}"
+    assert notes[cache.id] == (f"{REMOVED_FROM_TREE} in {sha[:12]} on {day}", "import")
     # Out of the review queue as well as out of force; the id is unchanged.
     assert cache.evidence_file == _ADRS[1]
     # Idempotent.
@@ -270,3 +270,64 @@ async def test_a_rename_onto_a_path_a_same_titled_record_holds_moves_nothing(
 
     assert result["moved"] == 0
     assert auth.evidence_file == _ADRS[2]
+
+
+async def test_an_uncommitted_copy_does_not_restore_authority(async_session, repo_root):
+    repo, (queue, _cache, _auth) = await _three_adrs(async_session)
+    await accept(async_session, queue.id)
+    _git(repo_root, "rm", "-q", _ADRS[0])
+    _git(repo_root, "commit", "-q", "-m", "drop the queue ADR")
+    await apply_adr_presence(async_session, repo.id, str(repo_root))
+    _write(repo_root, _ADRS[0], "queue")  # back on disk, never committed
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    assert result["restored"] == 0
+    assert await current_currency(async_session, queue) == "dismissed"
+
+
+async def test_a_decision_under_review_when_removed_is_not_restored_to_force(
+    async_session, repo_root
+):
+    from repowise.core.persistence.crud.authority import return_to_review
+
+    repo, (queue, _cache, _auth) = await _three_adrs(async_session)
+    await accept(async_session, queue.id)
+    await return_to_review(async_session, queue, accepter="tester")
+    _git(repo_root, "rm", "-q", _ADRS[0])
+    _git(repo_root, "commit", "-q", "-m", "drop the queue ADR")
+    await apply_adr_presence(async_session, repo.id, str(repo_root))
+    _git(repo_root, "revert", "--no-edit", "HEAD")
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    assert result["restored"] == 0
+    assert await current_currency(async_session, queue) == "dismissed"
+
+
+async def test_a_root_adr_moved_into_a_folder_is_followed(async_session, repo_root):
+    repo = await insert_repo(async_session)
+    _write(repo_root, "ADR.md", "root")
+    _git(repo_root, "add", "-A")
+    _git(repo_root, "commit", "-q", "-m", "a root ADR")
+    rec = await _adr(async_session, repo.id, "ADR.md")
+    _git(repo_root, "mv", "ADR.md", "docs/ADR.md")
+    _git(repo_root, "commit", "-q", "-m", "move it into docs")
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    assert result["moved"] == 1 and rec.evidence_file == "docs/ADR.md"
+
+
+async def test_the_label_names_the_commit_that_deleted_the_last_name(async_session, repo_root):
+    repo, (queue, _cache, _auth) = await _three_adrs(async_session)
+    _git(repo_root, "mv", _ADRS[0], "docs/adr/0001-queues.md")
+    _git(repo_root, "commit", "-q", "-m", "rename the queue ADR")
+    _git(repo_root, "rm", "-q", "docs/adr/0001-queues.md")
+    _git(repo_root, "commit", "-q", "-m", "drop the queue ADR")
+    deleting = _git(repo_root, "rev-parse", "HEAD")
+
+    await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    notes = await deprecation_notes(async_session, [queue.id])
+    assert deleting[:12] in notes[queue.id][0]

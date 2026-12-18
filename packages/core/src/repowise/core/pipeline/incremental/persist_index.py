@@ -659,7 +659,8 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         range_scoped=True,
     ),
     Step("Decision purge", purge_retired_decisions),
-    Step("ADR file check", follow_adr_files, when=_files_came_or_went),
+    # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
+    Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
     Step("Document sections persist", persist_document_sections, guarded=False),

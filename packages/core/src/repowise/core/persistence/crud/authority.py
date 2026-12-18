@@ -1350,32 +1350,50 @@ async def deprecate_decision(
     await sync_links_from_record(session, record)
 
 
-async def deprecation_notes(session: AsyncSession, decision_ids: Iterable[str]) -> dict[str, str]:
-    """The reason :func:`deprecate_decision` recorded for each id that has one.
+async def deprecation_notes(
+    session: AsyncSession, decision_ids: Iterable[str]
+) -> dict[str, tuple[str, str]]:
+    """``(reason, signer kind)`` of the deprecation each id last had.
 
-    A decision's is on its latest ``deprecated`` log row, a candidate's on its
-    review row; the log wins when both exist, since only a decision has one.
-    The latest row counts even when its note is empty: a later deprecation
+    A decision's is its latest ``deprecated`` log row, a candidate's its review
+    row; the log wins when both exist, since only a decision has one. The
+    latest row counts even when its reason is empty: a later deprecation
     without a reason still replaces the earlier one's.
     """
     ids = list(dict.fromkeys(decision_ids))
     if not ids:
         return {}
     meta = await session.execute(
-        select(DecisionCandidateMeta.decision_id, DecisionCandidateMeta.dismissed_reason).where(
-            DecisionCandidateMeta.decision_id.in_(ids), DecisionCandidateMeta.dismissed_reason != ""
-        )
+        select(
+            DecisionCandidateMeta.decision_id,
+            DecisionCandidateMeta.dismissed_reason,
+            DecisionCandidateMeta.dismissed_by_kind,
+        ).where(DecisionCandidateMeta.decision_id.in_(ids))
     )
-    notes = dict(meta.all())
+    notes = {did: (reason or "", kind or "") for did, reason, kind in meta.all()}
     a = acceptances()
     logged = await session.execute(
-        select(a.decision_id, a.note)
+        select(a.decision_id, a.note, a.accepter_kind)
         .where(a.decision_id.in_(ids), a.action == "deprecated")
         .order_by(a.seq)
     )
     # Ascending, so each id ends on its latest deprecation.
-    notes.update(dict(logged.all()))
+    notes.update({did: (note, kind) for did, note, kind in logged.all()})
     return notes
+
+
+async def recent_authority(
+    session: AsyncSession, decision_id: str, limit: int = 2
+) -> list[DecisionAcceptance]:
+    """*decision_id*'s latest authority rows, newest first; marks are skipped."""
+    a = acceptances()
+    result = await session.execute(
+        select(a)
+        .where(a.decision_id == decision_id, _authority_row(a))
+        .order_by(a.seq.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
 
 
 async def list_candidates(

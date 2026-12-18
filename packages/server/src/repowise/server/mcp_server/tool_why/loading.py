@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import func, or_, select
 
-from repowise.core.analysis.decisions.adr_presence import REMOVED_FROM_TREE
+from repowise.core.analysis.decisions.adr_presence import removed_here
 from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionEvidence, GitMetadata, GraphNode, WikiSymbol
@@ -252,9 +252,9 @@ async def _label_removed_adrs(session: Any, result: dict[str, Any], records: lis
     if not retired:
         return
     notes = {
-        did: note.removeprefix("removed ")
+        did: note[0].removeprefix("removed ")
         for did, note in (await deprecation_notes(session, retired)).items()
-        if note.startswith(REMOVED_FROM_TREE)
+        if removed_here(note)
     }
 
     def visit(value: object) -> None:
