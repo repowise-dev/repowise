@@ -411,6 +411,10 @@ def test_heat_map_uses_hours_when_sized_and_components_for_one_repo():
     doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
     for i, pkg in enumerate(doc["packages"]):
         pkg["effort"]["hours"] = [i + 1.0, i + 2.0, i + 4.0]
+    held = {u for p in doc["packages"] for u in p["units"]}
+    for unit in doc["units"]:
+        if unit["id"] in held:
+            unit["effort"] = {"hours": [1.0, 1.0, 1.0]}
     hm = heat_map(doc)
     assert hm["by"] == "component" and hm["measure"] == "hours"
     assert hm["rows"] == ["loans", "payments"]
@@ -490,3 +494,34 @@ async def test_a_language_with_a_test_convention_keeps_its_figures(ctx):
 
     assert await not_analysed(ctx, "dead_code") is None
     assert (await portfolio_row(ctx))["test_reach"]["basis"] != "unresolved"
+
+
+def test_heat_map_counts_size_points_when_any_unit_has_no_hours():
+    doc = _fixture()
+    doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
+    for pkg in doc["packages"]:
+        pkg["effort"]["hours"] = [1.0, 2.0, 3.0]  # package hours over units with none
+    assert heat_map(doc)["measure"] == "size_points"
+
+
+def test_the_summary_names_the_heat_maps_largest_row_and_the_largest_component():
+    from repowise.core.report.remediation.render import render_markdown
+
+    doc = _fixture()
+    doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
+    by_id = {p["id"]: p for p in doc["packages"]}
+    outside = ("wp-lending-loans-tests", "wp-lending-loans-complexity")
+    for pid in outside:
+        by_id[pid]["component"] = None
+    for unit in doc["units"]:
+        if any(unit["id"] in by_id[pid]["units"] for pid in outside):
+            unit["component"] = None
+    by_id["wp-lending-loans-dead-code"]["effort"]["size_points"] = 2
+    hm = heat_map(doc)
+    assert (
+        sum(hm["cells"]["code outside any component"][t]["value"] for t in ("tests", "complexity"))
+        == 6
+    )
+    text = render_markdown(doc)
+    assert "67% of the effort in size points sits in code outside any component." in text
+    assert "The largest named component is loans, at 22%." in text

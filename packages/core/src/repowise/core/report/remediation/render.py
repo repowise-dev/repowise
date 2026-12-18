@@ -190,21 +190,22 @@ class _Doc:
         return sum(share * n for share, n in rows) / nloc if nloc else None
 
     def weakest(self) -> tuple[Mapping[str, Any], float] | None:
-        """The open package holding the lowest file health, and that health.
+        """The open unit on the file with the lowest health, and that health.
 
-        A tie goes to the package with the most bug-fix commits in 90 days.
+        A tie goes to the unit with the most bug-fix commits in 90 days, then
+        to the earlier work package.
         """
         ranked = []
         for pkg in self.open:
-            facts = [self.units[u]["facts"].get("extra") or {} for u in pkg["units"]]
-            health = [f["file_health"] for f in facts if f.get("file_health") is not None]
-            if health:
-                fixes = max(f.get("fix_commits_90d") or 0 for f in facts)
-                ranked.append((min(health), -fixes, self.labels[pkg["id"]], pkg))
+            for uid in pkg["units"]:
+                extra = self.units[uid]["facts"].get("extra") or {}
+                if extra.get("file_health") is not None:
+                    fixes = extra.get("fix_commits_90d") or 0
+                    ranked.append((extra["file_health"], -fixes, self.labels[pkg["id"]], uid))
         if not ranked:
             return None
-        low = min(ranked, key=lambda r: r[:3])
-        return low[3], low[0]
+        low = min(ranked)
+        return self.units[low[3]], low[0]
 
     def label(self, package_id: str) -> str:
         return self.labels.get(package_id, package_id)
@@ -242,66 +243,60 @@ def _cover(doc: _Doc) -> list[str]:
     ]
 
 
-def _risk_count(count: int, unknown: int, total: int, word: str, many: str) -> str:
-    """``3 reached advisories``, saying where nothing was there to check."""
-    if unknown == total:  # no repository was read, or none had evidence
-        return f"{many} not checked"
-    text = _plural(count, word, many)
-    return f"{text}, not checked in {unknown} of {total} repositories" if unknown else text
+#: The executive summary's risk columns: key, heading, and what it counts.
+_RISK_COLUMNS = (
+    ("live_secrets", "Live secrets", "provider keys in the working tree"),
+    ("reached_advisories", "Reached advisories", "known vulnerabilities the code calls or imports"),
+    (
+        "at_risk_hotspots_fixed",
+        "At-risk hotspots",
+        "often changed, health below 4, a bug fix in 6 months",
+    ),
+)
 
 
-def _critical_cells(doc: _Doc) -> tuple[str, str, str]:
-    """The critical risk and hotspot headline numbers, and what the first one counts.
+def _critical_cells(doc: _Doc) -> list[tuple[str, str]]:
+    """``(headline, what it counts)`` per risk column, each risk on its own.
 
-    Missing evidence never reads as a zero.
+    Missing evidence never reads as a zero: a risk no repository had evidence
+    on is ``not checked``, one some had none on says how many.
     """
     total = doc.repositories
-    secrets, no_secrets = doc.risk("live_secrets")
-    advisories, no_advisories = doc.risk("reached_advisories")
-    hotspots, no_history = doc.risk("at_risk_hotspots_fixed")
-    known = secrets + advisories
-    gap = bool(no_secrets or no_advisories or not total)
-    return (
-        (f"{known} or more" if known else "not fully checked") if gap else str(known),
-        _risk_count(secrets, no_secrets, total, "live secret", "live secrets")
-        + "; "
-        + _risk_count(advisories, no_advisories, total, "reached advisory", "reached advisories"),
-        "n/a"
-        if no_history == total
-        else str(hotspots) + (f" (no history in {no_history} of {total})" if no_history else ""),
-    )
+    out = []
+    for key, _head, what in _RISK_COLUMNS:
+        count, unknown = doc.risk(key)
+        if not total or unknown == total:
+            out.append(("not checked", what))
+        elif unknown:
+            out.append(
+                (f"{count} found", f"{what}; not checked in {unknown} of {total} repositories")
+            )
+        else:
+            out.append((str(count), what))
+    return out
 
 
 def _kpis(doc: _Doc) -> list[str]:
-    risks, risk_detail, hotspots = _critical_cells(doc)
+    risks = _critical_cells(doc)
     wins = doc.d.get("quick_wins") or []
     phases = {p["phase"] for p in doc.open}
     work = [u for u in doc.units.values() if u.get("status", "open") == "open"]
-    head = [
-        "Backlog",
-        "Work packages",
-        "Quick wins",
-        "Critical risks open",
-        "At-risk hotspots",
-        "Code at risk",
-    ]
+    head = ["Backlog", "Work packages", "Quick wins", *(h for _k, h, _w in _RISK_COLUMNS)]
     return _table(
-        head,
+        [*head, "Code at risk"],
         [
             [
                 doc.effort(doc.packages),
                 str(len(doc.open)),
                 str(len(wins)),
-                risks,
-                hotspots,
+                *(cell for cell, _what in risks),
                 _pct(doc.at_risk_share()),
             ],
             [
                 _plural(len(work), "unit") + " of work",
                 f"across {_plural(len(phases), 'phase')}",
                 "small, safe first changes",
-                risk_detail,
-                "often changed, low health, a bug fix in 6 months",
+                *(what for _cell, what in risks),
                 '"Needs work" or "At risk", scored production NLOC',
             ],
         ],
@@ -320,21 +315,37 @@ def _size_note(doc: _Doc) -> list[str]:
     ]
 
 
-def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
-    """``(what, effort per name)``: by repository, or by component in a single one.
+def _shares(doc: _Doc) -> tuple[str, str, dict[str, float]]:
+    """``(what, measure, effort per name)``: the heat map's rows, totalled.
 
-    One measure for all: hours when every open unit has them, else size points.
+    By repository, or by component in a single one. The summary and the heat
+    map read one calculation, so they name the same place and measure.
     """
-    from repowise.core.report.remediation.portfolio import package_place
+    from repowise.core.report.remediation.portfolio import heat_map
 
-    one = len({p["repo"] for p in doc.open}) == 1
-    hours = doc.in_hours and not doc.unsized(doc.open)
-    out: dict[str, float] = {}
-    for pkg in doc.open:
-        name = package_place(pkg, doc.units) if one else pkg["repo"]
-        effort = pkg.get("effort") or {}
-        out[name] = out.get(name, 0) + (effort["hours"][1] if hours else effort["size_points"])
-    return ("component" if one else "repository"), out
+    heat = heat_map(doc.d)
+    out = {row: sum(c["value"] for c in cells.values()) for row, cells in heat["cells"].items()}
+    return ("component" if heat["by"] == "component" else "repository"), heat["measure"], out
+
+
+def _share_text(shares: Mapping[str, float], measure: str) -> str:
+    """Where the most effort sits; a place that is no component is named as such,
+    beside the largest named component."""
+    from repowise.core.report.remediation.portfolio import FOLDED_COMPONENTS, OUTSIDE_COMPONENTS
+
+    total = sum(shares.values())
+    if not total:
+        return "."
+    top = max(shares, key=lambda r: shares[r])
+    what = "effort" if measure == "hours" else "effort in size points"
+    text = f", and {shares[top] / total * 100:.0f}% of the {what} sits in {top}"
+    named = {k: v for k, v in shares.items() if k not in (OUTSIDE_COMPONENTS, FOLDED_COMPONENTS)}
+    if top not in named and named:
+        largest = max(named, key=lambda r: named[r])
+        text += (
+            f". The largest named component is {largest}, at {named[largest] / total * 100:.0f}%"
+        )
+    return text + "."
 
 
 def _places(doc: _Doc, what: str) -> int:
@@ -365,9 +376,22 @@ def _no_work(doc: _Doc) -> str:
     return "No open unit of work: nothing in scope cleared the finding precision table."
 
 
+def _weakest_text(doc: _Doc) -> str | None:
+    """The file with the lowest health among the units, named by path and component."""
+    weakest = doc.weakest()
+    if not weakest:
+        return None
+    unit, health = weakest
+    where = (unit.get("locations") or [{}])[0].get("path") or unit["title"]
+    if unit.get("component"):
+        where += f" (component {unit['component']})"
+    if doc.repositories > 1:
+        where += f" in {unit['repo']}"
+    return f"Of the files to work on, the lowest health is in {where}: {health:.1f} of 10."
+
+
 def _finding(doc: _Doc) -> str:
-    what, shares = _shares(doc)
-    total = sum(shares.values())
+    what, measure, shares = _shares(doc)
     if not doc.open:
         return _line(f"{_no_work(doc)} {_containment(doc)}")
     many = {"repository": "repositories"}.get(what)
@@ -376,17 +400,10 @@ def _finding(doc: _Doc) -> str:
     lines = [f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')}"]
     if places:  # none when no open unit belongs to a component
         lines[0] += f" across {_plural(places, what, many)}"
-    top = max(shares, key=lambda r: shares[r])
-    measure = "effort in size points" if doc.in_hours and doc.unsized(doc.open) else "effort"
-    lines[0] += (
-        f", and {shares[top] / total * 100:.0f}% of the {measure} sits in {top}." if total else "."
-    )
-    weakest = doc.weakest()
+    lines[0] += _share_text(shares, measure)
+    weakest = _weakest_text(doc)
     if weakest:
-        pkg, health = weakest
-        lines.append(
-            f"Of the files to work on, the lowest health is in {pkg['title']}: {health:.1f} of 10."
-        )
+        lines.append(weakest)
     contain = _containment(doc)
     if contain:
         lines.append(contain)
@@ -621,8 +638,8 @@ def _heat_map(doc: _Doc) -> list[str]:
         ]
         for row in heat["rows"]
     ]
-    unsized = doc.unsized(doc.open) if hours else 0
-    note = f"Hours are partial: {_plural(unsized, 'unit')} with no estimate."
+    unsized = 0 if hours else doc.unsized(doc.open)
+    note = f"In size points, not hours: {_plural(unsized, 'unit')} with no hour estimate."
     return [
         *_table([heat["by"].capitalize(), *heat["columns"]], rows),
         *(["", note] if unsized else []),

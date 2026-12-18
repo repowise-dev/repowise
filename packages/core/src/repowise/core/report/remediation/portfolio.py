@@ -538,6 +538,11 @@ def unit_risk_level(unit: Mapping[str, Any]) -> str:
     return "medium" if hot or fixed else "low"
 
 
+#: Heat-map rows of a single repo that name no component.
+OUTSIDE_COMPONENTS = "code outside any component"
+FOLDED_COMPONENTS = "small fixes across components"
+
+
 def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
     """Where a package sits inside one repository: its component, or what it has instead.
 
@@ -547,8 +552,8 @@ def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
         return str(pkg["component"])
     held = {(units.get(u) or {}).get("component") for u in pkg.get("units") or ()}
     if len(held) == 1:  # what is left of the fold, or never folded
-        return held.pop() or "code outside any component"
-    return "small fixes across components" if held else "code outside any component"
+        return held.pop() or OUTSIDE_COMPONENTS
+    return FOLDED_COMPONENTS if held else OUTSIDE_COMPONENTS
 
 
 def _worst(levels: Iterable[str]) -> str:
@@ -561,16 +566,22 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     Rows are repos, or a single repo's components (:func:`package_place` for a
     package with none).
     The measure is ``hours`` (the point estimate, with ``range``) when every
-    package with a unit has hours, else ``size_points``. Returns ``{"by",
-    "measure", "rows", "columns", "cells"}``; ``cells[row][theme]`` is
-    ``{"value", "level", "packages"}`` plus ``range`` with hours.
+    package with a unit, and every unit in them, has hours, else
+    ``size_points``: a partial sum of hours would understate some rows. The
+    executive summary's shares are these rows' totals, so the two agree.
+    Returns ``{"by", "measure", "rows", "columns", "cells"}``;
+    ``cells[row][theme]`` is ``{"value", "level", "packages"}`` plus ``range``
+    with hours.
     """
     # A baseline package with no open unit left holds no work to place.
     packages = [p for p in document.get("packages") or [] if p.get("units")]
     units = {u["id"]: u for u in document.get("units") or []}
     by = "component" if len({p["repo"] for p in packages}) == 1 else "repo"
-    sized = [(p.get("effort") or {}).get("hours") for p in packages]
-    hours = bool(sized) and all(sized)
+    hours = bool(packages) and all(
+        (p.get("effort") or {}).get("hours")
+        and all(((units.get(u) or {}).get("effort") or {}).get("hours") for u in p["units"])
+        for p in packages
+    )
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
         row = pkg["repo"] if by == "repo" else package_place(pkg, units)
@@ -609,7 +620,9 @@ __all__ = [
     "ACTIVE_FLOOR",
     "AT_RISK_REVIEW",
     "DISPOSITION_NOTE",
+    "FOLDED_COMPONENTS",
     "HEALTH_LINE",
+    "OUTSIDE_COMPONENTS",
     "RISK_LEVELS",
     "activity_reference",
     "assign_dispositions",

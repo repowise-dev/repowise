@@ -560,7 +560,8 @@ def test_one_measure_weighs_every_unit_of_a_run() -> None:
 def test_critical_risks_leave_hotspots_in_their_own_column() -> None:
     text = render_markdown(_fixture())
     row = next(line for line in text.splitlines() if line.startswith("| 9 size points | 5 |"))
-    assert row == "| 9 size points | 5 | 2 | 2 | 1 | 18% |"
+    assert row == "| 9 size points | 5 | 2 | 1 | 1 | 1 | 18% |"
+    assert "| Live secrets | Reached advisories | At-risk hotspots |" in text
     assert "A size point is a relative size, not hours." in text
     assert "(secrets first)" in text and "dep.secrets_first" not in text
 
@@ -662,13 +663,12 @@ def test_missing_evidence_never_reads_as_a_zero() -> None:
             "at_risk_hotspots_fixed": None,
         }
     text = render_markdown(doc)
-    assert "| not fully checked | n/a |" in text
-    assert "0 live secrets; reached advisories not checked" in text
+    assert "| 0 | not checked | not checked | " in text
     assert "0 (advisories not checked)" in text
     doc["portfolio"][0]["critical_risks"]["reached_advisories"] = 2
     text = render_markdown(doc)
-    assert "| 2 or more |" in text
-    assert "2 reached advisories, not checked in 1 of 2 repositories" in text
+    assert "| 0 | 2 found | not checked | " in text
+    assert "calls or imports; not checked in 1 of 2 repositories" in text
     assert "2 reached advisories need containment first." in text
     assert "0 live credentials" not in text and "0 reached advisories" not in text
 
@@ -696,18 +696,18 @@ def test_the_lowest_health_comes_from_the_evidence_not_the_order() -> None:
     for pkg, health in zip(doc["packages"], (6.0, 2.5, 4.0), strict=False):
         unit = next(u for u in doc["units"] if u["id"] == pkg["units"][0])
         unit["facts"].setdefault("extra", {})["file_health"] = health
-    title = doc["packages"][1]["title"]
-    assert (
-        f"Of the files to work on, the lowest health is in {title}: 2.5 of 10."
-        in render_markdown(doc)
-    )
+    unit = next(u for u in doc["units"] if u["id"] == doc["packages"][1]["units"][0])
+    where = unit["locations"][0]["path"]
+    text = render_markdown(doc)
+    assert f"the lowest health is in {where} (component {unit['component']}) in " in text
+    assert doc["packages"][1]["title"] + ": 2.5" not in text
 
 
 def test_no_repository_read_means_no_risk_was_checked() -> None:
     doc = _fixture()
     doc.update(portfolio=[], units=[], packages=[], quick_wins=[], roadmap=[])
     text = render_markdown(doc)
-    assert "| not fully checked | n/a |" in text and "live secrets not checked" in text
+    assert "| not checked | not checked | not checked |" in text
 
 
 def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
@@ -754,10 +754,11 @@ def test_a_repository_that_was_not_read_leaves_the_risks_not_fully_checked() -> 
     doc = _fixture()
     for row in doc["portfolio"]:
         row["critical_risks"] = dict.fromkeys(row["critical_risks"], 0)
-    assert "not fully checked" not in render_markdown(doc)
+    assert "not checked" not in render_markdown(doc).split("## Estate portfolio")[0]
     doc["repos"].append({"alias": "legacy", "name": "legacy", "indexed": False})
     text = render_markdown(doc)
-    assert "not fully checked" in text and "not checked in 1 of 3 repositories" in text
+    assert "| 0 found | 0 found | 0 found |" in text
+    assert "not checked in 1 of 3 repositories" in text
 
 
 def test_the_reason_there_is_no_open_work() -> None:
