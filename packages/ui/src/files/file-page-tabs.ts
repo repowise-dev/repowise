@@ -76,6 +76,7 @@ export interface FileTabDef {
  * has data or explains how to get it.
  */
 export function fileTabsFor(data: FileDetailResponse): FileTabDef[] {
+  const repositoryMarkdown = !data.wiki_page && isMarkdownPath(data.file_path);
   const findings = data.health.findings.length;
   const decisions = data.governing_decisions?.length ?? 0;
   // Same fallback the header's stat ribbon uses. Reading only `coverage` here
@@ -96,7 +97,7 @@ export function fileTabsFor(data: FileDetailResponse): FileTabDef[] {
     return {
       id,
       label: FILE_TAB_LABEL[id],
-      blurb: FILE_TAB_BLURB[id],
+      blurb: id === "doc" && repositoryMarkdown ? "Markdown from the repository." : FILE_TAB_BLURB[id],
       ...(badge !== undefined ? { badge } : {}),
     };
   });
@@ -132,4 +133,9 @@ export function asLineNumber(value: string | string[] | undefined): number | und
   if (typeof value !== "string" || !/^\d{1,7}$/.test(value)) return undefined;
   const line = Number(value);
   return line >= 1 ? line : undefined;
+}
+
+/** Extracted PDFs can also have the language "markdown". */
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown)$/i.test(path);
 }

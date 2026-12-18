@@ -442,6 +442,12 @@ class ResolveMixin:
         try:
             index = get_or_build_index(ctx)
             added = 0
+            # Present (even empty) once the index has said which types are
+            # split, so health can tell "not split" from "not known". Published
+            # only when complete: a map cut short by an error would read as
+            # "not split" for the types it missed.
+            self._graph.graph.pop("split_partial_types", None)  # a rebuild starts over
+            split: dict[str, list[str]] | None = {} if index is not None else None
             if index is not None and index.partial_types:
                 repo = index.repo_path
                 for fqn, files in sorted(index.partial_types.items()):
@@ -466,6 +472,16 @@ class ResolveMixin:
                         self._partial_fragments[key] = (
                             () if key in self._partial_fragments else fragments
                         )
+                    # One edge per file pair holds one name, and a pair that
+                    # already had an edge gets none, so the split names are
+                    # kept on the graph as well (``build_split_partial_types``).
+                    # A part outside the graph (``Form1.Designer.cs``, ``.g.cs``)
+                    # still makes the type split.
+                    if split is not None and len(files) >= 2:
+                        for rel in rels:
+                            names = split.setdefault(rel, [])  # a list: to_json dumps it
+                            if local_name not in names:
+                                names.append(local_name)
                     if len(rels) < 2:
                         continue
                     for a in rels:
@@ -480,6 +496,8 @@ class ResolveMixin:
                                 hint_source="partial_class",
                             )
                             added += 1
+            if split is not None:
+                self._graph.graph["split_partial_types"] = split
             log.info("partial_class_edges", added=added)
         except Exception as exc:
             log.warning("dotnet_partials_failed", error=str(exc))

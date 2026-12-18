@@ -237,9 +237,10 @@ Most plans answer a health finding, so per-path marker rules in
   the form: `async Task` or `async Task<T>`.
 - A COBOL plan (Extract Paragraph) moves the span into a new paragraph and
   replaces it with `PERFORM`, and names the procedure the new paragraph goes
-  after, chosen so control never falls into it. A paragraph whose decisions
-  only set fields, such as a screen's attribute or message setup, gets no plan
-  and stays out of Fix first.
+  after, chosen so control never falls into it and never between a paragraph
+  and its `-EXIT` paragraph. A paragraph whose decisions only set fields, such
+  as a screen's attribute or message setup, gets no plan and stays out of Fix
+  first.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.
@@ -247,6 +248,11 @@ Most plans answer a health finding, so per-path marker rules in
   get a staged plan, applied one stage at a time in batches of at most five
   with tests between batches. A plan that would still leave code above the
   break-up bar says so and ranks after work that finishes the job.
+- Extract Class never splits a class that extends another class: its methods
+  may use inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention.
 - Split File suggests a split only when the groups are clearly separable.
   Python and TypeScript splits usually need a re-export shim, flagged as
   `shim_required`.

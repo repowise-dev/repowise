@@ -22,9 +22,14 @@ from dataclasses import dataclass, field
 PAGE_SUFFIXES: tuple[str, ...] = (".html", ".htm", ".xhtml", ".cshtml", ".php")
 ASCIIDOC_SUFFIXES: tuple[str, ...] = (".adoc", ".asciidoc")
 
-#: Comment openers and their closers. A conditional comment (``<!--[if IE]>``)
-#: still loads its script, so it is kept.
-_COMMENTS: tuple[tuple[bytes, bytes], ...] = ((b"<!--", b"-->"), (b"<#--", b"-->"), (b"<%--", b"--%>"))
+#: Comment openers and their closers, Razor's ``@* *@`` among them. A
+#: conditional comment (``<!--[if IE]>``) still loads its script, so it is kept.
+_COMMENTS: tuple[tuple[bytes, bytes], ...] = (
+    (b"<!--", b"-->"),
+    (b"<#--", b"-->"),
+    (b"<%--", b"--%>"),
+    (b"@*", b"*@"),
+)
 _PROPERTIES_COMMENT_RE = re.compile(rb"^[ \t]*[#!].*$", re.MULTILINE)
 _SCRIPT_END_RE = re.compile(rb"\.m?js(?![\w-]|\.\w)")
 _PATH_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@+~/"
@@ -114,26 +119,46 @@ def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
 
 
 def strip_comments(text: bytes) -> bytes:
-    """*text* without its markup comments, in one pass whatever their shape."""
+    """*text* without its markup comments, in one pass whatever their shape.
+
+    Not a comment: a conditional one (``<!--[if IE]>``, which still loads its
+    script), the ``@*/`` that ends a JS ``/*@cc_on ... @*/``, or an opener
+    nothing closes, whose text is kept.
+    """
     out: list[bytes] = []
     at = 0
+    #: Openers whose closer is not in the rest of *text*, so are never comments again.
+    unclosed: set[bytes] = set()
     while True:
-        starts = [(text.find(opening, at), opening, closing) for opening, closing in _COMMENTS]
+        starts = [
+            (text.find(opening, at), opening, closing)
+            for opening, closing in _COMMENTS
+            if opening not in unclosed
+        ]
         found = [s for s in starts if s[0] >= 0]
         if not found:
             break
         start, opening, closing = min(found)
-        if opening == b"<!--" and text.startswith(b"[if", start + 4):
-            out.append(text[at : start + 4])
-            at = start + 4
-            continue
-        end = text.find(closing, start + len(opening))
-        out.append(text[at:start])
+        after = start + len(opening)
+        skip = _not_a_comment(text, start, opening)
+        end = -1 if skip else text.find(closing, after)
         if end < 0:
-            return b" ".join(out)
+            if not skip:
+                unclosed.add(opening)
+            out.append(text[at:after])
+            at = after
+            continue
+        out.append(text[at:start])
         at = end + len(closing)
     out.append(text[at:])
     return b" ".join(out)
+
+
+def _not_a_comment(text: bytes, start: int, opening: bytes) -> bool:
+    """Whether the *opening* at *start* opens no comment, whatever follows."""
+    if opening == b"<!--":
+        return text.startswith(b"[if", start + 4)
+    return opening == b"@*" and text.startswith(b"/", start + 2)
 
 
 def config_class_loads(text: bytes) -> TextLoads:
