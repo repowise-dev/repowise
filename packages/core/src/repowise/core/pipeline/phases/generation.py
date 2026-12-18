@@ -153,7 +153,7 @@ async def run_generation(
     test_run: bool = False,
     selection_out: dict[str, Any] | None = None,
     persisted_page_ids: set[str] | None = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     on_generation_complete: Callable[[list[str]], None] | None = None,
 ) -> list[Any]:
     """Run LLM-powered page generation.
@@ -330,7 +330,8 @@ async def run_generation(
     )
     if stats_out is not None:
         stats_out["embed_failed_pages"] = generator.embed_failed_pages
-        stats_out["embed_error_type"] = generator.embed_error_type
+        if getattr(generator, "embed_error_type", None):
+            stats_out["embed_error_type"] = generator.embed_error_type
     if on_generation_complete is not None:
         _report_run_failures(job_system, generator.last_job_id, on_generation_complete)
     # A test run selected from a sample, so its selection says nothing about

@@ -22,6 +22,7 @@ import structlog
 
 from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
@@ -185,7 +186,8 @@ def _docs_provider_prompt_allowed(emitter: Any) -> bool:
     even when it inherits a ``FORCE_COLOR`` that makes ``console.is_terminal``
     report True. ``--progress json`` (emitter set) is always non-interactive.
     """
-    return console.is_terminal and sys.stdin.isatty() and emitter is None
+    # Not ``isatty()``: Windows answers true for ``< NUL``, how agents start it.
+    return console.is_terminal and stdin_is_console() and emitter is None
 
 
 def _record_update_outcome(
