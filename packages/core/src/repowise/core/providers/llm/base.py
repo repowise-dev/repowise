@@ -608,6 +608,17 @@ def provider_retry_wait(retry_state: Any) -> float:
     return (min(2.0 ** (attempt - 1), 4.0) * random.uniform(0.5, 1.0) + 0.5) * _WAIT_SCALE
 
 
+def light_reasoning(provider: Any) -> ReasoningMode:
+    """``low`` where the provider and model offer it, else ``auto``: for short
+    prose calls that need no thinking. ``auto`` is accepted by every provider
+    (:func:`ensure_reasoning_supported`), so the call never fails on the mode."""
+    try:
+        modes = provider.supported_reasoning_modes()
+    except Exception:  # a probe that cannot answer (a CLI not installed) keeps the default
+        return "auto"
+    return "low" if "low" in modes else "auto"
+
+
 def ensure_reasoning_supported(
     provider: str,
     model: str,

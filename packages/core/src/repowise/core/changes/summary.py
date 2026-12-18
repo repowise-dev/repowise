@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -136,16 +135,18 @@ def build_input(repo_root: Path | str, row: Any, facts: Any, origins: Mapping[st
 
 # -- the reply ------------------------------------------------------------------
 
-_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
-
 
 def read_reply(content: str) -> dict[str, str] | None:
-    """The kept fields of a reply, or ``None`` when it is not the asked-for JSON."""
-    try:
-        data = json.loads(_FENCE.sub("", content.strip()))
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("headline"), str):
+    """The kept fields of a reply, or ``None`` when it is not the asked-for JSON.
+
+    The provider layer asks for JSON by instruction, not by an API flag, so a
+    reply may come fenced or with prose around it on any provider; the shared
+    parser takes the object out either way.
+    """
+    from repowise.core.generation.concept_tree.naming import parse_json_object
+
+    data = parse_json_object(content)
+    if not isinstance(data.get("headline"), str):
         return None
     out = {}
     for key in FIELDS:
@@ -200,9 +201,15 @@ UNREADABLE: dict[str, str] = {}
 async def _ask(provider: Any, text: str) -> dict[str, str] | None:
     """The reply's fields, :data:`UNREADABLE` for an answer that is not the asked-for
     JSON, ``None`` when the call failed (tried again next run)."""
+    from repowise.core.providers.llm.base import light_reasoning
+
     try:
         reply = await provider.generate(
-            SYSTEM_PROMPT, text, max_tokens=MAX_TOKENS, temperature=0.2, reasoning="low"
+            SYSTEM_PROMPT,
+            text,
+            max_tokens=MAX_TOKENS,
+            temperature=0.2,
+            reasoning=light_reasoning(provider),
         )
     except Exception as exc:  # one failed call costs its own change only
         logger.debug("change_summary_failed", error=f"{type(exc).__name__}: {exc}")
