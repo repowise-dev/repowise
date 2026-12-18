@@ -172,7 +172,9 @@ every id with its threshold and weight is in
   [`assertions:` block](../reference/CONFIG.md#the-assertions-block).
 - History amplifies code risk: alone it costs a file at most 1.0 point, so a simple file
   that changes often reads as busy, not broken, and never drops below 9.0 from history
-  alone. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
+  alone. History markers still count in the score, but no surface ranks them as findings:
+  they are context (a watch item in the file view, `history_context` in
+  `repowise health --format json`, held from `get_health` lists), since no edit clears one. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
   and the `small-team` profile lowers them further.
 - Per-language coverage: [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#code-health-coverage).
 

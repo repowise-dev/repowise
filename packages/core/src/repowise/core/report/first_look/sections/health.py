@@ -2,7 +2,8 @@
 
 Items are the queue's due work (``DUE_TIERS``) that is not a performance fix
 (the Performance section lists those from their own read model), plus the
-three lowest-health production files. The headline is the measured
+three lowest-health production files. Its count (``due``) is the queue's due
+count, the one every Fix first surface quotes. The headline is the measured
 association every health surface shows (``compute_defect_accuracy``): how many
 of the lowest-health files had a recent bug fix, against the base rate.
 """
@@ -156,11 +157,15 @@ async def _defect_accuracy(ctx: FirstLookContext) -> dict | None:
 
 async def collect(ctx: FirstLookContext) -> Collected:
     from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+    from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 
     ctx.require("files")
     queue = await load_fix_first(ctx.session, ctx.repository_id, limit=None, verify=False)
     items = _fix_items(ctx, queue) + _lowest_files(ctx)
-    facts: dict = {}
+    # The section's count is Fix first's due items, the one count `repowise
+    # health`, get_health and the Fix first card quote; the lowest-health
+    # files listed beside them are context, not items to do first.
+    facts: dict = {"due": (await unit_counts(ctx.session, ctx.repository_id, "items")).due}
     try:
         async with ctx.session.begin_nested():
             accuracy = await _defect_accuracy(ctx)
