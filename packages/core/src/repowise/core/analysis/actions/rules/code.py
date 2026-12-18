@@ -20,7 +20,7 @@ from ..model import (
     fingerprint,
     shared_priority,
 )
-from ._text import code, plural
+from ._text import code, plural, week_to
 
 #: Files that tell the week's story as well as the quarter's: busy fragile
 #: files someone touched this week, strongest first.
@@ -77,7 +77,7 @@ def fresh_regressions(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     if defects:
         ranked = sorted(defects.items(), key=lambda kv: (-_regression_weight(kv[1]), kv[0]))
         if len(ranked) > REGRESSION_FILE_ROWS:
-            actions.append(_regression_rollup(ranked))
+            actions.append(_regression_rollup(ranked, ctx.anchor))
         else:
             actions.extend(
                 _regression_file(path, found, ctx, _regression_weight(found))
@@ -85,7 +85,7 @@ def fresh_regressions(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
             )
     if shape:
         ranked = sorted(shape.items(), key=lambda kv: (-_shape_weight(kv[1]), kv[0]))
-        actions.append(_shape_rollup(ranked))
+        actions.append(_shape_rollup(ranked, ctx.anchor))
     return RuleOutcome(rule, "evaluated", "", tuple(actions))
 
 
@@ -128,13 +128,13 @@ def _regression_file(path: str, found: list, ctx: RepoContext, weight: float) ->
     lead = max(found, key=lambda f: (_KIND_WEIGHT.get(f.kind, 1.0), f.line or 0))
     kinds = {f.kind for f in found}
     if kinds == {"coverage"}:
-        title = f"Restore the test coverage this week's changes lost in {code(path)}"
+        title = f"Restore the test coverage recent changes lost in {code(path)}"
     elif kinds == {"performance"} and len(symbols) == 1:
         title = f"Fix the performance regression in {code(symbols[0])} in {code(path)}"
     elif kinds == {"performance"}:
-        title = f"Fix the performance regressions this week's changes added to {code(path)}"
+        title = f"Fix the performance regressions recent changes added to {code(path)}"
     else:
-        title = f"Fix what this week's changes added to {code(path)}"
+        title = f"Fix what recent changes added to {code(path)}"
     latest = max(commits.values(), key=lambda f: f.committed_at or ctx.anchor)
     details = _regression_details(found)
     return Action(
@@ -144,7 +144,7 @@ def _regression_file(path: str, found: list, ctx: RepoContext, weight: float) ->
         severity=_details_severity(details, "high"),
         title=title,
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added "
+            f"{plural(len(commits), 'commit')} {week_to(ctx.anchor)} added "
             f"{_kinds_text(found)} here, still open. "
             "Fixing now costs less than after the next change."
         ),
@@ -218,7 +218,7 @@ def _regression_commands(paths: list[str], sha: str) -> tuple[ActionCommand, ...
     )
 
 
-def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
+def _regression_rollup(ranked: list[tuple[str, list]], anchor: datetime | None) -> Action:
     found = [f for _, fs in ranked for f in fs]
     commits = {f.sha for f in found}
     worst_path, worst = ranked[0]
@@ -232,11 +232,11 @@ def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
         horizons=("week",),
         severity=_details_severity(details, "high"),
         title=(
-            f"Fix what this week's commits added: {_kinds_text(found)} "
+            f"Fix what recent commits added: {_kinds_text(found)} "
             f"in {len(ranked):,} files"
         ),
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added them, and they are "
+            f"{plural(len(commits), 'commit')} {week_to(anchor)} added them, and they are "
             f"still open. Start with {code(worst_path)}, which has {_kinds_text(worst)}."
         ),
         why=(
@@ -265,7 +265,7 @@ def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
     )
 
 
-def _shape_rollup(ranked: list[tuple[str, list]]) -> Action:
+def _shape_rollup(ranked: list[tuple[str, list]], anchor: datetime | None) -> Action:
     """The week's code-shape findings as one maintainability item to plan.
 
     One item however many files: a week of feature work can leave long or
@@ -282,11 +282,11 @@ def _shape_rollup(ranked: list[tuple[str, list]]) -> Action:
         horizons=("week",),
         severity=_details_severity(details, "medium"),
         title=(
-            f"Tidy the code shape this week's commits left: "
+            f"Tidy the code shape recent commits left: "
             f"{plural(len(found), 'finding')} in {where}"
         ),
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added or worsened long, "
+            f"{plural(len(commits), 'commit')} {week_to(anchor)} added or worsened long, "
             f"complex or deeply nested code, still open. Start with {code(worst_path)}"
             f" ({plural(len(worst), 'finding')}): tidying it while the change is fresh "
             "costs less than after the next one."

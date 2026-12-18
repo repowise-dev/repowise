@@ -312,6 +312,15 @@ describe("the last 7 days", () => {
     render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} />);
     expect(screen.getByText("First week: changes show from next week.")).toBeInTheDocument();
   });
+
+  it("names the week by its last day when the window ended before today", () => {
+    const s = withHistory([["2026-11-30T10:00:00Z", 8.0, 6.7]]);
+    const today = new Date(NOW.getTime() + 54 * 86_400_000);
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} today={today} />);
+    expect(screen.queryByText("Last 7 days")).not.toBeInTheDocument();
+    expect(screen.getByText(/^7 days to /)).toBeInTheDocument();
+    expect(screen.getByText("Nothing earlier to compare with.")).toBeInTheDocument();
+  });
 });
 
 describe("inventoryRows", () => {
