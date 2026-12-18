@@ -28,6 +28,7 @@ from typing import Literal
 
 from ..git_cli import run_git
 from .constants import SuggestionBasis
+from .extractor import definition_destination
 from .models import DocReference, DriftKind
 from .renderer import github_slug
 from .resolver import RepoIndex, Resolution, anchor_host, readings
@@ -103,7 +104,8 @@ def apply_suggestion(
     """*line* with *suggestion* in place, and each replaced span; ``None`` when it cannot be placed.
 
     Every standalone occurrence of the reference on the line is replaced, so the
-    line never keeps a stale copy. A path or link suggestion replaces the target
+    line never keeps a stale copy. For a link definition only the destination
+    changes, preserving its label and title. A path or link suggestion replaces the target
     inside what was written, so a ``./`` prefix or a ``#fragment`` stays; other
     kinds replace the reference whole. Spans are 1-based and end-exclusive, in
     UTF-16 code units.
@@ -116,7 +118,12 @@ def apply_suggestion(
         offset, old = raw.find(ref.target), ref.target
         if offset < 0:
             return None
-    starts = [at + offset for at in _occurrences(line, raw)]
+    if ref.kind in (DriftKind.LINK, DriftKind.ANCHOR) and definition_destination(line) == (
+        raw, ref.column
+    ):
+        starts = [ref.column + offset]
+    else:
+        starts = [at + offset for at in _occurrences(line, raw)]
     if ref.column + offset not in starts:
         return None
     new_line = line
