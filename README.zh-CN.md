@@ -45,6 +45,7 @@
 - 技术债在哪：59 个确定性检测器给每个文件打 1 到 10 分，分成缺陷风险、可维护性和性能。[代码健康](docs/layers/CODE_HEALTH.md)
 - 可以删什么：不可达的文件、未使用的导出和未使用的包，按置信度分档，并附上依据。[死代码](docs/layers/DEAD_CODE.md)
 - 怎么拆才安全：给出具体的重构计划，共七类（Extract Method、Extract Class、Extract Helper、Move Method、Split File、Break Cycle 和 Performance Fix），标明要移动的符号，可以直接交给编程智能体。[重构](docs/layers/REFACTORING.md)
+- 慢在哪里：静态检测只说明哪里看起来慢。把一份性能剖析、一次基准测试运行或者你的 Postgres 查询统计交给 Repowise，它会把实测耗时对应到具体的函数，并给出下一步。在 5 种语言的 30 份剖析上，它给出的下一步 **43 个中 43 个**正确。从 `repowise perf profile -- <cmd>` 开始，`repowise perf measure` 会告诉你一次改动有没有让它变快。命令不变时，20 次里 20 次都判为噪声。
 
 ## 快速开始
 
