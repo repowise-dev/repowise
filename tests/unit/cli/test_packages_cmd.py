@@ -10,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from tests.unit.cli.test_format_json_rollout import _split_runner
 from tests.unit.core.inventory_fixture import rows, write_repo
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "advisories"
@@ -109,7 +110,11 @@ def test_vulns_lists_tiers_and_gates(repo):
     )
     assert hidden.exit_code == 1
 
-    sarif = _invoke(["packages", "vulns", "--path", str(repo), "--format", "sarif"])
+    # The note goes to stderr; click 8.1 (the locked version) mixes it into stdout by default.
+    runner = _split_runner()
+    sarif_args = ["packages", "vulns", "--path", str(repo), "--format", "sarif"]
+    sarif = runner.invoke(cli, sarif_args, catch_exceptions=False)
+    assert sarif.exit_code == 0, sarif.output
     log = json.loads(sarif.stdout)
     assert log["version"] == "2.1.0"
     assert [r["ruleId"] for r in log["runs"][0]["results"]] == ["advisory/imported"]
@@ -118,9 +123,10 @@ def test_vulns_lists_tiers_and_gates(repo):
     assert "omitted 1 advisory(ies)" in sarif.stderr
     assert "--format json" in sarif.stderr
 
-    sarif_none_skipped = _invoke(
-        ["packages", "vulns", "--path", str(repo), "--tier", "package_called", "--format", "sarif"]
+    sarif_none_skipped = runner.invoke(
+        cli, [*sarif_args, "--tier", "package_called"], catch_exceptions=False
     )
+    assert sarif_none_skipped.exit_code == 0, sarif_none_skipped.output
     log_none = json.loads(sarif_none_skipped.stdout)
     assert "properties" not in log_none["runs"][0]
     assert sarif_none_skipped.stderr == ""
