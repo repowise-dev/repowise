@@ -683,6 +683,8 @@ def _diversify_layers(
     """
     walk = flow.walk
     seen_layers, redundant_positions = _layer_repeats(walk, ctx)
+    # An entry point stays however many share its layer.
+    redundant_positions = [i for i in redundant_positions if reached.get(walk[i]) != 0]
     faces: dict[str, str] = {}
     for layer in ctx.order:
         if layer in seen_layers or layer in ADJACENT_LAYERS or layer == DOCS_TOOLING_LAYER:

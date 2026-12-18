@@ -271,6 +271,10 @@ def test_an_empty_go_main_starts_nothing():
     assert declared_program_start("go", "cmd/vfs/main.go", ext, whole=True, named=True) is False
     split = "package main\n\nfunc main() {\n}\n"
     assert declared_program_start("go", "cmd/vfs/main.go", split, whole=False, named=True) is False
+    noted = "package main\n\nfunc main() { /* c-shared needs one */ }\n"
+    assert declared_program_start("go", "cmd/vfs/main.go", noted, whole=True, named=True) is False
+    commented = "package main\n\nfunc main() {\n\t// required\n\trun() // go\n}\n"
+    assert declared_program_start("go", "cmd/d/main.go", commented, whole=True, named=True)
 
 
 def test_python_program_start():

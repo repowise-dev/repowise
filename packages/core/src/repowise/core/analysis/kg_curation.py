@@ -424,11 +424,12 @@ def _inert_last(ranked: list[str], reach: dict[str, int]) -> list[str]:
     ``bin.js``) or an npm wrapper that loads a native build starts nothing of
     the system, so it must not lead the list or open the tour. Moved, not
     dropped: a self-contained one-file tool is a real way in. Without reach
-    (no import graph) the order stays as ranked.
+    (no import graph) the order stays as ranked, and an entry reach was not
+    measured for keeps its place.
     """
     if not any(reach.values()):
         return ranked
-    return sorted(ranked, key=lambda path: reach.get(path, 0) == 0)
+    return sorted(ranked, key=lambda path: reach.get(path) == 0)
 
 
 def _betweenness(graph_builder: Any) -> dict[str, float]:
