@@ -161,6 +161,20 @@ def test_reference_definition_is_a_link(definition: str):
     assert (ref.line, ref.column) == (3, definition.index("../src/parser.py"))
 
 
+def test_reference_definition_cannot_interrupt_a_paragraph():
+    text = "Ordinary prose\n[p]: old.md\n[q]: other.md\n\n[r]: real.md"
+    [ref] = extract(text, "docs/a.md")
+    assert (ref.target, ref.line) == ("real.md", 5)
+
+
+def test_reference_definitions_after_block_boundaries():
+    text = "# Links\n[p]: one.md\n[q]: two.md\nExample\n```\ncode\n```\n[r]: three.md"
+    refs = extract(text, "docs/a.md")
+    assert [(r.target, r.line) for r in refs] == [
+        ("one.md", 2), ("two.md", 3), ("three.md", 8)
+    ]
+
+
 def test_reference_definition_with_fragment():
     refs = extract("[p]: guide.md#setup", "docs/a.md")
     assert {(r.kind, r.target) for r in refs} == {

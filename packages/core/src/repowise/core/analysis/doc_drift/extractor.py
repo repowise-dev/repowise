@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import chain
 from pathlib import Path
 
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -296,20 +297,23 @@ class _SectionTrail:
         return " > ".join(title for _, title in self._stack)
 
 
-def _link_destinations(line: str) -> Iterator[tuple[str, int]]:
-    """Report the destination where it is written, not at each use of a label."""
+def definition_destination(line: str) -> tuple[str, int] | None:
+    """Return the destination and its column for a single-line link definition."""
     definition = _MD_DEFINITION_RE.match(line)
-    if definition:
-        group = 1 if definition[1] else 2
-        yield definition[group], definition.start(group)
-        return
-    for match in _MD_LINK_RE.finditer(line):
-        yield match[1], match.start(1)
+    if not definition:
+        return None
+    group = 1 if definition[1] else 2
+    return definition[group], definition.start(group)
 
 
-def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
+def _from_links(
+    line: str, lineno: int, doc: str, definition: tuple[str, int] | None
+) -> Iterator[DocReference]:
     """Markdown links: the LINK class, and the ANCHOR class from fragments."""
-    for raw, column in _link_destinations(line):
+    destinations = (
+        (definition,) if definition else ((m[1], m.start(1)) for m in _MD_LINK_RE.finditer(line))
+    )
+    for raw, column in destinations:
         if _URL_RE.match(raw):
             continue
         target, _, frag = raw.partition("#")
@@ -402,9 +406,6 @@ def _from_commands(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
             )
 
 
-_EXTRACTORS = (_from_links, _from_inline_code, _from_commands)
-
-
 # Inline suppression. Lives in the document, not config, because config
 # is local state, and a CI check has to agree with the author's machine.
 _IGNORE_RE = re.compile(r"<!--\s*repowise-drift-ignore(-file)?\s*-->")
@@ -436,6 +437,8 @@ def extract_with_suppressed(
     ignore_file = False
     ignored_lines: set[int] = set()
     trail = _SectionTrail()
+    in_paragraph = False
+    previous_line = 0
     for lineno, line in prose_lines(text):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
@@ -447,15 +450,25 @@ def extract_with_suppressed(
         # like "### 7.1 GitIndexer (`packages/core/ingestion/git_indexer.py`)"
         # asserts a path exactly as body prose does, and skipping headings
         # silently dropped one of this repository's real defects.
-        trail.feed(line)
+        heading = trail.feed(line)
         section = trail.trail()
-        for extractor in _EXTRACTORS:
-            for ref in extractor(line, lineno, doc_path):
-                ref = replace(ref, section=section)
-                if ref in seen:
-                    continue
-                seen.add(ref)
-                (suppressed if lineno in ignored_lines else out).append(ref)
+        # Definitions cannot interrupt a paragraph. A gap in prose_lines
+        # marks a skipped block, and consecutive definitions are allowed.
+        definition = None
+        if not in_paragraph or lineno > previous_line + 1:
+            definition = definition_destination(line)
+        in_paragraph = bool(line.strip()) and not heading and definition is None and not marker
+        previous_line = lineno
+        for ref in chain(
+            _from_links(line, lineno, doc_path, definition),
+            _from_inline_code(line, lineno, doc_path),
+            _from_commands(line, lineno, doc_path),
+        ):
+            ref = replace(ref, section=section)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            (suppressed if lineno in ignored_lines else out).append(ref)
     if ignore_file:
         return [], sorted(out + suppressed, key=lambda ref: ref.line)
     return out, suppressed
