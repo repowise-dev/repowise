@@ -137,6 +137,7 @@ describe("file page Markdown", () => {
       expect(page.docSlot.props.content).toBe("# Guide");
       expect(page.docSlot.props.repositoryFile).toBe(true);
       expect(page.initialTab).toBe("doc");
+      expect(page.repositoryMarkdown).toBe(true);
       expect(page.refetchTabs).not.toContain("doc");
     },
   );
@@ -151,18 +152,24 @@ describe("file page Markdown", () => {
       expect(mocks.getFileContent).not.toHaveBeenCalled();
       expect(page.initialTab).toBe("overview");
       expect(page.docSlot).toBeUndefined();
-      expect(page.refetchTabs).not.toContain("doc");
     },
   );
 
-  it("accepts an empty document", async () => {
-    mocks.getFileContent.mockResolvedValue("");
-    const page = await renderPage(undefined, undefined, path);
-    expect(page.initialTab).toBe("doc");
-    expect(page.docSlot.props.content).toBe("");
+  it("keeps an explicit tab", async () => {
+    const page = await renderPage("health", undefined, path);
+    expect(page.initialTab).toBe("health");
+    expect(page.docSlot.props.content).toBe("# Guide");
   });
 
-  it("reserves Documentation for a wiki even when slim omits its body", async () => {
+  it.each([undefined, "doc"])("shares one read with a line link on tab %s", async (tab) => {
+    const page = await renderPage(tab, "1", path);
+    expect(page.initialTab).toBe(tab ?? "overview");
+    expect(page.sourceCodeHtml).toContain('data-line="1"');
+    expect(page.docSlot.props.content).toBe("# Guide");
+    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers a generated page, even when slim omits its body", async () => {
     mocks.getFileDetail.mockResolvedValue(makeDetail({
       file_path: path, wiki_page: { ...wiki, content: "" },
     }));
@@ -171,70 +178,19 @@ describe("file page Markdown", () => {
     expect(page.repositoryMarkdown).toBe(false);
     expect(page.refetchTabs).toContain("doc");
     expect(page.docSlot).toBeUndefined();
-    expect(mocks.getFileContent).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "1"])("prefers the wiki with line %s", async (line) => {
+  it("renders a generated page over the file", async () => {
     mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path: path, wiki_page: wiki }));
-    const page = await renderPage("doc", line, path);
-    expect(page.docSlot.props.content).toBe(wiki.content);
-    expect(page.docSlot.props.repositoryFile).toBe(false);
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(line ? 1 : 0);
-  });
-
-  it.each(["overview", "health"])("defers Documentation on %s", async (tab) => {
-    const page = await renderPage(tab, undefined, path);
-    expect(page.initialTab).toBe(tab);
-    expect(page.repositoryMarkdown).toBe(true);
-    expect(page.docSlot).toBeUndefined();
-    expect(page.refetchTabs).toContain("doc");
-    expect(mocks.getFileContent).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, "doc", "health", "coverage"])(
-    "shares one source with a line link on %s",
-    async (tab) => {
-      const page = await renderPage(tab, "1", path);
-      expect(page.initialTab).toBe(tab ?? "overview");
-      expect(page.sourceCodeHtml).toContain('data-line="1"');
-      expect(page.docSlot.props.content).toBe("# Guide");
-      expect(page.docSlot.props.repositoryFile).toBe(true);
-      expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it("loads Documentation directly", async () => {
     const page = await renderPage("doc", undefined, path);
-    expect(page.initialTab).toBe("doc");
-    expect(page.docSlot.props.content).toBe("# Guide");
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
+    expect(page.docSlot.props.content).toBe(wiki.content);
+    expect(page.docSlot.props.repositoryFile).toBeUndefined();
   });
 
-  it.each([undefined, "doc"])("handles a denied request on %s", async (tab) => {
+  it("says a failed read failed instead of showing the empty state", async () => {
     mocks.getFileContent.mockRejectedValue(new Error("403"));
-    const page = await renderPage(tab, undefined, path);
-    expect(page.initialTab).toBe(tab ?? "overview");
+    const page = await renderPage(undefined, undefined, path);
+    expect(page.initialTab).toBe("overview");
     expect(page.docSlot.props.role).toBe("alert");
-    expect(page.refetchTabs).toContain("doc");
-    expect(page.docSlot.props.children).toContain("Could not load");
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
-  });
-
-  it("can recover on a later Documentation click", async () => {
-    mocks.getFileContent.mockRejectedValueOnce(new Error("503"));
-    const first = await renderPage(undefined, undefined, path);
-    expect(first.refetchTabs).toContain("doc");
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
-    const retry = await renderPage("doc", undefined, path);
-    expect(retry.docSlot.props.content).toBe("# Guide");
-    expect(retry.refetchTabs).not.toContain("doc");
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not retry a failed line request in the same render", async () => {
-    mocks.getFileContent.mockRejectedValue(new Error("404"));
-    const page = await renderPage(undefined, "1", path);
-    expect(page.docSlot.props.role).toBe("alert");
-    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
   });
 });

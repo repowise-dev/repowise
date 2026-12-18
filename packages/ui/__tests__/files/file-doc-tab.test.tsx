@@ -1,5 +1,12 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../src/wiki/mermaid-diagram", () => ({
+  MermaidDiagram: ({ securityLevel }: { securityLevel: string }) => (
+    <figure data-security={securityLevel} />
+  ),
+}));
+
 import { FileDocTab } from "../../src/files/file-doc-tab";
 import { WikiMarkdown } from "../../src/wiki/wiki-markdown";
 
@@ -23,15 +30,22 @@ describe("FileDocTab", () => {
     expect(article.nextElementSibling).toBe(screen.getByText("References"));
   });
 
-  it("preserves plain fences and shows diagram source and image alt text", () => {
+  it("preserves plain fences, runs diagrams strict and shows image alt text", () => {
     const content = "~~~\na   b\n~~~\n\n~~~mermaid\ngraph LR\n~~~\n\n![Logo](logo.png)";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content={content} />} />);
     const article = screen.getByRole("article");
-    const blocks = article.querySelectorAll("pre code");
-    expect(blocks[0]?.textContent).toBe("a   b\n");
-    expect(blocks[1]?.textContent).toBe("graph LR\n");
+    expect(article.querySelector("pre code")?.textContent).toBe("a   b\n");
+    expect(article.querySelector("figure")?.dataset.security).toBe("strict");
     expect(article.querySelector("img")).toBeNull();
     expect(screen.getByText("Logo")).toBeVisible();
+  });
+
+  it("leaves generated pages on loose diagrams and no extra pre", () => {
+    const content = "~~~mermaid\ngraph LR\n~~~\n\n~~~\nplain\n~~~";
+    render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown content={content} />} />);
+    const article = screen.getByRole("article");
+    expect(article.querySelector("figure")?.dataset.security).toBe("loose");
+    expect(article.querySelector("pre")).toBeNull();
   });
 
   it("accepts an empty document", () => {

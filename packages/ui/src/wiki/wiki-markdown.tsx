@@ -121,6 +121,7 @@ function buildComponents(
   LinkComponent: WikiLinkComponent,
   pathIndex: PathIndex,
   buildPathHref: ((pageId: string) => string) | undefined,
+  mermaidSecurity: "strict" | "loose" = "loose",
 ): Components {
   const Link = LinkComponent;
   return {
@@ -177,7 +178,7 @@ function buildComponents(
       const trimmed = code.replace(/\n$/, "");
 
       if (lang === "mermaid") {
-        return <MermaidDiagram chart={trimmed} securityLevel="loose" />;
+        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} />;
       }
 
       return <ClientCodeBlock code={trimmed} language={lang} />;
@@ -293,7 +294,11 @@ function extractText(node: unknown): string {
 }
 
 interface WikiMarkdownProps {
-  /** Display repository files without loading images or running wiki diagrams. */
+  /**
+   * The repository's own Markdown, not a generated page: diagrams render in
+   * Mermaid's strict mode, images show their alt text (`/file-content` serves
+   * text only) and fences without a language stay preformatted.
+   */
   repositoryFile?: boolean;
   content: string;
   /**
@@ -340,16 +345,30 @@ export function WikiMarkdown({
     const buildPathHref = buildHref
       ? (pageId: string) => buildHref(pageId, "file")
       : undefined;
-    const renderers = buildComponents(resolveLink, LinkComponent, pathIndex, buildPathHref);
+    const renderers = buildComponents(
+      resolveLink,
+      LinkComponent,
+      pathIndex,
+      buildPathHref,
+      repositoryFile ? "strict" : "loose",
+    );
     if (repositoryFile) {
-      // Keep plain fences (including ASCII diagrams) preformatted. Repository
-      // Mermaid blocks are source text, never the wiki's loose-mode diagrams.
-      renderers.pre = ({ children }) => (
-        <pre className="my-4 overflow-x-auto rounded-lg p-4 bg-[var(--color-bg-elevated)]">
-          {children}
-        </pre>
-      );
-      renderers.code = ({ children }) => <code className="font-mono text-[0.85em]">{children}</code>;
+      // A fence with a language renders as a highlighted block through `code`.
+      // One without (ASCII diagrams, shell output) would otherwise lose its
+      // line breaks to the inline-code style.
+      renderers.pre = ({ node, children }) => {
+        const first = node?.children[0];
+        const classes = first?.type === "element" ? first.properties.className : undefined;
+        const hasLanguage =
+          Array.isArray(classes) && classes.some((c) => String(c).startsWith("language-"));
+        return hasLanguage ? (
+          <>{children}</>
+        ) : (
+          <pre className="my-4 overflow-x-auto rounded-lg bg-[var(--color-bg-inset)] p-4 text-sm [&>code]:text-[var(--color-text-primary)]">
+            {children}
+          </pre>
+        );
+      };
       renderers.img = ({ alt }) => <>{alt}</>;
     }
     return renderers;

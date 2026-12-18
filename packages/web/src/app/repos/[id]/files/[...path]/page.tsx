@@ -172,30 +172,32 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   const wantsFull = requested !== undefined && HEAVY_TABS.includes(requested);
   const highlightLine = asLineNumber(line);
 
-  const needsCode = requested === "coverage" || highlightLine !== undefined;
-  const loadSource = () => getFileContent(id, filePath).catch(() => undefined);
+  // The traverser reports `markdown` for PDF and Office files too, so the
+  // suffix decides, never `graph.language`.
+  const markdownPath = isMarkdownPath(filePath);
 
   let detail: FileDetailResponse;
   let source: string | undefined;
   try {
-    // Only the Coverage tab and a `?line=N` link render highlighted source,
-    // and reading the file off disk costs three DB queries of its own inside
-    // `/file-content`. Fetched beside the aggregate rather than after it: the
-    // highlight needs `detail`, but the source bytes do not.
+    // Only the Coverage tab, a `?line=N` link and a Markdown file's
+    // Documentation use the source, and reading the file off disk costs three
+    // DB queries of its own inside `/file-content`. Fetched beside the
+    // aggregate rather than after it: the highlight needs `detail`, but the
+    // source bytes do not.
     [detail, source] = await Promise.all([
       getFileDetail(id, filePath, { fields: wantsFull ? "full" : "slim" }),
-      needsCode ? loadSource() : undefined,
+      requested === "coverage" || highlightLine !== undefined || markdownPath
+        ? getFileContent(id, filePath).catch(() => undefined)
+        : Promise.resolve(undefined),
     ]);
   } catch (err) {
     if (err instanceof ApiClientError && err.status === 404) notFound();
     throw err;
   }
 
-  // Slim keeps the wiki reference but omits its body. Only a missing
-  // reference allows the file itself to supply Documentation.
-  const markdown = !detail.wiki_page && isMarkdownPath(filePath);
-  const wantsMarkdown = tab === undefined || requested === "doc";
-  if (markdown && wantsMarkdown && !needsCode) source = await loadSource();
+  // Slim keeps the wiki reference but omits its body, so a generated page
+  // still wins over the file's own text.
+  const markdown = markdownPath && !detail.wiki_page;
 
   const tabs = fileTabsFor(detail);
   const initialTab =
@@ -216,10 +218,8 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   // nothing behind it is left out: clicking Documentation on a file that has
   // no page would otherwise buy a round trip to be shown the same empty state.
   const refetchTabs: FilePageTab[] = [];
-  // A click can retry a failed read, but never issue a second read in this render.
-  const needsMarkdown = markdown && source === undefined;
-  if (needsMarkdown || (!wantsFull && detail.wiki_page)) refetchTabs.push("doc");
   if (!wantsFull) {
+    if (detail.wiki_page) refetchTabs.push("doc");
     // `function_blame_count` is why this reads the count rather than the array:
     // slim drops the rows, so an empty array and a dropped one are the same
     // shape on the wire, and guessing either way is wrong for some file.
@@ -249,18 +249,25 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
     ? docsPagePath(prefix, detail.wiki_page.id)
     : undefined;
 
-  const docContent = markdown ? source : detail.wiki_page?.content || undefined;
-  const failedRead = needsMarkdown && (wantsMarkdown || needsCode);
+  // A failed read says so rather than claiming the file has no page. A reload
+  // reads the file again.
+  const docSlot = markdown ? (
+    source !== undefined ? (
+      <WikiMarkdown content={source} repositoryFile />
+    ) : (
+      <p role="alert" className="text-sm text-[var(--color-error)]">
+        Could not load this Markdown file. Reload the page to try again.
+      </p>
+    )
+  ) : detail.wiki_page?.content ? (
+    <WikiMarkdown content={detail.wiki_page.content} />
+  ) : undefined;
   const panels = buildFilePanels({
     data: detail,
     linkPrefix: prefix,
     fileHref: (p) => fileEntityPath(prefix, p),
     symbolHref: (s) => symbolEntityPath(prefix, s),
-    docSlot: failedRead ? (
-      <p role="alert">Could not load this Markdown file. Reload the page to try again.</p>
-    ) : docContent !== undefined ? (
-      <WikiMarkdown content={docContent} repositoryFile={markdown} />
-    ) : undefined,
+    ...(docSlot ? { docSlot } : {}),
     coverageCodeHtml,
     sourceCodeHtml,
     highlightLine,

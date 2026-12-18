@@ -5,14 +5,15 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
 
 interface FilePageHostProps {
-  repositoryMarkdown: boolean;
+  /** Repository Markdown opens on Documentation, so Overview has to stay in the URL. */
+  repositoryMarkdown?: boolean;
   header: ReactNode;
   tabs: FileTabDef[];
   panels: Partial<Record<FilePageTab, ReactNode>>;
   initialTab?: FilePageTab | undefined;
   /**
    * Tabs whose body the current server render could not produce, so clicking
-   * one has to go back for it.
+   * one has to go back for it. Empty when the page was fetched in full.
    */
   refetchTabs?: FilePageTab[];
 }
@@ -21,7 +22,7 @@ interface FilePageHostProps {
  *  deep links without re-running the aggregate for the tabs that do not need
  *  it. Everything it renders arrived as server markup. */
 export function FilePageHost({
-  repositoryMarkdown,
+  repositoryMarkdown = false,
   header,
   tabs,
   panels,
@@ -37,24 +38,23 @@ export function FilePageHost({
 
   const onTabChange = (tab: FilePageTab) => {
     const sp = new URLSearchParams(searchParams.toString());
-    // A bare Markdown URL can reopen Documentation on reload.
     if (tab === "overview" && !repositoryMarkdown) sp.delete("tab");
     else sp.set("tab", tab);
     const qs = sp.toString();
-    const query = qs ? "?" + qs : "";
+    const url = qs ? `${pathname}?${qs}` : pathname;
 
-    // A slim response or deferred Markdown may need a server round trip.
-    // Other panels are already available, so just update the URL.
+    // The three heavy tabs — Documentation, Health and Coverage — are the only
+    // ones whose bodies read a payload the slim fetch drops. When the page was
+    // served slim, the first click into one of them needs the round trip that
+    // produces it; every other tab reads data already on screen, and
+    // `router.replace` re-ran the whole aggregate to hand back a payload
+    // identical to the one being displayed. A shallow history entry keeps the
+    // tab deep-linkable and reloadable without refetching anything.
     if (refetchTabs.includes(tab)) {
-      // An immediate switch during hydration can leave the empty panel
-      // mounted despite a successful RSC response. Only repository Markdown
-      // needs this navigation. A query-only URL keeps the dashboard prefix.
-      if (tab === "doc" && repositoryMarkdown) window.location.replace(query);
-      else router.replace(pathname + query, { scroll: false });
+      router.replace(url, { scroll: false });
       return;
     }
-    // Native history needs the browser path, including any dashboard prefix.
-    window.history.replaceState(null, "", window.location.pathname + query);
+    window.history.replaceState(null, "", url);
   };
 
   return (
