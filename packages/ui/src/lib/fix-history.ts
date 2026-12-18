@@ -5,11 +5,11 @@ export interface FixHistorySummary {
   count: number;
   /** "3 fixes" / "1 fix" — safe to show on its own. */
   countLabel: string;
-  /** "2mo ago", or null when the timestamp is missing, invalid, or in the future. */
+  /** "2w ago" or "Nov 23", or null when the timestamp is missing, invalid, or in the future. */
   age: string | null;
   /** Only ever true when `age` is non-null — see the recency contract below. */
   magnet: boolean;
-  /** "3 fixes · last 2mo ago", or just the count when the age is unknown. */
+  /** "3 fixes · last 2w ago", or just the count when the age is unknown. */
   label: string;
 }
 
