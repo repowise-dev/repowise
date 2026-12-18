@@ -19,7 +19,7 @@ A size point is a relative size, not hours. Each unit counts by its size: S 1, M
 
 **What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort in size points sits in payments. Of the files to work on, the lowest health is in src/core.py (component payments): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
 
-**Proposed first engagement**: phases 0 and 1, then the top of phase 3 by risk and change frequency, 3 work packages (WP-01 Upgrade vulnerable packages in payments, WP-02 Add a test safety net in payments, WP-04 Fix slow code paths in payments), 7 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
+**Proposed first engagement**: phases 0 and 1, then the top of phase 3 by risk and change frequency, 3 work packages (WP-01 Upgrade vulnerable packages in payments, WP-02 Add a test safety net in payments, WP-04 Fix slow code paths in payments), 7 size points. A re-run against this document (`--baseline`) then shows each of their units as resolved, still open, withdrawn by a mark, or not assessed.
 
 **Coverage**: 1 of 1 repository indexed. Main gap: shop: No coverage report ingested.
 
@@ -104,7 +104,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Scope.** 1 unit in 1 file. Lead finding: Upgrade requests 1.2.0 to 2.32.0.
 
-**Order in phase**: value 2 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
+**Order in phase**: value 2 (1, plus one each for a hotspot, bug fixes in 6 months, and security or dependency work), 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (whole file).
 
@@ -140,7 +140,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Scope.** 1 unit in 1 file and 1 function. Lead finding: Add tests for run in src/core.py (CCN 12).
 
-**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
+**Order in phase**: value 1 (1, plus one each for a hotspot, bug fixes in 6 months, and security or dependency work), 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (run).
 
@@ -148,7 +148,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 | Unit | What | Where | Size |
 |---|---|---|---|
-| ru_35eb5b721922 | Add tests for run in src/core.py | src/core.py :: run (line 10) | M (20 basis paths) |
+| ru_35eb5b721922 | Add tests for run in src/core.py | src/core.py :: run (line 10) | M (12 basis paths) |
 
 **Risk if not done**
 - No risk evidence recorded.
@@ -171,7 +171,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Scope.** 1 unit. Lead finding: Spread knowledge of payments. Folded from 1 component: payments.
 
-**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
+**Order in phase**: value 1 (1, plus one each for a hotspot, bug fixes in 6 months, and security or dependency work), 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Effort**: 1 size point
 
@@ -205,7 +205,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Scope.** 1 unit in 1 file and 1 function. Lead finding: Work on src/core.py (CCN 12).
 
-**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
+**Order in phase**: value 1 (1, plus one each for a hotspot, bug fixes in 6 months, and security or dependency work), 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (run).
 
@@ -232,6 +232,7 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 **Done when**:
 - its unit closed when this report is re-run against this one
 - no new performance finding in these files
+- the client's build and the regression scenarios agreed for these functions pass
 - every target function reached by a test
 
 ### WP-05 · Reduce complexity in payments · Phase 3
@@ -395,7 +396,7 @@ Silence is not health: these are the limits of the evidence behind the backlog.
 
 ### Unit rules
 
-A unit is one piece of work read from stored findings: production code only (by code origin, a provider key in any file), confidence high or medium, and a kind the finding precision table sizes for its language. Units group into work packages by repository, component and theme. A unit a reviewer marked false positive or acknowledged leaves the scope and stays counted.
+A unit is one piece of work read from stored findings: production code only (by code origin, a provider key in any file), confidence high or medium, and a kind the finding precision table sizes for its language. Units group into work packages by repository, component and theme. A unit a reviewer marked false positive or acknowledged leaves the scope and stays counted. Complexity units come from the Fix first queue, which names the lead function of each file: further complex functions in a file already listed are not sized here, and the file's package is where they are found. Tests reach a file, not a function, and only tests the index reads count: integration and end-to-end suites outside it are not seen. Dead code is a list of candidates to review, not confirmed: dependency injection, views and reflection give false positives.
 
 ### Finding precision table in force
 

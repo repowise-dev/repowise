@@ -117,6 +117,12 @@ async def _remediate(root: Path) -> None:
             await session.execute(delete(model).where(model.file_path == _DELETED))
         await session.execute(delete(GraphNode).where(GraphNode.node_id == _DELETED))
         await session.execute(delete(HealthFinding).where(HealthFinding.public_id == "hf_run"))
+        # The simplified function's remaining finding measures it at its new CCN.
+        await session.execute(
+            update(HealthFinding)
+            .where(HealthFinding.public_id == "hf_crap")
+            .values(details_json=json.dumps({"ccn": 12, "crap": 40, "coverage_basis": "measured"}))
+        )
         simpler = {"max_ccn": 12, "score": 5.0}
         await session.execute(
             update(HealthFileMetric)
