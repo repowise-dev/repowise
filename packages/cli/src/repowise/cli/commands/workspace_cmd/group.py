@@ -116,6 +116,31 @@ def workspace_list(path: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _lock_for_add(repo_path: Path, ws_root: Path, alias: str, path: str):
+    """Take the workspace lock and the added repo's lock, or refuse the add.
+
+    One lock domain (#5341): adding indexes a repo, the same work a
+    concurrent `repowise update` or workspace pass would do on it, so the
+    add holds both locks for the whole add (config save, index, cross-repo
+    hooks). A held lock fails fast with a retryable message instead of
+    racing the other writer on the same index. A deferred add would strand
+    the request, since no later pass runs it. The workspace being added to
+    is guarded explicitly: the added repo may live outside it, where a
+    walk-up would find none.
+    """
+    locks = try_acquire_update_locks(repo_path, get_head_commit(repo_path), workspace_root=ws_root)
+    if locks.blocking_owner is not None:
+        owner = locks.blocking_owner
+        scope = "workspace" if locks.blocking_scope == "workspace" else "repo"
+        raise reasoned_error(
+            f"Cannot add '{alias}': another update is already running "
+            f"(pid {owner.get('pid')}, holding the {scope} lock).",
+            reason="update_running",
+            next_step=f"wait for it to finish, then run repowise workspace add {path} again",
+        )
+    return locks
+
+
 @workspace_group.command("add")
 @click.argument("path")
 @click.option("--alias", default=None, help="Short name for the repo (default: directory name).")
@@ -223,25 +248,7 @@ def workspace_add(
 
     entry = RepoEntry(path=rel_path, alias=alias)
 
-    # One lock domain (#5341): adding indexes a repo, the same work a
-    # concurrent `repowise update` or workspace pass would do on it, so the
-    # add takes the workspace lock and the new repo's per-repo lock for the
-    # whole add (config save, index, cross-repo hooks). A held lock fails
-    # fast with a retryable message instead of racing the other writer on
-    # the same index. A deferred add would strand the request, since no
-    # later pass runs it. The workspace being added to is guarded
-    # explicitly: the added repo may live outside it, where a walk-up would
-    # find none.
-    locks = try_acquire_update_locks(repo_path, get_head_commit(repo_path), workspace_root=ws_root)
-    if locks.blocking_owner is not None:
-        owner = locks.blocking_owner
-        scope = "workspace" if locks.blocking_scope == "workspace" else "repo"
-        raise reasoned_error(
-            f"Cannot add '{alias}': another update is already running "
-            f"(pid {owner.get('pid')}, holding the {scope} lock).",
-            reason="update_running",
-            next_step=f"wait for it to finish, then run repowise workspace add {path} again",
-        )
+    locks = _lock_for_add(repo_path, ws_root, alias, path)
 
     try:
         # Re-read under the lock: the config loaded above may predate another
