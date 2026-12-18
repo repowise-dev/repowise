@@ -827,3 +827,15 @@ def test_a_deleted_file_still_imported_stays_open_in_its_package() -> None:
     assert _still_referenced(doc, [old], [member]) == []
     member.referenced = lambda *_a: []
     assert _still_referenced(doc, [], [member]) == []
+
+
+def test_csv_carries_size_points_line_and_acceptance() -> None:
+    import csv
+    import io
+
+    doc = _fixture()
+    rows = list(csv.DictReader(io.StringIO(render_csv(doc))))
+    unit = next(r for r in rows if r["record"] == "unit" and r["path"])
+    assert unit["size_points"] and unit["line_start"]
+    pkg = next(r for r in rows if r["record"] == "package" and r["status"] == "open")
+    assert pkg["acceptance"]

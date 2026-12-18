@@ -1218,6 +1218,8 @@ CSV_COLUMNS = (
     "first_step",
     "depends_on",
     "units_without_hours",
+    "line_start",
+    "acceptance",
 )
 
 
@@ -1251,6 +1253,8 @@ def _unit_csv(unit: Mapping[str, Any], pkg: Mapping[str, Any] | None) -> list[An
         unit.get("first_step"),
         None,
         None,
+        loc.get("line_start"),
+        None,
     ]
 
 
@@ -1279,6 +1283,8 @@ def _package_csv(doc: _Doc, pkg: Mapping[str, Any]) -> list[Any]:
         None,
         " ".join(d["package"] for d in pkg.get("depends_on") or ()),
         doc.unsized([pkg]) if doc.in_hours else None,
+        None,
+        "; ".join(pkg.get("acceptance") or ()),
     ]
 
 
