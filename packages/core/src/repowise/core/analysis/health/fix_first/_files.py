@@ -434,7 +434,8 @@ class _ShapeRank:
         size = self._later_size()
         if size is None:
             return shape_value(self.gain, self.shape, self.cloned, central=self.central)
-        return min(VALUE_MAX, size + int(self.cloned))
+        # A size that counts none stays 0: no duplicate lifts it over a clean one.
+        return 0 if self._counts_no_size else min(VALUE_MAX, size + int(self.cloned))
 
     def _later_size(self) -> int | None:
         """Among later items waiting on the function's size, that size orders
@@ -443,9 +444,13 @@ class _ShapeRank:
         makes inherent counts none, and so does a fix to one condition or one
         error site, which is not as big as its function. ``None`` for every
         other unit, which keeps :func:`shape_value`."""
-        if self.low in INHERENT_SHAPE or self.low in LOCAL_FIX:
+        if self._counts_no_size:
             return 0
         return worth_size(self.shape) if self.low in SIZE_WAITS else None
+
+    @property
+    def _counts_no_size(self) -> bool:
+        return self.low in INHERENT_SHAPE or self.low in LOCAL_FIX
 
     @property
     def cold_value(self) -> int:

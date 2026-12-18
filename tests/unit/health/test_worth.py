@@ -222,6 +222,8 @@ def test_a_cloned_dispatcher_stays_listed_but_waits() -> None:
     (item,) = build_fix_first(metrics=metrics, findings=findings, plans=plans).items
     assert item.tier == "later"
     assert ("tier", LOW_PRIORITY_LABEL["dispatch"]) in [(f.factor, f.value) for f in item.why_ranked]
+    # Its size is inherent, so the duplicate inside lifts it no more than a clean one.
+    assert _value_within_later(item) == 0
 
 
 def test_findings_are_tiered_per_function_and_history_waits() -> None:
