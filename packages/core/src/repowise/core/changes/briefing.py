@@ -188,7 +188,9 @@ def _theme(facts: WindowFacts, rc: RankedComponent) -> dict[str, Any]:
         "score": rc.score,
         "highlight": rc.highlight,
         "signals": rc.signals,
-        "changes": [_change_entry(facts, cid, by_change[cid]) for cid in rc.changes[:THEME_CHANGES]],
+        "changes": [
+            _change_entry(facts, cid, by_change[cid]) for cid in rc.changes[:THEME_CHANGES]
+        ],
         "more_changes": max(len(rc.changes) - THEME_CHANGES, 0),
     }
 
@@ -200,7 +202,9 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
     for ch in facts.changes:
         for row in getattr(ch.shape, fact, None) or []:
             where = row.get("path") or row.get("manifest") or ""
-            out.append({"change_id": ch.change_id, "component": facts.component_of.get(where), **row})
+            out.append(
+                {"change_id": ch.change_id, "component": facts.component_of.get(where), **row}
+            )
     return out
 
 
@@ -236,8 +240,12 @@ def build_briefing(
         "shape": _shape(facts),
         "other_changes": len(facts.rows) - len(in_themes),
         "ranked": [
-            {"component": rc.name, "root": (facts.components.get(rc.name) or {}).get("root"),
-             "score": rc.score, "highlight": rc.highlight}
+            {
+                "component": rc.name,
+                "root": (facts.components.get(rc.name) or {}).get("root"),
+                "score": rc.score,
+                "highlight": rc.highlight,
+            }
             for rc in ranked
         ],
         "coverage": {
@@ -281,7 +289,9 @@ def _signals_text(signals: Mapping[str, int]) -> str:
 def _fact_text(row: Mapping[str, Any]) -> str:
     kind = row.get("kind")
     if kind == "dependency":
-        return f"dependency {row['change']}: {row['name']} ({row['ecosystem']}) in {row['manifest']}"
+        return (
+            f"dependency {row['change']}: {row['name']} ({row['ecosystem']}) in {row['manifest']}"
+        )
     if kind == "link":
         return f"new link {row['from_component']} -> {row['to_component']} ({row['from']} imports {row['to']})"
     if kind == "api":
@@ -342,7 +352,10 @@ async def write_prose(provider: Any, text: str, depth: str) -> str | None:
     system = SYSTEM_PROMPT.format(words=_WORDS[depth], reader=_READER[depth])
     try:
         reply = await provider.generate(
-            system, text, max_tokens=MAX_TOKENS, temperature=0.2,
+            system,
+            text,
+            max_tokens=MAX_TOKENS,
+            temperature=0.2,
             reasoning=light_reasoning(provider),
         )
     except Exception as exc:
@@ -436,7 +449,12 @@ async def _write_and_keep(
     with contextlib.suppress(Exception):  # a busy store: the next reader writes it again
         async with get_session(factory) as session:
             await keep_change_briefing(
-                session, repo_id, window_key(facts), req.depth, PROMPT_VERSION, text,
+                session,
+                repo_id,
+                window_key(facts),
+                req.depth,
+                PROMPT_VERSION,
+                text,
                 provider=str(getattr(provider, "provider_name", "") or ""),
                 model=str(getattr(provider, "model_name", "") or ""),
             )
@@ -498,25 +516,34 @@ async def briefing(
         raise ValueError(f"unknown depth {req.depth!r}; one of {', '.join(DEPTHS)}")
     root = Path(repo_root)
     window, facts, kept = await _read(factory, repo_id, root, req)
-    if window is None or facts is None:
+    if facts is None:
         return None
     wanted = bool(facts.rows) and prose_wanted(root)
-    task = None
-    if facts.rows and (facts.pending or (wanted and not kept)):
-        task = _task(
-            (repo_id, req.window, _iso(req.since) or "", req.depth),
-            lambda: _complete(factory, repo_id, root, req),
-        )
-        if task_done := await _waited(task, wait):
-            window, facts, kept = await _read(factory, repo_id, root, req)
-            kept = kept or _result(task)
-    if window is None or facts is None:  # the window was emptied meanwhile
+    task = _start(factory, repo_id, root, req, facts, wanted and not kept)
+    if task is not None and await _waited(task, wait):
+        window, facts, kept = await _read(factory, repo_id, root, req)
+        kept = kept or _result(task)
+    if window is None or facts is None:  # the changes were dropped meanwhile
         return None
-    ranked = rank_components(facts.changes, facts.component_of)
-    out = build_briefing(window, facts, ranked, req.depth)
+    out = build_briefing(
+        window, facts, rank_components(facts.changes, facts.component_of), req.depth
+    )
     out["prose"] = kept
     out["prose_status"] = _status(task, wanted, kept) if facts.rows else "none"
     return out
+
+
+def _start(
+    factory: Any, repo_id: str, root: Path, req: Request, facts: WindowFacts, prose: bool
+) -> asyncio.Task[str | None] | None:
+    """The task reading what is still to read and writing the prose; ``None``
+    when nothing is left to do."""
+    if not facts.rows or not (facts.pending or prose):
+        return None
+    return _task(
+        (repo_id, req.window, _iso(req.since) or "", req.depth),
+        lambda: _complete(factory, repo_id, root, req),
+    )
 
 
 __all__ = [

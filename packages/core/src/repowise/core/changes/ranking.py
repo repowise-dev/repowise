@@ -392,9 +392,7 @@ async def window_facts(
     origins = await file_origins(session, repo_id, paths)
     component_of, components = await _components(session, repo_id, repo_root, paths)
     summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
-    lines = {
-        r.change_id: production_lines(files[r.change_id], origins, component_of) for r in rows
-    }
+    lines = {r.change_id: production_lines(files[r.change_id], origins, component_of) for r in rows}
     totals = {cid: sum(v.values()) for cid, v in lines.items()}
     stored = await get_change_shapes(session, repo_id, [r.head_sha for r in rows], SHAPE_VERSION)
     shapes = {

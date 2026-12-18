@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.attribution import attribution_enabled
+from repowise.core.changes.briefing import DEPTHS, SINCE, WINDOW_DAYS
+from repowise.core.changes.briefing import Request as BriefingRequest
+from repowise.core.changes.briefing import briefing as change_briefing
 from repowise.core.changes.collect import (
     build_stored_evidence,
     cached_evidence,
@@ -25,9 +28,6 @@ from repowise.core.changes.collect import (
     with_current_components,
     with_item,
 )
-from repowise.core.changes.briefing import DEPTHS, SINCE, WINDOW_DAYS
-from repowise.core.changes.briefing import Request as BriefingRequest
-from repowise.core.changes.briefing import briefing as change_briefing
 from repowise.core.changes.evidence import ChangeEvidence, item_line
 from repowise.core.changes.record import change_record
 from repowise.core.changes.summary import start_if_missing, summaries_for
@@ -209,7 +209,9 @@ async def changes_briefing(
     and ``prose_status: "writing"`` say so, and a later request reads them.
     """
     if window not in (*WINDOW_DAYS, SINCE):
-        raise HTTPException(status_code=422, detail=f"window must be one of {[*WINDOW_DAYS, SINCE]}")
+        raise HTTPException(
+            status_code=422, detail=f"window must be one of {[*WINDOW_DAYS, SINCE]}"
+        )
     if depth not in DEPTHS:
         raise HTTPException(status_code=422, detail=f"depth must be one of {list(DEPTHS)}")
     start = _when(since, "since")

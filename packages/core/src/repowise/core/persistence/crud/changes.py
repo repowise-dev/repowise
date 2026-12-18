@@ -17,9 +17,9 @@ from repowise.core.git_sha import is_sha_prefix
 from ...analysis.history.delta import DeltaStamp
 from ..models import (
     Change,
+    ChangeBriefing,
     ChangeCommit,
     ChangeFile,
-    ChangeBriefing,
     ChangeShape,
     ChangeSummary,
     GitCommit,
