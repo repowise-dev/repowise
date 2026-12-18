@@ -1667,3 +1667,17 @@ def test_getting_started_is_told_again_when_a_command_changes() -> None:
     first = subject(b"# Lens\n\n## Install\n\nRun `pip install lens`.\n")
     assert subject(b"# Lens\n\n## Install\n\nJust run `pip install lens`.\n") == first
     assert subject(b"# Lens\n\n## Install\n\nRun `uv add lens`.\n") != first
+
+
+def test_doc_sources_keeps_capitalized_vendor_and_skips_vendored_dirs() -> None:
+    from repowise.core.generation.onboarding.docs import doc_sources
+
+    source_map = {
+        "docs/Vendor/guide.md": b"# Vendor Guide\n",
+        "docs/vendor/lib/guide.md": b"# Vendored\n",
+        "docs/node_modules/pkg/readme.md": b"# Node Modules\n",
+    }
+    docs = doc_sources(None, source_map)
+    assert "docs/Vendor/guide.md" in docs
+    assert "docs/vendor/lib/guide.md" not in docs
+    assert "docs/node_modules/pkg/readme.md" not in docs

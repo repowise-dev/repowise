@@ -593,6 +593,7 @@ class TestIsNoisePath:
             "styles/site.min.css",
             "dist/index.js",
             "node_modules/left-pad/index.js",
+            "vendor/lib/x.js",
             "src/generated/client.ts",
             "Assets/Localization/en.json",
             "web/locales/de.json",
@@ -617,6 +618,7 @@ class TestIsNoisePath:
             "config.json",
             "README.md",
             "packages/core/index.ts",
+            "src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/List.cshtml",
         ],
     )
     def test_signal_paths_kept(self, path: str) -> None:

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
 from repowise.core.fs_walk import walk_repo
 from repowise.core.support_paths import DOC_EXTENSIONS
@@ -21,7 +23,7 @@ from repowise.core.support_paths import DOC_EXTENSIONS
 _DOC_DIRS = ("docs", "doc", "documentation")
 # The documentation formats whose headings the section reader below understands.
 _SECTION_EXTS = tuple(sorted(DOC_EXTENSIONS & {".md", ".rst"}))
-_SKIP_DOC_DIRS = frozenset({"node_modules", "tests", "test", "fixtures", "vendor"})
+_SKIP_DOC_DIRS = frozenset({"tests", "test", "fixtures"})
 _MAX_DOC_FILES = 3000
 _RST_UNDERLINE = re.compile(r"([=\-~^\"'`#*+])\1+")
 
@@ -51,10 +53,15 @@ def _is_doc_page(name: str) -> bool:
 
 def _walk_docs(root: Path, base: Path) -> Iterable[str]:
     for dirpath, dirnames, filenames in walk_repo(base):
-        dirnames[:] = sorted(
-            d for d in dirnames if d.lower() not in _SKIP_DOC_DIRS and not d.startswith(".")
-        )
         rel = dirpath.relative_to(root).as_posix()
+        prefix = "" if rel == "." else f"{rel}/"
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d.lower() not in _SKIP_DOC_DIRS
+            and not d.startswith(".")
+            and path_origin(f"{prefix}{d}/_") not in UNMAINTAINED_ORIGINS
+        )
         yield from (f"{rel}/{f}" for f in sorted(filenames) if _is_doc_page(f))
 
 
