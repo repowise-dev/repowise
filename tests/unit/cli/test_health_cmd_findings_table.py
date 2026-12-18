@@ -90,3 +90,16 @@ def test_no_advisory_note_without_advisory_rows() -> None:
         health_module._render_findings_table([_finding("complex_method", 1.2, "defect")])
     out = console.file.getvalue()
     assert "1 open findings:" in out and "advisory" not in out
+
+
+def test_narrowed_history_rows_keep_bracketed_paths_and_say_when_cut() -> None:
+    from dataclasses import replace
+
+    row = replace(_finding("change_entropy", 0.5, "defect"), file_path="app/[slug]/page.tsx")
+    findings = [row] * (health_module.HISTORY_CONTEXT_ROWS + 3)
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch.object(health_module, "console", console):
+        health_module._render_findings_table(findings, narrowed=True)
+    out = console.file.getvalue()
+    assert "  Change entropy: app/[slug]/page.tsx run" in out
+    assert "  +3 more not named" in out

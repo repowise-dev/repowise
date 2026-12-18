@@ -846,9 +846,13 @@ def _render_history_context(history: list[Any], *, narrowed: bool) -> None:
         "hotspots and Fix first; no edit clears one.[/dim]"
     )
     if narrowed:
+        from rich.markup import escape
+
         for f in history[:HISTORY_CONTEXT_ROWS]:
             where = f.file_path + (f" {f.function_name}" if f.function_name else "")
-            console.print(f"[dim]  {biomarker_label(f.biomarker_type)}: {where}[/dim]")
+            console.print(f"[dim]  {biomarker_label(f.biomarker_type)}: {escape(where)}[/dim]")
+        if len(history) > HISTORY_CONTEXT_ROWS:
+            console.print(f"[dim]  +{len(history) - HISTORY_CONTEXT_ROWS} more not named[/dim]")
 
 
 def _render_finding_rows(listed: list[Any]) -> None:
