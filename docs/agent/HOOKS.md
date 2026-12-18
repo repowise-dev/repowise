@@ -98,8 +98,8 @@ already carries the indexed commit.
 
 A newer Repowise release is shown to you, not the agent, as a one-line message
 with the upgrade command, at most once a day per release. The hook reads the
-release check the CLI and MCP server already cached and never goes to the
-network. `REPOWISE_OFFLINE` or `DO_NOT_TRACK` turns it off with the rest of the
+release check the CLI and MCP server already cached and never checks PyPI
+itself. `REPOWISE_OFFLINE` or `DO_NOT_TRACK` turns it off with the rest of the
 update check.
 
 With `decisions.session_start: true` (off by default, `repowise decision
