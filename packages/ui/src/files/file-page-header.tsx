@@ -7,6 +7,7 @@ import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { healthBandColor, coverageTextColor } from "../health/tokens";
 import { ScoreSplit } from "../health/score-split";
 import { formatLOC, formatNumber } from "../lib/format";
+import { isMarkdownPath } from "./file-page-tabs";
 import { FileMarks } from "./file-marks";
 
 export interface FilePageHeaderProps {
@@ -220,6 +221,7 @@ export function fileSummary(data: FileDetailResponse): string {
   const lang = data.graph?.language;
   const symbols = data.symbols.length;
   const name = data.file_path.split("/").pop() ?? data.file_path;
+  if (!data.wiki_page && isMarkdownPath(data.file_path)) return `Markdown file ${name}.`;
   const langPart = lang ? `${lang} ` : "";
   return `Undocumented ${langPart}file ${name}${
     symbols ? ` — ${symbols} symbol${symbols === 1 ? "" : "s"}` : ""
