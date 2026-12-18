@@ -659,6 +659,44 @@ async def get_file_import_edges(
     return [(u, v) for u, v in result.tuples().all() if "::" not in u and "::" not in v]
 
 
+async def get_import_edges_touching(
+    session: AsyncSession, repository_id: str, paths: Sequence[str]
+) -> list[tuple[str, str]]:
+    """``(src, dst)`` for every file import edge with an end in *paths*."""
+    out: list[tuple[str, str]] = []
+    paths = list(dict.fromkeys(paths))
+    for start in range(0, len(paths), _BATCH_SIZE):
+        batch = paths[start : start + _BATCH_SIZE]
+        result = await session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.edge_type == "imports",
+                or_(GraphEdge.source_node_id.in_(batch), GraphEdge.target_node_id.in_(batch)),
+            )
+        )
+        out += [(u, v) for u, v in result.tuples().all() if "::" not in u and "::" not in v]
+    return list(dict.fromkeys(out))
+
+
+async def get_call_edges_into_files(
+    session: AsyncSession, repository_id: str, paths: Sequence[str]
+) -> list[tuple[str, str]]:
+    """``(caller, callee)`` for every ``calls`` edge into a symbol declared in *paths*."""
+    out: list[tuple[str, str]] = []
+    paths = list(dict.fromkeys(paths))
+    for start in range(0, len(paths), 100):  # one LIKE per path; SQLite caps expression depth
+        batch = paths[start : start + 100]
+        result = await session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.edge_type == "calls",
+                or_(*(GraphEdge.target_node_id.startswith(f"{p}::", autoescape=True) for p in batch)),
+            )
+        )
+        out += list(result.tuples().all())
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Graph read-side queries (Phase 5 — MCP graph tools)
 # ---------------------------------------------------------------------------

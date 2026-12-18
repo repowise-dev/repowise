@@ -313,3 +313,13 @@ def test_apex_parameter_and_bound_names():
     sig = "findByName(String name, List<Id> ids) -> List<Account>"
     assert parameter_names(sig, "apex") == (None, ["name", "ids"])
     assert bound_names(sig, "apex") == {"name", "ids"}
+
+
+def test_go_any_is_the_empty_interface():
+    same = _effect(
+        "func (b *ByteSize) UnmarshalYAML(unmarshal func(interface{}) error) error",
+        "func (b *ByteSize) UnmarshalYAML(unmarshal func(any) error) error",
+        "go",
+    )
+    assert same.effect == EFFECT_NONE
+    assert _effect("func F(x interface {})", "func F(x int)", "go").effect == EFFECT_BREAKING
