@@ -432,21 +432,39 @@ def lead_block(text: str) -> tuple[dict[str, str], str]:
     # The field a line continues; "" while skipping a metadata label's lines.
     current: str | None = None
     for line in _lead_lines(text):
-        m = _FIELD_RE.match(line)
-        key = heading_key(m.group(1)) if m else ""
-        if m and key in _FIELD_KEYS:
-            current = key
-            fields.setdefault(key, m.group(2).strip())
-        elif m and not "".join(prose).strip() and _is_label_line(line, m.group(1)):
-            current = ""
-        elif current and line.strip() and not line.lstrip().startswith(("-", "*", "+")):
-            fields[current] = f"{fields[current]}\n{line.strip()}"
-        elif current == "" and line[:1].isspace() and line.strip():
-            continue
-        else:
-            current = None
-            prose.append(line)
+        current = _take_lead_line(line, current, fields, prose)
     return fields, "\n".join(prose).strip()
+
+
+def _take_lead_line(
+    line: str, current: str | None, fields: dict[str, str], prose: list[str]
+) -> str | None:
+    """File one lead line into *fields* or *prose*; return what the next line continues."""
+    m = _FIELD_RE.match(line)
+    key = heading_key(m.group(1)) if m else ""
+    if m and key in _FIELD_KEYS:
+        fields.setdefault(key, m.group(2).strip())
+        return key
+    if m and not any(p.strip() for p in prose) and _is_label_line(line, m.group(1)):
+        return ""
+    if _continues(line, current):
+        if current:
+            fields[current] = f"{fields[current]}\n{line.strip()}"
+        return current
+    prose.append(line)
+    return None
+
+
+def _continues(line: str, current: str | None) -> bool:
+    """Whether *line* runs on from the field (or skipped label) *current*.
+
+    A field runs on over any non-bullet line; a label only over indented ones.
+    """
+    if current is None or not line.strip():
+        return False
+    if current:
+        return not line.lstrip().startswith(("-", "*", "+"))
+    return line[:1].isspace()
 
 
 def adr_sections(body: str) -> tuple[dict[str, str], str]:
