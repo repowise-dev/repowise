@@ -139,7 +139,10 @@ _GO_MAIN_RE = re.compile(r"^[ \t]*func\s+main\s*\(\s*\)", re.MULTILINE)
 # ``func main() {}``: a c-archive or c-shared library (a SQLite extension) must
 # declare one to build, and its code runs when the host calls an export.
 _GO_EMPTY_MAIN_RE = re.compile(
-    r"^[ \t]*func\s+main\s*\(\s*\)\s*\{(?:\s|//[^\n]*|/\*.*?\*/)*\}", re.MULTILINE | re.DOTALL
+    # A block comment cannot run past its own ``*/``, so a body that is not
+    # empty fails in one pass rather than after every split of its comments.
+    r"^[ \t]*func\s+main\s*\(\s*\)\s*\{(?:\s|//[^\n]*|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*\}",
+    re.MULTILINE,
 )
 _PYTHON_MAIN_GUARD_RE = re.compile(
     r"""^if\s+(?:__name__\s*==\s*['"]__main__['"]|['"]__main__['"]\s*==\s*__name__)\s*:""",
