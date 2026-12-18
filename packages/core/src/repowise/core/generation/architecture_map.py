@@ -620,13 +620,19 @@ def _display_name(unit: str, declared: str | None, repo_name: str) -> str:
 
 
 def _page_for(unit: str, members: list[str], pages: Sequence[tuple[str, Collection[str]]]) -> str:
-    """The module page to open for *unit*: its own, else the one covering most of it."""
+    """The module page to open for *unit*: its own, else the one covering most of it.
+
+    A fallback page only counts when it covers a clear majority of *unit*'s own
+    files; one stray overlapping file is not enough to send a reader elsewhere.
+    """
     best, best_count = "", 0
     for key, covered in pages:
         if key == unit:
             return key
         count = sum(1 for m in members if m in covered)
-        if count > best_count or (count == best_count and count and len(key) < len(best)):
+        if count * 2 <= len(members):
+            continue
+        if count > best_count or (count == best_count and len(key) < len(best)):
             best, best_count = key, count
     return best
 
