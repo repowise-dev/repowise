@@ -13,18 +13,20 @@ security signals and the decisions that govern the touched code.
 
 ## Which repository
 
-Every Repowise call takes `repo` as `owner/name`. Read `.git/config` with Read
-and take the `url` under `[remote "origin"]` (`github.com/acme/api.git` gives
-`acme/api`). Pass it as `repo` on every call. When there is no remote, or a call
-says the repo is unknown, call `list_repos` and use the `repo` value it lists,
-or ask the user.
+Every Repowise call takes `repo`. Read `.git/config` with Read and take the
+`url` under `[remote "origin"]`. For a GitHub remote, `repo` is `owner/name`
+(`github.com/acme/api.git` gives `acme/api`). Never repeat a token or password
+the url may carry. For any other host, for no remote, or when a call says the
+repo is unknown, call `list_repos` and use the `repo` value it lists, or ask the
+user. Pass `repo` on every call, and read local files for source only when
+`repo` is this checkout.
 
 ## Two risk signals, use both
 
 - **`get_risk(repo=…, targets=<changed files>, changed_files=<changed files>)`**
   works per file and returns a `directive` block with the things to check. It
   works for any list of changed paths, including local work that is not
-  committed yet.
+  committed yet. Up to 25 `targets` per call, so split a larger diff.
 - **`get_change_risk(repo=…, revspec=…)`** scores a commit that is already
   indexed (a sha, `HEAD`, `HEAD~N`, or `base..head`, one row per commit). Lead
   with `directive` and `health_delta`, what the change made worse. Then
@@ -51,9 +53,10 @@ Read the `directive` from `get_risk` first.
 1. **Why does this code exist?** For each non-trivial changed file, call
    `get_why(repo=…, targets=["<file>"])`. A change should not silently
    contradict a decision in force. Surface `conflicts_with` and `supersedes`.
-2. **Did health get worse?** `get_health(repo=…, targets=<changed files>,
-   include=["biomarkers"])`. Call out new complexity, deep nesting or
-   duplication.
+2. **Where is health already weak?** `get_health(repo=…, targets=<changed files>,
+   include=["biomarkers"])` scores the files as of the indexed commit, the
+   baseline before this diff. Check the diff against those findings. For an
+   indexed commit, `health_delta` from `get_change_risk` is what it made worse.
 3. **Who should review?** The ownership and co-change signals from `get_risk`
    name the people with the most context.
 

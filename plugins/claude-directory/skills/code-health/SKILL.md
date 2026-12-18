@@ -14,11 +14,13 @@ likely to harbour bugs, not just bigger.
 
 ## Which repository
 
-Every Repowise call takes `repo` as `owner/name`. Read `.git/config` with Read
-and take the `url` under `[remote "origin"]` (`github.com/acme/api.git` gives
-`acme/api`). Pass it as `repo` on every call. When there is no remote, or a call
-says the repo is unknown, call `list_repos` and use the `repo` value it lists,
-or ask the user.
+Every Repowise call takes `repo`. Read `.git/config` with Read and take the
+`url` under `[remote "origin"]`. For a GitHub remote, `repo` is `owner/name`
+(`github.com/acme/api.git` gives `acme/api`). Never repeat a token or password
+the url may carry. For any other host, for no remote, or when a call says the
+repo is unknown, call `list_repos` and use the `repo` value it lists, or ask the
+user. Pass `repo` on every call, and read local files for source only when
+`repo` is this checkout.
 
 ## Pick the mode by what you pass
 
@@ -26,8 +28,9 @@ or ask the user.
   list of what to fix first, then repo-level KPIs and the lowest-scoring files.
   Start here for "how healthy is this codebase?" or "what should we clean up?".
 - **Targeted**: `get_health(repo=…, targets=["src/x.py", "src/y.py"])`. The
-  per-file score and the findings driving it. Use it before and after a
-  refactor, or to explain why a file is flagged.
+  per-file score and the findings driving it, as of the indexed commit. Use it
+  before a refactor, or to explain why a file is flagged. The after score shows
+  once the change is pushed and indexed.
 
 ## Useful `include` values
 

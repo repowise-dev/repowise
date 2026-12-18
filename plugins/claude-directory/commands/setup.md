@@ -6,10 +6,11 @@ disable-model-invocation: true
 
 # Repowise Setup
 
-1. Find the repository. Read `.git/config` with Read and take `owner/name` from
-   the `url` under `[remote "origin"]` (`github.com/acme/api.git` gives
-   `acme/api`). When there is none, call `list_repos` and ask which repository
-   to use.
+1. Find the repository. Read `.git/config` with Read and take the `url` under
+   `[remote "origin"]`. For a GitHub remote, `repo` is `owner/name`
+   (`github.com/acme/api.git` gives `acme/api`). Never repeat a token or
+   password the url may carry. For any other host or no remote, call
+   `list_repos` and use the `repo` value it lists, or ask the user.
 2. Call `setup_status(repo=…)`.
 3. Relay the steps it lists, in order. Adding a repository and installing the
    GitHub App happen at repowise.dev.

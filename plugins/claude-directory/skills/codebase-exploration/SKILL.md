@@ -14,14 +14,16 @@ They answer in one round trip what would take many file reads.
 
 ## Which repository
 
-Every Repowise call takes `repo` as `owner/name`. Read `.git/config` with Read
-and take the `url` under `[remote "origin"]`. Both
-`https://github.com/acme/api.git` and `git@github.com:acme/api.git` give
-`acme/api`. Pass that as `repo` on every call. If `.git` is a file (a git
-worktree), it names the real git folder, so read the `config` of the main
-checkout instead. When there is no remote, or a call says the repo is unknown,
-call `list_repos` and use the `repo` value it lists, or ask the user which
-repository they mean. Any public repository indexed on Repowise works as well.
+Every Repowise call takes `repo`. Read `.git/config` with Read and take the
+`url` under `[remote "origin"]`. For a GitHub remote, `repo` is `owner/name`:
+both `https://github.com/acme/api.git` and `git@github.com:acme/api.git` give
+`acme/api`. Never repeat a token or password the url may carry. If `.git` is a
+file (a git worktree), it names the real git folder, so read the `config` of
+the main checkout instead. For any other host, for no remote, or when a call
+says the repo is unknown, call `list_repos` and use the `repo` value it lists,
+or ask the user which repository they mean. Any public repository indexed on
+Repowise works as well. Pass `repo` on every call, and read local files for
+source only when `repo` is this checkout.
 
 ## Which tool for which question
 
@@ -30,11 +32,11 @@ repository they mean. Any public repository indexed on Repowise works as well.
 | An exact identifier, string or file name | Grep, Glob and Read. |
 | First orientation in an unfamiliar repo | `get_overview(repo=…)`: architecture, key modules, entry points, git health. Once per session. |
 | How X works or flows end to end | `get_answer(repo=…, question="how does …")`, one question per call. A cited answer with a `confidence` rating. |
-| Callers before a rename or signature change | `get_context(repo=…, targets=["<symbol>"], include=["references"])`. |
+| Callers before a rename or signature change | `get_context(repo=…, targets=["<symbol>"], include=["references"])` for the graph's call and import sites, then Grep the local checkout for the name. |
 | What breaks if X changes | `get_risk(repo=…, targets=["<file>"])`. |
 | Why X is shaped this way | `get_why(repo=…, query="why …", targets=["<file>"])`. |
 | A fuzzy concept, or symbol ids to feed `get_symbol` | `search_codebase(repo=…, query="…")`. |
-| A triage card for files or symbols | `get_context(repo=…, targets=[…])`: summary, signatures, hotspot flag, top callers, decision titles. Batch many targets in one call. |
+| A triage card for files or symbols | `get_context(repo=…, targets=[…])`: summary, signatures, ownership, decision titles. Add `include=["callers", "metrics"]` for callers and churn. Up to 25 targets in one call. |
 | Where one symbol is defined | `get_symbol(repo=…, symbol_id="path/to/file.py::Name")`: its signature and line range. Read the body from the local file with Read. |
 
 ## Recommended flow
@@ -42,7 +44,7 @@ repository they mean. Any public repository indexed on Repowise works as well.
 1. New area → `get_overview` once.
 2. A specific question → `get_answer` first.
    - `high` confidence → answer it and cite the paths.
-   - `medium` or `low` → follow `best_guesses[0].file` or `fallback_targets[0]`
+   - `medium` or `low` → follow `fallback_targets[0]` or `candidate_files[0]`
      into `get_context`, then Read the lines you need.
 3. A named symbol or path you only need to find → Grep, Glob or Read. For its
    callers, risk or history, pass it to `get_context`, `get_risk` or `get_why`.
