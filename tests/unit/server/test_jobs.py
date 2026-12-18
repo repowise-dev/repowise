@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -234,6 +235,37 @@ async def test_duplicate_dispatch_leaves_the_running_workers_token(client, app, 
         finally:
             release.set()
             await first
+
+
+@pytest.mark.asyncio
+async def test_worker_cancelled_while_claim_returns_records_terminal_status(client, app, tmp_path):
+    job_id = await _create_pending_job(client, app, tmp_path)
+    committed = asyncio.Event()
+    release = asyncio.Event()
+
+    @asynccontextmanager
+    async def pause_after_commit(factory):
+        async with get_session(factory) as session:
+            yield session
+        committed.set()
+        await release.wait()
+
+    run = AsyncMock()
+    with (
+        patch("repowise.server.job_executor.get_session", pause_after_commit),
+        patch("repowise.server.job_executor._run_job_under_update_lock", run),
+    ):
+        worker = asyncio.create_task(execute_job(job_id, app.state))
+        try:
+            await asyncio.wait_for(committed.wait(), timeout=5)
+            worker.cancel()
+        finally:
+            release.set()
+            await worker
+
+    response = await client.get(f"/api/jobs/{job_id}")
+    assert response.json()["status"] == "cancelled"
+    run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

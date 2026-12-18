@@ -424,20 +424,44 @@ async def execute_job(
     In workspace mode, pass the per-repo session factory the route committed
     the job to as ``session_factory_override``, or the job is never found.
     """
+    session_factory = session_factory_override or getattr(app_state, "session_factory", None)
+    claim = asyncio.create_task(_claim_job(session_factory, job_id))
     try:
-        session_factory = session_factory_override or app_state.session_factory
-        async with get_session(session_factory) as session:
-            job = await claim_pending_job(session, job_id)
+        job = await asyncio.shield(claim)
     except asyncio.CancelledError:
+        # Let the transaction finish so cleanup knows whether this worker won
+        # the claim. Shield cleanup too in case the caller cancels again.
+        cleanup = asyncio.create_task(_cancel_committed_claim(claim, app_state, session_factory))
+        await asyncio.shield(cleanup)
         return
-    except Exception:
-        logger.exception("job_claim_failed", job_id=job_id)
-        return
-
     if job is None:
         logger.info("job_not_pending", job_id=job_id)
         return
     await _execute_claimed_job(job, app_state, session_factory)
+
+
+async def _claim_job(session_factory: Any, job_id: str) -> GenerationJob | None:
+    try:
+        async with get_session(session_factory) as session:
+            return await claim_pending_job(session, job_id)
+    except Exception:
+        logger.exception("job_claim_failed", job_id=job_id)
+        return None
+
+
+async def _cancel_committed_claim(
+    claim: asyncio.Task[GenerationJob | None], app_state: Any, session_factory: Any
+) -> None:
+    job = await claim
+    if job is not None:
+        await _finalize_job_status(
+            app_state,
+            session_factory,
+            None,
+            job.id,
+            status="cancelled",
+            error_message="Cancelled by user",
+        )
 
 
 async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_factory: Any) -> None:
