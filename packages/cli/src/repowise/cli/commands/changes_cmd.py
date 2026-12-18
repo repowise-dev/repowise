@@ -165,30 +165,29 @@ def _print_checklist(evidence: dict) -> None:
             console.print(f"  {escape(line)}")
 
 
+_STRUCTURE_ROWS = {
+    "file": lambda r: f"file {r['status']}: {r['path']}" + (f" (from {r['from']})" if r.get("from") else ""),
+    "dependency": lambda r: (
+        f"dependency {r['change']}: {r['name']}{' (dev)' if r.get('dev') else ''}"
+        f" [{r['ecosystem']}, {r['manifest']}]"
+    ),
+    "link": lambda r: (
+        f"new link {r['from_component']} -> {r['to_component']}: {r['from']} imports {r['to']}"
+    ),
+}
+
+
+def _api_line(row: dict) -> str:
+    what = "removed" if row["change"] == "removed" else "signature changed"
+    why = f" ({row['reason']})" if row.get("reason") else ""
+    return f"may break: {row['symbol_id']} {what}{why}"
+
+
 def structure_lines(item: dict) -> list[str]:
     """The structure item's rows in words: what may break first, then what it added."""
-    lines = []
-    for row in item["details"]:
-        kind = row.get("kind")
-        if kind == "api":
-            what = "removed" if row["change"] == "removed" else "signature changed"
-            why = f" ({row['reason']})" if row.get("reason") else ""
-            lines.append(f"may break: {row['symbol_id']} {what}{why}")
-    for row in item["details"]:
-        kind = row.get("kind")
-        if kind == "file":
-            moved = f" (from {row['from']})" if row.get("from") else ""
-            lines.append(f"file {row['status']}: {row['path']}{moved}")
-        elif kind == "dependency":
-            dev = " (dev)" if row.get("dev") else ""
-            lines.append(
-                f"dependency {row['change']}: {row['name']}{dev} [{row['ecosystem']}, {row['manifest']}]"
-            )
-        elif kind == "link":
-            lines.append(
-                f"new link {row['from_component']} -> {row['to_component']}:"
-                f" {row['from']} imports {row['to']}"
-            )
+    rows = item["details"]
+    lines = [_api_line(r) for r in rows if r.get("kind") == "api"]
+    lines += [_STRUCTURE_ROWS[r["kind"]](r) for r in rows if r.get("kind") in _STRUCTURE_ROWS]
     return lines
 
 

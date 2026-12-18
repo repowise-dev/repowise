@@ -273,17 +273,33 @@ def build_change_evidence(
 
 
 def _structure(inputs: EvidenceInputs) -> EvidenceItem:
-    from repowise.core.changes.structure import LINKS_BASIS, MAX_ROWS
+    from repowise.core.changes.structure import MAX_ROWS
 
     kind, label = "structure", "Shape of the change"
     source = "git, dependency manifests, graph, signature diff"
     if reason := _missing(inputs.structure):
         return _unknown(kind, label, reason, source)
     facts: StructureFacts = inputs.structure  # type: ignore[assignment]
-    files = {s: sum(r["status"] == s for r in facts.files) for s in ("added", "removed", "renamed")}
+    details: list[dict[str, Any]] = []
+    for rows in (facts.files, facts.dependencies or [], facts.links or [], facts.api or []):
+        details += rows[:MAX_ROWS]
+    return EvidenceItem(
+        kind,
+        label,
+        # Only what may break for someone asks for a look; the rest describes.
+        "attention" if facts.api else "ok",
+        "measured",
+        _structure_value(facts),
+        details + _structure_notes(facts),
+        source,
+    )
+
+
+def _structure_value(facts: StructureFacts) -> dict[str, Any]:
+    """Counts over every row, so a capped list still reports the totals."""
     deps = facts.dependencies
-    value = {
-        "files": files,
+    return {
+        "files": {s: sum(r["status"] == s for r in facts.files) for s in ("added", "removed", "renamed")},
         "manifests": list(facts.manifests),
         "dependencies": None
         if deps is None
@@ -291,25 +307,18 @@ def _structure(inputs: EvidenceInputs) -> EvidenceItem:
         "links": None if facts.links is None else len(facts.links),
         "api": None if facts.api is None else len(facts.api),
     }
-    details: list[dict[str, Any]] = []
-    for rows in (facts.files, deps or [], facts.links or [], facts.api or []):
-        details += rows[:MAX_ROWS]
+
+
+def _structure_notes(facts: StructureFacts) -> list[dict[str, Any]]:
+    """How each index fact was read, or why it was not."""
+    from repowise.core.changes.structure import LINKS_BASIS
+
     notes = (
         ("dependencies", facts.dependencies_reason),
         ("links", facts.links_reason if facts.links is None else LINKS_BASIS),
         ("api", facts.api_reason),
     )
-    details += [{"kind": "note", "fact": f, "reason": r} for f, r in notes if r]
-    return EvidenceItem(
-        kind,
-        label,
-        # Only what may break for someone asks for a look; the rest describes.
-        "attention" if facts.api else "ok",
-        "measured",
-        value,
-        details,
-        source,
-    )
+    return [{"kind": "note", "fact": f, "reason": r} for f, r in notes if r]
 
 
 def _components(inputs: EvidenceInputs) -> EvidenceItem:

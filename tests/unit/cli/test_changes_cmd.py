@@ -378,3 +378,26 @@ def test_init_commit_limit_above_the_config_gives_matching_commit_and_change_cou
             for table in ("git_commits", "changes", "change_commits")
         ]
     assert counts == [30, 30, 30]
+
+
+def test_structure_lines_put_what_may_break_first():
+    from repowise.cli.commands.changes_cmd import structure_lines
+
+    item = {
+        "details": [
+            {"kind": "file", "status": "renamed", "path": "b.py", "from": "a.py"},
+            {"kind": "dependency", "change": "added", "name": "httpx", "ecosystem": "pypi",
+             "manifest": "pyproject.toml", "dev": False},
+            {"kind": "link", "from": "web/x.py", "to": "lib/y.py",
+             "from_component": "web", "to_component": "lib"},
+            {"kind": "api", "change": "signature", "symbol_id": "lib/y.py::f",
+             "reason": "added the required `b`"},
+            {"kind": "note", "fact": "links", "reason": "the indexed graph"},
+        ]
+    }
+    assert structure_lines(item) == [
+        "may break: lib/y.py::f signature changed (added the required `b`)",
+        "file renamed: b.py (from a.py)",
+        "dependency added: httpx [pypi, pyproject.toml]",
+        "new link web -> lib: web/x.py imports lib/y.py",
+    ]
