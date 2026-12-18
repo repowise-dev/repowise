@@ -935,3 +935,31 @@ class TestSetupEvents:
 
         events = [e for e in seen if e.name == "provider_configured"]
         assert [e.properties()["surface"] for e in events] == ["config"]
+
+
+def test_a_missing_module_is_a_fixed_label() -> None:
+    """Only names from the known list leave the machine; the rest read as other."""
+    from repowise.cli.platform.telemetry import missing_module_label
+
+    def failed(name: str | None) -> ModuleNotFoundError:
+        return ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    assert missing_module_label(failed("mcp.server.fastmcp")) == "mcp"
+    assert missing_module_label(failed("tree_sitter_kotlin")) == "tree_sitter_grammar"
+    assert missing_module_label(failed("tree_sitter_language_pack")) == "tree_sitter_language_pack"
+    assert missing_module_label(failed("dotenv")) == "dotenv"
+    assert missing_module_label(failed("my_private_pkg")) == "other"
+    assert missing_module_label(failed(None)) is None
+    assert missing_module_label(ValueError("x")) is None
+    assert missing_module_label(None) is None
+
+    try:
+        try:
+            raise failed("_sqlite3")
+        except ImportError as exc:
+            raise RuntimeError("wrapped") from exc
+    except RuntimeError as outer:
+        assert missing_module_label(outer) == "_sqlite3"
+
+    group = ExceptionGroup("startup", [OSError("pipe"), failed("numpy")])
+    assert missing_module_label(group) == "numpy"

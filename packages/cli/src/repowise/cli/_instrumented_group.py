@@ -363,6 +363,11 @@ class InstrumentedGroup(click.Group):
             # ``None`` for bare ``--help``/``--version`` (nothing to record).
             command = ctx.invoked_subcommand
             if command and command != "*":
+                # Which module a failed import named, as a fixed label: the
+                # class alone cannot say what a partial install lacks.
+                missing = telemetry.missing_module_label(sys.exc_info()[1])
+                if missing is not None:
+                    telemetry.add_command_outcome(missing_module=missing)
                 duration_ms = int((time.monotonic() - start) * 1000)
                 subcommand, flags = self._subcommand_and_flags(ctx, command, tail)
                 telemetry.record_command_run(

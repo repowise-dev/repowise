@@ -634,6 +634,31 @@ def test_a_missing_module_is_one_line_with_the_fix(monkeypatch, tmp_path: Path) 
     assert "Traceback" not in result.output
     assert runs[-1]["error_type"] == "ClickException"
     assert runs[-1]["extra"]["failure_reason"] == "missing_dependency"
+    assert runs[-1]["extra"]["missing_module"] == "anyio"
+
+
+def test_a_module_missing_before_the_server_starts_is_the_same_refusal(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Workspace detection imports the server package before the server runs."""
+    from repowise.cli.commands import mcp_cmd
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+
+    def no_mcp(*_args, **_kw):
+        raise ModuleNotFoundError("No module named 'mcp.server'", name="mcp.server")
+
+    monkeypatch.setattr(mcp_cmd, "_workspace_summary", no_mcp)
+
+    result = CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "Reinstall repowise with:" in " ".join(result.output.split())
+    assert runs[-1]["error_type"] == "ClickException"
+    assert runs[-1]["extra"]["failure_reason"] == "missing_dependency"
+    assert runs[-1]["extra"]["missing_module"] == "mcp"
 
 
 def test_a_module_missing_at_startup_is_a_refusal(
@@ -657,6 +682,7 @@ def test_a_module_missing_at_startup_is_a_refusal(
     assert extra["transport_outcome"] == "server_refused"
     assert extra["failure_reason"] == "missing_dependency"
     assert extra["error_leaves"] == "ModuleNotFoundError"
+    assert extra["missing_module"] == "numpy"
 
 
 def test_a_system_exit_leaf_is_not_filed_under_the_group(
@@ -725,6 +751,7 @@ def test_a_failed_import_inside_repowise_stays_a_fault(
 
     assert runs[-1]["error_type"] == "ImportError"
     assert runs[-1]["extra"]["transport_outcome"] == "server_fault"
+    assert runs[-1]["extra"]["missing_module"] == "repowise"
 
 
 def test_releasing_pipes_tolerates_missing_streams(monkeypatch) -> None:
