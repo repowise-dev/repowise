@@ -100,6 +100,8 @@ export function evidenceWord(t: ChangesTranslator, key: string, fallback: string
  */
 export interface EvidenceView {
   outcomes: EvidenceItem | undefined;
+  structure: EvidenceItem | undefined;
+  components: EvidenceItem | undefined;
   exceptions: EvidenceItem[];
   passed: EvidenceItem[];
 }
@@ -107,21 +109,26 @@ export interface EvidenceView {
 /**
  * Health leads from the change's own rollup and provenance sits in the
  * metadata line, so neither is listed (the server's attention count skips
- * health too, and provenance is never attention). Outcomes keep their own
- * section, but one needing attention (a revert) is also listed with the
- * exceptions, so the list's attention mark always has a row here.
+ * health too, and provenance is never attention). Outcomes and the change's
+ * shape keep their own sections, but one needing attention (a revert, a public
+ * API change) is also listed with the exceptions, so the list's attention mark
+ * always has a row here.
  */
+const OWN_SECTION = new Set(["outcomes", "structure"]);
+
 const NOT_LISTED = new Set(["health_delta", "provenance"]);
 
 export function splitEvidence(items: EvidenceItem[]): EvidenceView {
   const rest = items.filter((i) => !NOT_LISTED.has(i.kind));
   return {
     outcomes: items.find((i) => i.kind === "outcomes"),
+    structure: items.find((i) => i.kind === "structure"),
+    components: items.find((i) => i.kind === "components_touched"),
     exceptions: [
       ...rest.filter((i) => i.status === "attention"),
-      ...rest.filter((i) => i.status === "unknown" && i.kind !== "outcomes"),
+      ...rest.filter((i) => i.status === "unknown" && !OWN_SECTION.has(i.kind)),
     ],
-    passed: rest.filter((i) => i.status === "ok" && i.kind !== "outcomes"),
+    passed: rest.filter((i) => i.status === "ok" && !OWN_SECTION.has(i.kind)),
   };
 }
 
