@@ -331,3 +331,19 @@ async def test_the_label_names_the_commit_that_deleted_the_last_name(async_sessi
 
     notes = await deprecation_notes(async_session, [queue.id])
     assert deleting[:12] in notes[queue.id][0]
+
+
+async def test_an_adr_renamed_then_deleted_is_restored_at_its_last_name(async_session, repo_root):
+    repo, (_queue, cache, _auth) = await _three_adrs(async_session)
+    _git(repo_root, "mv", _ADRS[1], "docs/adr/0002-caches.md")
+    _git(repo_root, "commit", "-q", "-m", "rename the cache ADR")
+    _git(repo_root, "rm", "-q", "docs/adr/0002-caches.md")
+    _git(repo_root, "commit", "-q", "-m", "drop the cache ADR")
+    await apply_adr_presence(async_session, repo.id, str(repo_root))
+    assert cache.status == "deprecated"
+    assert cache.evidence_file == "docs/adr/0002-caches.md"
+    _git(repo_root, "revert", "--no-edit", "HEAD")
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    assert result["restored"] == 1 and cache.status == "proposed"

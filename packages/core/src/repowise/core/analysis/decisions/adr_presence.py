@@ -136,7 +136,12 @@ async def _follow_or_retire(
         return None
     if new is not None:
         return "moved" if await _move_evidence(session, rec, old, new) else None
-    reason = removed_label(repo_path, tree.last_name(old))
+    # Retired at the last path the file had, so a later restore finds it there
+    # without walking renames again.
+    last = tree.last_name(old)
+    if last != old and await _move_evidence(session, rec, old, last):
+        old = last
+    reason = removed_label(repo_path, last)
     rows = await recent_authority(session, rec.id, limit=1)
     try:
         if rows:
