@@ -142,7 +142,7 @@ background until someone confirms it (`repowise decision confirm ID`).
 
 | Source | Key | Reads | Needs an LLM key | On by default |
 |--------|-----|-------|------------------|---------------|
-| ADR files | `adr` | `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`, `architecture/`, `doc/adr/` (up to 60 files); Nygard and MADR headings, YAML frontmatter | No (a model stage is optional) | Yes |
+| ADR files | `adr` | `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`, `decision-records/`, `architecture/`, `doc/adr/`, the folder an adr-tools `.adr-dir` file names, and numbered files one subfolder down (`adr/v4/`). Up to 60 files, newest first; README, index and template pages are skipped. Nygard and MADR headings (numbered, decorated or translated like `背景（Context）`), `Status:`-style lines under the title, YAML frontmatter; a numbered ADR with no Decision heading reads the prose under its title as the decision | No (a model stage is optional) | Yes |
 | Inline markers | `inline_marker` | `WHY:`, `DECISION:`, `TRADEOFF:`, `ADR:`, `RATIONALE:`, `REJECTED:` in any comment syntax. Uppercase only, like `TODO:` | No (a model stage is optional) | Yes |
 | Commits | `git_archaeology` | Commit messages that carry a decision verb (migrate, switch to, replace, adopt, deprecate, drop, ...) | Yes | Yes |
 | Pull request bodies | `pr` | Squash-merge and PR commit bodies that read like a PR description | Yes | Yes |
