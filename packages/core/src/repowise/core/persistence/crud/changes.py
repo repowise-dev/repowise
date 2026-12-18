@@ -17,8 +17,10 @@ from repowise.core.git_sha import is_sha_prefix
 from ...analysis.history.delta import DeltaStamp
 from ..models import (
     Change,
+    ChangeBriefing,
     ChangeCommit,
     ChangeFile,
+    ChangeShape,
     ChangeSummary,
     GitCommit,
     GitCommitHealthDelta,
@@ -619,6 +621,91 @@ async def keep_change_summary(
             head_sha=head_sha,
             prompt_version=prompt_version,
             summary_json=json.dumps(summary, ensure_ascii=False),
+            provider=provider,
+            model=model,
+        )
+    )
+    await session.flush()
+
+
+# -- change shapes and briefings --------------------------------------------------
+
+
+async def get_change_shapes(
+    session: AsyncSession, repository_id: str, head_shas: Sequence[str], version: int
+) -> dict[str, dict[str, Any]]:
+    """``{head_sha: shape}`` for the heads that have one kept at *version*."""
+    out: dict[str, dict[str, Any]] = {}
+    wanted = list(dict.fromkeys(head_shas))
+    for start in range(0, len(wanted), _BATCH_SIZE):
+        rows = await session.execute(
+            select(ChangeShape.head_sha, ChangeShape.shape_json).where(
+                ChangeShape.repository_id == repository_id,
+                ChangeShape.version == version,
+                ChangeShape.head_sha.in_(wanted[start : start + _BATCH_SIZE]),
+            )
+        )
+        for sha, raw in rows.tuples():
+            with contextlib.suppress(TypeError, ValueError):
+                out[sha] = json.loads(raw)
+    return out
+
+
+async def keep_change_shapes(
+    session: AsyncSession, repository_id: str, shapes: dict[str, dict[str, Any]], version: int
+) -> None:
+    """Store each ``{head_sha: shape}``; one already kept for the same head stays."""
+    kept = await get_change_shapes(session, repository_id, list(shapes), version)
+    for sha, shape in shapes.items():
+        if sha not in kept:
+            session.add(
+                ChangeShape(
+                    repository_id=repository_id,
+                    head_sha=sha,
+                    version=version,
+                    shape_json=json.dumps(shape, ensure_ascii=False),
+                )
+            )
+    await session.flush()
+
+
+async def get_change_briefing(
+    session: AsyncSession, repository_id: str, window_key: str, depth: str, prompt_version: int
+) -> str | None:
+    """The kept briefing text for this window, depth and prompt, or ``None``."""
+    return (
+        await session.execute(
+            select(ChangeBriefing.text).where(
+                ChangeBriefing.repository_id == repository_id,
+                ChangeBriefing.window_key == window_key,
+                ChangeBriefing.depth == depth,
+                ChangeBriefing.prompt_version == prompt_version,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def keep_change_briefing(
+    session: AsyncSession,
+    repository_id: str,
+    window_key: str,
+    depth: str,
+    prompt_version: int,
+    text: str,
+    *,
+    provider: str,
+    model: str,
+) -> None:
+    """Store one briefing; one already kept for the same key stays."""
+    if await get_change_briefing(session, repository_id, window_key, depth, prompt_version):
+        return
+    session.add(
+        ChangeBriefing(
+            repository_id=repository_id,
+            window_key=window_key,
+            depth=depth,
+            prompt_version=prompt_version,
+            text=text,
             provider=provider,
             model=model,
         )

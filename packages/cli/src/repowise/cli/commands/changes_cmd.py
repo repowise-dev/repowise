@@ -3,7 +3,8 @@
 ``list`` pages the indexed changes newest first; ``show`` prints one with its
 evidence checklist, as the native versioned JSON record or, with
 ``--format in-toto``, as an in-toto Statement v1; ``export`` writes every
-change merged in a window with its checklist, as JSON Lines or CSV. All read the
+change merged in a window with its checklist, as JSON Lines or CSV; ``brief``
+says what changed in a window, its components ranked. All read the
 index; ``repowise init`` or ``update`` fills it. A checklist is built on first
 read (seconds per change) and kept on the change until ``--refresh``; its
 ``outcomes`` item (reverts, later fixes naming the change, the files' later
@@ -464,3 +465,112 @@ def changes_export(
 
     if run_async(_export(root, since, until, refresh, emit)) is None:
         emit_no_index(fmt)
+
+
+async def _brief(root: Path, req: object) -> dict | bool | None:
+    from repowise.core.changes.briefing import briefing
+    from repowise.core.persistence import create_session_factory
+
+    async with repo_index_session(root) as opened:
+        if opened is None:
+            return False
+        session, repo_id = opened
+        return await briefing(create_session_factory(session.bind), repo_id, root, req, wait=None)
+
+
+def _theme_lines(themes: list[dict], plain: bool) -> list[str]:
+    from repowise.core.changes.briefing import signals_text
+
+    lines = []
+    for i, t in enumerate(themes, 1):
+        lines.append(f"{i}. {t['title'] or t['component']}: {signals_text(t['signals'])}")
+        for c in t["changes"]:
+            # Plain reads the summary's headline where there is one.
+            text = (c["headline"] or c["title"]) if plain else c["title"]
+            lines.append(f"     {c['id'][:19]}  {text}")
+    return lines
+
+
+def _break_lines(rows: list[dict]) -> list[str]:
+    lines = ["Might break for you:"]
+    for r in rows:
+        what = "removed" if r.get("change") == "removed" else "changed"
+        lines.append(f"     {r['change_id'][:19]}  {r.get('symbol')} in {r.get('path')} {what}")
+    return lines if rows else [*lines, "     Nothing measured changes a public interface."]
+
+
+def brief_lines(out: dict) -> list[str]:
+    """The briefing as text, without the model's prose: themes, shape, what might break."""
+    w = out["window"]
+    if w["kind"] == "since":
+        span = f"since {w['since'][:10]}"
+    else:
+        span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
+    lines = [
+        f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
+        f" code, {w['components_touched']} component(s).",
+        *_theme_lines(out["themes"], out["depth"] == "plain"),
+    ]
+    shape = out["shape"]
+    files = shape["files"]
+    deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
+    lines.append(
+        f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
+        f" renamed; dependencies {deps}; {shape['links_total']} new link(s) between components."
+    )
+    lines += _break_lines(out["might_break"])
+    if out["other_changes"]:
+        lines.append(f"{out['other_changes']} other change(s).")
+    return lines
+
+
+@changes_group.command("brief")
+@click.option("--path", "repo", default=None, help="Repo path (defaults to cwd).")
+@click.option(
+    "--window",
+    type=click.Choice(["7d", "30d"]),
+    default="7d",
+    show_default=True,
+    help="Days back from the newest change.",
+)
+@click.option(
+    "--since", type=click.DateTime(), default=None, help="Changes merged since this time (UTC)."
+)
+@click.option(
+    "--depth",
+    type=click.Choice(["plain", "technical"]),
+    default="plain",
+    show_default=True,
+    help="Who the model's prose is written for.",
+)
+@format_option()
+def changes_brief(
+    repo: str | None, window: str, since: datetime | None, depth: str, fmt: str
+) -> None:
+    """What changed in a window: the components that changed most, what changed
+    in their shape and what might break; with a model, written up as prose."""
+    from repowise.core.changes.briefing import SINCE, Request
+
+    root = _repo_root(repo)
+    silence_logs_for_machine_output_until_close()
+    req = Request(window=SINCE if since else window, since=since, depth=depth)
+    if fmt == "json":
+        out = run_async(_brief(root, req))
+    else:
+        with console.status("Reading what changed..."):
+            out = run_async(_brief(root, req))
+    if out is False:
+        emit_no_index(fmt)
+    if out is None:
+        emit_error("No changes in the index.", fmt, "not_found")
+    if fmt == "json":
+        emit_json(out)
+        return
+    from rich.markdown import Markdown
+    from rich.markup import escape
+
+    if out["prose"]:  # the model's write-up covers the same ground
+        console.print(Markdown(out["prose"]))
+        return
+    for line in brief_lines(out):
+        console.print(escape(line))

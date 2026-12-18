@@ -103,7 +103,8 @@ SETTINGS: tuple[Setting, ...] = (
         "bool",
         True,
         "With a configured model, summarise the newest 50 changes in plain words, in the "
-        "background after an update or on first view; each is written once. Off sends nothing.",
+        "background after an update or on first view, and write the `changes brief` prose on "
+        "first request; each is written once. Off sends nothing.",
     ),
     _e(
         "REPOWISE_CHANGE_SUMMARIES_BACKGROUND",

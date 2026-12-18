@@ -997,6 +997,64 @@ class ChangeSummary(Base):
     )
 
 
+class ChangeShape(Base):
+    """What one change did to the code's shape, read once and kept.
+
+    Files added, removed or renamed, dependencies, new links between
+    components and public API removed or changed (``changes.structure``), as
+    the "what changed" ranking reads them. Reading one costs a git diff and a
+    parse of both sides, so it is kept by head sha and :data:`version`, apart
+    from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
+    """
+
+    __tablename__ = "change_shapes"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "head_sha", "version", name="uq_change_shape"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"files", "dependencies", "links", "api"}; a fact that was not read is null.
+    shape_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeBriefing(Base):
+    """A model-written "what changed" briefing over one set of changes.
+
+    Keyed by a digest of the window's change ids and summaries, the depth
+    (``plain`` or ``technical``) and the prompt version: the same window is
+    never written twice. Written by ``changes.briefing``.
+    """
+
+    __tablename__ = "change_briefings"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "window_key", "depth", "prompt_version", name="uq_change_briefing"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    window_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    depth: Mapped[str] = mapped_column(String(16), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
 class ChangeCommit(Base):
     """One commit a change landed: ``changes.commit_shas_json`` as rows.
 
