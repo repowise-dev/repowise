@@ -872,6 +872,23 @@ async def test_a_rejected_key_is_its_own_kind(monkeypatch):
         async def generate(self, **kwargs):
             raise PermissionError("401")
 
-    monkeypatch.setattr(synthesis_module, "_key_rejected", lambda exc: exc is not None)
+    from repowise.core.providers.llm.error_hints import ProviderErrorHint
+
+    monkeypatch.setattr(
+        synthesis_module,
+        "describe_provider_error",
+        lambda exc, *a, **k: ProviderErrorHint("auth", "m"),
+    )
 
     assert await _failure_kind_of(_Raises(duration=0, budget=30.0)) == "key_rejected"
+
+
+async def test_an_agent_cli_429_is_a_rate_limit():
+    """An agent CLI reports a 429 as a bare ProviderError, not the subclass."""
+    from repowise.core.providers.llm.base import ProviderError
+
+    class _Raises(_SlowProvider):
+        async def generate(self, **kwargs):
+            raise ProviderError("claude_cli", "usage limit reached", 429)
+
+    assert await _failure_kind_of(_Raises(duration=0, budget=30.0)) == "rate_limited"

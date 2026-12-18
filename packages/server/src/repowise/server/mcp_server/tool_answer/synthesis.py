@@ -646,6 +646,10 @@ def _failure_kind(exc: BaseException, timed_out: bool) -> str:
     """The fixed label telemetry files a failed synthesis call under."""
     if timed_out:
         return "timeout"
-    if _key_rejected(exc):
-        return "key_rejected"
-    return "rate_limited" if isinstance(exc, RateLimitError) else "error"
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    # The hints read a bare ProviderError's status too: an agent CLI reports a
+    # 429 or a refused login that way, not as the subclass.
+    hint = describe_provider_error(exc)
+    kind = hint.kind if hint is not None else None
+    return {"auth": "key_rejected", "rate_limit": "rate_limited"}.get(kind, "error")

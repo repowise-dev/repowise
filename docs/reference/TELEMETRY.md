@@ -320,7 +320,7 @@ query, results, paths, or repo/symbol names**:
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
-| `properties.grade_reason` | `dominant` / `not_dominant` / `weak_retrieval` | What set a `get_answer` confidence, a code from the table below. Not sent on a cached reply |
+| `properties.grade_reason` | `not_dominant` | What set a `get_answer` confidence, one of the codes in the table below. Not sent on a cached reply |
 | `properties.synthesis_failure` | `timeout` / `key_rejected` / `rate_limited` / `error` / `empty` | Why `get_answer`'s model call gave no answer: the time budget ran out, the provider refused the key, it was rate limited, it failed in another way, or it returned no text. Sent only with `grade_reason` `synthesis_failed` |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
