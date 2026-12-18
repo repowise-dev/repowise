@@ -150,6 +150,16 @@ _ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
+#: ``[ComVisible(true)]``: COM clients create the class, so nothing in the
+#: repository has to. Matched anywhere in one bracketed list (the parser keeps a
+#: list as one decorator), with a ``type:`` target, a ``global::`` or namespace
+#: qualifier, or ``visibility: true``. A comma or the attribute inside a string or
+#: comment in the list is not lexed, and ``[assembly: ComVisible(true)]`` is out
+#: of scope: it would hold every public type.
+_COM_VISIBLE = re.compile(
+    r"(?:^(?:\s*type\s*:)?|,)\s*(?:[A-Za-z_]\w*::)?(?:[A-Za-z_]\w*\.)*"
+    r"ComVisible(?:Attribute)?\s*\(\s*(?:visibility\s*:\s*)?true\s*\)"
+)
 _HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
@@ -514,6 +524,11 @@ def _attribute_bases(data: dict) -> set[str]:
     }
 
 
+def _com_visible(data: dict) -> bool:
+    """Whether a leading attribute list marks the type ``[ComVisible(true)]``."""
+    return any(_COM_VISIBLE.search(str(text)) for text in data.get("decorators") or ())
+
+
 def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
     """``{(file, type name): its base type names}`` for C# types.
 
@@ -586,9 +601,9 @@ def scanned_implementations(
     """``(file, class)`` for each concrete C# class the runtime discovers by type.
 
     A class qualifies when it inherits, directly or transitively, from a type a
-    scan collects (:func:`.csharp_scans.read_scans`), carries MEF ``[Export]``, ends in a name
-    an assembly's types are registered by, or
-    derives from a type carrying ``[InheritedExport]``. Above the class itself
+    scan collects (:func:`.csharp_scans.read_scans`), carries MEF ``[Export]`` or
+    ``[ComVisible(true)]``, ends in a name an assembly's types are registered
+    by, or derives from a type carrying ``[InheritedExport]``. Above the class itself
     the walk is by simple name, so same-named bases union their parents, and a
     type parameter (``GetExports<T>`` inside the host's own generic method)
     matches nothing: a wider match only widens a rescue. A library base class
@@ -628,7 +643,9 @@ def scanned_implementations(
     out = {
         _class_key(d)
         for d in classes
-        if _attribute_bases(d) & export_attr_names or (d.get("name") or "").endswith(scans.suffixes)
+        if _attribute_bases(d) & export_attr_names
+        or (d.get("name") or "").endswith(scans.suffixes)
+        or _com_visible(d)
     }
     if not bases:
         return frozenset(out)
