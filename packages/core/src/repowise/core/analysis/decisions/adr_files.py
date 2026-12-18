@@ -53,11 +53,12 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 
 _PATH_KINDS = (DriftKind.PATH, DriftKind.LINK)
 
-#: A line opening the options a decision turned down, when the ADR lists them
-#: inside its Decision section ("Rejected alternatives:", "**Considered:**")
-#: rather than under a heading of their own.
+#: A line opening the options a decision turned down inside its Decision
+#: section: a label ("Rejected alternatives:", "**Considered:**") or a
+#: subsection heading ("### Rejected alternatives"), which the section keeps.
 _REJECTED_LABEL_RE = re.compile(
-    r"^\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b[^:\n]{0,40}:",
+    r"^(?:#{1,6}[ \t]+\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b"
+    r"|\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b[^:\n]{0,40}:)",
     re.IGNORECASE | re.MULTILINE,
 )
 #: A code span, kept whole, or a sentence boundary outside one. A sentence and

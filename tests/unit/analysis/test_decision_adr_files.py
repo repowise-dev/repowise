@@ -143,3 +143,12 @@ async def test_members_bind_through_their_owner_and_packages_by_folder(tmp_path)
     assert d.affected_files == ["src/a/helpers.ts"]
     d = await _adr(tmp_path, "# Locks\n\n## Decision\n\nCall `LockFile.releaseAll` at shutdown.\n")
     assert d.affected_files == ["src/locks.ts"]
+
+
+async def test_a_rejected_subsection_inside_the_decision_binds_nothing(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locks\n\n## Decision\n\nGuard with a lock.\n\n### Lock release\n\n"
+        "Release in `pruneStale()`.\n\n### Rejected alternatives\n\n- Retry in `retryWithBackoff`.\n",
+    )
+    assert d.affected_files == ["src/SessionStore.ts"]
