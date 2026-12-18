@@ -2672,6 +2672,7 @@
       "depthTechnical": "技术",
       "depthNeedsModel": "需要配置模型：基于测量的简报在两种深度下内容相同",
       "loading": "正在读取变更…",
+      "failed": "无法加载此时间范围。请重新选择，或选择其他范围。",
       "summary": "{range}合并了 {changes} 个变更，其中 {production} 个涉及生产代码，覆盖 {components} 个组件。",
       "rangeSince": "自你看到的最新变更（合并于 {date}）以来",
       "rangeDays": "截至 {date} 的 {days} 天内",

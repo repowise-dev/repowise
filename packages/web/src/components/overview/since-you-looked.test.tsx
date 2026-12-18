@@ -171,6 +171,16 @@ describe("SinceYouLooked", () => {
     expect(await screen.findByText("Since you looked")).toBeTruthy();
   });
 
+  it("keeps the panel and its controls when a switch to another window fails", async () => {
+    seen({ briefing: briefing() });
+    const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByText("Since you looked");
+    seen({ briefing: undefined, error: new Error("500") });
+    rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("Could not load this window. Pick it again, or another one.")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /^30 days/ })).toBeTruthy();
+  });
+
   it("shows the seven-day line alone when the repository has no changes indexed", async () => {
     seen({ error: new ApiClientError(404, "No changes indexed") });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);

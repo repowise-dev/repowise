@@ -2859,6 +2859,7 @@
       "depthTechnical": "Technical",
       "depthNeedsModel": "Needs a configured model: the measured briefing reads the same at either depth",
       "loading": "Reading what changed…",
+      "failed": "Could not load this window. Pick it again, or another one.",
       "summary": "{changes, plural, one {# change} other {# changes}} merged {range}, {production} touching production code, across {components, plural, one {# component} other {# components}}.",
       "rangeSince": "since the newest change you saw ({date})",
       "rangeDays": "in the {days} days up to {date}",
