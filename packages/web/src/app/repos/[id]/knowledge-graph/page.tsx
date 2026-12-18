@@ -181,7 +181,17 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             {t("showTestLinks")}
           </label>
         )}
-        {ready && <ZoomSinceToggle on={sinceMode.on} onChange={sinceMode.setOn} since={since} />}
+        {ready && (
+          <ZoomSinceToggle
+            on={sinceMode.on}
+            onChange={(on) => {
+              // One dimming at a time: the lit cards replace a picked container.
+              if (on) setContainer(null);
+              sinceMode.setOn(on);
+            }}
+            since={since}
+          />
+        )}
         {/* The export has its own endpoint and does not need the zoom map, but
             a map that failed to load is the cheapest signal that this repo has
             nothing indexed to export either. */}
@@ -220,7 +230,10 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
               onSelectedChange={setRelationVerbs}
               containers={containers}
               container={container}
-              onContainerChange={setContainer}
+              onContainerChange={(next) => {
+                setContainer(next);
+                if (next) sinceMode.setOn(false);
+              }}
               hasExternals={hasExternals}
               linksLegend={
                 <ZoomLinksLegend
@@ -233,7 +246,16 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             />
             <ZoomHint />
           </ZoomControls>
-          {sinceMode.on && !selected && <ZoomSincePanel since={since} onPick={openCard} />}
+          {sinceMode.on && !selected && (
+            <ZoomSincePanel
+              since={since}
+              onPick={(id) => {
+                openCard(id);
+                // The panel unmounts as the sheet opens; keyboard focus goes to the map.
+                canvasRef.current?.focus();
+              }}
+            />
+          )}
           {selected && (
             <ZoomSheet onClose={closeSheet}>
               <ZoomC4Provider value={c4}>

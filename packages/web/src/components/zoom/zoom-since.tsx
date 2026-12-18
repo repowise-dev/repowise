@@ -4,9 +4,9 @@
  * The knowledge graph's "since" mode: the briefing's highlighted components
  * lit on the map, every other card faint (see `since-mode.ts`).
  *
- * It reads the same window and marker as the Overview's "Since you looked"
- * panel (`since-marker.ts`, `useChangeBriefing`) and only reads them: the
- * Overview is where the marker moves. The lit set feeds the canvas's existing
+ * It shares the window, the marker and its rule with the Overview's "Since
+ * you looked" panel (`since-marker.ts`, `useChangeBriefing`): a briefing shown
+ * here that reaches back to the marker moves it too. The lit set feeds the canvas's existing
  * highlight, the dimming the map key's container pick uses, so there is one
  * way a card goes faint.
  */
@@ -19,7 +19,7 @@ import { formatDate } from "@repowise-dev/ui/lib/format";
 import type { ZoomMap, ZoomNode } from "@repowise-dev/ui/zoom";
 import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
-import { defaultWindow, readVisitMarker } from "@/lib/since-marker";
+import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 import {
   BreakList,
   signalsText,
@@ -52,7 +52,18 @@ export interface ZoomSince {
   setKind: (kind: BriefingWindowKind) => void;
   briefing: ChangeBriefingResponse | undefined;
   notFound: boolean;
+  /** The briefing could not be loaded (other than no changes indexed). */
+  failed: boolean;
   light: SinceLight | null;
+}
+
+/** The Overview's rule, here too: a shown briefing that reaches back to the visit's marker moves it. */
+function useKeepMarker(repoId: string, marker: string | null | undefined, briefing: ChangeBriefingResponse | undefined) {
+  useEffect(() => {
+    if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
+      keepSeenMarker(repoId, briefing.window.until);
+    }
+  }, [repoId, marker, briefing]);
 }
 
 /**
@@ -75,7 +86,7 @@ export function useZoomSince(
     setKind(openingWindow(initialKind, stored));
   }, [on, repoId, marker, initialKind]);
 
-  const { briefing, notFound } = useChangeBriefing(
+  const { briefing, notFound, error } = useChangeBriefing(
     on && marker !== undefined ? repoId : null,
     kind,
     "plain",
@@ -86,7 +97,9 @@ export function useZoomSince(
     () => (zoomMap && current ? sinceLight(zoomMap.nodes, current.ranked) : null),
     [zoomMap, current],
   );
-  return { marker: marker ?? null, kind, setKind, briefing: current, notFound, light };
+  useKeepMarker(repoId, marker, current);
+  const failed = !!error && !briefing && !notFound;
+  return { marker: marker ?? null, kind, setKind, briefing: current, notFound, failed, light };
 }
 
 /** The header's switch, and the window picker while it is on. */
@@ -133,6 +146,7 @@ function SinceStatus({ since }: { since: ZoomSince }) {
   const o = useTranslations("overview.since");
   const b = since.briefing;
   if (since.notFound) return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("noChanges")}</p>;
+  if (since.failed) return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("failed")}</p>;
   if (!b) return <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{o("loading")}</p>;
   if (b.window.changes === 0) {
     return (
@@ -155,6 +169,8 @@ export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (c
   const t = useTranslations("zoom.since");
   const o = useTranslations("overview.since");
   const themes = since.briefing?.themes ?? [];
+  // Say what the canvas does: only components it placed are lit.
+  const placed = themes.filter((th) => since.light?.cardOf.has(th.component)).length;
   return (
     <aside
       aria-label={t("panelLabel")}
@@ -164,7 +180,9 @@ export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (c
       <SinceStatus since={since} />
       {themes.length > 0 && (
         <>
-          <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("litNote", { count: themes.length })}</p>
+          {placed > 0 && (
+            <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("litNote", { count: placed })}</p>
+          )}
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {themes.map((theme) => {
               const card = since.light?.cardOf.get(theme.component);
@@ -220,7 +238,8 @@ export function ZoomSinceSection({
       <p className="m-0 text-[12px] tabular-nums text-[var(--color-text-secondary)]">{signalsText(theme.signals, o)}</p>
       <ThemeChanges repoId={repoId} theme={theme} />
       <span className={MICRO}>{o("mightBreakTitle")}</span>
-      <BreakList repoId={repoId} rows={rows} total={rows.length} />
+      {/* A capped list may hold none of this component's rows; never claim "nothing" then. */}
+      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} /> : null}
       {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
     </section>
   );
@@ -250,15 +269,33 @@ export function useGraphSince({
     "since",
     parseAsBoolean.withDefault(false).withOptions({ history: "replace", shallow: true }),
   );
-  const [windowParam] = useQueryState("window", parseAsString);
+  const [windowParam, setWindowParam] = useQueryState(
+    "window",
+    parseAsString.withOptions({ history: "replace", shallow: true }),
+  );
   const [componentParam, setComponentParam] = useQueryState(
     "component",
     parseAsString.withOptions({ history: "replace", shallow: true }),
   );
-  const since = useZoomSince(repoId, zoomMap, on, isWindowKind(windowParam) ? windowParam : null);
-  const card = componentParam ? since.light?.cardOf.get(componentParam) : undefined;
+  const read = useZoomSince(repoId, zoomMap, on, isWindowKind(windowParam) ? windowParam : null);
+  // The picked window goes in the URL too, so a reload or a shared link keeps it.
+  const since: ZoomSince = {
+    ...read,
+    setKind: (kind) => {
+      read.setKind(kind);
+      void setWindowParam(kind);
+    },
+  };
+  const placed = since.light ? (since.light.cardOf.get(componentParam ?? "") ?? null) : undefined;
   useEffect(() => {
-    if (!card) return;
+    // Wait for the lit cards; a component they do not place drops the param,
+    // so a later window change never opens it unasked.
+    if (!componentParam || placed === undefined) return;
+    if (placed === null) {
+      void setComponentParam(null);
+      return;
+    }
+    const card = placed;
     // The canvas lays the map out after its first frame; try again until it can frame the card.
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -268,7 +305,7 @@ export function useGraphSince({
     };
     attempt();
     return () => clearTimeout(timer);
-  }, [card, open, setComponentParam]);
+  }, [componentParam, placed, open, setComponentParam]);
   return {
     on,
     setOn: (next: boolean) => void setOn(next || null),

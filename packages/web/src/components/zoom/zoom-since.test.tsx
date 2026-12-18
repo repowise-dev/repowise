@@ -49,6 +49,7 @@ function since(over: Partial<ZoomSince> = {}): ZoomSince {
     setKind: () => {},
     briefing: BRIEFING,
     notFound: false,
+    failed: false,
     light: { highlightIds: new Set(["D:static"]), ownerOf: new Map([["D:static", "static"]]), cardOf: new Map([["static", "D:static"]]), unplaced: ["misc"] },
     ...over,
   };
@@ -61,12 +62,18 @@ describe("ZoomSincePanel", () => {
     const onPick = vi.fn();
     render(<ZoomSincePanel since={since()} onPick={onPick} />);
     expect(screen.getByText(/5 changes merged in the 7 days up to/)).toBeTruthy();
-    expect(screen.getByText(/The 2 components that changed most are lit, everything else is faint\./)).toBeTruthy();
+    // Only the placed component is lit, so the note counts one.
+    expect(screen.getByText(/The component that changed most is lit, everything else is faint\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Static" }));
     expect(onPick).toHaveBeenCalledWith("D:static");
     expect(screen.queryByRole("button", { name: /Misc/ })).toBeNull();
     expect(screen.getByText("(not on the map)")).toBeTruthy();
     expect(screen.getByText("40 production lines, 2 changes")).toBeTruthy();
+  });
+
+  it("says when the briefing could not be loaded instead of loading forever", () => {
+    render(<ZoomSincePanel since={since({ briefing: undefined, failed: true, light: null })} onPick={() => {}} />);
+    expect(screen.getByText("Could not load what changed. Try again in a moment.")).toBeTruthy();
   });
 
   it("says when the repository has no changes indexed", () => {
@@ -82,6 +89,13 @@ describe("ZoomSinceSection", () => {
     expect(screen.getByRole("link", { name: "Menus open on hover" }).getAttribute("href")).toBe("/repos/r1/changes/pr-7");
     expect(screen.getByText("openMenu")).toBeTruthy();
     expect(screen.queryByText("old")).toBeNull();
+  });
+
+  it("never claims nothing breaks when the list was capped before this component", () => {
+    const capped = { ...BRIEFING, might_break: BRIEFING.might_break.slice(1), might_break_total: 40 };
+    render(<ZoomSinceSection repoId="r1" briefing={capped} component="static" />);
+    expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
+    expect(screen.getByText(/lists the first 20 public API changes/)).toBeTruthy();
   });
 
   it("renders nothing for a component outside the themes", () => {

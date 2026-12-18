@@ -2020,6 +2020,7 @@
       "toggle": "Since you looked",
       "panelLabel": "What changed, on the map",
       "noChanges": "No changes indexed for this repository yet.",
+      "failed": "Could not load what changed. Try again in a moment.",
       "litNote": "{count, plural, one {The component that changed most is lit} other {The # components that changed most are lit}}, everything else is faint.",
       "notOnMap": "(not on the map)",
       "sectionTitle": "Since you looked: {name}",
