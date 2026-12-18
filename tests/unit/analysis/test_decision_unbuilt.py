@@ -1,0 +1,130 @@
+"""A decision in force whose code is in no production file reads as drifted.
+
+Real ``git``: the verdict is a reading of the tree at HEAD.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from repowise.core.analysis.decisions.lifecycle import rule_drift_reason
+from repowise.core.analysis.decisions.rule_check import RuleClaim, built_anchors, unbuilt_rules
+
+_MANAGER = """\
+export class WorktreeManager {
+  create(name: string): string {
+    return `worktrees/${name}`;
+  }
+}
+"""
+
+#: Shaped like a real ADR whose implementation stayed on a branch.
+_LOCK_ADR = (
+    "Each worktree gets a lock file at `.app/locks/<name>.lock`, created with `O_EXCL` "
+    "so creation is atomic. A stale lock is found with `process.kill(pid, 0)`; "
+    "`WorktreeManager.create()` takes the lock and `pruneStale()` clears dead ones. "
+    "We considered `flock`, but it is not portable."
+)
+
+
+def _git(repo: Path, *args: str) -> str:
+    out = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, env=dict(os.environ)
+    )
+    return out.stdout.strip()
+
+
+def _commit(repo: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(
+        root,
+        {
+            "src/worktree_manager.ts": _MANAGER,
+            "docs/adr/0007-locking.md": f"# Lock worktrees\n\n## Decision\n\n{_LOCK_ADR}\n",
+        },
+    )
+    return root
+
+
+def _production(path: str) -> bool:
+    return path.startswith("src/")
+
+
+def _verdict(repo: Path, text: str = _LOCK_ADR, set_aside: tuple[str, ...] = ()):
+    claim = RuleClaim(
+        texts=("Lock worktrees", text),
+        quotes=(),
+        scope=("src/worktree_manager.ts",),
+        anchor=datetime.now(UTC),
+        set_aside=set_aside,
+    )
+    found = unbuilt_rules(repo, {"d": claim}, _production).get("d")
+    return (found.verdict, found.basis) if found else None
+
+
+def test_a_rule_whose_code_never_landed_reads_drifted_naming_what_is_missing(repo: Path) -> None:
+    assert _verdict(repo) == ("drifted", "not_in_code:.app/locks/, O_EXCL, pruneStale")
+    assert rule_drift_reason("not_in_code:.app/locks/, O_EXCL, pruneStale") == (
+        "no file outside tests and docs holds `.app/locks/`, `O_EXCL`, `pruneStale`"
+    )
+
+
+def test_tests_and_the_record_s_own_document_do_not_hold_the_code_up(repo: Path) -> None:
+    _commit(repo, {"tests/lock.test.ts": "open(p, O_EXCL); pruneStale(); '.app/locks/'\n"})
+
+    assert _verdict(repo)[0] == "drifted"
+
+
+def test_the_code_landing_anywhere_in_production_clears_it(repo: Path) -> None:
+    _commit(repo, {"src/lock.ts": "const LOCKS = '.app/locks/'; open(p, O_EXCL); pruneStale();\n"})
+
+    assert _verdict(repo) is None
+
+
+def test_one_missing_name_is_a_rename_not_missing_code(repo: Path) -> None:
+    _commit(repo, {"src/lock.ts": "const LOCKS = '.app/locks/'; open(p, O_EXCL);\n"})
+
+    assert _verdict(repo) is None
+
+
+def test_a_path_the_tree_holds_as_a_folder_counts_as_present(repo: Path) -> None:
+    _commit(repo, {".app/locks/.gitkeep": "", "src/lock.ts": "pruneStale();\n"})
+
+    assert _verdict(repo) is None
+
+
+def test_a_rejected_option_and_a_generic_api_are_never_anchors() -> None:
+    anchors = built_anchors(["Lock worktrees", _LOCK_ADR], ["Use `advisory_lock` from the OS"])
+
+    assert anchors == {".app/locks/", "O_EXCL", "pruneStale"}
+    assert "advisory_lock" not in built_anchors(
+        ["Locks are files.", "Lock files hold the pid."], ["Use `advisory_lock` from the OS"]
+    )
+
+
+def test_a_removal_decision_names_what_should_be_gone() -> None:
+    assert built_anchors(["Remove `doc_tier` and `is_deterministic` from responses"]) == set()
+
+
+def test_git_failing_calls_nothing_unbuilt(tmp_path: Path) -> None:
+    claim = RuleClaim(texts=(_LOCK_ADR,), quotes=(), scope=(), anchor=datetime.now(UTC))
+
+    assert unbuilt_rules(tmp_path, {"d": claim}, _production) == {}

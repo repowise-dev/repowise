@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import func, select
@@ -14,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..decision_graph import sync_links_from_record
 from ..models import DecisionEvidence, DecisionRecord, GitMetadata, _now_utc
 from .host_authority import acceptances
+
+if TYPE_CHECKING:
+    from repowise.core.analysis.decisions.rule_check import RuleCheck
 
 logger = structlog.get_logger(__name__)
 
@@ -145,7 +149,7 @@ async def recompute_decision_staleness(
     checked = 0
     if repo_path is not None:
         checked = await _recheck_rules(
-            session, decisions, rule_files, landings, grants, Path(repo_path), now
+            session, repository_id, decisions, rule_files, landings, grants, Path(repo_path), now
         )
     if updated or modules_updated or dated or checked:
         await session.flush()
@@ -276,6 +280,7 @@ async def _code_quotes(session: AsyncSession, ids: list[str]) -> dict[str, list[
 
 async def _recheck_rules(
     session: AsyncSession,
+    repository_id: str,
     decisions: list[DecisionRecord],
     rule_files: dict[str, list[str]],
     landings: dict,
@@ -285,46 +290,155 @@ async def _recheck_rules(
 ) -> int:
     """Re-read whether each in-force record's rule still holds; the count of rows written.
 
+    Two readings: whether a change to the record's files took away what its
+    rule rests on (records whose files moved), and whether the code it
+    describes is in the repository at all (every in-force record with files).
     Best-effort: a git failure or timeout leaves every verdict as it was and
     the churn pass that ran before it stands.
     """
+    moved, settled = _moved_in_force(decisions, rule_files)
+    # A verdict on a record that no longer qualifies is cleared, unless a
+    # reading below gives it a new one.
+    found: dict[str, RuleCheck | None] = {d.id: None for d in settled}
+    try:
+        found.update(await _churn_verdicts(session, moved, rule_files, landings, grants, repo_path))
+        found.update(
+            await _unbuilt_verdicts(session, repository_id, decisions, rule_files, found, repo_path)
+        )
+    except Exception as exc:  # git missing, a timeout: the churn verdict stands
+        logger.warning("decision_rule_check_skipped", error=str(exc))
+    by_id = {d.id: d for d in decisions}
+    for rid, verdict in found.items():
+        _store_verdict(by_id[rid], verdict, now)
+    return len(found)
+
+
+def _store_verdict(dec: DecisionRecord, found: RuleCheck | None, now: datetime) -> None:
+    """Write *found* on *dec*; ``updated_at`` moves only when the verdict does."""
+    verdict = (found.verdict, found.basis) if found else (None, None)
+    if (dec.rule_check, dec.rule_check_basis) != verdict:
+        dec.rule_check, dec.rule_check_basis = verdict
+        if found is not None:
+            dec.updated_at = now
+    dec.rule_checked_commit = found.commit if found else None
+
+
+async def _churn_verdicts(
+    session: AsyncSession,
+    moved: list[DecisionRecord],
+    rule_files: dict[str, list[str]],
+    landings: dict,
+    grants: dict[str, datetime],
+    repo_path: Path,
+) -> dict[str, RuleCheck]:
+    """:func:`check_rules` over the moved records changed since their last verdict."""
     from repowise.core.analysis.decisions.landing import record_landing
     from repowise.core.analysis.decisions.rule_check import RuleClaim, check_rules
     from repowise.core.analysis.decisions.staleness import _anchor
 
-    moved, settled = _moved_in_force(decisions, rule_files)
-    for dec in settled:
-        dec.rule_check = dec.rule_check_basis = dec.rule_checked_commit = None
-    try:
-        due = _due(moved, repo_path) if moved else []
-        if not due:
-            return len(settled)
-        quotes = await _code_quotes(session, [d.id for d in due])
-        claims = {}
-        for dec in due:
-            evidence = json.loads(dec.evidence_commits_json or "[]")
-            landing = record_landing(evidence, landings, dec.created_at)
-            anchor = _anchor(dec.created_at, landing.at if landing else None, grants.get(dec.id))
-            # No birth to anchor at: before any history, so the check reads it
-            # as unread and stamps it rather than leaving it due every run.
-            claims[dec.id] = RuleClaim(
-                texts=(dec.title or "", dec.decision or ""),
-                quotes=tuple(quotes.get(dec.id, ())),
-                scope=tuple(rule_files[dec.id]),
-                anchor=anchor or datetime.fromtimestamp(0, UTC),
-            )
-        verdicts = check_rules(repo_path, claims)
-    except Exception as exc:  # git missing, a timeout: the churn verdict stands
-        logger.warning("decision_rule_check_skipped", error=str(exc))
-        return len(settled)
+    due = _due(moved, repo_path) if moved else []
+    if not due:
+        return {}
+    quotes = await _code_quotes(session, [d.id for d in due])
+    claims = {}
     for dec in due:
-        if (found := verdicts.get(dec.id)) is None:
-            continue
-        if (dec.rule_check, dec.rule_check_basis) != (found.verdict, found.basis):
-            dec.rule_check, dec.rule_check_basis = found.verdict, found.basis
-            dec.updated_at = now
-        dec.rule_checked_commit = found.commit
-    return len(settled) + len(verdicts)
+        evidence = json.loads(dec.evidence_commits_json or "[]")
+        landing = record_landing(evidence, landings, dec.created_at)
+        anchor = _anchor(dec.created_at, landing.at if landing else None, grants.get(dec.id))
+        # No birth to anchor at: before any history, so the check reads it
+        # as unread and stamps it rather than leaving it due every run.
+        claims[dec.id] = RuleClaim(
+            texts=(dec.title or "", dec.decision or ""),
+            quotes=tuple(quotes.get(dec.id, ())),
+            scope=tuple(rule_files[dec.id]),
+            anchor=anchor or datetime.fromtimestamp(0, UTC),
+        )
+    return check_rules(repo_path, claims)
+
+
+async def _unbuilt_verdicts(
+    session: AsyncSession,
+    repository_id: str,
+    decisions: list[DecisionRecord],
+    rule_files: dict[str, list[str]],
+    found: dict[str, RuleCheck | None],
+    repo_path: Path,
+) -> dict[str, RuleCheck | None]:
+    """``drifted`` for in-force records whose code is not in the repository at HEAD.
+
+    Only a record somebody put in force describes code that should exist: a
+    proposed one is a plan. A record mined from a code comment is in the code
+    by construction. A verdict that already says what went away stands; a
+    stored ``not_in_code`` the check no longer finds is cleared, so a record
+    whose files moved is read for churn again on the next run.
+    """
+    from repowise.core.analysis.decisions.rule_check import (
+        CODE_QUOTE_SOURCES,
+        NOT_IN_CODE,
+        RuleClaim,
+        unbuilt_rules,
+    )
+
+    claims = {
+        d.id: RuleClaim(
+            texts=(d.title or "", d.decision or ""),
+            quotes=(),
+            scope=tuple(rule_files[d.id]),
+            anchor=datetime.fromtimestamp(0, UTC),
+            set_aside=tuple(json.loads(d.alternatives_json or "[]")),
+        )
+        for d in decisions
+        if d.status == "active"
+        and d.source not in CODE_QUOTE_SOURCES
+        and d.source != "conventions"
+        and rule_files.get(d.id)
+        and not _drifted_elsewhere(d, found, NOT_IN_CODE)
+    }
+    if not claims:
+        return {}
+    unbuilt = unbuilt_rules(repo_path, claims, await _code_file_test(session, repository_id))
+    cleared = {
+        d.id: None
+        for d in decisions
+        if d.id in claims
+        and d.id not in unbuilt
+        and d.id not in found
+        and (d.rule_check_basis or "").startswith(NOT_IN_CODE)
+    }
+    return {**cleared, **unbuilt}
+
+
+def _drifted_elsewhere(
+    dec: DecisionRecord, found: dict[str, RuleCheck | None], unbuilt: str
+) -> bool:
+    """Whether *dec* already reads ``drifted`` for something its code lost."""
+    from repowise.core.analysis.decisions.lifecycle import RULE_DRIFTED
+
+    if dec.id in found:
+        now = found[dec.id]
+        verdict, basis = (now.verdict, now.basis) if now else (None, None)
+    else:
+        verdict, basis = dec.rule_check, dec.rule_check_basis
+    return verdict == RULE_DRIFTED and not (basis or "").startswith(unbuilt)
+
+
+async def _code_file_test(session: AsyncSession, repository_id: str) -> Callable[[str], bool]:
+    """Whether a path can hold a decision's code: the origins :data:`_NOT_RULE_ORIGINS`
+    turns away never do, nor does a prose document.
+
+    Build and CI files count: a decision about how the project ships lives there.
+    """
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.code_origin import path_origin
+    from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
+
+    stored = await stored_origins(session, repository_id, None)
+
+    def holds_code(path: str) -> bool:
+        origin = stored.get(path) or path_origin(path)
+        return origin not in _NOT_RULE_ORIGINS and classification_token(path) not in DOC_EXTENSIONS
+
+    return holds_code
 
 
 def _rescore_staleness(

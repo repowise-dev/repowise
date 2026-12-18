@@ -13,7 +13,10 @@ Three verdicts:
   nothing it names went away (``quote_present``).
 * ``drifted``: something the rule rests on is gone: the comment it was read
   from (``quote_gone``), a name it cites (``symbol_gone:<name>``), or a literal
-  it states, removed by a change to the code it points at (``literal_gone:<text>``).
+  it states, removed by a change to the code it points at (``literal_gone:<text>``);
+  or, for a record in force, the code it describes is not in the repository:
+  two or more of the paths, names and literals it states are in no file at
+  HEAD outside tests, docs and data (``not_in_code:<a>, <b>``, see :func:`unbuilt_rules`).
 * ``unknown``: the rule names nothing checkable, or its code was touched and
   nothing provably went away. The caller keeps the churn verdict for it.
 
@@ -26,7 +29,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,6 +44,9 @@ from repowise.core.analysis.decisions.lifecycle import (
     RULE_HOLDS as HOLDS,
 )
 from repowise.core.analysis.decisions.lifecycle import (
+    RULE_NOT_IN_CODE as NOT_IN_CODE,
+)
+from repowise.core.analysis.decisions.lifecycle import (
     RULE_UNKNOWN as UNKNOWN,
 )
 from repowise.core.analysis.decisions.provenance import normalize_text
@@ -50,7 +56,16 @@ from repowise.core.symbol_spans import symbol_at
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["CODE_QUOTE_SOURCES", "RuleCheck", "RuleClaim", "check_rules", "commit_times"]
+__all__ = [
+    "CODE_QUOTE_SOURCES",
+    "NOT_IN_CODE",
+    "RuleCheck",
+    "RuleClaim",
+    "built_anchors",
+    "check_rules",
+    "commit_times",
+    "unbuilt_rules",
+]
 
 #: Evidence sources whose quote is text in a code file, so it can be looked for
 #: there. Everything else (pr, commit, session, agent, cli, adr) is prose.
@@ -88,6 +103,8 @@ class RuleClaim:
     scope: tuple[str, ...]
     #: When the record was last known to hold: birth, landing or latest grant.
     anchor: datetime
+    #: The options the record rejected: what they name is not what the code holds.
+    set_aside: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +165,104 @@ def cited_literals(texts: Iterable[str]) -> set[str]:
             if " " not in value.strip():
                 out.add(value)
     return out
+
+
+#: A sentence that names something to set aside: a rejected option, or what
+#: the decision replaces. What it names is not what the code should hold.
+_SET_ASIDE_RE = re.compile(
+    r"\b(?:instead of|rather than|not|never|no longer|nor|avoid\w*|reject\w*|"
+    r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|without|over|unlike|don't|doesn't|won't|isn't|aren't)\b",
+    re.IGNORECASE,
+)
+#: A heading or lead-in line opening a list of the options a decision weighed:
+#: everything after it names what was not chosen.
+_OPTIONS_LEAD_RE = re.compile(
+    r"^[ \t>*_]*(?:#+[^\n]*|[^\n]*:[ \t*_]*)$(?<=\S)",
+    re.MULTILINE,
+)
+_OPTIONS_WORD_RE = re.compile(r"\b(?:alternatives?|options?|rejected|considered)\b", re.IGNORECASE)
+_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+#: Where a path a rule names stops being literal: a placeholder or a glob.
+_PATH_STOP_RE = re.compile(r"[<{\[*$%]")
+_URL_RE = re.compile(r"^\w+://")
+
+
+def _path_anchor(span: str) -> str | None:
+    """The literal head of a path a rule names: ``.app/locks/<name>.lock`` is ``.app/locks/``."""
+    span = span.strip().strip("\"'")
+    if "/" not in span or any(c.isspace() for c in span) or _URL_RE.match(span):
+        return None
+    head = _PATH_STOP_RE.split(span, maxsplit=1)[0].removeprefix("./")
+    return head if len(head.strip("./")) >= 4 else None
+
+
+def _anchor_of(token: str) -> str | None:
+    """What of a cited identifier code would hold: a dotted call reads by its own name."""
+    # ``fs.open`` is ``open``, too generic to count; ``pool.acquire_lease`` is ``acquire_lease``.
+    leaf = token.rsplit(".", 1)[-1]
+    return leaf if _code_shaped(leaf) else None
+
+
+def _literal_anchor(lit: str) -> bool:
+    """Whether a stated literal is one code would hold verbatim.
+
+    One with a digit or a placeholder is an example value; an identifier-shaped
+    one is read as a name.
+    """
+    return (
+        len(lit) >= 4
+        and not any(c.isdigit() or c.isspace() or c in "/<>" for c in lit)
+        and not _PATH_STOP_RE.search(lit)
+        and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
+    )
+
+
+def _bare_names(text: str) -> set[str]:
+    """Names outside code spans that read as code: snake case, or called (``pruneStale()``).
+
+    A camel word in prose is as often a product (``GitHub``, ``macOS``) as code.
+    """
+    out: set[str] = set()
+    for word in _WORD_RE.finditer(text):
+        leaf = word.group().rsplit(".", 1)[-1]
+        called = text[word.end() : word.end() + 1] == "("
+        if len(leaf) >= 4 and ("_" in leaf.strip("_") or (called and _code_shaped(leaf))):
+            out.add(leaf)
+    return out
+
+
+def _anchors_in(sentence: str) -> set[str]:
+    spans = _BACKTICK_RE.findall(sentence)
+    out = {a for s in spans if (a := _path_anchor(s))}
+    out |= {a for i in cited_identifiers(f"`{s}`" for s in spans) if (a := _anchor_of(i))}
+    out |= _bare_names(_BACKTICK_RE.sub(" ", sentence))
+    out |= {s for lit in cited_literals([sentence]) if _literal_anchor(s := lit.strip("\"'"))}
+    return out
+
+
+def _chosen(text: str) -> str:
+    """*text* up to a line that opens the options it weighed (``Rejected alternatives:``)."""
+    for lead in _OPTIONS_LEAD_RE.finditer(text):
+        if _OPTIONS_WORD_RE.search(lead.group()):
+            return text[: lead.start()]
+    return text
+
+
+def built_anchors(texts: Iterable[str], set_aside: Iterable[str] = ()) -> set[str]:
+    """What the code a decision describes has to contain: the paths, names and
+    literals its text states, less any named only beside a rejected option.
+
+    A name is kept when one sentence states it plainly; one that only ever sits
+    in a sentence setting something aside, or in *set_aside* (the record's
+    alternatives), says what the code should not hold.
+    """
+    stated: set[str] = set()
+    for text in texts:
+        for sentence in _SENTENCE_RE.split(_chosen(text or "")):
+            if not _SET_ASIDE_RE.search(_BACKTICK_RE.sub(" ", sentence)):
+                stated |= _anchors_in(sentence)
+    rejected = {a for text in set_aside for a in _anchors_in(text or "")}
+    return stated - rejected
 
 
 def _word_re(token: str) -> re.Pattern[str]:
@@ -637,3 +752,124 @@ def check_rules(
     out = _read_verdicts(repo, head_sha, claims)
     unread = RuleCheck(UNKNOWN, "unread")
     return {cid: replace(out.get(cid, unread), commit=head_sha) for cid in claims}
+
+
+# ---------------------------------------------------------------------------
+# Whether the code a rule describes is there at all
+# ---------------------------------------------------------------------------
+
+#: Distinct anchors that must be missing from every code file before a
+#: rule reads as describing code that is not there. One alone is a renamed
+#: constant or a paraphrase; two independent ones missing is the code itself.
+UNBUILT_MIN = 2
+#: Anchors named in a ``not_in_code`` basis.
+_UNBUILT_NAMED = 3
+
+
+def _tracked(repo: str, head: str) -> list[str] | None:
+    shown = run_git(["ls-tree", "-r", "--name-only", "-z", head], repo)
+    return shown.stdout.split("\0") if shown.returncode == 0 else None
+
+
+_ERE_SPECIAL_RE = re.compile(r"([.\[\]()*+?{}|^$\\])")
+
+
+def _found_in(repo: str, head: str, anchors: list[str]) -> set[tuple[str, str]] | None:
+    """``(path, anchor)`` for each file at *head* whose text holds an anchor; None if git failed.
+
+    Plain substring matches: an anchor inside a longer word counts as present,
+    which can only keep a rule from reading as unbuilt. One alternation, not one
+    ``-e`` per anchor: git runs a list of fixed strings once each, several times
+    slower over a large tree.
+    """
+    rows: set[tuple[str, str]] = set()
+    for at in range(0, len(anchors), _ARGV_CHUNK):
+        chunk = anchors[at : at + _ARGV_CHUNK]
+        either = "|".join(_ERE_SPECIAL_RE.sub(r"\\\1", a) for a in chunk)
+        shown = run_git(["grep", "-z", "-o", "-I", "-E", "-e", either, head, "--"], repo)
+        if shown.returncode > 1:  # 1 is "no match"
+            return None
+        matches: dict[str, set[str]] = {}
+        for line in shown.stdout.splitlines():
+            spec, _, match = line.partition("\0")
+            matches.setdefault(match, set()).add(spec.split(":", 1)[-1])
+        # The longest alternative wins a match, so a shorter anchor inside it is there too.
+        rows.update(
+            (path, a)
+            for match, paths in matches.items()
+            for a in chunk
+            if a in match
+            for path in paths
+        )
+    return rows
+
+
+def _a_tracked_path(anchor: str, tracked: list[str]) -> bool:
+    """Whether *anchor* is a path the tree holds: a file, or a folder some file sits in."""
+    if "/" not in anchor:
+        return False
+    rooted = "/" + anchor.lstrip("/")
+    return any(("/" + p).find(rooted) >= 0 for p in tracked)
+
+
+def unbuilt_rules(
+    repo_path: Path | str,
+    claims: Mapping[str, RuleClaim],
+    holds_code: Callable[[str], bool],
+    *,
+    head: str = "HEAD",
+) -> dict[str, RuleCheck]:
+    """``drifted`` for each claim whose code is not in the repository at *head*.
+
+    A rule in force describes code. When at least :data:`UNBUILT_MIN` of the
+    paths, names and literals its own text states (see :func:`built_anchors`)
+    are in no file *holds_code* accepts at *head*, and no path the repository
+    tracks holds a path it names, the code it describes is not there: never
+    written, written on a branch that never merged, or since taken out. The
+    caller's *holds_code* turns away tests, docs and data, so a spec or the
+    record's own ADR cannot hold the code up.
+
+    Claims the check clears are absent from the result, as is every claim when
+    git cannot answer. One blob read of the claims' files, then one ``ls-tree``
+    and one ``grep`` over the tree for the anchors those files lack, for all
+    claims together.
+    """
+    repo = str(repo_path)
+    head_sha = _rev_parse(repo, head) if claims else None
+    wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
+    anchors = sorted({a for names in (wanted or {}).values() for a in names})
+    tracked = _tracked(repo, head_sha) if anchors else None
+    found = _found_in(repo, head_sha, anchors) if tracked is not None else None
+    if found is None:
+        return {}
+    present = {anchor for path, anchor in found if holds_code(path)}
+    out: dict[str, RuleCheck] = {}
+    for cid, names in wanted.items():
+        missing = sorted(a for a in names - present if not _a_tracked_path(a, tracked))
+        if len(missing) >= UNBUILT_MIN:
+            basis = f"{NOT_IN_CODE}:{', '.join(missing[:_UNBUILT_NAMED])}"
+            out[cid] = RuleCheck(DRIFTED, basis, head_sha)
+    return out
+
+
+def _not_in_scope(
+    repo: str, head: str, claims: Mapping[str, RuleClaim], holds_code: Callable[[str], bool]
+) -> dict[str, set[str]] | None:
+    """Each claim's anchors its own files at *head* do not hold, for claims missing enough.
+
+    The record's files are the first place its code would be, and reading them
+    is a blob batch; the tree-wide grep, whose cost grows with the anchors
+    asked, then only asks for what they lacked.
+    """
+    texts = _blobs(repo, head, {p for c in claims.values() for p in c.scope})
+    if texts is None:
+        return None
+    out: dict[str, set[str]] = {}
+    for cid, claim in claims.items():
+        own = [texts[p] for p in claim.scope if p in texts and holds_code(p)]
+        missing = {
+            a for a in built_anchors(claim.texts, claim.set_aside) if not any(a in t for t in own)
+        }
+        if len(missing) >= UNBUILT_MIN:
+            out[cid] = missing
+    return out

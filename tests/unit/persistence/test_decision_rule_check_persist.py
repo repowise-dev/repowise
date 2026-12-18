@@ -256,13 +256,14 @@ async def test_a_verdict_on_a_record_whose_files_no_longer_moved_is_cleared(sess
         ("quote_gone", "the comment it came from was removed"),
         ("symbol_gone:retry_limit", "`retry_limit` no longer exists"),
         ("literal_gone:500_000", "`500_000` was removed from the code it names"),
+        ("not_in_code:O_EXCL, pruneStale", "no file outside tests and docs holds `O_EXCL`, `pruneStale`"),
     ],
 )
 def test_every_surface_names_what_left_the_rule_in_words(basis: str, reason: str) -> None:
     from types import SimpleNamespace
 
     from repowise.core.analysis.decisions.lifecycle import rule_drift_reason
-    from repowise.server.mcp_server.tool_why.dashboard import _rule_changed
+    from repowise.server.mcp_server.tool_why.projection import rule_changed as _rule_changed
 
     assert rule_drift_reason(basis) == reason
     drifted = SimpleNamespace(rule_check="drifted", rule_check_basis=basis)
@@ -294,3 +295,41 @@ async def test_an_undecided_record_is_not_read_again_until_its_files_move(
     await recompute_decision_staleness(session, _REPO_ID, {}, repo)
 
     assert calls == []
+
+
+async def test_a_rule_in_force_whose_code_never_landed_reads_needs_review(session, repo: Path):
+    rec = await _accepted(
+        session,
+        decision="Retries back off through `RetryBudget` and stop at `MAX_RETRY_WINDOW`.",
+        files=["src/retry.py"],
+        moved=("x",),
+    )
+
+    await recompute_decision_staleness(session, _REPO_ID, {}, repo)
+
+    assert rec.staleness_score == 0.0  # nothing moved: churn alone reads it as current
+    assert (rec.rule_check, rec.rule_check_basis) == (
+        "drifted",
+        "not_in_code:MAX_RETRY_WINDOW, RetryBudget",
+    )
+    assert await current_currency(session, rec) == "needs_review"
+
+    # The code lands: the next pass clears the verdict.
+    _commit(repo, {"src/budget.py": "class RetryBudget:\n    MAX_RETRY_WINDOW = 60\n"}, _LATER)
+    await recompute_decision_staleness(session, _REPO_ID, {}, repo)
+    assert rec.rule_check is None
+    assert await current_currency(session, rec) == "active"
+
+
+async def test_a_proposed_record_is_a_plan_and_is_not_read_as_unbuilt(session, repo: Path):
+    rec = await _accepted(
+        session,
+        decision="Retries back off through `RetryBudget` and stop at `MAX_RETRY_WINDOW`.",
+        files=["src/retry.py"],
+    )
+    rec.status = "proposed"
+    await session.flush()
+
+    await recompute_decision_staleness(session, _REPO_ID, {}, repo)
+
+    assert rec.rule_check is None

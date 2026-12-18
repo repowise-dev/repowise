@@ -752,6 +752,41 @@ async def test_get_why_asks_git_about_the_top_record_only(session, setup_mcp, mo
 
 
 @pytest.mark.asyncio
+async def test_a_rule_whose_code_is_missing_says_so_in_place_of_churn(
+    session, setup_mcp, monkeypatch
+):
+    """Path and question modes name what the code lacks; a row whose rule holds is unchanged."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DecisionRecord
+    from repowise.server.mcp_server import get_why
+    from repowise.server.mcp_server.tool_why import path_mode
+
+    monkeypatch.setattr(
+        path_mode, "describe_decision_currency", lambda root, **kw: "nothing has changed"
+    )
+    await _seed_bulky_decisions(session, setup_mcp, "src/auth/service.py", 2)
+    await session.execute(
+        update(DecisionRecord)
+        .where(DecisionRecord.id.in_(["bulk0", "bulk1"]))
+        .values(rule_check="drifted", rule_check_basis="not_in_code:O_EXCL, pruneStale")
+    )
+    await session.flush()
+    said = "no file outside tests and docs holds `O_EXCL`, `pruneStale`"
+
+    path = await get_why("src/auth/service.py")
+    drifted = [d for d in path["decisions"] if d["id"].startswith("bulk")]
+    assert drifted and all(d["rule_changed"] == said for d in drifted)
+    assert all(d["currency"] == "needs_review" for d in drifted)
+    # The churn line would read as the opposite, so the top row does not carry it.
+    assert "still_true" not in path["decisions"][0]
+
+    question = await get_why("Bulky decision 0")
+    assert any(d.get("rule_changed") == said for d in question["decisions"])
+    assert all("rule_changed" not in d for d in question["decisions"] if d["id"][:4] != "bulk")
+
+
+@pytest.mark.asyncio
 async def test_get_why_stays_silent_when_git_cannot_decide(session, setup_mcp, monkeypatch):
     from repowise.server.mcp_server import get_why
     from repowise.server.mcp_server.tool_why import path_mode
