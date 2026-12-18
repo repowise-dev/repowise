@@ -490,20 +490,37 @@ def _signal_text(signals: dict) -> str:
     return ", ".join(f"{signals[k]:,} {label}" for k, label in names if signals.get(k))
 
 
+def _theme_lines(themes: list[dict], plain: bool) -> list[str]:
+    lines = []
+    for i, t in enumerate(themes, 1):
+        lines.append(f"{i}. {t['title'] or t['component']}: {_signal_text(t['signals'])}")
+        for c in t["changes"]:
+            # Plain reads the summary's headline where there is one.
+            text = (c["headline"] or c["title"]) if plain else c["title"]
+            lines.append(f"     {c['id'][:19]}  {text}")
+    return lines
+
+
+def _break_lines(rows: list[dict]) -> list[str]:
+    lines = ["Might break for you:"]
+    for r in rows:
+        what = "removed" if r.get("change") == "removed" else "changed"
+        lines.append(f"     {r['change_id'][:19]}  {r.get('symbol')} in {r.get('path')} {what}")
+    return lines if rows else [*lines, "     Nothing measured changes a public interface."]
+
+
 def brief_lines(out: dict) -> list[str]:
     """The briefing as text, without the model's prose: themes, shape, what might break."""
     w = out["window"]
-    span = f"since {w['since'][:10]}" if w["kind"] == "since" else f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
+    if w["kind"] == "since":
+        span = f"since {w['since'][:10]}"
+    else:
+        span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
     lines = [
         f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
         f" code, {w['components_touched']} component(s).",
+        *_theme_lines(out["themes"], out["depth"] == "plain"),
     ]
-    plain = out["depth"] == "plain"
-    for i, t in enumerate(out["themes"], 1):
-        lines.append(f"{i}. {t['title'] or t['component']}: {_signal_text(t['signals'])}")
-        for c in t["changes"]:
-            text = (c["headline"] or c["title"]) if plain else c["title"]
-            lines.append(f"     {c['id'][:19]}  {text}")
     shape = out["shape"]
     files = shape["files"]
     deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
@@ -511,12 +528,7 @@ def brief_lines(out: dict) -> list[str]:
         f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
         f" renamed; dependencies {deps}; {len(shape['links'])} new link(s) between components."
     )
-    lines.append("Might break for you:")
-    for r in out["might_break"]:
-        what = "removed" if r.get("change") == "removed" else "changed"
-        lines.append(f"     {r['change_id'][:19]}  {r.get('symbol')} in {r.get('path')} {what}")
-    if not out["might_break"]:
-        lines.append("     Nothing measured changes a public interface.")
+    lines += _break_lines(out["might_break"])
     if out["other_changes"]:
         lines.append(f"{out['other_changes']} other change(s).")
     return lines

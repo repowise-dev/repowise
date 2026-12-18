@@ -109,20 +109,22 @@ class Coverage:
 # -- ranking ---------------------------------------------------------------------
 
 
+#: ``(fact, signal, the row's path key)`` for the facts that land in one component.
+_PLACED_FACTS = (("dependencies", "dependencies", "manifest"), ("api", "breaking", "path"))
+
+
 def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[tuple[str, str]]:
-    """``(component, signal)`` for each structure fact of *shape*."""
-    for row in shape.files:
-        if row["status"] == "added" and (c := component_of.get(row["path"])):
-            yield c, "files_added"
+    """``(component, signal)`` for each structure fact of *shape*; a link counts
+    for both of its ends."""
+    added = (r["path"] for r in shape.files if r["status"] == "added")
+    yield from ((c, "files_added") for p in added if (c := component_of.get(p)))
     for row in shape.links or ():
-        for end in ("from_component", "to_component"):
-            yield row[end], "links"
-    for row in shape.dependencies or ():
-        if c := component_of.get(row.get("manifest") or ""):
-            yield c, "dependencies"
-    for row in shape.api or ():
-        if c := component_of.get(row.get("path") or ""):
-            yield c, "breaking"
+        yield row["from_component"], "links"
+        yield row["to_component"], "links"
+    for fact, signal, key in _PLACED_FACTS:
+        for row in getattr(shape, fact) or ():
+            if c := component_of.get(row.get(key) or ""):
+                yield c, signal
 
 
 def _signals(

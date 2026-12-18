@@ -89,8 +89,9 @@ def _row(cid: str, sha: str, when: datetime, files: list[dict]) -> dict:
     }
 
 
-@pytest.mark.asyncio
-async def test_a_window_is_ranked_read_once_and_written_once(tmp_path, repo, monkeypatch):
+@pytest.fixture
+async def seeded(tmp_path, repo):
+    """A store with three changes: production code, tests only, and an older one."""
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -99,6 +100,7 @@ async def test_a_window_is_ranked_read_once_and_written_once(tmp_path, repo, mon
     )
     from repowise.core.persistence.crud import upsert_changes
     from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
 
     root, seed, head = repo
     newest = datetime(2026, 3, 10, tzinfo=UTC)
@@ -113,68 +115,69 @@ async def test_a_window_is_ranked_read_once_and_written_once(tmp_path, repo, mon
     engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
     await init_db(engine)
     factory = create_session_factory(engine)
-    try:
-        async with get_session(factory) as session:
-            repo_id = (await upsert_repository(session, name="repo", local_path=str(root))).id
-            await upsert_changes(session, repo_id, rows)
-            from repowise.core.persistence.models import GraphNode
+    async with get_session(factory) as session:
+        repo_id = (await upsert_repository(session, name="repo", local_path=str(root))).id
+        await upsert_changes(session, repo_id, rows)
+        for path in ("src/a.py", "src/web.py", "tests/test_a.py"):
+            session.add(GraphNode(repository_id=repo_id, node_id=path, language="python"))
+    yield factory, repo_id, root, newest
+    await engine.dispose()
 
-            for path in ("src/a.py", "src/web.py", "tests/test_a.py"):
-                session.add(GraphNode(repository_id=repo_id, node_id=path, language="python"))
 
-        # No model: the deterministic briefing, after the structure is read.
-        monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
-        first = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
-        assert first["window"]["changes"] == 2  # 7 days back from the newest change
-        assert first["window"]["production_changes"] == 1
-        assert first["prose_status"] == "off"
-        done = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
-        assert done["coverage"]["structure_pending"] == 0
-        assert done["coverage"]["structure_read"] == 1
-        theme = done["themes"][0]
-        assert theme["highlight"] and [c["id"] for c in theme["changes"]] == ["pr-7"]
-        assert theme["signals"]["lines"] == 4 and theme["signals"]["files_added"] == 1
-        assert done["shape"]["files"]["added"] == 1
-        assert [r["symbol"] for r in done["might_break"]] == ["a"]
-        assert done["might_break"][0]["change_id"] == "pr-7"
-        assert done["other_changes"] == 1
+@pytest.mark.asyncio
+async def test_a_window_is_ranked_and_its_shapes_read_once(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    first = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
+    assert first["window"]["changes"] == 2  # 7 days back from the newest change
+    assert first["window"]["production_changes"] == 1
+    assert first["prose_status"] == "off"
+    done = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert done["coverage"]["structure_pending"] == 0
+    assert done["coverage"]["structure_read"] == 1
+    theme = done["themes"][0]
+    assert theme["highlight"] and [c["id"] for c in theme["changes"]] == ["pr-7"]
+    assert theme["signals"]["lines"] == 4 and theme["signals"]["files_added"] == 1
+    assert done["shape"]["files"]["added"] == 1
+    assert [r["symbol"] for r in done["might_break"]] == ["a"]
+    assert done["might_break"][0]["change_id"] == "pr-7"
+    assert done["other_changes"] == 1
 
-        # A shape is read once: a later briefing reads it back.
-        import repowise.core.changes.collect as collect
+    import repowise.core.changes.collect as collect
 
-        async def never(*a, **k):
-            raise AssertionError("shape read twice")
+    async def never(*a, **k):
+        raise AssertionError("shape read twice")
 
-        monkeypatch.setattr(collect, "change_structure", never)
-        wide = await br.briefing(factory, repo_id, root, br.Request(window="30d"), wait=None)
-        assert wide["window"]["changes"] == 3 and wide["coverage"]["structure_pending"] == 0
+    monkeypatch.setattr(collect, "change_structure", never)
+    wide = await br.briefing(factory, repo_id, root, br.Request(window="30d"), wait=None)
+    assert wide["window"]["changes"] == 3 and wide["coverage"]["structure_pending"] == 0
 
-        # With a model: prose once per window and depth, kept, never asked twice.
-        provider = _Provider("## The short version\n- A web entry point [pr-7] [pr-404]")
-        monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
-        monkeypatch.setattr(
-            "repowise.core.changes.summary.build_provider",
-            lambda _root, tracker: setattr(provider, "_cost_tracker", tracker) or provider,
-        )
-        got = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=None)
-        assert got["prose_status"] == "ready"
-        assert "[pr-7]" in got["prose"] and "[pr-404]" not in got["prose"]
-        assert br.MIGHT_BREAK in got["prose"]
-        system, material = provider.calls[0]
-        assert "engineer" in system
-        assert "[pr-7]" in material and "public a in src/a.py changed incompatibly" in material
-        again = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=0)
-        assert again["prose"] == got["prose"] and len(provider.calls) == 1
-        await br.briefing(factory, repo_id, root, br.Request(depth="plain"), wait=None)
-        assert len(provider.calls) == 2
 
-        # A reader's own marker: nothing merged since it is an empty window.
-        later = br.Request(window=br.SINCE, since=newest + timedelta(hours=1))
-        empty = await br.briefing(factory, repo_id, root, later, wait=None)
-        assert empty["window"]["changes"] == 0 and empty["themes"] == []
-        assert empty["prose_status"] == "none" and len(provider.calls) == 2
-    finally:
-        await engine.dispose()
+@pytest.mark.asyncio
+async def test_prose_is_written_once_per_window_and_depth(seeded, monkeypatch):
+    factory, repo_id, root, newest = seeded
+    provider = _Provider("## The short version\n- A web entry point [pr-7] [pr-404]")
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
+    monkeypatch.setattr(
+        "repowise.core.changes.summary.build_provider",
+        lambda _root, tracker: setattr(provider, "_cost_tracker", tracker) or provider,
+    )
+    got = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=None)
+    assert got["prose_status"] == "ready"
+    assert "[pr-7]" in got["prose"] and "[pr-404]" not in got["prose"]
+    assert br.MIGHT_BREAK in got["prose"]
+    system, material = provider.calls[0]
+    assert "engineer" in system
+    assert "[pr-7]" in material and "public a in src/a.py changed incompatibly" in material
+    again = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=0)
+    assert again["prose"] == got["prose"] and len(provider.calls) == 1
+    await br.briefing(factory, repo_id, root, br.Request(depth="plain"), wait=None)
+    assert len(provider.calls) == 2
+    # A reader's own marker: nothing merged since it is an empty window, and no call.
+    later = br.Request(window=br.SINCE, since=newest + timedelta(hours=1))
+    empty = await br.briefing(factory, repo_id, root, later, wait=None)
+    assert empty["window"]["changes"] == 0 and empty["themes"] == []
+    assert empty["prose_status"] == "none" and len(provider.calls) == 2
 
 
 @pytest.mark.asyncio

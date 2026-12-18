@@ -131,7 +131,8 @@ async def resolve_window(
     if kind == SINCE:
         if since is None:
             raise ValueError("a 'since' window needs a start")
-        return Window(SINCE, _utc(since), anchor=newest)  # type: ignore[arg-type]
+        start = since if since.tzinfo else since.replace(tzinfo=UTC)
+        return Window(SINCE, start, anchor=newest)
     if kind not in WINDOW_DAYS:
         raise ValueError(f"unknown window {kind!r}; one of {', '.join([*WINDOW_DAYS, SINCE])}")
     return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), anchor=newest)
@@ -299,27 +300,26 @@ def material(
         f"to {_iso(window.until or window.anchor)}; {len(ranked)} components changed."
     ]
     listed: set[str] = set()
-    for i, rc in enumerate(ranked[: len([r for r in ranked if r.highlight])], 1):
+    for i, rc in enumerate([r for r in ranked if r.highlight], 1):
         out.append(f"\n### {rc.name} (rank {i}: {_signals_text(rc.signals)})")
-        for cid in rc.changes[:MATERIAL_CHANGES]:
-            out.append(_material_line(facts, cid, depth))
-            listed.add(cid)
+        out += [_material_line(facts, cid, depth) for cid in rc.changes[:MATERIAL_CHANGES]]
+        listed.update(rc.changes[:MATERIAL_CHANGES])
     others = [c for c in facts.changes if c.change_id not in listed][:MATERIAL_OTHERS]
     if others:
         out.append("\n### Other changes")
         out += [_material_line(facts, c.change_id, depth) for c in others]
-    sections = (
-        ("Structural facts (measured)", ("files", "dependencies", "links")),
-        ("Breaking facts (measured)", ("api",)),
-    )
-    for title, kinds in sections:
-        rows = [
-            r for k in kinds for r in _fact_rows(facts, k)
-            if k != "files" or r.get("status") == "added"
-        ]
-        out.append(f"\n### {title}")
-        out += [f"- [{r['change_id']}] {_fact_text(r)}" for r in rows[:FACT_ROWS]] or ["- none"]
+    out += _facts_section(facts, "Structural facts (measured)", ("files", "dependencies", "links"))
+    out += _facts_section(facts, "Breaking facts (measured)", ("api",))
     return "\n".join(out)
+
+
+def _facts_section(facts: WindowFacts, title: str, kinds: Sequence[str]) -> list[str]:
+    """One measured-facts section of the material; files only where added."""
+    rows = [
+        r for k in kinds for r in _fact_rows(facts, k) if k != "files" or r.get("status") == "added"
+    ]
+    lines = [f"- [{r['change_id']}] {_fact_text(r)}" for r in rows[:FACT_ROWS]]
+    return [f"\n### {title}", *(lines or ["- none"])]
 
 
 _CITATION = re.compile(r"\[([A-Za-z]+-[0-9A-Za-z._-]+)\]")
@@ -452,6 +452,23 @@ def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[str | None
     return task
 
 
+async def _waited(task: asyncio.Task[str | None], wait: float | None) -> bool:
+    """Whether *task* finished within *wait* seconds (``None``: however long it takes)."""
+    if wait is None or wait > 0:
+        await asyncio.wait({task}, timeout=wait)
+    return task.done()
+
+
+def _result(task: asyncio.Task[str | None]) -> str | None:
+    """A finished task's prose; a failed one is logged and has none."""
+    if task.cancelled():
+        return None
+    if exc := task.exception():
+        logger.debug("change_briefing_task_failed", error=f"{type(exc).__name__}: {exc}")
+        return None
+    return task.result()
+
+
 def _status(task: asyncio.Task[str | None] | None, wanted: bool, prose: str | None) -> str:
     if prose:
         return "ready"
@@ -486,16 +503,15 @@ async def briefing(
     wanted = bool(facts.rows) and prose_wanted(root)
     task = None
     if facts.rows and (facts.pending or (wanted and not kept)):
-        key = (repo_id, req.window, _iso(req.since) or "", req.depth)
-        task = _task(key, lambda: _complete(factory, repo_id, root, req))
-        if wait is None or wait > 0:
-            await asyncio.wait({task}, timeout=wait)
-        if task.done():
-            prose = None if task.cancelled() or task.exception() else task.result()
+        task = _task(
+            (repo_id, req.window, _iso(req.since) or "", req.depth),
+            lambda: _complete(factory, repo_id, root, req),
+        )
+        if task_done := await _waited(task, wait):
             window, facts, kept = await _read(factory, repo_id, root, req)
-            kept = kept or prose
-            if window is None or facts is None:
-                return None
+            kept = kept or _result(task)
+    if window is None or facts is None:  # the window was emptied meanwhile
+        return None
     ranked = rank_components(facts.changes, facts.component_of)
     out = build_briefing(window, facts, ranked, req.depth)
     out["prose"] = kept
