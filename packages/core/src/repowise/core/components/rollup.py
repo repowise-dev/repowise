@@ -19,8 +19,8 @@ from typing import Any
 from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
 from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
-from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.analysis.health.rows import field
+from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.analysis.ownership_concentration import owned_files, truck_factor
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -124,8 +124,8 @@ def _hotspots(
         "top": [r["file_path"] for r in hot[:_TOP_HOTSPOTS]],
         "basis": "measured",
         "method": (
-            "files git history flags as hotspots (high recent churn), "
-            "test, generated and vendored code left out"
+            "files git history flags as hotspots (high recent churn), test, generated, "
+            "vendored, build, example and data files left out"
         ),
     }
 

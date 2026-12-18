@@ -82,7 +82,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             outcomes["unresolved"] += 1
             noted.extend(_items(name, reach))
             continue
-        if reach["share"] < 0.5:
+        # Counts, not the rounded share: 100 of 201 rounds to 0.50 but is under half.
+        if reach["reached_files"] * 2 < reach["production_files"]:
             outcomes["under half reached"] += 1
             low.append(name)
         else:

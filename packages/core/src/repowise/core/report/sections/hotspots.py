@@ -14,8 +14,8 @@ from repowise.core.report.model import (
 )
 
 _METHOD = (
-    "files git history flags as hotspots (high recent churn), test, generated and "
-    "vendored code left out, from the component rollups"
+    "files git history flags as hotspots (high recent churn), test, generated, vendored, "
+    "build, example and data files left out, from the component rollups"
 )
 
 
@@ -43,7 +43,9 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     in_components = sum(h["count"] for _, h in hot)
     reason = f"{whole['count']} hotspot file(s) across {len(hot)} component(s)"
     if in_components != whole["count"]:
-        reason = f"{whole['count']} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
+        reason = (
+            f"{whole['count']} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
+        )
     out = [
         check(
             "hotspots",

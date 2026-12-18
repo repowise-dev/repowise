@@ -313,6 +313,23 @@ async def test_test_reach_keeps_measured_and_inferred_apart(ctx):
     assert "test-reach:api" not in items
 
 
+async def test_test_reach_splits_on_counts_not_the_rounded_share(ctx):
+    from repowise.core.report.sections import reach
+
+    def rolled(reached: int, total: int) -> dict:
+        share = round(reached / total, 2)
+        return {"test_reach": {"basis": "inferred", "method": "m", "share": share,
+                               "reached_files": reached, "production_files": total}}
+
+    async def rollups():
+        return {None: rolled(150, 301), "api": rolled(100, 201), "web": rolled(50, 100)}
+
+    ctx.rollups = rollups
+    per = _by_name(await reach.collect(ctx))["test-reach:components"]
+    # 100 of 201 rounds to a 0.50 share but is still under half.
+    assert per["details"] == ["under half reached: api", "nothing to note: web"]
+
+
 async def test_missing_coverage_reason_is_plain_text(ctx):
     from sqlalchemy import update
 
