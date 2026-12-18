@@ -230,6 +230,12 @@ What does exist:
   secret views, SBOM/VEX exports, compliance views, finding-status changes, and
   MCP reads by AI agents) is insert-only with user, IP, and timestamp,
   exportable to JSON/CSV, with an opt-in signed-webhook stream.
+- **Team audit log** on the hosted Teams plan records every team change (invites
+  sent, resent, revoked and accepted, role changes, member removals, ownership
+  transfers, repo shares, GitHub install attach and detach, auto-recharge and
+  seat changes) with actor, IP, and timestamp, and exports to CSV. Owners and
+  admins can also export review and merge evidence across every team repo for
+  a date range in one file.
 - **Audit rights.** The commercial license grants you the right to audit
   Repowise's own security and compliance practices
   ([COMMERCIAL.md §7.1](COMMERCIAL.md#71-what-the-commercial-license-grants)).
@@ -259,7 +265,7 @@ own product and adds the layer above.
 | Are you SOC 2 or ISO 27001 certified? | No. We publish PCI-DSS 4.0 and SOC 2 **control-coverage reports** on the hosted platform, explicitly labeled as coverage signals rather than an audit or certification. ISO 27001 Annex A mapping is roadmap. |
 | Can we deploy on-prem or air-gapped? | Yes. Containerized API, indexer workers, and dashboard, backed by Postgres and a local vector store or pgvector, with optional Ollama. No outbound connectivity is required in air-gapped mode. A single packaged air-gapped bundle is scoped and set up for your deployment. |
 | Do you support SSO and SCIM? | SAML / OIDC SSO (Okta, Entra ID, Auth0, Google Workspace, generic SAML 2.0), SCIM provisioning, RBAC and multi-tenant segregation are scoped and set up for your deployment under the commercial license. See [COMMERCIAL.md §4](COMMERCIAL.md#4-commercial-capabilities-at-a-glance). |
-| Is there an audit log? | On the hosted platform, insert-only, covering the security surface, with user, IP, and timestamp, JSON/CSV export, and an opt-in signed-webhook stream. |
+| Is there an audit log? | On the hosted platform, insert-only, covering the security surface, with user, IP, and timestamp, JSON/CSV export, and an opt-in signed-webhook stream. Teams also get a team audit log of membership, role, repo-share, install and billing changes, with CSV export. |
 | Do you store secrets you find? | Only a fingerprint and a redacted preview. Never the secret value. |
 | What does the MCP server expose to an AI agent? | Read-only query tools over the local index by default. Two opt-in tools go further when you enable them: `set_finding_status` writes a status (acknowledged, resolved or false positive) on a refactoring plan in the local index, and `generate_refactoring_code` calls your configured model to turn a refactoring plan into code and a diff. The lean MCP container exposes no ports and speaks stdio only. |
 | How is a shared server authenticated? | REST, MCP over HTTP (streamable HTTP and SSE) and webhooks resolve every caller to a principal. Scoped tokens in `~/.repowise/tokens.yaml` are stored as SHA-256 hashes, can expire, and can be limited to repositories and MCP tools. MCP HTTP serves an RFC 9728 protected-resource document. A server reachable from the network refuses requests until a key is set. See [API_REFERENCE.md §2](../reference/API_REFERENCE.md#2-authentication). |
