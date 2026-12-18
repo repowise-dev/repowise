@@ -26,9 +26,9 @@ def test_split_line_is_self_contained_and_sums_displayed_halves() -> None:
 
 
 def test_split_line_total_matches_rounded_halves() -> None:
-    """Displayed total is the sum of the rounded halves so the parts always add up."""
-    out = _render_split(structure_average=0.004, history_average=0.006)
-    assert "0.01 points off: 0.00 from code shape, 0.01 from history." in out
+    """Total rounds the unrounded sum, so it never drifts from the true deduction."""
+    out = _render_split(structure_average=0.006, history_average=0.006)
+    assert "0.01 points off: 0.01 from code shape, 0.01 from history." in out
 
 
 def test_split_line_prints_nothing_when_missing_or_rounds_to_zero() -> None:

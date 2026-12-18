@@ -349,7 +349,7 @@ def _render_split_line(kpis: dict) -> None:
     history_shown = max(0.0, round(float(history), 2))
     if structure_shown <= 0 and history_shown <= 0:
         return
-    total = structure_shown + history_shown
+    total = round(max(0.0, float(structure) + float(history)), 2)
     note = " History answers to time, not to editing." if history_shown > 0 else ""
     console.print(
         f"{total:.2f}[dim] points off: [/dim]{structure_shown:.2f}[dim] from code shape, [/dim]"
