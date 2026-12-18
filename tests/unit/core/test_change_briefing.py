@@ -198,6 +198,6 @@ async def test_no_changes_is_no_briefing_and_bad_input_is_refused(tmp_path):
             repo_id = (await upsert_repository(session, name="r", local_path=str(tmp_path))).id
         assert await br.briefing(factory, repo_id, tmp_path, br.Request()) is None
         with pytest.raises(ValueError):
-            await br.briefing(factory, repo_id, tmp_path, br.Request(depth="deep"))
+            br.Request(depth="deep")
     finally:
         await engine.dispose()

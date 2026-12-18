@@ -375,6 +375,10 @@ class Request:
     since: datetime | None = None
     depth: str = "plain"
 
+    def __post_init__(self) -> None:
+        if self.depth not in DEPTHS:
+            raise ValueError(f"unknown depth {self.depth!r}; one of {', '.join(DEPTHS)}")
+
 
 #: Work under way in this process, one per repository, window and depth, so
 #: readers asking for the same briefing share one.
@@ -512,8 +516,6 @@ async def briefing(
     until done) and otherwise carries what is ready, with
     ``coverage.structure_pending`` and ``prose_status: "writing"``.
     """
-    if req.depth not in DEPTHS:
-        raise ValueError(f"unknown depth {req.depth!r}; one of {', '.join(DEPTHS)}")
     root = Path(repo_root)
     window, facts, kept = await _read(factory, repo_id, root, req)
     if facts is None:
