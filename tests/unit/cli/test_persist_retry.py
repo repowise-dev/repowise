@@ -129,3 +129,37 @@ def test_an_implicit_context_does_not_make_a_bug_retryable():
         assert isinstance(exc.__context__, ConnectionDoesNotExistError)
         assert exc.__cause__ is None
         assert _is_connection_loss(exc) is False
+
+
+def test_a_drop_through_sqlalchemys_asyncpg_wrapping_is_retryable():
+    """The chain a real Postgres drop arrives in, built from SQLAlchemy's own types.
+
+    The asyncpg dialect re-raises the driver error as its adapter's
+    ``InterfaceError`` *from* the original, and SQLAlchemy then wraps that
+    adapter error as ``.orig``. So the driver class is two hops away: ``orig``,
+    then ``__cause__``. The fakes above prove the name match; this proves the
+    walk reaches it.
+    """
+    from sqlalchemy import exc as sa_exc
+    from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
+
+    driver_error = ConnectionDoesNotExistError("connection was closed in the middle of operation")
+    try:
+        try:
+            raise driver_error
+        except ConnectionDoesNotExistError as err:
+            raise AsyncAdapt_asyncpg_dbapi.InterfaceError(str(err)) from err
+    except AsyncAdapt_asyncpg_dbapi.InterfaceError as translated:
+        wrapped = sa_exc.InterfaceError("UPDATE wiki_symbols ...", {}, translated)
+    assert wrapped.orig.__cause__ is driver_error
+    assert _is_connection_loss(wrapped) is True
+
+    # The same wrapping around a constraint violation stays a defect.
+    try:
+        try:
+            raise IntegrityError("duplicate key")
+        except IntegrityError as err:
+            raise AsyncAdapt_asyncpg_dbapi.IntegrityError(str(err)) from err
+    except AsyncAdapt_asyncpg_dbapi.IntegrityError as translated:
+        wrapped = sa_exc.IntegrityError("INSERT ...", {}, translated)
+    assert _is_connection_loss(wrapped) is False

@@ -67,7 +67,6 @@ _CONNECTION_LOSS_ERRORS: frozenset[str] = frozenset(
     {
         "ConnectionDoesNotExistError",
         "ConnectionFailureError",
-        "ConnectionTimeoutError",
         "AdminShutdownError",
         "CannotConnectNowError",
         "TooManyConnectionsError",
