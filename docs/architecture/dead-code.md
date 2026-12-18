@@ -256,8 +256,11 @@ on the framework (`ingestion/framework_facts/`), so a `page.tsx` or
 A JVM type a framework finds by annotation is never reported:
 `JVM_REGISTERING_TYPE_ANNOTATIONS` in `constants.py` is the one table both the
 export pass and the file pass (`jvm_reachability.py`) read (Spring and Spring
-Boot stereotypes, Jackson and gRPC components, Jakarta EE, Quarkus, Micronaut,
-Log4j and PF4J plugins, Quartz jobs). So is a class declaring a method listed
+Boot stereotypes, Jackson and gRPC components, Jakarta EE, CDI and Faces, Quarkus,
+Micronaut, Quartz jobs). The export pass matches that table by prefix, so
+`@Named` and the CDI `@Model` stereotype sit in
+`JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS` and match by their whole name only,
+which keeps `@NamedQuery` and `@ModelAttribute` out. So is a class declaring a method listed
 in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
 jobs) or taking an `@Observes` parameter, and a type nested in a class marked
 by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
@@ -313,7 +316,7 @@ The code decides. Read the named modules when a list here disagrees.
   index imports by path (a generated registry index, for example) is capped at
   `0.30` with an evidence line naming the import. Its unused exports keep their
   own confidence.
-- **Templates no grammar reads** (`.ftl`, `.jsp`, `.erb`, `.haml`, `.twig`,
+- **Templates no grammar reads** (`.ftl`, `.jsp`, Facelets `.xhtml`, `.erb`, `.haml`, `.twig`,
   `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
   file, so an export one of them writes is capped at `0.40` with that file in
@@ -333,7 +336,9 @@ The code decides. Read the named modules when a list here disagrees.
   (`${base}/utils.js`) when one file has that name. A `.min.js` path also
   matches the `.js` beside it, unless the minified file is in the repository
   too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
-  view loads `lib/form/link/link.js`. Comments do not count,
+  view loads `lib/form/link/link.js`. A Jakarta Faces `<h:outputScript>` with a
+  `library` loads `<library>/<name>`, and so does `#{resource['library:name']}`.
+  Comments do not count,
   except IE conditional comments. A computed name (`js/${key}.js`) loads the
   files of that folder whose name another indexed file writes. An export of a
   loaded script is used when a page loading it writes its name. An AsciiDoc

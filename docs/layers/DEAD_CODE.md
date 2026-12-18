@@ -138,7 +138,8 @@ export with strong evidence".
 
 A file loaded by path is not reported at all: a script a page, template or
 web descriptor names by URL (the literal end of the path, so
-`${url.resourcesPath}/js/login.js` counts), a script loaded under a computed
+`${url.resourcesPath}/js/login.js` counts), a script a Jakarta Faces page loads
+from its `resources/` folder (`<h:outputScript library="js" name="app.js"/>`), a script loaded under a computed
 name that another file writes, a source file an AsciiDoc page includes
 (`include::` or Spring's `include-code::`), a class an XML or properties file
 names by its full name (a Spring bean, a servlet filter), and a classpath
@@ -169,7 +170,7 @@ path, files a Razor view serves (`<script src="~/js/site.js">`), test files,
 generated code, vendored trees, files a JS framework loads from where they
 sit, and symbols registered by a framework decorator or annotation (pytest
 fixtures, Flask and FastAPI routes, Celery tasks, Spring stereotypes, Jackson
-components, CDI observers and similar, including a repository's own annotation
+components, CDI beans and observers, Jakarta Faces flow beans and components and similar, including a repository's own annotation
 that carries one). A C# class the runtime finds by type is live too: one that
 implements or derives from a type the repository scans for, through its own
 type finder (`FindClassesOfType<IRouteProvider>()`), a reflection loop, Scrutor,
