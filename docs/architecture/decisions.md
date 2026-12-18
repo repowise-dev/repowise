@@ -60,9 +60,10 @@ Source details:
   not a list of links. A status of `accepted` or `approved` maps to `active`.
   `adr_files.py` scopes the record to the production code files its Decision
   text names: backticked and linked paths (the doc-drift extractor and
-  resolver), and `rule_check`'s cited identifiers that resolve through the
-  parsed symbols to exactly one production definition (`Owner.member` by its
-  class or module). Rejected options and negated clauses are dropped first;
+  resolver), and `rule_check`'s cited identifiers inside code spans that
+  resolve through the parsed symbols to exactly one production definition
+  (`Owner.member` by its class or module). Rejected options and negated
+  sentences are dropped first;
   the scope is capped by `scope.bind_scope_files` and keeps the empty, binding
   scope basis. Self-acceptance happens in
   `persistence/crud/decision_ingest.py`: only `adr` is a tracked-artifact
