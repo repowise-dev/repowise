@@ -259,8 +259,9 @@ def _vendored(item: Item) -> str:
 def _bus_factor(item: Item) -> str:
     f = item.title_facts
     return (
-        f"{_num(f.get('bus_factor_1'))} of {plural(int(f.get('components') or 0), 'component')} "
-        "rest on one person. Pair a second reviewer on them."
+        f"In {_num(f.get('bus_factor_1'))} of "
+        f"{plural(int(f.get('components') or 0), 'component')}, one person is the primary "
+        "owner of over half the files. Pair a second reviewer on them."
     )
 
 
@@ -455,11 +456,14 @@ def _ownership_intro(block: SectionBlock) -> str:
     n = int(block.facts.get("components") or 0)
     single = sum(int(i.title_facts.get("bus_factor_1") or 0) for i in block.items)
     if not single:
-        return f"No component of {_num(n)} rests on one person. Owners are counted, never named."
-    rest = "rests" if single == 1 else "rest"
+        return (
+            f"In none of {plural(n, 'component')} is one person the primary owner of over "
+            "half the files. Owners are counted, never named."
+        )
     return (
-        f"{_num(single)} of {plural(n, 'component')} {rest} on one person: a standing risk "
-        "to plan around, not a task to finish. Owners are counted, never named."
+        f"In {_num(single)} of {plural(n, 'component')}, one person is the primary owner of "
+        "over half the files: a standing risk to plan around, not a task to finish. Owners "
+        "are counted, never named."
     )
 
 

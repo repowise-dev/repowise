@@ -176,13 +176,20 @@ def _clean_name(name: str | None) -> str:
 
 
 def _node(name: str | None, email: str | None) -> str:
-    """An observation's node: its canonical email, else ``name:<name>``."""
-    canon = canonicalize_author_email(email)
-    if canon:
-        return canon.strip().lower()
+    """An observation's node: its canonical email, else ``name:<name>``.
+
+    A machine-local address (``none@none``, ``root@host.(none)``, a ``.local``
+    host) names a box or an import's placeholder, which many people can share,
+    so it is no identity: its observation is keyed by name, as one with no
+    email is. A name node folds case (``AndreyMaz`` and ``andreymaz``) and
+    runs of whitespace, never spelling.
+    """
+    canon = (canonicalize_author_email(email) or "").strip().lower()
+    if canon and not _is_machine_local(canon):
+        return canon
     if name and name.strip():
-        return f"name:{name.strip()}"
-    return ""
+        return f"name:{_clean_name(name).casefold()}"
+    return canon
 
 
 class _UnionFind:
@@ -290,6 +297,10 @@ def build_identity_resolver(
     - **E1** the same email under any name or casing is one node;
     - **E2** every noreply variant of one login is one node.
 
+    A machine-local address is no identity: its observations, like those with
+    no email, are keyed by name with case folded, so a shared placeholder
+    (``none@none`` from an imported history) never merges its authors.
+
     Union-find then adds the guarded edges:
 
     - **E3** a noreply login joins the real email of the same display name,
@@ -297,8 +308,9 @@ def build_identity_resolver(
     - **E4** a noreply login ``L`` joins every real email whose display name is
       ``L`` (case-insensitive), when ``L`` has 4+ characters, is not a system
       account, and names at most 3 real emails;
-    - **E5** a machine-local email (``*.local``, ``localhost``, ``(none)``, no
-      public TLD) joins the single real email of the same 2+ word name.
+    - **E5** a name with no usable email (none, or a machine-local one such as
+      ``*.local``, ``localhost``, ``(none)``, no public TLD) joins the single
+      real email of the same 2+ word name.
 
     Guardrails, since a false merge is worse than a split: the same display
     name alone never joins two real emails; a node whose names point E3/E5 at
@@ -357,9 +369,9 @@ def build_identity_resolver(
 
     soft: list[tuple[str, str]] = []
     for node, counter in names.items():
-        if node in bots or kinds[node] not in ("noreply", "local"):
+        if node in bots or kinds[node] not in ("noreply", "local", "name"):
             continue
-        # E3 (noreply) and E5 (machine-local): the one real email of that
+        # E3 (noreply) and E5 (no usable email): the one real email of that
         # name. A one-word name ("Kirill", "Samuel") is shared by too many
         # people to vouch for anyone; a handle-like one is E4's job.
         by_name: set[str] = set()
