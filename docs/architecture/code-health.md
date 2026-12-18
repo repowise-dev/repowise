@@ -300,7 +300,12 @@ connected components of the class's methods, linked by a shared instance field o
 found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
 of TCC: it assigns every field it is handed, so a class built by constructor
 injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
-the same reason). It stays with the class and never joins an extracted group. **Safety valve:** no detected member
+the same reason). It stays with the class and never joins an extracted group. A C# `partial`
+class is measured from its part and cleared when the repository holds another part of the
+same type (the .NET index links them, a designer or generated part included), when no .NET
+index was built (a check over a change's files alone), when two parts share a file, when a
+source generator completes it (a `partial` member or an attributed field), or when it is
+markup code-behind (`.xaml.cs`, `.axaml.cs`, `.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
