@@ -278,3 +278,57 @@ async def test_deletions_below_the_batch_floor_are_not_listed(async_session) -> 
     report = await collect_first_look(async_session, rid, now=NOW)
     rules = {i.rule for i in report.section("dead_code").items}
     assert rules == {"unreachable_file"}
+
+
+async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:
+    """A C# interface method called in a loop elsewhere: the item points at the
+    call in the caller's file and function, never the caller's line in the
+    interface file (which may be far shorter than that line)."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    iface = "src/Services/IStateService.cs"
+    caller = "src/Import/ImportManager.cs"
+    async_session.add_all(
+        [
+            *(
+                HealthFileMetric(repository_id=rid, file_path=p, code_origin="production",
+                                 score=6.0, nloc=80, is_test=False)
+                for p in (iface, caller)
+            ),
+            PerformanceOpportunity(
+                repository_id=rid, opportunity_id="perf_iface", status="open",
+                execution_context="production", actionability_state="advisory",
+                plan_state="available", fix_strategy="batch_or_prefetch_io",
+                boundary_kind="network", biomarker_type="io_in_loop", file_path=iface,
+                intervention_symbol=f"{iface}::IStateService::GetByCountryAsync",
+                affected_call_sites_total=2, affected_files_total=2, queue_eligible=True,
+                queue_value=2,
+                details_json=json.dumps(
+                    {
+                        "may_lead": True,
+                        "plan": {
+                            "steps": [
+                                {"order": 1, "action": "Add a form that takes every key at once",
+                                 "symbol": f"{iface}::IStateService::GetByCountryAsync",
+                                 "file_path": iface, "line": None},
+                                {"order": 2, "action": "Batch the call",
+                                 "symbol": f"{caller}::ImportManager::ImportStatesAsync",
+                                 "file_path": caller, "line": 3042, "loop_line": 3018},
+                            ]
+                        },
+                    }
+                ),
+            ),
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    (item,) = _by_section(report)["performance"]
+
+    assert item.title_facts["symbol"] == "IStateService::GetByCountryAsync"
+    assert item.locations[0].to_json() == {
+        "path": caller, "line": 3042, "symbol": "ImportManager::ImportStatesAsync"
+    }
+    assert item.link.params == {"path": caller, "line": 3042}
+    prompt = await render_item_prompt(async_session, rid, item)
+    assert f"{iface}:3042" not in prompt and f"{caller}:3042" in prompt

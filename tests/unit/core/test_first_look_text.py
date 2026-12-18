@@ -352,3 +352,10 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
 
     assert describes_section("The hygiene section has 2 items.")
     assert not describes_section("Two import cycles tie modules together.")
+
+
+def test_a_functions_importers_are_its_files() -> None:
+    """No file imports a function on its own: the count reads as its file's."""
+    text = item_text(_item("health", "finding", "src/big.py"))
+    assert "its file is imported by 75 files" in text
+    assert "import it" not in text
