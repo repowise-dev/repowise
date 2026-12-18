@@ -34,7 +34,9 @@ Every contract carries an `origin` and every link a `strategy`, each with one fi
 | 0.6 | `param_segment` | candidate | A concrete path segment meets the route's `{param}` segment (`/render/1` to `/render/{id}`) |
 | 0.5 | `host_only` | candidate | The host names a workspace service, but no route there serves the path. A service-level edge |
 | 1.0 | `gateway_route` | exact | A gateway's config forwards the path to the service |
-| 1.0 | `manual` | manual | Declared in the workspace config |
+| 1.0 | `manual` | manual | Declared in the workspace config, including explicit package dependencies |
+
+Manual `contract_type` values map to system-graph edge kinds as follows: `http` → `http`, `grpc` → `grpc`, `socket` → `socket`, `topic` → `event`, `data` → `db`, and `code` or `package` → `package`. See [manual links](../scale/WORKSPACES.md#manual-links) for an example. A manual package link asserts a dependency; it is not evidence extracted from a manifest.
 
 A relative `fetch` (no host, no base) whose own service declares the route links only there. A browser call to a Next.js route handler is not linked past it to the API the handler forwards to.
 

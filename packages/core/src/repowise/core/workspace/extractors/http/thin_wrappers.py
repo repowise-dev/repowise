@@ -606,7 +606,10 @@ def _has_sink(ctx: ScanContext) -> bool:
     """Whether *ctx* can make a request itself: it calls ``fetch`` or names a client library."""
     from .node_clients import _should_scan_clients
 
-    return _FETCH_CALL_RE.search(ctx.content) is not None or _should_scan_clients(ctx.content, ctx)
+    # `fetch` first through the token memo: the lookbehind regex has no literal prefix to skip by.
+    if ctx.has_any(("fetch",)) and _FETCH_CALL_RE.search(ctx.content) is not None:
+        return True
+    return _should_scan_clients(ctx)
 
 
 def _imports_wrapper(ctx: ScanContext) -> bool:

@@ -120,6 +120,7 @@ _LIBRARIES = {lib.package: lib for lib in _LIBRARY_LIST}
 # A library's specifier in quotes, so `ky` is not read out of every word holding it.
 _SPECIFIERS = tuple(f"{q}{package}{q}" for package in _LIBRARIES for q in "'\"")
 _GLOBALS = tuple((g, lib) for lib in _LIBRARY_LIST for g in lib.globals)
+_GLOBAL_NAMES = tuple(g for g, _ in _GLOBALS)
 # Qualifiers a client is called through: its own class, the browser global, Vue.
 _QUALIFIER_RE = re.compile(r"(?:this|window|Vue)\s*\.\s*$")
 
@@ -377,7 +378,7 @@ def _bind_wrapped_clients(content: str, clients: dict[str, _Client]) -> None:
 
 def file_client_names(ctx: ScanContext) -> frozenset[str]:
     """The local names *ctx* can call an HTTP client library or instance through."""
-    if not _should_scan_clients(ctx.content, ctx):
+    if not _should_scan_clients(ctx):
         return frozenset()
     return frozenset(_file_clients(ctx, _imports(ctx.content), file_strings(ctx)).callable)
 
@@ -581,16 +582,27 @@ class FieldScope:
                     settled[name] = text
 
 
-def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
+def _should_scan_clients(ctx: ScanContext) -> bool:
+    """Whether *ctx* can call a client: it names a library, or imports with one exported.
+
+    Read through the file's token memo, so the readers asking per file
+    (client calls, thin wrappers) search the text once.
+    """
     return (
-        any(s in content for s in _SPECIFIERS)
-        or any(name in content for name, _ in _GLOBALS)
-        or (_MOUNT_ANY in ctx.mounts and ("import" in content or "require" in content))
+        ctx.has_any(_SPECIFIERS)
+        or ctx.has_any(_GLOBAL_NAMES)
+        or (_MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")))
     )
 
 
 # `base + '/'` before the name: a lone separator after a base the code holds elsewhere.
 _SEPARATOR_AFTER_BASE_RE = re.compile(r"""[A-Za-z_$)\]][\w$.]*\s*\+\s*(['"`])/\1\s*$""")
+
+# A literal path ending in a separator before the name (`'/profiles/'`).
+_LITERAL_SEPARATOR_RE = re.compile(r"""(['"`])[^'"`]*[^/'"`]/\1\s*$""")
+
+# A parameter named for one value in a segment (`id`, `petId`, `username`, `slug`).
+_ID_PARAM_RE = re.compile(r"(?i)(?:id|name|slug|uuid|code)s?$")
 
 
 # A parameter named for a path its callers pass, never an id in one segment.
@@ -606,14 +618,21 @@ def _unparenthesised(text: str) -> str:
 
 
 def _separates_segment(before: str, name: str) -> bool:
-    """Whether the URL text *before* a trailing ``+ name`` ends in a lone ``'/'`` after a base.
+    """Whether the URL text *before* a trailing ``+ name`` ends a segment for *name*.
 
     ``this.entityUrl + '/' + petId`` puts an id in a segment of its own, so
     the call is a route even though ``petId`` is the function's first
     parameter. ``'/api/' + url`` is a wrapper's prefix, and so is
     ``API_URL + '/' + path``: a parameter named for a path is its callers'.
+    After a bare literal the name must read as one value
+    (``'/profiles/' + username``), since ``'/api/' + p`` is as likely a
+    wrapper's prefix, as `` `/profiles/${username}` `` is already a route.
     """
-    return _SEPARATOR_AFTER_BASE_RE.search(before) is not None and not _PATH_PARAM_RE.search(name)
+    if _PATH_PARAM_RE.search(name):
+        return False
+    if _SEPARATOR_AFTER_BASE_RE.search(before):
+        return True
+    return _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
 
 
 def _extract_client_call_contract(
@@ -657,7 +676,7 @@ def _extract_client_call_contract(
 def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     """Consumer contracts for the library and instance calls in *ctx*, and the names read."""
     content = ctx.content
-    if not _should_scan_clients(content, ctx):
+    if not _should_scan_clients(ctx):
         return [], frozenset()
     strings = file_strings(ctx)
     if strings is None:
