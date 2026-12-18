@@ -366,13 +366,23 @@ def unique_lines(findings: Iterable[Any]) -> int:
         kind, path = field(f, "kind"), str(field(f, "file_path"))
         if kind != "zombie_package" and path.startswith(folders):
             continue
-        start, end = field(f, "start_line"), field(f, "end_line")
-        if kind in ("zombie_package", "unreachable_file") or not (start and end and end >= start):
+        span = _span(f, kind)
+        if span is None:
             if kind == "unreachable_file" or path not in whole:
                 total += field(f, "lines") or 0
         elif path not in whole:
-            spans.setdefault(path, []).append((start, end, field(f, "lines") or 0))
+            spans.setdefault(path, []).append(span)
     return total + sum(_span_lines(ranges) for ranges in spans.values())
+
+
+def _span(f: Any, kind: str) -> tuple[int, int, int] | None:
+    """A symbol finding's ``(start, end, lines)``; ``None`` for a file, a package or no span."""
+    if kind in ("zombie_package", "unreachable_file"):
+        return None
+    start, end = field(f, "start_line"), field(f, "end_line")
+    if not (start and end and end >= start):
+        return None
+    return start, end, field(f, "lines") or 0
 
 
 def _span_lines(ranges: list[tuple[int, int, int]]) -> int:

@@ -267,6 +267,11 @@ def _facts_moved(unit: Mapping[str, Any], peers: list[Mapping[str, Any]]) -> str
     return next((m for p in peers if (m := moved(before, p.get("facts") or {}))), None)
 
 
+def _carried_open(unit: Mapping[str, Any]) -> bool:
+    """A unit the build carried open: its file is gone, the references to it are not."""
+    return bool(((unit.get("facts") or {}).get("extra") or {}).get("still_referenced_from"))
+
+
 class _Judge:
     """Holds the run-wide reads one unit's state is decided from."""
 
@@ -333,7 +338,7 @@ class _Judge:
             row = {"state": "withdrawn", "reason": reason, "evidence": [f"marked {mark}"]}
         elif now is None:
             return None
-        elif ((now.get("facts") or {}).get("extra") or {}).get("still_referenced_from"):
+        elif _carried_open(now):
             # Carried open by the build: its file is gone, the references are not.
             return self._deleted(unit["repo"], _location(unit)["path"])
         else:

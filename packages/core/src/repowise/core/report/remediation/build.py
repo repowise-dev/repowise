@@ -376,30 +376,25 @@ def _still_referenced(
         if old["id"] in here or old.get("status", "open") != "open" or not path:
             continue
         users = referenced(old["repo"], path) or []
-        if not users:
-            continue
-        more = f" and {len(users) - 1} more" if len(users) > 1 else ""
-        out.append(
-            cast(
-                Unit,
-                {
-                    **old,
-                    "facts": {
-                        **old["facts"],
-                        "extra": {
-                            **(old["facts"].get("extra") or {}),
-                            "still_referenced_from": users,
-                        },
-                    },
-                    "first_step": f"Remove the references to {path} left in {users[0]}{more}, "
-                    "or restore the file",
-                    "risk_if_not_done": [
-                        f"{path} was deleted, still referenced from {users[0]}{more}"
-                    ],
-                },
-            )
-        )
+        if users:
+            out.append(_carried(old, path, users))
     return out
+
+
+def _carried(old: Mapping[str, Any], path: str, users: list[str]) -> Unit:
+    """*old*, open again: its file is gone and *users* still import it."""
+    more = f" and {len(users) - 1} more" if len(users) > 1 else ""
+    extra = {**(old["facts"].get("extra") or {}), "still_referenced_from": users}
+    return cast(
+        Unit,
+        {
+            **old,
+            "facts": {**old["facts"], "extra": extra},
+            "first_step": f"Remove the references to {path} left in {users[0]}{more}, "
+            "or restore the file",
+            "risk_if_not_done": [f"{path} was deleted, still referenced from {users[0]}{more}"],
+        },
+    )
 
 
 def _plan(

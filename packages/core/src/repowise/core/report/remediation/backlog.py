@@ -288,16 +288,24 @@ def first_engagement(packages: list[Package]) -> list[str]:
     return [p["id"] for p in code if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
 
 
-def _coordinate(
-    packages: list[Package], units: Mapping[str, Unit], imports: Mapping[str, list[tuple[str, str]]]
-) -> dict[str, list[dict[str, str]]]:
-    """Per package, other packages over files it shares or whose files its files import."""
+def _file_owners(
+    packages: list[Package], units: Mapping[str, Unit]
+) -> dict[tuple[str, str], set[str]]:
+    """``(repo, path)`` to the packages whose units sit in that file."""
     owners: dict[tuple[str, str], set[str]] = {}
     for pkg in packages:
         for uid in pkg["units"]:
             path = (units[uid].get("locations") or [{}])[0].get("path")
             if path:
                 owners.setdefault((pkg["repo"], path), set()).add(pkg["id"])
+    return owners
+
+
+def _coordinate(
+    packages: list[Package], units: Mapping[str, Unit], imports: Mapping[str, list[tuple[str, str]]]
+) -> dict[str, list[dict[str, str]]]:
+    """Per package, other packages over files it shares or whose files its files import."""
+    owners = _file_owners(packages, units)
     out: dict[str, dict[str, str]] = {}
     for (_repo, path), pids in sorted(owners.items()):
         for a in sorted(pids):

@@ -561,6 +561,17 @@ def _worst(levels: Iterable[str]) -> str:
     return min(levels, key=RISK_LEVELS.index, default="low")
 
 
+def _has_hours(item: Mapping[str, Any] | None) -> bool:
+    return bool(((item or {}).get("effort") or {}).get("hours"))
+
+
+def _all_in_hours(packages: list[Mapping[str, Any]], units: Mapping[str, Any]) -> bool:
+    """Every package, and every unit in it, has hours: else a sum of hours is partial."""
+    return bool(packages) and all(
+        _has_hours(p) and all(_has_hours(units.get(u)) for u in p["units"]) for p in packages
+    )
+
+
 def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     """Rows by themes, each cell the effort in it and its worst risk level.
 
@@ -578,11 +589,7 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     packages = [p for p in document.get("packages") or [] if p.get("units")]
     units = {u["id"]: u for u in document.get("units") or []}
     by = "component" if len({p["repo"] for p in packages}) == 1 else "repo"
-    hours = bool(packages) and all(
-        (p.get("effort") or {}).get("hours")
-        and all(((units.get(u) or {}).get("effort") or {}).get("hours") for u in p["units"])
-        for p in packages
-    )
+    hours = _all_in_hours(packages, units)
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
         places = (
