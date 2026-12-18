@@ -19,6 +19,15 @@ _METHOD = (
 )
 
 
+def _headline(total: int, hot: list[tuple[str, dict[str, Any]]]) -> str:
+    """The whole-repo count, and how many of those files the component rows hold
+    when files no component holds are among them."""
+    in_components = sum(h["count"] for _, h in hot)
+    if in_components == total:
+        return f"{total} hotspot file(s) across {len(hot)} component(s)"
+    return f"{total} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
+
+
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     rollups = await ctx.rollups()
     whole = (rollups.get(None) or {}).get("hotspots") or {"basis": "unavailable"}
@@ -38,18 +47,10 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     )
     unresolved = [(n, h) for n, h in components if h["basis"] != "measured"]
     quiet = [n for n, h in components if h["basis"] == "measured" and not h["count"]]
-    # The whole-repo count also covers files no component holds, so say how
-    # many of them the component rows below account for when that differs.
-    in_components = sum(h["count"] for _, h in hot)
-    reason = f"{whole['count']} hotspot file(s) across {len(hot)} component(s)"
-    if in_components != whole["count"]:
-        reason = (
-            f"{whole['count']} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
-        )
     out = [
         check(
             "hotspots",
-            reason=reason,
+            reason=_headline(whole["count"], hot),
             details=capped([f"{name}: {h['count']}" for name, h in hot]),
             method=_METHOD,
             basis="measured",
