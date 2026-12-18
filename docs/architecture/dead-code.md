@@ -336,8 +336,10 @@ The code decides. Read the named modules when a list here disagrees.
   (`${base}/utils.js`) when one file has that name. A `.min.js` path also
   matches the `.js` beside it, unless the minified file is in the repository
   too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
-  view loads `lib/form/link/link.js`. A Jakarta Faces `<h:outputScript>` with a
-  `library` loads `<library>/<name>`, and so does `#{resource['library:name']}`.
+  view loads `lib/form/link/link.js`. A Jakarta Faces resource tag
+  (`<h:outputScript library="js" name="app.js"/>`) and
+  `#{resource['library:name']}` load `resources/<library>/<name>`, the
+  library being optional.
   Comments do not count,
   except IE conditional comments. A computed name (`js/${key}.js`) loads the
   files of that folder whose name another indexed file writes. An export of a

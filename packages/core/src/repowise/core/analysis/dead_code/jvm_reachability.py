@@ -50,7 +50,7 @@ from .entry_shape import defines_main_function
 
 # Class-level annotation names that mark the bearing class as
 # runtime-instantiated, and method annotations a framework dispatches to.
-_STEREOTYPE_ANNOTATIONS = JVM_REGISTERING_TYPE_ANNOTATIONS | JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS
+_STEREOTYPE_ANNOTATIONS = JVM_REGISTERING_TYPE_ANNOTATIONS
 
 
 def _pkg_dir(node: str) -> str:
@@ -158,6 +158,13 @@ def _file_defines_entry_class(graph: Any, file_node: str) -> bool:
     """
     symbols = list(_defined_symbols(graph, file_node))
     if any(not _STEREOTYPE_ANNOTATIONS.isdisjoint(annotation_names(sym)) for sym in symbols):
+        return True
+    # ``@Named`` is also a qualifier on a field or parameter, so only a class counts.
+    if any(
+        sym.get("kind") == "class"
+        and not JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS.isdisjoint(annotation_names(sym))
+        for sym in symbols
+    ):
         return True
     classes = {sym.get("name") for sym in symbols if sym.get("kind") == "class"}
     if any(is_framework_handler(sym) and sym.get("parent_name") in classes for sym in symbols):

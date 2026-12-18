@@ -28,7 +28,9 @@ def _dead(root: Path, files: dict[str, str]) -> set[str]:
     report = DeadCodeAnalyzer(graph, source_map=source_map, repo_root=root).analyze(
         {"min_confidence": 0.0}
     )
-    return {f"{f.file_path}::{f.symbol_name}" if f.symbol_name else f.file_path for f in report.findings}
+    return {
+        f"{f.file_path}::{f.symbol_name}" if f.symbol_name else f.file_path for f in report.findings
+    }
 
 
 def test_registered_types_and_handler_holders_are_not_reported(tmp_path: Path) -> None:
@@ -94,21 +96,31 @@ def test_a_nested_service_provider_keeps_its_outer_class(tmp_path: Path) -> None
 
 
 def test_a_faces_or_cdi_bean_is_held_by_its_container(tmp_path: Path) -> None:
+    # One package each, so no sibling keeps another reachable.
     files = {
-        f"{_SRC}/web/Booking.java": (
-            'package org.acme.web;\n@Named\n@FlowScoped("booking")\npublic class Booking {}\n'
+        f"{_SRC}/flow/Booking.java": (
+            'package org.acme.flow;\n@Named\n@FlowScoped("booking")\npublic class Booking {}\n'
         ),
-        f"{_SRC}/web/Login.java": "package org.acme.web;\n@jakarta.inject.Named\npublic class Login {}\n",
-        f"{_SRC}/web/Search.java": "package org.acme.web;\n@Model\npublic class Search {}\n",
-        f"{_SRC}/web/Spinner.java": (
-            'package org.acme.web;\n@FacesComponent("acme.Spinner")\npublic class Spinner {}\n'
+        f"{_SRC}/login/Login.java": "package org.acme.login;\n@jakarta.inject.Named\npublic class Login {}\n",
+        f"{_SRC}/search/Search.java": "package org.acme.search;\n@Model\npublic class Search {}\n",
+        f"{_SRC}/spin/Spinner.java": (
+            'package org.acme.spin;\n@FacesComponent("acme.Spinner")\npublic class Spinner {}\n'
         ),
-        # A whole-name match: a JPA named query or graph registers nothing.
+        # Matched by the whole name: a JPA named query or graph registers nothing,
+        # and neither does ``@Named`` qualifying a field.
         f"{_SRC}/db/Leftover.java": (
             'package org.acme.db;\n@NamedQuery(name = "x", query = "y")\n'
             '@NamedEntityGraph(name = "g")\npublic class Leftover {}\n'
         ),
-        f"{_SRC}/db/Form.java": "package org.acme.db;\n@ModelAttribute\npublic class Form {}\n",
+        f"{_SRC}/form/Form.java": "package org.acme.form;\n@ModelAttribute\npublic class Form {}\n",
+        f"{_SRC}/pay/Payer.java": (
+            'package org.acme.pay;\npublic class Payer {\n  @Inject @Named("fast") Gateway gateway;\n}\n'
+        ),
     }
-    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
-    assert dead == {f"{_SRC}/db/Leftover.java", f"{_SRC}/db/Form.java"}
+    dead = _dead(tmp_path, files)
+    assert {d.partition("::")[0] for d in dead} == {
+        f"{_SRC}/db/Leftover.java",
+        f"{_SRC}/form/Form.java",
+        f"{_SRC}/pay/Payer.java",
+    }
+    assert f"{_SRC}/db/Leftover.java::Leftover" in dead

@@ -44,12 +44,16 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
 _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
-#: A Jakarta Faces script in a resource library, served from ``resources/<library>/<name>``:
-#: ``<h:outputScript library="js" name="app.js"/>`` or ``#{resource['js:app.js']}``.
-#: Without a library the name is a path the scan for ``.js`` already reads.
-_FACES_SCRIPT_TAG_RE = re.compile(rb"<\w+:outputScript\b[^>]*>")
+#: A Jakarta Faces resource, served from ``resources/[<library>/]<name>``:
+#: ``<h:outputScript library="js" name="app.js"/>`` (or any component tag that
+#: names a resource so, such as OmniFaces' ``<o:deferredScript>``) and
+#: ``#{resource['js:app.js']}``.
+#: XML allows no ``<`` in a tag, so each attempt stops at the next one.
+_FACES_TAG_RE = re.compile(rb"""<[\w-]+:\w+\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
 _FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*["']([\w./-]+)["']""")
-_FACES_RESOURCE_EL_RE = re.compile(rb"""#\{resource\[\s*['"]([\w.-]+):([\w./-]+)['"]\s*\]\}""")
+_FACES_RESOURCE_EL_RE = re.compile(
+    rb"""#\{\s*resource\s*\[\s*['"](?:([\w.-]+):)?([\w./-]+)['"]\s*\]\s*\}"""
+)
 #: A fully qualified class name standing alone in a config value
 #: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
 _CLASS_NAME_RE = re.compile(
@@ -109,22 +113,25 @@ def page_loads(text: bytes) -> TextLoads:
         for name in re.split(rb"[,\s]+", match.group(1)):
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
-    loads.paths.update(_faces_library_scripts(text))
+    loads.paths.update(_faces_resource_scripts(text))
     return loads
 
 
-def _faces_library_scripts(text: bytes) -> Iterator[str]:
-    """``<library>/<name>`` of each Faces script *text* loads from a resource library."""
+def _faces_resource_scripts(text: bytes) -> Iterator[str]:
+    """``resources/[<library>/]<name>`` of each Faces script resource *text* loads.
+
+    The path's end matches a web root's ``resources/`` and a jar's
+    ``META-INF/resources/`` alike.
+    """
     pairs = [
         (attrs.get(b"library"), attrs.get(b"name"))
-        for attrs in (
-            dict(_FACES_ATTR_RE.findall(m.group())) for m in _FACES_SCRIPT_TAG_RE.finditer(text)
-        )
+        for attrs in (dict(_FACES_ATTR_RE.findall(m.group())) for m in _FACES_TAG_RE.finditer(text))
     ]
     pairs += _FACES_RESOURCE_EL_RE.findall(text)
     for library, name in pairs:
-        if library and name and name.endswith((b".js", b".mjs")):
-            yield f"{library.decode('ascii')}/{name.decode('ascii')}"
+        if name and name.endswith((b".js", b".mjs")):
+            folder = f"{library.decode('ascii')}/" if library else ""
+            yield f"resources/{folder}{name.decode('ascii')}"
 
 
 def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
