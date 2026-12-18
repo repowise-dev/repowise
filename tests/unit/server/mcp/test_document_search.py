@@ -227,6 +227,39 @@ async def test_search_codebase_ranking_caps_documents(setup_mcp):
     assert len(doc_results) <= 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["hybrid", "concept", "auto"])
+async def test_every_mode_caps_document_sections_on_a_prose_query(setup_mcp, mode):
+    """Hybrid mode builds its own concept pool; it must cap sections like concept mode."""
+    await _seed_dummy_corpus()
+    code_id = "file_page:src/origin.py"
+    code_text = "def decide_code_origin(path): return vendored or docs_example origin of a path"
+    await _seed_page(code_id, "src/origin.py", title="Code origin", content=code_text)
+    rows = [(code_id, "Code origin", code_text, "Code origin", "src/origin.py", "Code origin")]
+    for i in range(6):
+        doc_id = f"document_section:docs/origin_{i}.md#sec"
+        text = "Which function decides the code origin of a path, docs_example or vendored."
+        await _seed_page(
+            doc_id,
+            f"docs/origin_{i}.md",
+            page_type="document_section",
+            title=f"Origin notes {i}",
+            content=text,
+            metadata={"section_id": f"docs/origin_{i}.md#sec", "heading_trail": ["Origin"]},
+        )
+        rows.append((doc_id, f"Origin notes {i}", text, "Origin", f"docs/origin_{i}.md", text))
+    await mcp_mod._fts.index_many(rows)
+
+    resp = await search_codebase(
+        "Which function decides the code origin of a path, such as docs_example or vendored?",
+        limit=10,
+        mode=mode,
+    )
+    paths = [r.get("path", "") for r in resp["results"]]
+    assert "src/origin.py" in paths
+    assert sum(p.startswith("docs/origin_") for p in paths) <= 2
+
+
 def test_answer_files_cites_the_file_a_section_names():
     """A ``path#section`` mention cites its file: citations are paths to Read."""
     hits = [
