@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
@@ -631,6 +631,21 @@ async def upsert_generation_job(
 async def get_generation_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
     """Return a GenerationJob by primary key, or None."""
     return await session.get(GenerationJob, job_id)
+
+
+async def claim_pending_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
+    """Mark a pending job running and return it to the winning worker."""
+    now = _now_utc()
+    return await session.scalar(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status == "pending")
+        .values(
+            status="running",
+            updated_at=now,
+            started_at=func.coalesce(GenerationJob.started_at, now),
+        )
+        .returning(GenerationJob)
+    )
 
 
 async def update_job_status(

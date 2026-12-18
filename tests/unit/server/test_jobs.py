@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -14,6 +16,7 @@ from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session, init_db
 from repowise.core.persistence.models import GenerationJob
 from repowise.server.app import reset_workspace_stale_jobs
+from repowise.server.job_executor import execute_job
 from repowise.server.routers.jobs import _created_sort_key
 from tests.unit.server.conftest import create_test_repo
 
@@ -182,6 +185,55 @@ async def test_get_job_by_id(client: AsyncClient, app) -> None:
 async def test_get_job_not_found(client: AsyncClient) -> None:
     resp = await client.get("/api/jobs/nonexistent")
     assert resp.status_code == 404
+
+
+async def _create_pending_job(client, app, tmp_path) -> str:
+    repo = await create_test_repo(client, tmp_path)
+    async with get_session(app.state.session_factory) as session:
+        job = await crud.upsert_generation_job(session, repository_id=repo["id"])
+        return job.id
+
+
+@pytest.mark.asyncio
+async def test_delayed_executor_does_not_run_a_cancelled_job(client, app, tmp_path):
+    job_id = await _create_pending_job(client, app, tmp_path)
+    response = await client.post(f"/api/jobs/{job_id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
+
+    run = AsyncMock()
+    with patch("repowise.server.job_executor._run_job_under_update_lock", run):
+        await execute_job(job_id, app.state)
+
+    response = await client.get(f"/api/jobs/{job_id}")
+    assert response.json()["status"] == "cancelled"
+    assert response.json()["error_message"] == "Cancelled by user"
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_dispatch_leaves_the_running_workers_token(client, app, tmp_path):
+    job_id = await _create_pending_job(client, app, tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(*args):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+
+    worker = AsyncMock(side_effect=run)
+    with patch("repowise.server.job_executor._run_job_under_update_lock", worker):
+        first = asyncio.create_task(execute_job(job_id, app.state))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            token = app.state.job_cancel_tokens[job_id]
+            await execute_job(job_id, app.state)
+            worker.assert_awaited_once()
+            assert app.state.job_cancel_tokens[job_id] is token
+        finally:
+            release.set()
+            await first
 
 
 @pytest.mark.asyncio
