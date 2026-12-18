@@ -76,6 +76,7 @@
     "./dashboard/attention-href": "./src/dashboard/attention-href.ts",
     "./dashboard/*": "./src/dashboard/*.tsx",
     "./stats": "./src/stats/index.ts",
+    "./stats/labels": "./src/stats/labels.ts",
     "./stats/*": "./src/stats/*.tsx",
     "./overview": "./src/overview/index.ts",
     "./report/first-look": "./src/report/first-look/index.ts",

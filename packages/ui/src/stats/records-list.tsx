@@ -3,6 +3,12 @@ import type { StatsRecords } from "@repowise-dev/types/stats";
 import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { FilePath } from "../shared/file-path";
+import {
+  statsLabels,
+  type RecordsListLabels,
+  type StatsLabels,
+  type StatsTimeLabels,
+} from "./labels";
 import { shortCount } from "./numbers";
 
 export interface RecordLinks {
@@ -41,6 +47,7 @@ function symbolRow(
   title: string,
   f: { name: string; file_path: string },
   file: Href,
+  l: StatsLabels,
   rest: Partial<RecordRow> = {},
 ): RecordRow {
   return {
@@ -48,45 +55,49 @@ function symbolRow(
     title,
     primary: f.name,
     mono: true,
-    sub: `in ${splitPath(f.file_path).name}`,
+    sub: l.recordInFile(splitPath(f.file_path).name),
     href: file(f.file_path),
     ...rest,
   };
 }
 
-function functionRows(r: StatsRecords, file: Href): RecordRow[] {
+function functionRows(r: StatsRecords, file: Href, l: StatsLabels): RecordRow[] {
   const rows: RecordRow[] = [];
   if (r.longest_function) {
     const f = r.longest_function;
-    rows.push(symbolRow("longest-fn", "Longest function", f, file, count(f.lines, "lines")));
+    rows.push(symbolRow("longest-fn", l.recordLongestFunction, f, file, l, count(f.lines, l.unitLines)));
   }
   if (r.most_complex_symbol) {
     const s = r.most_complex_symbol;
     const f = { name: s.name, file_path: s.file_path };
-    rows.push(symbolRow("complex", "Most complex symbol", f, file, count(s.complexity, "complexity")));
+    rows.push(
+      symbolRow("complex", l.recordMostComplexSymbol, f, file, l, count(s.complexity, l.unitComplexity)),
+    );
   }
   if (r.most_patched_function) {
     const f = r.most_patched_function;
     rows.push(
-      symbolRow("patched", "Most patched function", f, file, {
-        ...count(f.mod_count, "commits"),
-        sub: `in ${splitPath(f.file_path).name}, counting commits that own its current lines`,
+      symbolRow("patched", l.recordMostPatchedFunction, f, file, l, {
+        ...count(f.mod_count, l.commitsUnit(f.mod_count)),
+        sub: l.recordMostPatchedSub(splitPath(f.file_path).name),
       }),
     );
   }
   if (r.longest_name) {
     const f = r.longest_name;
-    rows.push(symbolRow("longest-name", "Longest name", f, file, count(f.name.length, "characters")));
+    rows.push(
+      symbolRow("longest-name", l.recordLongestName, f, file, l, count(f.name.length, l.unitCharacters)),
+    );
   }
   if (r.most_common_name) {
     const c = r.most_common_name;
     rows.push({
       key: "common-name",
-      title: "Most reused name",
+      title: l.recordMostReusedName,
       primary: c.name,
       mono: true,
-      sub: "different functions share it",
-      ...count(c.count, "functions"),
+      sub: l.recordMostReusedSub,
+      ...count(c.count, l.unitFunctions),
     });
   }
   if (r.symbol_shape && r.symbol_shape.total > 0) {
@@ -94,18 +105,20 @@ function functionRows(r: StatsRecords, file: Href): RecordRow[] {
     // Both shares are of every symbol: async is not a share of the documented ones.
     rows.push({
       key: "documented",
-      title: "Documented symbols",
-      primary: "Symbols that carry a docstring",
-      sub: `${formatNumber(s.documented_count)} of ${formatNumber(s.total)} symbols. Separately, ${Math.round(
-        s.async_pct,
-      )}% of all symbols are async.`,
+      title: l.recordDocumentedSymbols,
+      primary: l.recordDocumentedPrimary,
+      sub: l.recordDocumentedSub({
+        documented: s.documented_count,
+        total: s.total,
+        asyncPct: Math.round(s.async_pct),
+      }),
       figure: `${Math.round(s.documented_pct)}%`,
     });
   }
   return rows;
 }
 
-function fileRows(r: StatsRecords, file: Href): RecordRow[] {
+function fileRows(r: StatsRecords, file: Href, l: StatsLabels): RecordRow[] {
   const rows: RecordRow[] = [];
   const path = (key: string, title: string, p: string, rest: Partial<RecordRow>): RecordRow => ({
     key,
@@ -118,27 +131,29 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
   });
   if (r.most_changed_file) {
     const f = r.most_changed_file;
-    rows.push(path("changed", "Most-changed file", f.path, count(f.commit_count, "commits")));
+    rows.push(
+      path("changed", l.recordMostChangedFile, f.path, count(f.commit_count, l.commitsUnit(f.commit_count))),
+    );
   }
   if (r.most_central_file) {
     const c = r.most_central_file;
     rows.push(
       c.import_count != null
-        ? path("central", "Most imported file", c.path, count(c.import_count, "importers"))
-        : path("central", "Most central file", c.path, { sub: "ranked by import graph centrality" }),
+        ? path("central", l.recordMostImportedFile, c.path, count(c.import_count, l.unitImporters))
+        : path("central", l.recordMostCentralFile, c.path, { sub: l.recordMostCentralSub }),
     );
   }
   if (r.largest_file) {
     const f = r.largest_file;
-    rows.push(path("largest", "Largest file", f.path, count(f.nloc, "lines")));
+    rows.push(path("largest", l.recordLargestFile, f.path, count(f.nloc, l.unitLines)));
   }
   // Usually the file holding the most complex symbol, which that row already names.
   if (r.gnarliest_file && r.most_complex_symbol?.file_path !== r.gnarliest_file.path) {
     const f = r.gnarliest_file;
     rows.push(
-      path("gnarliest", "Gnarliest file", f.path, {
-        ...count(f.max_ccn, "complexity"),
-        sub: "highest complexity in one function",
+      path("gnarliest", l.recordGnarliestFile, f.path, {
+        ...count(f.max_ccn, l.unitComplexity),
+        sub: l.recordGnarliestSub,
       }),
     );
   }
@@ -146,26 +161,26 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
     const d = r.day_one_files;
     rows.push({
       key: "day-one",
-      title: "Here since day one",
-      primary: "Files that date back to the root commit",
-      sub: `of ${formatNumber(d.of)} with a full history`,
-      ...count(d.count, d.count === 1 ? "file" : "files"),
+      title: l.recordDayOneFiles,
+      primary: l.recordDayOnePrimary,
+      sub: l.recordDayOneSub(d.of),
+      ...count(d.count, l.filesUnit(d.count)),
     });
   }
   if (r.largest_cycle && r.largest_cycle.files > 1) {
     const c = r.largest_cycle;
     rows.push({
       key: "cycle",
-      title: "Largest static import cycle",
-      primary: "Files that import each other in a loop",
-      sub: `${formatNumber(c.cycle_count)} static import cycle${c.cycle_count === 1 ? "" : "s"} in total`,
-      ...count(c.files, "files"),
+      title: l.recordLargestCycle,
+      primary: l.recordLargestCyclePrimary,
+      sub: l.recordLargestCycleSub(c.cycle_count),
+      ...count(c.files, l.unitFiles),
     });
   }
   return rows;
 }
 
-function commitRows(r: StatsRecords, commit: Href): RecordRow[] {
+function commitRows(r: StatsRecords, commit: Href, l: StatsLabels): RecordRow[] {
   const row = (
     key: string,
     title: string,
@@ -176,27 +191,27 @@ function commitRows(r: StatsRecords, commit: Href): RecordRow[] {
   if (r.biggest_commit) {
     const c = r.biggest_commit;
     rows.push(
-      row("biggest", "Biggest commit", c, {
-        ...count(c.lines_changed, "lines"),
-        sub: `across ${formatNumber(c.files_changed)} files`,
+      row("biggest", l.recordBiggestCommit, c, {
+        ...count(c.lines_changed, l.unitLines),
+        sub: l.recordBiggestCommitSub(c.files_changed),
       }),
     );
   }
   if (r.widest_commit) {
     const c = r.widest_commit;
     rows.push(
-      row("widest", "Widest commit", c, {
-        ...count(c.files_changed, "files"),
-        sub: `${shortCount(c.lines_changed)} lines changed`,
+      row("widest", l.recordWidestCommit, c, {
+        ...count(c.files_changed, l.unitFiles),
+        sub: l.recordWidestCommitSub(shortCount(c.lines_changed)),
       }),
     );
   }
   if (r.biggest_purge) {
     const c = r.biggest_purge;
     rows.push(
-      row("purge", "Biggest cleanup", c, {
-        ...count(c.lines_deleted - c.lines_added, "lines net removed"),
-        sub: `${formatNumber(c.lines_added)} added, ${formatNumber(c.lines_deleted)} removed`,
+      row("purge", l.recordBiggestCleanup, c, {
+        ...count(c.lines_deleted - c.lines_added, l.unitLinesNetRemoved),
+        sub: l.recordBiggestCleanupSub(c.lines_added, c.lines_deleted),
       }),
     );
   }
@@ -264,24 +279,34 @@ function RecordTableRow({ row, A }: { row: RecordRow; A: React.ElementType }) {
 export function RecordsList({
   records,
   commitScope,
+  labels,
   ...links
-}: { records: StatsRecords; commitScope?: string | undefined } & RecordLinks) {
+}: {
+  records: StatsRecords;
+  commitScope?: string | undefined;
+  labels?: Partial<RecordsListLabels & Pick<StatsTimeLabels, "commitsUnit">> | undefined;
+} & RecordLinks) {
+  const l = statsLabels(labels);
   const file: Href = (path) => links.fileHref?.(path);
   const commit: Href = (sha) => links.commitHref?.(sha);
   const groups = [
-    { title: "Functions", rows: functionRows(records, file) },
-    { title: "Files", rows: fileRows(records, file) },
-    { title: commitScope ? `Commits, ${commitScope}` : "Commits", rows: commitRows(records, commit) },
+    { key: "functions", title: l.recordsGroupFunctions, rows: functionRows(records, file, l) },
+    { key: "files", title: l.recordsGroupFiles, rows: fileRows(records, file, l) },
+    {
+      key: "commits",
+      title: commitScope ? l.recordsGroupCommitsScoped(commitScope) : l.recordsGroupCommits,
+      rows: commitRows(records, commit, l),
+    },
   ].filter((g) => g.rows.length > 0);
   if (groups.length === 0) return null;
   const A = links.LinkComponent ?? "a";
   const total = groups.reduce((a, g) => a + g.rows.length, 0);
 
   return (
-    <section aria-label="Records" className="flex min-w-0 flex-col gap-4">
+    <section aria-label={l.recordsAriaLabel} className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">Records</h2>
-        <span className={MICRO}>{total} records, production code only</span>
+        <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{l.recordsTitle}</h2>
+        <span className={MICRO}>{l.recordsCountSummary(total)}</span>
       </div>
       {/* Fixed layout so an unbreakable symbol name wraps inside the holder
           column instead of pushing the figures out of the grid cell. */}
@@ -295,18 +320,18 @@ export function RecordsList({
         <thead>
           <tr className="border-b border-[var(--color-border-default)]">
             <th scope="col" className={`${MICRO} invisible overflow-hidden pb-2 text-left sm:visible sm:pr-3`}>
-              Record
+              {l.recordsColRecord}
             </th>
             <th scope="col" className={`${MICRO} pb-2 pr-3 text-left`}>
-              Holder
+              {l.recordsColHolder}
             </th>
             <th scope="col" className={`${MICRO} pb-2 text-right`}>
-              Figure
+              {l.recordsColFigure}
             </th>
           </tr>
         </thead>
         {groups.map((g) => (
-          <tbody key={g.title}>
+          <tbody key={g.key}>
             <tr className="border-b border-[var(--color-border-default)]">
               <th scope="colgroup" colSpan={3} className={`${MICRO} pb-2 pt-5 text-left`}>
                 {g.title}

@@ -1,14 +1,23 @@
 import type { CSSProperties } from "react";
 import type { StatsChurn } from "@repowise-dev/types/stats";
 import { formatNumber } from "../lib/format";
+import { statsLabels, type ChurnLedgerLabels, type TagWrapper } from "./labels";
 import { shortCount } from "./numbers";
 
 /** A legend swatch followed by a shortened figure whose exact value is on hover. */
-function Key({ swatch, n, label }: { swatch: CSSProperties; n: number; label: string }) {
+function Key({
+  swatch,
+  n,
+  format,
+}: {
+  swatch: CSSProperties;
+  n: number;
+  format: (count: string) => string;
+}) {
   return (
-    <span className="inline-flex items-center gap-1.5" title={`${formatNumber(n)} ${label}`}>
+    <span className="inline-flex items-center gap-1.5" title={format(formatNumber(n))}>
       <span className="inline-block h-2 w-2 shrink-0" style={swatch} aria-hidden />
-      {shortCount(n)} {label}
+      {format(shortCount(n))}
     </span>
   );
 }
@@ -22,8 +31,16 @@ const HATCH = "repeating-linear-gradient(-45deg, var(--color-border-hover) 0 4px
  * width is everything ever written and the hatched tail is what was deleted,
  * so deletion reads as erosion of the whole rather than a second bar.
  */
-export function ChurnLedger({ data }: { data: StatsChurn }) {
+export function ChurnLedger({
+  data,
+  labels,
+}: {
+  data: StatsChurn;
+  labels?: Partial<ChurnLedgerLabels> | undefined;
+}) {
   if (!data || data.lines_added <= 0) return null;
+  const l = statsLabels(labels);
+  const strong: TagWrapper = (chunks) => <strong className="font-semibold">{chunks}</strong>;
 
   // Clamp the pathological case where a rewrite deletes more than was ever
   // added, so the bar can't invert or overflow its track.
@@ -33,18 +50,15 @@ export function ChurnLedger({ data }: { data: StatsChurn }) {
   const standing = data.lines_added - deleted;
 
   return (
-    <section aria-label="Lifetime line churn" className="flex flex-col gap-3">
-      <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">The ledger</h2>
+    <section aria-label={l.ledgerAriaLabel} className="flex flex-col gap-3">
+      <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{l.ledgerTitle}</h2>
       <p className="text-[22px] leading-snug text-[var(--color-text-primary)]">
-        For every 100 lines ever written,{" "}
-        <strong className="font-semibold">{Math.round(data.deleted_per_hundred)} were taken back.</strong>
+        {l.ledgerSentence(Math.round(data.deleted_per_hundred), strong)}
       </p>
       <div
         className="flex h-2.5"
         role="img"
-        aria-label={`${formatNumber(standing)} lines standing of ${formatNumber(
-          data.lines_added,
-        )} written; ${formatNumber(deleted)} were later deleted`}
+        aria-label={l.ledgerBarAriaLabel({ standing, written: data.lines_added, deleted })}
       >
         <div
           className="h-full bg-[var(--color-text-primary)] opacity-80"
@@ -53,9 +67,17 @@ export function ChurnLedger({ data }: { data: StatsChurn }) {
         <div className="h-full flex-1" style={{ background: HATCH }} />
       </div>
       <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[var(--color-text-secondary)]">
-        <Key swatch={{ background: "var(--color-text-primary)", opacity: 0.8 }} n={standing} label="standing" />
-        <Key swatch={{ background: HATCH }} n={deleted} label="taken back" />
-        <Key swatch={{ border: "1px solid var(--color-border-hover)" }} n={data.lines_added} label="written" />
+        <Key
+          swatch={{ background: "var(--color-text-primary)", opacity: 0.8 }}
+          n={standing}
+          format={l.ledgerStandingItem}
+        />
+        <Key swatch={{ background: HATCH }} n={deleted} format={l.ledgerTakenBackItem} />
+        <Key
+          swatch={{ border: "1px solid var(--color-border-hover)" }}
+          n={data.lines_added}
+          format={l.ledgerWrittenItem}
+        />
       </div>
     </section>
   );
