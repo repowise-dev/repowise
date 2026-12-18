@@ -500,12 +500,28 @@ def test_folders_of_type_folders_are_units():
 def test_type_folders_inside_a_build_unit_add_nothing():
     files = ["web/package.json", "web/static/js/a.js", "web/static/css/a.css"]
     derived = derive_from_build_units([("web", "web")], files, "r")
-    assert [c.name for c in derived] == ["web"]
+    assert [c.name for c in resolve_components([], derived, files).components] == ["web"]
 
 
 def test_unit_names_stay_unique_and_keep_dots():
     units = [("Shared.Core", "a/Shared.Core"), ("Shared.Core", "b/Shared.Core"), (OUTSIDE_UNITS, "c")]
     files = ["a/Shared.Core/x.cs", "b/Shared.Core/y.cs", "c/z.cs"]
     names = sorted(c.name for c in derive_from_build_units(units, files, "r"))
-    assert len(set(n.lower() for n in names)) == len(names) == 3
+    assert len(set(n.lower() for n in names)) == len(names) == 4  # with outside-build-units
     assert "Shared.Core" in names
+
+
+def test_a_declared_twin_of_a_repo_wide_unit_does_not_claim_first():
+    derived = derive_from_build_units(DOTNET_UNITS, DOTNET_FILES, "nopCommerce")
+    declared = [Component(name=OUTSIDE_UNITS, owner="platform")]
+    resolved = resolve_components(declared, derived, DOTNET_FILES)
+    assert resolved.files[OUTSIDE_UNITS] == ["build/pack.ps1"]
+    assert len(resolved.files["Nop.Web"]) == 3
+    assert resolved.get(OUTSIDE_UNITS).owner == "platform"
+
+
+def test_a_new_file_outside_every_unit_still_has_a_component():
+    files = ["svc/a.py"]
+    derived = derive_from_build_units([("svc", "svc")], files, "r")
+    later = resolve_components([], derived, ["svc/a.py", "tools/new.py"])
+    assert later.files[OUTSIDE_UNITS] == ["tools/new.py"]
