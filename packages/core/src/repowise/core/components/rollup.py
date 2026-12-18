@@ -20,6 +20,7 @@ from repowise.core.analysis.dead_code.serving import NOT_JUDGED_LANGUAGES
 from repowise.core.analysis.finding_registry import gate_for, language_of
 from repowise.core.analysis.health.aggregation import module_rollups
 from repowise.core.analysis.health.rows import field
+from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.analysis.ownership_concentration import owned_files, truck_factor
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -44,7 +45,7 @@ def rollup_component(
     return {
         "file_count": len(paths),
         "health": _health(paths, health_rows),
-        "hotspots": _hotspots(paths, git_rows),
+        "hotspots": _hotspots(paths, git_rows, health_rows),
         "bus_factor": _bus_factor(paths, git_rows),
         "test_reach": _test_reach(production, health_rows),
         "dead_code": _dead_code(production, health_rows, dead_rows, dead_code_ran),
@@ -93,19 +94,39 @@ def _health(paths: list[str], health_rows: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _hotspots(paths: list[str], git_rows: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def _counted_hotspot(row: Mapping[str, Any], health_rows: Mapping[str, Any]) -> bool:
+    """A hotspot the hotspot list shows: flagged, and its stored origin not held
+    (tests, generated and vendored code and the like), as every hotspot count reads it."""
+    path = row["file_path"]
+    health = health_rows.get(path)
+    return counts_as_hotspot(
+        row.get("is_hotspot"),
+        field(health, "code_origin", None) if health is not None else None,
+        field(health, "is_test", None) if health is not None else None,
+        unscored_path=path if health is None else None,
+    )
+
+
+def _hotspots(
+    paths: list[str],
+    git_rows: Mapping[str, Mapping[str, Any]],
+    health_rows: Mapping[str, Any],
+) -> dict[str, Any]:
     rows = [git_rows[p] for p in paths if p in git_rows]
     if not rows:
         return _unavailable("no git history indexed for this component's files")
     hot = sorted(
-        (r for r in rows if r.get("is_hotspot")),
+        (r for r in rows if _counted_hotspot(r, health_rows)),
         key=lambda r: (-(r.get("temporal_hotspot_score") or 0.0), r["file_path"]),
     )
     return {
         "count": len(hot),
         "top": [r["file_path"] for r in hot[:_TOP_HOTSPOTS]],
         "basis": "measured",
-        "method": "files git history flags as hotspots (high recent churn)",
+        "method": (
+            "files git history flags as hotspots (high recent churn), test, generated, "
+            "vendored, build, example and data files left out"
+        ),
     }
 
 

@@ -1804,8 +1804,8 @@ class TestEntryPointFlag:
         infos = self._structure_files(
             tmp_path,
             {
-                "cmd/daemon/daemon.go": "package main\n\nfunc main() {}\n",
-                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n}\n",
+                "cmd/daemon/daemon.go": "package main\n\nfunc main() { run() }\n",
+                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n\trun()\n}\n",
                 "cmd/daemon/flags.go": "package main\n\nvar debug bool\n",
                 "ipn/server.go": "package ipn\n\nfunc Serve() {}\n",
                 "crates/api/src/lib.rs": "pub fn f() {}\n",
@@ -1866,7 +1866,7 @@ class TestEntryPointFlag:
         # disagreed both ways. Union: neither side loses one it had.
         files = {
             "src/bootstrap.rb": "puts 1",  # ranking-only stem, now flagged
-            "src/cli.go": "package main\n\nfunc main() {}\n",
+            "src/cli.go": "package main\n\nfunc main() { run() }\n",
             "src/entry.ts": "export const x = 1;",
             "run.py": "print('x')",  # flag-only stems must survive
             "start.js": "console.log(1);",

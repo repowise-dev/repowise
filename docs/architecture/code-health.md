@@ -535,12 +535,26 @@ decided with the performance queue's in `analysis/health/queue/`:
   (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
+- A lower-case `vendor/` folder is vendored at any depth, the spelling Go, Composer,
+  Bundler and Cargo write. A `Vendor/` folder in another case counts only with a library
+  folder below it (`Vendor/AFNetworking/`), so an ASP.NET `Views/Vendor/Create.cshtml`
+  for a shop's own vendor pages stays production.
+- Test includes tsd's `test-d/` type-test folder at any depth.
 - Vendored also includes a folder whose README says it is a copy ("This is a copy of",
   "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
   carry someone else's copyright notices and license. "Someone else" is read
   against the repository: the root license file, the owner and name of its remote, and the
   notices on its other files. A foreign notice on a single file never makes it vendored, as
   files that borrow one function or come from a contributor carry one too.
+- Vendored also includes a script in a served asset folder (`static/`, `public/`, `assets/`)
+  or under `resources/` that opens with another project's license line and banner. The
+  banner is a comment a minifier keeps (`/*!`, `/* @preserve`), the library's home page,
+  or, in an asset folder, its release (`Leaflet 1.6.0`). In a kept banner a link to a
+  license file (`.../LICENSE.md`) counts as the license line, and `/* @preserve` needs a
+  release beside it. A single file whose copyright line names the file itself as the only
+  holder above a license text such as MIT's (`Copyright (c) 2017 TGASharpLib` in
+  `TGASharpLib.cs`) is a copied library too, unless it is named for its folder or the
+  repository.
 - Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
   includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
   scripts (`.apex`).

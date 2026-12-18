@@ -120,9 +120,6 @@ class LanguageSpec:
     # directory (.NET sibling test projects: "Foo.Tests/").
     test_dir_suffixes: tuple[str, ...] = ()
 
-    # Stems that anchor the tour's closing test-suite stop (conftest-likes).
-    suite_anchor_stems: tuple[str, ...] = ()
-
     # Declaration-descriptor filenames this language reserves
     # (module-info.java, package-info.java): real source files, but they
     # describe a module/package rather than implement anything — never a

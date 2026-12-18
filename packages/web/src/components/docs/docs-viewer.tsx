@@ -408,6 +408,7 @@ export function DocsViewer({
         page ? (
           <VersionHistoryWrapper
             pageId={page.id}
+            repoId={repoId}
             currentVersion={page.version}
             currentContent={page.content}
           />

@@ -22,6 +22,8 @@ from repowise.core.agent_prompts import (
 )
 
 from .model import FirstLookReport, Item, section_cap
+from .rank import STANDING_RULES
+from .text import item_text
 
 
 def perf_detail(row: Any) -> dict[str, Any]:
@@ -144,6 +146,17 @@ async def render_item_prompt(
     return render(flavor)
 
 
+def _open_task(item: Item, statuses: Mapping[str, str], standing: bool) -> bool:
+    """Open, and (unless *standing*) a job someone can finish: a standing
+    condition (one person holds the code) is none."""
+    return statuses.get(item.id, "open") == "open" and (standing or item.rule not in STANDING_RULES)
+
+
+def _one_line(item: Item, prose: Mapping[str, Any]) -> str:
+    text = prose.get(item.id)
+    return " ".join((text if isinstance(text, str) and text else item_text(item)).split())
+
+
 def render_report_prompt(
     report: FirstLookReport,
     *,
@@ -151,20 +164,30 @@ def render_report_prompt(
     repo_name: str | None = None,
     per_section: int | None = None,
     statuses: Mapping[str, str] | None = None,
+    standing: bool = False,
 ) -> str:
     """The "Work through this report" prompt: the open items a page shows, in
-    report order (*per_section* each, else :func:`.model.section_cap`).
+    report order (*per_section* each, else :func:`.model.section_cap`), each
+    with its one-line text, and how many open items the caps left out.
     *statuses* is each item's status (:mod:`.marks`); an item with none reads
-    as open."""
+    as open. Standing conditions (:data:`.rank.STANDING_RULES`) stay out
+    unless *standing*: one section's prompt asked for by name keeps them."""
     statuses = statuses or {}
-    items: list[Mapping[str, Any]] = [
-        i.to_json()
-        for s in report.sections
-        for i in [i for i in s.items if statuses.get(i.id, "open") == "open"][
-            : per_section or section_cap(s.key)
-        ]
+    prose = (report.prose or {}).get("items") or {}
+    open_items = [
+        (s.key, [i for i in s.items if _open_task(i, statuses, standing)]) for s in report.sections
     ]
-    return render_first_look_report(items, flavor, repo_name or report.repo.get("name"))
+    items: list[Mapping[str, Any]] = [
+        {**i.to_json(), "text": _one_line(i, prose)}
+        for key, listed in open_items
+        for i in listed[: per_section or section_cap(key)]
+    ]
+    return render_first_look_report(
+        items,
+        flavor,
+        repo_name or report.repo.get("name"),
+        total=sum(len(listed) for _, listed in open_items),
+    )
 
 
 __all__ = ["perf_detail", "render_item_prompt", "render_item_prompts", "render_report_prompt"]

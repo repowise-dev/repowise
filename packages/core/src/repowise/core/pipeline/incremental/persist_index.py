@@ -71,6 +71,9 @@ class IncrementalPersist(PersistRun):
     deselected_page_ids: list[str] = field(default_factory=list)
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
+    new_doc_pages: list[Any] = field(default_factory=list)
+    # Set when the cleanup steps opened the store for deletes alone.
+    vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
     # than failing. The caller uses them to hold the sync pointer (#5410).
     prune_refusals: list[str] = field(default_factory=list)
@@ -319,9 +322,7 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.graph_nodes"):
         # This carries the fresh global metrics. The upsert gate compares the
         # snapshot with stored rows and only writes nodes whose values changed.
-        await persist_graph_nodes(
-            ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings
-        )
+        await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
 
 
 async def persist_health(ctx: IncrementalPersist) -> None:
@@ -542,6 +543,22 @@ def _has_git_input(ctx: IncrementalPersist) -> bool:
     return bool(ctx.git_meta_map or ctx.git_decay_map or ctx.full_git_summary is not None)
 
 
+async def persist_document_sections(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import sync_document_sections_sql
+
+    new_doc_pages, obsolete_ids = await sync_document_sections_sql(
+        ctx.session,
+        ctx.repo_id,
+        ctx.repo_path,
+        ctx.parsed_files,
+        ctx.source_map,
+        changed_paths=ctx.changed_paths or None,
+    )
+    ctx.fts_cleanup_ids.update(obsolete_ids)
+    ctx.vector_cleanup_ids.update(obsolete_ids)
+    ctx.new_doc_pages = new_doc_pages
+
+
 #: Shared with the docs-mode writer. Skipped when the build collected no units.
 BUILD_UNITS_STEP = Step(
     "Build units persist",
@@ -631,6 +648,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Decision purge", purge_retired_decisions),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Statement site refresh", refresh_statement_site_index),
@@ -677,6 +695,7 @@ async def open_vector_store(ctx: IncrementalPersist) -> None:
 
     # Delete-only access never embeds or checks dimensions.
     ctx.vector_store = NumpyVectorStore(_vectors_dir(ctx), embedder=MockEmbedder())
+    ctx.vector_store_delete_only = True
 
 
 async def clear_vector_debt_without_store(ctx: IncrementalPersist) -> None:
@@ -709,6 +728,23 @@ def _needs_vector_store(ctx: IncrementalPersist) -> bool:
     return bool(ctx.vector_cleanup_ids) and ctx.vector_store is None
 
 
+async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import section_fts_rows
+    from repowise.core.persistence.search import FullTextSearch
+
+    fts = FullTextSearch(ctx.engine)
+    with timed(ctx.timings, "persist.fts"):
+        await fts.ensure_index()
+        await fts.index_many(section_fts_rows(ctx.new_doc_pages))
+
+
+async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import embed_section_pages
+
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
+
+
 def _record_debt(kind: str) -> Callable[[IncrementalPersist], None]:
     """Keep the ids a failed cleanup could not remove, for the next run to retry."""
 
@@ -737,6 +773,11 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         reraise=lambda ctx: ctx.retry_prune,
     ),
     Step(
+        "Document sections full-text index",
+        index_doc_sections_fts,
+        when=lambda ctx: bool(ctx.new_doc_pages),
+    ),
+    Step(
         "Tombstone vector-store open",
         open_vector_store,
         when=lambda ctx: _needs_vector_store(ctx) and _vector_store_present(ctx),
@@ -756,6 +797,16 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.vector_store is not None,
         on_error=_record_debt("vectors"),
         reraise=lambda ctx: ctx.retry_prune,
+    ),
+    Step(
+        "Document sections vector embedding",
+        embed_doc_sections_vector,
+        # Never into the delete-only store: its mock embedder writes noise vectors.
+        when=lambda ctx: (
+            bool(ctx.new_doc_pages)
+            and ctx.vector_store is not None
+            and not ctx.vector_store_delete_only
+        ),
     ),
 )
 

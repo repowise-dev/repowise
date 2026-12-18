@@ -148,14 +148,17 @@ export async function getPageById(
   });
 }
 
-/** Get page versions by ID */
+/** Get page versions by ID. `repoId` routes the lookup to the page's store in a
+ *  workspace, and a repository-scoped credential is refused without it. */
 export async function getPageVersions(
   pageId: string,
+  repoId?: string,
   limit = 50,
 ): Promise<PageVersionResponse[]> {
   return apiGet<PageVersionResponse[]>("/api/pages/lookup/versions", {
     page_id: pageId,
     limit,
+    ...(repoId ? { repo_id: repoId } : {}),
   });
 }
 

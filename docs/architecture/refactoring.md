@@ -37,6 +37,12 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
 - Error handling: a span or stage never changes which handler catches an error
   or what it sees. It is not offered when it would split a `try` from its
   handlers, write a value a handler or `finally` reads, or move a Go `defer`.
+- Control flow: a span holding a `return`, `throw`, `break`, `continue`,
+  `goto` or the label a `goto` lands on is not offered, since a helper cannot
+  leave its caller's function or loop, or jump into or out of itself.
+- Parameters: a value the span reads that is set before it is a parameter.
+  That includes the variable of a loop the span sits in, also when the loop
+  is labelled or inside a C# `using` or `lock` or a Java `synchronized` block.
 - Returns: a value the span writes is returned whenever any path can carry it
   to a later read, including past a later write in an `else` arm or a `try`
   body that may raise first.
@@ -70,7 +76,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   replaces the span, in the file's language, with parameter types where the
   code declares them. In TypeScript, an optional parameter is written
   `T | undefined`, and a type an earlier guard narrows (`if (!x) return;`) is
-  written narrowed, or a note asks for the narrowed type. Plan detail shows
+  written narrowed, or a note asks for the narrowed type. A helper lifted
+  from a generic Java method repeats the method's type parameters
+  (`<T extends Method>`) when its lines or types name one. Plan detail shows
   both with a copy button. Where the code names no type, the text reads
   `<type>`.
 - Staged plans: a Python, TypeScript or JavaScript function too complex for one
@@ -112,7 +120,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   outer name a shadowing `let` reads in its own initializer. A C# span is not
   offered when it uses a `ref` or `out` name without returning it
   (`by_ref_lost`), or when it awaits and its helper would take or return a
-  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`).
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
+  offered when it takes `sizeof` of a local array the helper would receive as
+  a parameter, where the array is only a pointer (`array_decays`).
 - COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
   host `PERFORM`s, with no parameters or returns, since paragraphs share
   WORKING-STORAGE. A span is whole statements at one nesting level with their
