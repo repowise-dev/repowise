@@ -8,7 +8,8 @@ beside it or in the notices its files keep. A notice means little on its own: a
 contributor's, an employer's, the one a fork inherited and the one a file keeps
 for a single borrowed function all look alike. So notices count only for a whole
 folder on a library shelf, read against whose names the rest of the repository
-carries. A lone file with a foreign notice stays production.
+carries. A lone file with a foreign notice stays production, unless the notice
+names the file itself as its holder (:func:`licenses_itself`).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import PurePosixPath
 
-__all__ = ["comment_text", "in_copied_package", "in_readme_copy", "squash"]
+__all__ = ["comment_text", "in_copied_package", "in_readme_copy", "licenses_itself", "squash"]
 
 # Longest first, so "/*" is stripped whole rather than as "/".
 _COMMENT_PREFIXES: tuple[str, ...] = ("<!--", "//", "/*", "--", "#", "*", ";")
@@ -136,6 +137,16 @@ def _notice(head: str) -> _Notice:
         any(phrase in words for phrase in _LICENSE_TEXTS),
         grant.group(1) if grant else None,
     )
+
+
+def licenses_itself(stem: str, head: str) -> bool:
+    """Whether the file's notice names the file as its copyright holder and carries
+    a license text (``Copyright (c) 2017 TGASharpLib`` over the MIT text in
+    ``TGASharpLib.cs``): a single-file library that keeps its own license. A
+    repository's own notice names a person or an organisation, not each file, and
+    a file that names another holder beside itself is not only its own."""
+    notice = _notice(head)
+    return notice.has_license_text and notice.holders == {squash(stem)}
 
 
 # --------------------------------------------------------------------------

@@ -37,12 +37,26 @@ SIZE_MARKERS = frozenset(
 WORTH_MAGNITUDE = 2
 #: From this size (CCN 80, 400 lines or nesting 8) a function is worth doing
 #: first whatever its branching looks like: a dispatch that big has arms worth
-#: splitting out. Length with simple control flow stays lower priority.
+#: splitting out. Length with simple or flat control flow stays lower priority.
 EXTREME_MAGNITUDE = 3
 #: A function at least this branchy and this deep is worth doing first even
 #: under the size bars: tangled, not just long.
 TANGLED_CCN = 25
 TANGLED_NESTING = 5
+#: A flat function: its measured nesting stays under the nested_complexity bar
+#: (4) and its cognitive complexity, which charges each decision one point plus
+#: one per level it nests, is at most this share of its CCN, so nearly every
+#: decision sits at the top level. That is one check, copy or mapping per field
+#: (a validator, an update or a mapper): its length is inherent and splitting it
+#: buys little. On six Java, C#, Apex and Python repos it moved 8 due items to
+#: later: two blind graders called 7 weak work to schedule first and split on 1.
+#: It kept all 5 shallow functions graded worth doing, which carry nested loops
+#: or state across blocks and so sit past this share.
+#: Both measures charge a boolean operator one point, so a long ``&&`` chain
+#: keeps the share near 1 too: a guard of many terms is a condition, not a
+#: tangle. Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
+FLAT_COGNITIVE = 1.15
+FLAT_NESTING = SIZE_NESTING[0] - 1
 
 LowPriority = Literal[
     "dispatch",
@@ -50,6 +64,7 @@ LowPriority = Literal[
     "near_bar",
     "deep_block",
     "straight",
+    "flat",
     "condition",
     "swallow",
     "broad_catch",
@@ -65,6 +80,14 @@ LowPriority = Literal[
     "above_bar_after",
 ]
 
+#: Reasons that say a function's size is inherent to its shape (one dispatch,
+#: one chain, a straight sequence, a flat run of checks): splitting it buys
+#: little however large it is, so among later items it ranks with the smallest.
+INHERENT_SHAPE: frozenset[str] = frozenset({"dispatch", "chain", "straight", "flat"})
+#: Reasons a function-size problem waits on its size alone: among later items
+#: they rank by that size.
+SIZE_WAITS: frozenset[str] = frozenset({"near_bar", "deep_block", "above_bar_after"})
+
 #: Why an item can wait, as the tier reason a surface shows beside it.
 LOW_PRIORITY_LABEL: dict[str, str] = {
     "dispatch": (
@@ -75,6 +98,10 @@ LOW_PRIORITY_LABEL: dict[str, str] = {
     "near_bar": "lower priority: past the bar, but under CCN 40, 200 lines and nesting 6",
     "deep_block": "lower priority: deeply nested, but under 100 lines",
     "straight": "lower priority: long, but its control flow is simple",
+    "flat": (
+        "lower priority: many branches, but nearly all sit at the top level, one check "
+        "or copy after another, which usually reads fine as written"
+    ),
     "condition": "lower priority: the fix is one condition, not the function",
     "swallow": "lower priority: a swallowed error, which is sometimes deliberate",
     "broad_catch": "lower priority: a broad catch, which may be deliberate at a boundary",
@@ -107,6 +134,9 @@ _ERROR_KINDS: dict[str, LowPriority] = {
     "unsafe_unwrap": "unwrap",
     "panic_macro": "unwrap",
 }
+#: Reasons a fix is one condition or one error site: among later items it ranks
+#: with the smallest, whatever the size of the function around it.
+LOCAL_FIX: frozenset[str] = frozenset({*_LOCAL_MARKERS.values(), *_ERROR_KINDS.values()})
 
 
 def dormant(facts: Mapping[str, Any]) -> bool:
@@ -128,6 +158,8 @@ def measure(
     ``test_code`` when any sits in Rust test-only code,
     ``dispatch_pct`` is the largest stored dispatch share in percent,
     ``terminal_pct`` the largest stored terminal share (``complexity/terminal.py``),
+    ``cognitive`` the largest stored cognitive complexity, ``not_flat`` set
+    when any finding's own cognitive is past :data:`FLAT_COGNITIVE` of its CCN,
     ``start`` / ``end`` span the function as its size findings place it, and
     ``deep_start`` / ``deep_end`` are its deepest nested block's lines.
     ``details_of`` reads a finding's details, for a caller that parsed them once.
@@ -157,10 +189,16 @@ def measure(
             if start and end:
                 shape["start"] = min(shape.get("start", start), start)
                 shape["end"] = max(shape.get("end", end), end)
-        for k in ("ccn", "nloc", "max_nesting", "lcom4", "method_count"):
+        for k in ("ccn", "nloc", "max_nesting", "cognitive", "lcom4", "method_count"):
             v = details.get(k)
-            if isinstance(v, (int, float)) and v > shape.get(k, 0):
+            # A measured nesting of 0 is kept: it is flat, not unmeasured.
+            if isinstance(v, (int, float)) and (
+                v > shape.get(k, 0) or (k == "max_nesting" and k not in shape)
+            ):
                 shape[k] = int(v)
+        if not _flat_share(details):
+            # Overloads share a name: one past the share keeps them all from flat.
+            shape["not_flat"] = 1
     return shape
 
 
@@ -244,6 +282,28 @@ def _chained(shape: Mapping[str, int]) -> bool:
     return ccn >= SIZE_CCN[0] and shape.get("max_nesting", 0) >= CHAIN_SHARE * ccn
 
 
+def _flat_share(measured: Mapping[str, Any]) -> bool:
+    """Cognitive within :data:`FLAT_COGNITIVE` of CCN, or either unmeasured."""
+    ccn, cognitive = measured.get("ccn"), measured.get("cognitive")
+    if not isinstance(ccn, (int, float)) or not isinstance(cognitive, (int, float)):
+        return True
+    return cognitive <= FLAT_COGNITIVE * ccn
+
+
+def _flat(shape: Mapping[str, int]) -> bool:
+    """Nesting and cognitive complexity were measured (a store from before
+    nesting was kept on every size finding has none), nesting stays under
+    :data:`FLAT_NESTING`, and cognitive stays within :data:`FLAT_COGNITIVE`
+    of CCN for the function and for every finding measured on its name."""
+    return (
+        "max_nesting" in shape
+        and shape["max_nesting"] < FLAT_NESTING
+        and shape.get("cognitive", 0) > 0
+        and _flat_share(shape)
+        and not shape.get("not_flat")
+    )
+
+
 def worth_size(shape: Mapping[str, int]) -> int:
     """:func:`magnitude` with nesting under 8 counted only in a function past
     the length bar: moderate depth in a short function is a small fix."""
@@ -271,8 +331,9 @@ def low_priority(
     both branchy and deep (CCN 25 and nesting 5), or when it is past
     :data:`EXTREME_MAGNITUDE` whatever its branching. An else-if or ternary
     chain is flat however deep it counts; length with CCN under 20 and nesting
-    under 5 is a table or a straight sequence, however long. Other kinds keep
-    their own rules, so they get ``None``.
+    under 5 is a table or a straight sequence, however long, and so is
+    branching that is flat (:func:`_flat`: nesting under 4, cognitive near
+    CCN). Other kinds keep their own rules, so they get ``None``.
     """
     if marker in _DESIGN_MARKERS:
         return "design"
@@ -297,6 +358,10 @@ def _size_reason(shape: Mapping[str, int]) -> LowPriority | None:
     simple = shape.get("ccn", 0) < SIZE_CCN[0] and shape.get("max_nesting", 0) < SIZE_NESTING[0]
     if size >= WORTH_MAGNITUDE and simple:
         return "straight"
+    if size >= EXTREME_MAGNITUDE and dispatch_shaped(shape):
+        return None  # a dispatch that big has arms worth splitting out, flat or not
+    if size >= WORTH_MAGNITUDE and _flat(shape):
+        return "flat"
     if size >= EXTREME_MAGNITUDE:
         return None
     if dispatch_shaped(shape):
@@ -512,12 +577,15 @@ __all__ = [
     "CHAIN_SHARE",
     "COST_PROOFS",
     "EXTREME_MAGNITUDE",
+    "INHERENT_SHAPE",
+    "LOCAL_FIX",
     "LOW_PRIORITY_LABEL",
     "MEASURED_CONFIRMATIONS",
     "SIZE_CCN",
     "SIZE_MARKERS",
     "SIZE_NESTING",
     "SIZE_NLOC",
+    "SIZE_WAITS",
     "STATIC_COSTS",
     "TANGLED_CCN",
     "TANGLED_NESTING",

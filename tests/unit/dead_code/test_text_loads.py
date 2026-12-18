@@ -202,3 +202,15 @@ def test_a_commented_out_bean_and_a_same_named_script_load_nothing(tmp_path: Pat
 
 def test_an_unclosed_comment_is_read_in_linear_time() -> None:
     assert page_loads(b"<!--js" * 200_000).paths == set()
+
+
+def test_a_cc_on_comment_tail_is_no_razor_comment() -> None:
+    """``@*/`` ends a JS ``/*@cc_on ... @*/``: the scripts after it still load."""
+    page = b'<script>/*@cc_on var ie = true; @*/</script>\n<script src="/js/site.js"></script>\n'
+    assert page_loads(page).paths == {"/js/site.js"}
+
+
+def test_an_opener_nothing_closes_hides_nothing_after_it() -> None:
+    page = b'<p>@* draft</p>\n<script src="/js/site.js"></script>\n'
+    assert page_loads(page).paths == {"/js/site.js"}
+    assert page_loads(b'@* a *@<script src="/js/a.js"></script>').paths == {"/js/a.js"}

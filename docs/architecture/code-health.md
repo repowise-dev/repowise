@@ -297,7 +297,15 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
+of TCC: it assigns every field it is handed, so a class built by constructor
+injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
+the same reason). It stays with the class and never joins an extracted group. A C# `partial`
+class is measured from its part and cleared when the repository holds another part of the
+same type (the .NET index links them, a designer or generated part included), when no .NET
+index was built (a check over a change's files alone), when two parts share a file, when a
+source generator completes it (a `partial` member or an attributed field), or when it is
+markup code-behind (`.xaml.cs`, `.axaml.cs`, `.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
@@ -501,6 +509,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- A .NET project folder is a test project when a word after its first dot is a test
+  suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
+  `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
+  (`Quartz.Benchmark.Competitors/`) is tooling, as a `benchmarks/` folder is. Words match
+  whole, so a shipped `Foo.Testing/` library stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -522,12 +535,26 @@ decided with the performance queue's in `analysis/health/queue/`:
   (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
+- A lower-case `vendor/` folder is vendored at any depth, the spelling Go, Composer,
+  Bundler and Cargo write. A `Vendor/` folder in another case counts only with a library
+  folder below it (`Vendor/AFNetworking/`), so an ASP.NET `Views/Vendor/Create.cshtml`
+  for a shop's own vendor pages stays production.
+- Test includes tsd's `test-d/` type-test folder at any depth.
 - Vendored also includes a folder whose README says it is a copy ("This is a copy of",
   "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
   carry someone else's copyright notices and license. "Someone else" is read
   against the repository: the root license file, the owner and name of its remote, and the
   notices on its other files. A foreign notice on a single file never makes it vendored, as
   files that borrow one function or come from a contributor carry one too.
+- Vendored also includes a script in a served asset folder (`static/`, `public/`, `assets/`)
+  or under `resources/` that opens with another project's license line and banner. The
+  banner is a comment a minifier keeps (`/*!`, `/* @preserve`), the library's home page,
+  or, in an asset folder, its release (`Leaflet 1.6.0`). In a kept banner a link to a
+  license file (`.../LICENSE.md`) counts as the license line, and `/* @preserve` needs a
+  release beside it. A single file whose copyright line names the file itself as the only
+  holder above a license text such as MIT's (`Copyright (c) 2017 TGASharpLib` in
+  `TGASharpLib.cs`) is a copied library too, unless it is named for its folder or the
+  repository.
 - Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
   includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
   scripts (`.apex`).
@@ -563,6 +590,12 @@ decided with the performance queue's in `analysis/health/queue/`:
    function, or a performance cause, a top-fifth-churn file weighs 1.25. The product is
    then weighed by confidence and divided by the effort weight (`S` 1, `M` 2, `L` 3,
    `XL` 5, `queue/order.priority`).
+4. **Among `later` items** an item waiting on its function's size (`worth.SIZE_WAITS`) is
+   valued by that size alone (`worth.worth_size`), one step more for a duplicate inside.
+   A size the shape makes inherent (`worth.INHERENT_SHAPE`: dispatch, chain, straight,
+   flat) and a fix to one condition or error site (`worth.LOCAL_FIX`) count none. Health
+   recovered does not count there, since it is largest for a short function in a small
+   file. Other later items keep the value above.
 
 Effort is `effort.effort_bucket` over lines touched (40/150/400). A plan item takes its
 plan's bucket. A finding item is sized by `worth.fix_lines`, the one rule for which lines
@@ -574,9 +607,12 @@ stored with no extent, and the other fixes reach past their lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that
-is one else-if or ternary chain; long but CCN under 20 and nesting under 5; a single
-complex condition or error site. CCN 80, 400 lines or nesting 8 is worth doing
-regardless; the hot-file bonus orders but never lifts out of `later`. Items carry up to
+is one else-if or ternary chain; long but CCN under 20 and nesting under 5; flat at any
+CCN, with measured nesting under 4 and cognitive complexity at most 1.15 times CCN
+(`worth.FLAT_COGNITIVE`), which is how a per-field validator, update or mapping method
+reads; a single complex condition or error site. Otherwise CCN 80, 400 lines or nesting
+8 is worth doing regardless; the hot-file bonus orders but never lifts out of `later`.
+Every size finding stores its function's `max_nesting` so the flat rule can read it. Items carry up to
 `MAX_TESTS` (5) tests. The findings list uses the same rule (`lower_priority` on the
 rest; class-design and history-only findings, and performance unless production code
 runs it over growing data).

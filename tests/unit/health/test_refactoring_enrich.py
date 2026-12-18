@@ -169,7 +169,7 @@ def test_user_prompt_carries_plan_and_source(tmp_path: Path) -> None:
     prompt = _build_user_prompt(sug, spans)
     # The plan's recipe text, the one the copy-prompt and plan detail read.
     assert prompt.startswith("## Extract Class")
-    assert "Move methods `get` and fields `x` out of `GodClass`" in prompt
+    assert "move methods `get` and fields `x` into it" in prompt
     assert "## Hard constraints" in prompt
     assert "class GodClass" in prompt
     # The reach a class split must keep working, and no instruction to run tests.
