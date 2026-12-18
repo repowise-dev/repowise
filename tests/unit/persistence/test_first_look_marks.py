@@ -257,7 +257,7 @@ async def test_an_item_no_store_holds_keeps_its_answer_under_its_id(async_sessio
         "id": cycle.id, "status": "acknowledged", "store": "item",
         "reason": "generated pair", "until": None,
     }
-    assert (await get_action_states(async_session, rid))[cycle.id].state == "dismissed"
+    assert (await get_action_states(async_session, rid))[cycle.answer_key].state == "dismissed"
     # A changed item (new facts) is open again.
     moved = dataclasses.replace(cycle, fingerprint="other")
     assert await _status(async_session, rid, moved) == ("open", None)
@@ -286,17 +286,18 @@ async def test_ids_are_scoped_to_the_repository_and_an_unscoped_answer_holds(
 
     rid, report = await _report(async_session)
     cycle = _one(report, "hygiene", "import_cycle")
-    name = await repository_scope(async_session, rid, None)
+    scope = await repository_scope(async_session, rid, None)
     old = await _unscoped_snooze(async_session, rid, cycle)
-    assert cycle.id == scoped_item_id(old, name) != old
-    # The answer kept under the unscoped id reads as the item's.
+    # The id is scoped; the key is the unscoped id older reports showed.
+    assert cycle.key == old and cycle.id == scoped_item_id(old, scope) != old
+    # An answer kept under the unscoped id is the item's.
     assert (await _status(async_session, rid, cycle))[0] == "snoozed"
-    # The unscoped id still finds the item, and a new answer moves the old one.
+    # The unscoped id still finds the item, and the answer stays under the key.
     out = await mark_item(async_session, rid, old, "done")
     await async_session.commit()
     assert out["id"] == cycle.id
     states = await get_action_states(async_session, rid)
-    assert old not in states and states[cycle.id].state == "done"
+    assert states[old].state == "done" and cycle.id not in states
     assert await _status(async_session, rid, cycle) == ("done", None)
 
 
@@ -314,7 +315,7 @@ async def test_a_finding_snooze_is_the_items_own_until_the_next_answer(async_ses
     assert (await _status(async_session, rid, cause))[0] == "snoozed"
     await mark_item(async_session, rid, cause.id, "done")
     await async_session.commit()
-    assert cause.id not in await get_action_states(async_session, rid)
+    assert cause.answer_key not in await get_action_states(async_session, rid)
     assert (await _status(async_session, rid, cause))[0] == "done"
 
 
@@ -457,9 +458,18 @@ async def test_a_schema_1_report_reads_with_scoped_ids(async_session) -> None:
     assert list(read.top) == [scoped_item_id(old[t], name) for t in report.top]
     assert read.prose["items"] == {scoped_item_id(next(iter(old.values())), name): "kept"}
     assert read.stamp.schema_version == 2
-    # The index's name now wins over the one an older document holds.
+    # The index's scope now wins over the name an older document holds.
     renamed = FirstLookReport.from_json(doc, "renamed")
     assert renamed.items()[0].id == scoped_item_id(next(iter(old.values())), "renamed")
+    assert renamed.items()[0].key == next(iter(old.values()))
+    # A newer document read under another scope (a remote added since) is
+    # scoped again from its keys, "Do these first" and prose with it.
+    again = FirstLookReport.from_json(renamed.to_json(), "github.com/acme/shop")
+    assert [i.id for i in again.items()] == [
+        scoped_item_id(o, "github.com/acme/shop") for o in old.values()
+    ]
+    assert set(again.top) <= {i.id for i in again.items()}
+    assert set(again.prose["items"]) <= {i.id for i in again.items()}
 
 
 async def test_the_scope_is_the_remote_else_the_name() -> None:

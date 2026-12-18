@@ -268,8 +268,13 @@ class Item:
     #: first; empty reads as ``(rule,)``.
     rules: tuple[str, ...] = ()
     #: The stored rows the item stands for; empty for an item no store holds
-    #: (its answer is kept under the item's own id, :mod:`.marks`).
+    #: (its answer is kept under the item's :attr:`answer_key`, :mod:`.marks`).
     members: tuple[Member, ...] = ()
+    #: The id before it was scoped to the repository (:func:`item_id`): the
+    #: same in every repository, and what a person's own answer is kept under,
+    #: so a changed scope (a remote added or renamed) loses no answer. Empty
+    #: for an item whose id is not scoped (a remediation unit).
+    key: str = ""
 
     def __post_init__(self) -> None:
         for name, value, allowed in (
@@ -284,6 +289,11 @@ class Item:
     @property
     def source_layer(self) -> str:
         return source_layer(self.section)
+
+    @property
+    def answer_key(self) -> str:
+        """Where the item's own answer is kept: its :attr:`key`, else its id."""
+        return self.key or self.id
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -307,6 +317,7 @@ class Item:
             "prompt": self.prompt.to_json(),
             "fingerprint": self.fingerprint,
             "members": [m.to_json() for m in self.members],
+            "key": self.key or None,
         }
 
     @classmethod
@@ -331,6 +342,7 @@ class Item:
             locations_total=int(data.get("locations_total") or 0),
             rules=tuple(data.get("rules") or ()),
             members=tuple(Member.from_json(m) for m in data.get("members") or ()),
+            key=data.get("key") or "",
         )
 
 
@@ -495,8 +507,15 @@ class FirstLookReport:
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any], repository: str | None = None) -> FirstLookReport:
-        """The document *data*. A schema 1 one has its item ids scoped to
-        *repository* (:func:`.context.repository_scope`), else to the name it holds."""
+        """The document *data*, its item ids scoped to *repository*
+        (:func:`.context.repository_scope`).
+
+        An item's id is worked out again from its :attr:`Item.key`, so a
+        document written under another scope (a remote added since) reads with
+        the ids a new report gives. A schema 1 document's ids are its keys.
+        Without *repository*, a schema 1 document is scoped to the name it
+        holds and a later one is read as written.
+        """
         version = int(data.get("schema_version") or 0)
         if version > SCHEMA_VERSION:
             raise ValueError(
@@ -504,7 +523,10 @@ class FirstLookReport:
                 f"({SCHEMA_VERSION}); upgrade Repowise or rebuild the report"
             )
         if version < 2:
-            data = _scoped_v1(data, repository)
+            repository = repository or str((data.get("repo") or {}).get("name") or "")
+            data = _keyed_v1(data)
+        if repository is not None:
+            data = _rescoped(data, repository)
         return cls(
             stamp=Stamp.from_json(data["stamp"]),
             repo=dict(data.get("repo") or {}),
@@ -516,29 +538,39 @@ class FirstLookReport:
         )
 
 
-def _scoped_v1(data: Mapping[str, Any], repository: str | None) -> dict[str, Any]:
-    """A schema 1 document with its unscoped item ids scoped to its repository.
-
-    Every place a document holds an item id moves: each item, "Do these
-    first" and the model's prose by item, so the stored report still compares
-    with, and keeps its wording for, the items a newer report lists.
-    """
-    repo = repository or str((data.get("repo") or {}).get("name") or "")
-
-    def scope(value: Any) -> Any:
-        return scoped_item_id(value, repo) if isinstance(value, str) else value
-
+def _keyed_v1(data: Mapping[str, Any]) -> dict[str, Any]:
+    """A schema 1 document with each item's unscoped id as its key."""
     out = dict(data)
     out["sections"] = [
-        {**s, "items": [{**i, "id": scope(i.get("id"))} for i in s.get("items") or ()]}
+        {**s, "items": [{**i, "key": i.get("id")} for i in s.get("items") or ()]}
         for s in data.get("sections") or ()
     ]
-    out["top"] = [scope(t) for t in data.get("top") or ()]
+    out["stamp"] = {**data["stamp"], "schema_version": SCHEMA_VERSION}
+    return out
+
+
+def _rescoped(data: Mapping[str, Any], repository: str) -> dict[str, Any]:
+    """*data* with each keyed item's id scoped to *repository*.
+
+    Every place a document holds an item id moves with it: "Do these first"
+    and the model's prose by item, so a stored report still compares with,
+    and keeps its wording for, the items a new report lists.
+    """
+    moved: dict[str, str] = {}
+    sections = []
+    for s in data.get("sections") or ():
+        items = []
+        for i in s.get("items") or ():
+            if i.get("key"):
+                moved[i["id"]] = scoped_item_id(i["key"], repository)
+                i = {**i, "id": moved[i["id"]]}
+            items.append(i)
+        sections.append({**s, "items": items})
+    out = {**data, "sections": sections, "top": [moved.get(t, t) for t in data.get("top") or ()]}
     prose = dict(data.get("prose") or {})
     if isinstance(prose.get("items"), Mapping):
-        prose["items"] = {scope(k): v for k, v in prose["items"].items()}
+        prose["items"] = {moved.get(k, k): v for k, v in prose["items"].items()}
     out["prose"] = prose
-    out["stamp"] = {**data["stamp"], "schema_version": SCHEMA_VERSION}
     return out
 
 

@@ -56,7 +56,7 @@ async def collect_sections(
             out[key] = dataclasses.replace(
                 found,
                 items=tuple(
-                    dataclasses.replace(i, id=scoped_item_id(i.id, ctx.repository))
+                    dataclasses.replace(i, id=scoped_item_id(i.id, ctx.repository), key=i.id)
                     for i in group_items(found.items)
                 ),
             )
