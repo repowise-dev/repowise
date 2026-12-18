@@ -163,7 +163,7 @@ positive there. Use a `repowise-security-ignore` comment on its line, or the
 security baseline. The report's "Work through this report" prompt
 (`repowise report --prompt`) lists the open items with their ids, places and
 one-line text, and asks the agent to mark each one. It lists what each section
-shows and says how many open items that leaves out, which `--format json` holds.
+shows and says how many open tasks that leaves out, which `--format json` holds.
 Standing conditions such as a bus factor of 1 are not tasks, so the prompt leaves
 them out. A section's own prompt in the app keeps them.
 

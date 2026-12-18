@@ -119,6 +119,8 @@ _RECORD = (
 
 #: Where the open items a capped list leaves out are read.
 _REST = "`repowise report repo --format json`"
+#: The JSON also holds the standing conditions the list leaves out.
+_REST_ALSO = "which also lists standing conditions such as bus factor"
 
 
 def render_first_look_report(
@@ -158,7 +160,11 @@ def render_first_look_report(
             f"## Items ({heading})",
             "",
             "\n".join(line(i, item) for i, item in enumerate(items, 1)),
-            *(["", f"The other {count(rest)} open items are in {_REST}."] if rest else []),
+            *(
+                ["", f"The other {count(rest)} open tasks are in {_REST}, {_REST_ALSO}."]
+                if rest
+                else []
+            ),
             "",
             *closing_sections(
                 _CONSTRAINTS,

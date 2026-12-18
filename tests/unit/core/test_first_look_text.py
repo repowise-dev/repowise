@@ -387,7 +387,7 @@ def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() ->
     lead = report.section("hygiene").items[0]
 
     assert f"## Items ({cap} of {cap + 3})" in prompt
-    assert "The other 3 open items are in `repowise report repo --format json`." in prompt
+    assert "The other 3 open tasks are in `repowise report repo --format json`" in prompt
     first = next(line for line in prompt.splitlines() if line.startswith("1. "))
     assert first.endswith(item_text(lead)) and f"(`{lead.id}`)" in first
     # A standing condition is no task: it stays out of the list, unless its
