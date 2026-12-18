@@ -579,7 +579,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `lead` | The queue's first due item, with `next_call`; `null` when nothing is due |
 | `items` | Up to 5 due items (`now`, `next`): `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
 | `items_total`, `cursor` | Items in the list paged (due items, or the backlog), and the page start |
-| `backlog_call` | The call that lists the backlog (`later` and `investigate` items), when there is one. Never mixed into `items` |
+| `backlog_call` | The call that lists the backlog (`later` and `investigate` items), on a page the due items do not fill. Never mixed into `items` |
 | `list` | `backlog` on a page of the backlog (`include=["backlog"]`) |
 | `counts` | The funnel. See below |
 | `tier` | `now` (safe to start), `next` (needs judgment), `later` |

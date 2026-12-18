@@ -693,6 +693,39 @@ async def test_a_later_item_waits_in_the_backlog_not_the_queue(setup_mcp, health
     assert all("first_step" not in i for i in backlog["items"])
 
 
+
+@pytest.mark.asyncio
+async def test_the_backlog_is_named_only_where_the_queue_leaves_room(
+    setup_mcp, health_data, monkeypatch
+):
+    """A page the due items fill names no backlog, so the default dashboard is
+    never larger than it was; the page the queue ends on names it."""
+    from dataclasses import replace
+
+    from repowise.server.mcp_server import get_health
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    async def mixed(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        items = tuple(
+            replace(queue.items[0], id=f"fix1_{i:020d}", rank=i, tier="next" if i < 10 else "later")
+            for i in range(30)
+        )
+        return replace(queue, items=items, totals=replace(queue.totals, eligible=30, shown=30))
+
+    monkeypatch.setattr(loading, "load_fix_first", mixed)
+    dashboard = (await get_health())["fix_first"]
+    assert len(dashboard["items"]) == 5 and "backlog_call" not in dashboard
+    assert all(i["tier"] == "next" for i in dashboard["items"])
+    page = (await get_health(only=["fix_first"], limit=25))["fix_first"]
+    assert len(page["items"]) == 10 and page["items_total"] == 10
+    assert "include=['backlog']" in page["backlog_call"]
+    backlog = (await get_health(only=["fix_first"], include=["backlog"], limit=25))["fix_first"]
+    assert len(backlog["items"]) == 20 and {i["tier"] for i in backlog["items"]} == {"later"}
+
+
 @pytest.mark.asyncio
 async def test_fix_id_is_one_selector_among_the_others(setup_mcp, health_data):
     from repowise.server.mcp_server import get_health

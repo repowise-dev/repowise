@@ -135,8 +135,9 @@ def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict
 
     ``items`` pages the due queue (``model.FixPart``); ``include=["backlog"]``
     pages the backlog instead, labelled ``list``. The backlog is never mixed
-    into the queue: a queue page names it by ``backlog_call`` alone, so a
-    repository with nothing due answers with an empty queue, not later work.
+    into the queue: a queue page the queue does not fill names it by
+    ``backlog_call``, so a repository with nothing due answers with an empty
+    queue and that call, not later work.
     ``lead`` is the queue's first item, whatever page ``items`` is;
     ``items_total`` is the list the items were cut from, starting at
     ``cursor``. Only the lead carries ``next_call``: it is the bulk of a compact
@@ -165,7 +166,9 @@ def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict
     block["items_total"] = counts.due if part == "queue" else counts.eligible - counts.due
     if part == "backlog":
         block["list"] = part
-    elif counts.eligible > counts.due:
+    elif counts.eligible > counts.due and len(page.items) < req.fix_first_cap:
+        # Named where the backlog used to start: on a page the queue leaves
+        # room on, so a default response never grows past its old size.
         block["backlog_call"] = health_call(repo=req.repo, only=["fix_first"], include=["backlog"])
     block["cursor"] = req.fix_first_cursor
     if full.lead is not None:
