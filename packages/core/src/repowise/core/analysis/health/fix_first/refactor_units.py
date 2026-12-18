@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -227,15 +228,29 @@ def _refactor_fields(plan: _RefactorPlan) -> dict[str, Any]:
 def _refactor_fix_steps(
     plan: _RefactorPlan, profiles: Mapping[Any, Mapping[str, Any]], item_command: str | None
 ) -> tuple[FixStep, ...]:
+    shared = _shared_names(plan.steps)
     return tuple(
         _refactor_step(
             i + 1,
             s,
             plan.plans.get(s.get("plan_id")),
             _step_command(profiles.get(s.get("validation_profile_id")), item_command),
+            shared_name=text.short_symbol(s.get("target_symbol")) in shared,
         )
         for i, s in enumerate(plan.steps)
     )
+
+
+def _shared_names(steps: list[Mapping[str, Any]]) -> set[str]:
+    """The symbol names the steps give to methods starting on different lines:
+    an item groups a file's steps, and one file may hold several methods of
+    one name (``apply`` in seven classes)."""
+    starts: dict[str, set[Any]] = defaultdict(set)
+    for s in steps:
+        name = text.short_symbol(s.get("target_symbol"))
+        if name and s.get("line_start"):
+            starts[name].add(s["line_start"])
+    return {name for name, lines in starts.items() if len(lines) > 1}
 
 
 def _refactor_title(plan: _RefactorPlan, lead_plan: Any) -> str:
