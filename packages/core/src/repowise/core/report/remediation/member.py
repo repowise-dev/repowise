@@ -39,6 +39,7 @@ class MemberEvidence:
     criticality: dict[Key, str] = field(default_factory=dict)
     owner_teams: dict[Key, str] = field(default_factory=dict)
     co_change: list[tuple[str, str]] = field(default_factory=list)
+    imports: list[tuple[str, str]] = field(default_factory=list)
     #: The delta's index readers for this repo (``None`` without a baseline).
     file_state: Callable[[str, str], Any] | None = None
     payoff: Callable[[str, str], Any] | None = None
@@ -93,6 +94,25 @@ async def _co_change(ctx: ReportContext, paths: set[str]) -> list[tuple[str, str
         for partner in parse_partners(raw)
         if partner.file_path in paths
     )
+
+
+async def _imports(ctx: ReportContext, paths: set[str]) -> list[tuple[str, str]]:
+    """``(importer, imported)`` file pairs among *paths*, from the stored import graph."""
+    if len(paths) < 2:
+        return []
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphEdge as E
+
+    result = await ctx.session.execute(
+        select(E.source_node_id, E.target_node_id).where(
+            E.repository_id == ctx.repository_id,
+            E.edge_type == "imports",
+            E.source_node_id.in_(paths),
+            E.target_node_id.in_(paths),
+        )
+    )
+    return sorted({(src, dst) for src, dst in result.all() if src != dst})
 
 
 def _inputs(coverage: Mapping[str, Any]) -> dict[str, bool]:
@@ -156,6 +176,7 @@ async def read_member_evidence(
         criticality=criticality,
         owner_teams=teams,
         co_change=await _co_change(ctx, paths),
+        imports=await _imports(ctx, paths),
     )
     if baseline is not None:
         await _delta_readers(ev, ctx, baseline)

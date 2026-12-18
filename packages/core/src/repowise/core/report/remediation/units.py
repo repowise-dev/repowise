@@ -36,6 +36,7 @@ from typing import Any, cast
 from sqlalchemy import select
 
 from repowise.core.analysis.health.effort import effort_bucket
+from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.report.first_look.model import (
     Item,
     Link,
@@ -223,10 +224,12 @@ class _Collector:
         metric = self.files.metric(path)
         if metric is not None and metric.score is not None and float(metric.score) < 4.0:
             lines.append(f"file health {float(metric.score):.1f} of 10, in the at-risk band")
+        # Bug fixes are counted over the defect window, as ``fix_count_6m`` and the
+        # package's lead note count them, so one package never mixes two windows for one fact.
+        if self.fixes.get(path):
+            lines.append(f"{self.fixes[path]} bug-fix commit(s) in {PRIOR_DEFECT_WINDOW_LABEL}")
         found = self.files.facts.files.get(path)
         if found is not None:
-            if found.fix_commits_90d:
-                lines.append(f"{found.fix_commits_90d} bug-fix commit(s) in 90 days")
             if found.commits_90d:
                 lines.append(f"{found.commits_90d} commit(s) in 90 days")
             if found.dependents:
@@ -1170,6 +1173,79 @@ async def _statuses(c: _Collector) -> None:
         unit["status"] = _STATUS.get(found[unit["id"]].status, "open")
 
 
+def _unit_place(unit: dict[str, Any]) -> tuple[str | None, str | None]:
+    loc = (unit.get("locations") or [{}])[0]
+    return loc.get("path"), loc.get("symbol")
+
+
+async def _function_sizes(c: _Collector) -> None:
+    """Each function unit's code lines (``facts.function_nloc``), measured as its title
+    quotes them, from that function's own stored findings (never every finding on
+    its file). A sizer reads it before the span."""
+    from sqlalchemy import tuple_
+
+    from repowise.core.analysis.health.worth import measure
+    from repowise.core.persistence.models import HealthFinding as H
+
+    wanted = {
+        place
+        for u, _ in c.units
+        for place in [_unit_place(u)]
+        if u["theme"] in ("complexity", "performance") and all(place)
+    }
+    if not wanted:
+        return
+    rows = await c.report.session.execute(
+        select(H.file_path, H.function_name, H.biomarker_type, H.severity, H.details_json).where(
+            H.repository_id == c.report.repository_id,
+            tuple_(H.file_path, H.function_name).in_(sorted(wanted)),
+        )
+    )
+    by_function: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        found = dict(row._mapping)
+        by_function[(found["file_path"], found["function_name"])].append(found)
+    for unit, _ in c.units:
+        nloc = measure(by_function.get(_unit_place(unit), ())).get("nloc")
+        if nloc:
+            unit["facts"]["function_nloc"] = nloc
+
+
+async def _look_up_tests(c: _Collector) -> None:
+    """Units whose file facts did not walk test reach get the stored reach walk.
+
+    The walk covers the whole import closure, so a file it leaves unreached is
+    a claim: no test reaches it. A repository with no test file at all keeps
+    ``unknown``: there is nothing to pair by, which is not the same as untested.
+    """
+    from repowise.core.analysis.test_reach.db import any_tests_reaching, cached_test_files
+
+    pending = [
+        (u, path)
+        for u, _ in c.units
+        for path in [_unit_place(u)[0]]
+        if path and (u.get("tests") or {}).get("basis") == "unknown"
+    ]
+    if not pending:
+        return
+    session, repo_id = c.report.session, c.report.repository_id
+    if not await cached_test_files(session, repo_id):
+        return
+    rows = await any_tests_reaching(session, repo_id, sorted({p for _, p in pending}))
+    for unit, path in pending:
+        row = rows.get(path)
+        reached = row.reached if row is not None else None
+        tests = list(reached.tests) if reached is not None else []
+        unit["tests"] = {
+            "reaching": tests,
+            "basis": "graph",
+            "missing": row is None,
+            "nearest_test_file": None,
+        }
+        if reached is not None:
+            unit["facts"]["reaching_tests"] = max(reached.total, len(tests))
+
+
 async def _churn(ctx: ReportContext) -> tuple[set[str], dict[str, int]]:
     from repowise.core.persistence.crud import get_hotspot_file_paths
     from repowise.core.persistence.models import GitMetadata as G
@@ -1226,6 +1302,12 @@ async def _collect(
             logger.warning("remediation: %s source failed", "/".join(themes), exc_info=True)
             for theme in themes:
                 c.observe(theme, "*", "source_unavailable")
+    for step in (_function_sizes, _look_up_tests):
+        try:
+            async with ctx.session.begin_nested():
+                await step(c)
+        except Exception:  # a missing graph or findings table keeps the units as read
+            logger.warning("remediation: %s failed", step.__name__, exc_info=True)
     await _statuses(c)
     return c
 

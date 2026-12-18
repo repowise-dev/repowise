@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from typing import Any
 
 from repowise.core.analysis.actions.model import shared_priority
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT
+from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.report.remediation.backlog_group import SMALL_FIXES, Group
 from repowise.core.report.remediation.backlog_links import (
     BREAK_CYCLE,
@@ -40,6 +42,8 @@ ACCEPTANCE_HEALTH = 4.0
 #: Evidence lines a package keeps in ``risk_if_not_done``; test files in ``top_files``.
 RISK_LINES = 3
 TOP_TEST_FILES = 5
+#: Component names a folded package's scope lists before "and N more".
+FOLDED_NAMES = 8
 
 _VERB = {
     "security": "Fix security findings",
@@ -62,7 +66,15 @@ _ACCEPTANCE = {
     "structure": ["no new structure finding in these files"],
     "dead-code": ["no new dead code in these files"],
     "tests": ["every target function reached by a test"],
-    "knowledge": ["bus factor of the component at 2 or above"],
+    # Deliverables a contract can name and a client can check, then the measure
+    # the next run reads. Bus factor alone moves with git history, not with skill.
+    "knowledge": [
+        "a walkthrough of each component given by its current owner to at least one more "
+        "engineer, with notes kept",
+        "design notes for each component written and checked in beside its code",
+        "a second engineer has made, and merged, a change in each component, reviewed by its owner",
+        "bus factor of each component at 2 or above when this report is re-run",
+    ],
 }
 _REACHED_BY_TEST = "every target function reached by a test"
 
@@ -155,6 +167,9 @@ def _title(group: Group) -> str:
     secrets_only = group.theme == "security" and all(is_live_secret(u) for u in group.units)
     verb = "Remove live secrets" if secrets_only else _VERB[group.theme]
     part = f", part {group.part}" if group.part else ""
+    if group.theme == "knowledge" and group.component is None:
+        components = {u.get("component") or "root" for u in group.units}
+        return f"{verb}: {_plural(len(components), 'component')} ({group.repo}){part}"
     if group.small:
         return f"{verb}: small fixes ({group.repo}){part}"
     where = f" in {group.component}" if group.component else ""
@@ -196,11 +211,12 @@ def _lead(group: Group, weight: Callable[[Unit], float]) -> list[Unit]:
 def _lead_note(unit: Unit) -> str:
     facts = unit["facts"]
     notes = []
-    if facts.get("ccn"):
+    # A title that quotes the CCN already ("Start breaking up f (CCN 29, 118 lines)").
+    if facts.get("ccn") and "CCN" not in unit["title"]:
         notes.append(f"CCN {facts['ccn']}")
     fixes = facts.get("fix_count_6m")
     if fixes:
-        notes.append(f"{fixes} fix{'' if fixes == 1 else 'es'} in 6 months")
+        notes.append(f"{_plural(fixes, 'bug-fix commit')} in {PRIOR_DEFECT_WINDOW_LABEL}")
     return f" ({', '.join(notes)})" if notes else ""
 
 
@@ -212,9 +228,13 @@ def _scope(group: Group, files: list[PackageFile], lead: Unit) -> str:
     if functions:
         where += f" and {_plural(functions, 'function')}"
     folded = ""
-    if group.small:
-        components = {u.get("component") or "root" for u in group.units}
-        folded = f" Folded from {_plural(len(components), 'component')}."
+    if group.small or (group.theme == "knowledge" and group.component is None):
+        components = sorted({u.get("component") or "root" for u in group.units})
+        named = ", ".join(components[:FOLDED_NAMES])
+        more = (
+            f" and {len(components) - FOLDED_NAMES} more" if len(components) > FOLDED_NAMES else ""
+        )
+        folded = f" Folded from {_plural(len(components), 'component')}: {named}{more}."
     return f"{where}. Lead finding: {lead['title']}{_lead_note(lead)}.{folded}"
 
 
@@ -254,7 +274,11 @@ def _agent_plans(units: list[Unit], weight: Callable[[Unit], float], total: floa
 
 def _acceptance(group: Group) -> list[str]:
     n = len(group.units)
-    lines = [f"all {n} units resolved" if n > 1 else "the unit resolved"]
+    lines = [
+        f"all {n} units closed when this report is re-run against this one"
+        if n > 1
+        else "its unit closed when this report is re-run against this one"
+    ]
     if group.theme == "security":
         secrets = [is_live_secret(u) for u in group.units]
         lines += _ACCEPTANCE["security"] if not all(secrets) else []
@@ -266,6 +290,19 @@ def _acceptance(group: Group) -> list[str]:
     ):
         lines.append(_REACHED_BY_TEST)
     return lines
+
+
+def package_priority(units: list[Unit]) -> dict[str, int]:
+    """What orders a package inside its phase: the highest unit value (risk), then
+    bug fixes and commits over its files (change frequency). Each file counts once."""
+    per_file: dict[str, dict[str, Any]] = {}
+    for unit in units:
+        per_file.setdefault(target(unit)[0] or unit.get("component") or "", unit["facts"])
+    return {
+        "value": max((unit_value(u) for u in units), default=0),
+        "bug_fixes_6m": sum(int(f.get("fix_count_6m") or 0) for f in per_file.values()),
+        "commits_90d": sum(int(f.get("churn_90d") or 0) for f in per_file.values()),
+    }
 
 
 def package_effort(units: list[Unit]) -> PackageEffort:
@@ -306,6 +343,7 @@ def build_package(
         "protecting_tests": _protecting_tests(group.units),
         "agent_plans": _agent_plans(group.units, weight, group.weight),
         "acceptance": _acceptance(group),
+        "priority": package_priority(group.units),
         "phase": phase,
         "owner_team": owner_team,
         "reassess_after": reassess_after,
@@ -328,6 +366,7 @@ def refresh_package(pkg: Package, units: list[Unit], weight: Callable[[Unit], fl
             "risk_if_not_done": [],
             "protecting_tests": _protecting_tests([]),
             "agent_plans": _agent_plans([], weight, 0.0),
+            "priority": package_priority([]),
         }
     small = pkg["component"] is None and f"-{SMALL_FIXES}-" in pkg["id"]
     group = Group(

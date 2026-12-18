@@ -458,7 +458,7 @@ async def test_two_reruns_keep_the_first_baselines_sizes_and_earlier_progress(sh
         assert set(pkg["baseline_units"]) == secrets == set(pkg["baseline_sizes"])
         assert len(pkg["units"]) == 1 and len(pkg["files"]) == 1
         assert pkg["scope"].startswith("1 unit in 1 file")
-        assert pkg["acceptance"][0] == "the unit resolved"
+        assert pkg["acceptance"][0] == "its unit closed when this report is re-run against this one"
         row = next(r for r in doc["delta"]["packages"] if r["id"] == pkg_id)
         assert doc["delta"]["run"] == run
         assert (row["units_resolved"], row["units_total"]) == (1, 2)

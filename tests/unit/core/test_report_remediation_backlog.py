@@ -354,7 +354,7 @@ def test_phases_follow_theme_and_disposition_and_never_precede_a_dependency() ->
     assert got["wp-app-core-dead-code"]["phase"] == 1
     assert got["wp-app-core-tests"]["phase"] == 1
     assert got["wp-app-core-complexity"]["phase"] == 2
-    assert got["wp-app-core-knowledge"]["phase"] == 3
+    assert got["wp-app-root-knowledge"]["phase"] == 3
     assert got["wp-app-core-structure"]["phase"] == 3
     assert got["wp-app-legacy-complexity"]["phase"] == 3
     for pkg in backlog.packages:
@@ -430,7 +430,7 @@ def test_package_fields_from_units() -> None:
     pkg = _by_id(_plan([lead, small]))["wp-app-core-complexity"]
     assert pkg["title"] == "Reduce complexity in core (app)"
     assert pkg["scope"] == (
-        "2 units in 1 file and 2 functions. Lead finding: finding allocate (CCN 48, 6 fixes in 6 months)."
+        "2 units in 1 file and 2 functions. Lead finding: finding allocate (CCN 48, 6 bug-fix commits in 6 months)."
     )
     assert pkg["files"] == [
         {
@@ -452,7 +452,7 @@ def test_package_fields_from_units() -> None:
         "missing": [],
     }
     assert pkg["agent_plans"] == {"units": [small["id"]], "share": 0.25}
-    assert pkg["acceptance"][0] == "all 2 units resolved"
+    assert pkg["acceptance"][0] == "all 2 units closed when this report is re-run against this one"
 
 
 def test_unit_weight_reads_hours_when_a_sizer_wrote_them() -> None:
@@ -613,3 +613,79 @@ def test_a_fold_over_the_max_splits() -> None:
 def test_an_unknown_blast_radius_is_not_a_quick_win() -> None:
     unknown = _unit("u", facts={})
     assert _plan([unknown]).quick_wins == []
+
+
+def test_inside_a_phase_risk_then_change_frequency_then_effort_order_packages() -> None:
+    quiet = _unit("quiet", component="a", bucket="L")
+    busy = _unit("busy", component="b", bucket="L", facts={"ccn": 12, "churn_90d": 9})
+    hot = _unit("hot", component="c", bucket="L", facts={"ccn": 12, "hotspot": True})
+    cheap = _unit("cheap", component="d", bucket="M")
+    order = [p["component"] for p in _plan([quiet, busy, hot, cheap]).packages]
+    # hot has the highest value, busy changes most, cheap is the smaller of the rest.
+    assert order == ["c", "b", "d", "a"]
+    assert _by_id(_plan([hot]))["wp-app-c-complexity"]["priority"] == {
+        "value": 2,
+        "bug_fixes_6m": 0,
+        "commits_90d": 0,
+    }
+
+
+def test_first_engagement_falls_back_to_the_top_of_the_earliest_phase() -> None:
+    from repowise.core.report.remediation.backlog import first_engagement
+
+    units = [_unit(n, component=n, bucket="L") for n in ("a", "b", "c")]
+    packages = _plan(units).packages
+    assert all(p["phase"] == 2 for p in packages)
+    assert first_engagement(packages) == [p["id"] for p in packages[:2]]
+    packages[2]["phase"] = 1
+    assert first_engagement(packages) == [packages[2]["id"]]
+
+
+def test_a_repos_knowledge_units_make_one_package_with_contract_acceptance() -> None:
+    units = [
+        _unit(
+            n,
+            component=n,
+            theme="knowledge",
+            kind="bus_factor_1",
+            locations=[],
+            facts={"nloc": 100, "bus_factor": 1, "extra": {"files": 3}},
+        )
+        for n in ("billing", "ledger", "auth")
+    ]
+    (pkg,) = _plan(units).packages
+    assert pkg["id"] == "wp-app-root-knowledge"
+    assert pkg["title"] == "Spread knowledge: 3 components (app)"
+    assert "Folded from 3 components: auth, billing, ledger." in pkg["scope"]
+    assert any("walkthrough" in a for a in pkg["acceptance"])
+    assert any("second engineer" in a for a in pkg["acceptance"])
+
+
+def test_lead_note_does_not_repeat_a_ccn_the_title_quotes() -> None:
+    unit = _unit(
+        "f", title="Start breaking up f (CCN 29, 118 lines)", facts={"ccn": 34, "fix_count_6m": 11}
+    )
+    (pkg,) = _plan([unit]).packages
+    assert pkg["scope"].endswith("(CCN 29, 118 lines) (11 bug-fix commits in 6 months).")
+
+
+def test_annotations_mark_unsplittable_and_coordinate_by_shared_file_and_import() -> None:
+    from repowise.core.report.remediation.backlog import annotate_packages
+
+    big = _unit("big", component="a", path="src/a/big.py", bucket="XL")
+    dead = _unit("gone", component="a", path="src/a/big.py", theme="dead-code", kind="unused")
+    user = _unit("user", component="b", path="src/b/user.py")
+    ctx = BacklogContext(imports={"app": [("src/b/user.py", "src/a/big.py")]})
+    backlog = _plan([big, dead, user], ctx)
+    annotate_packages(
+        backlog.packages, backlog.units, context=ctx, max_package=4, weight=unit_weight
+    )
+    got = _by_id(backlog)
+    assert got["wp-app-a-complexity"]["unsplittable"] is True
+    assert {"package": "wp-app-a-dead-code", "reason": "both change src/a/big.py"} in got[
+        "wp-app-a-complexity"
+    ]["coordinate_with"]
+    assert got["wp-app-b-complexity"]["coordinate_with"] == [
+        {"package": p, "reason": "src/b/user.py imports src/a/big.py"}
+        for p in ("wp-app-a-complexity", "wp-app-a-dead-code")
+    ]

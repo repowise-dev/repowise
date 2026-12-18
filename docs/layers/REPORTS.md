@@ -279,6 +279,7 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 #### Remediation work packages
 
 The remediation backlog groups its units of work by repo, component and theme. A
+repo's knowledge units make one package, split by component when it is over the cap. A
 package over the size cap (160 hours, or 40 size points without a sizer) splits by
 directory, keeping files that change together in one part. Packages under the floor
 (8 hours, or 2 points) fold into the repo's "small fixes" package of the same theme.
@@ -290,8 +291,23 @@ component (`dep.dead_first`), live secrets before anything else in the repo
 safe-to-delete units with a local blast radius, ranked by value times confidence over
 effort, at most 15 and 5 per theme. Live secrets are never quick wins. Phases run from
 0 (contain live secrets, high security findings and reached advisories) to 3 (cycles,
-splits and knowledge transfer), and a package never sits in an earlier phase than a
-package it depends on, or before it inside a phase.
+splits, knowledge transfer and work in components set to Contain or Leave), and a
+package never sits in an earlier phase than a package it depends on, or before it
+inside a phase. Inside a phase, packages run by disposition and declared criticality,
+then by their highest unit value, bug fixes in 6 months and commits in 90 days over
+their files, then by smaller effort. The proposed first engagement is phases 0 and 1,
+or the first two packages of the earliest phase with work when those are empty.
+Packages that change the same file, or whose files import each other's, list each
+other under "schedule alongside", which never moves a phase. A one-unit package over
+the cap is marked to plan in stages.
+
+A unit's tests are read from the stored test reach. When the file facts did not walk
+it, the report walks the import closure for that file, so a file no test reaches reads
+as untested. A repository with no test file at all reads as not looked up. A function
+unit carries the function's own code lines (`function_nloc`), as its title quotes them.
+A knowledge package is done when each component has had a walkthrough with notes,
+design notes are checked in, a second engineer has merged a change there reviewed by
+the owner, and a re-run shows a bus factor of 2 or above.
 
 #### Progress against a baseline
 

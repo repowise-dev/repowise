@@ -77,6 +77,8 @@ class BacklogContext:
     cycle_files: Mapping[str, frozenset[str]] = field(default_factory=dict)
     #: Per repo, file pairs that change together (kept in one part when a package splits).
     co_change: Mapping[str, list[tuple[str, str]]] = field(default_factory=dict)
+    #: Per repo, ``(importer, imported)`` file pairs among the units' files.
+    imports: Mapping[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: The engagement start, for ``reassess_after``. ``None`` leaves it null.
     start_date: date | None = None
     #: The profile's ``phase_overrides``: package id to phase.
@@ -203,16 +205,28 @@ def _reassess(phase: int, ctx: BacklogContext) -> str | None:
     return (ctx.start_date + timedelta(weeks=weeks)).isoformat()
 
 
-def _order_key(pkg: Package, ctx: BacklogContext) -> tuple[int, int, int, str]:
+def _order_key(pkg: Package, ctx: BacklogContext) -> tuple[Any, ...]:
     repo, component = pkg["repo"], pkg["component"]
     disposition = _lookup(ctx.dispositions, repo, component)
     critical = _lookup(ctx.criticality, repo, component) == "critical"
-    return pkg["phase"], _DISPOSITION_RANK.get(disposition, 2), 0 if critical else 1, pkg["id"]
+    prio = pkg.get("priority") or {}
+    return (
+        pkg["phase"],
+        _DISPOSITION_RANK.get(disposition, 2),
+        0 if critical else 1,
+        -prio.get("value", 0),
+        -prio.get("bug_fixes_6m", 0),
+        -prio.get("commits_90d", 0),
+        pkg["effort"]["size_points"],
+        pkg["id"],
+    )
 
 
 def _ordered(packages: list[Package], ctx: BacklogContext) -> list[Package]:
-    """Packages by phase, Invest first, critical first, id, with every package
-    after the packages it depends on (the edges have no loop)."""
+    """Packages by phase, Invest first, critical first, then risk (highest unit
+    value), change frequency (bug fixes, then commits) and smaller effort, id
+    last, with every package after the packages it depends on (the edges have
+    no loop)."""
     pending = sorted(packages, key=lambda p: _order_key(p, ctx))
     done: set[str] = set()
     out: list[Package] = []
@@ -251,6 +265,74 @@ def roadmap(packages: list[Package]) -> list[Phase]:
             }
         )
     return out
+
+
+#: Packages the first engagement takes from the earliest phase holding work
+#: when phases 0 and 1 are empty.
+FIRST_ENGAGEMENT_FALLBACK = 2
+#: Packages a package lists in ``coordinate_with``.
+COORDINATE_CAP = 5
+
+
+def first_engagement(packages: list[Package]) -> list[str]:
+    """The packages to sell first: every open package of phases 0 and 1, else the
+    first :data:`FIRST_ENGAGEMENT_FALLBACK` of the earliest phase with work, in order."""
+    open_ = [p for p in packages if p["units"]]
+    early = [p["id"] for p in open_ if p["phase"] in (0, 1)]
+    if early or not open_:
+        return early
+    phase = min(p["phase"] for p in open_)
+    return [p["id"] for p in open_ if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
+
+
+def _coordinate(
+    packages: list[Package], units: Mapping[str, Unit], imports: Mapping[str, list[tuple[str, str]]]
+) -> dict[str, list[dict[str, str]]]:
+    """Per package, other packages over files it shares or whose files its files import."""
+    owners: dict[tuple[str, str], set[str]] = {}
+    for pkg in packages:
+        for uid in pkg["units"]:
+            path = (units[uid].get("locations") or [{}])[0].get("path")
+            if path:
+                owners.setdefault((pkg["repo"], path), set()).add(pkg["id"])
+    out: dict[str, dict[str, str]] = {}
+    for (_repo, path), pids in sorted(owners.items()):
+        for a in sorted(pids):
+            for b in sorted(pids - {a}):
+                out.setdefault(a, {}).setdefault(b, f"both change {path}")
+    for repo, pairs in sorted(imports.items()):
+        for src, dst in pairs:
+            for a in sorted(owners.get((repo, src), ())):
+                for b in sorted(owners.get((repo, dst), set()) - {a}):
+                    out.setdefault(a, {}).setdefault(b, f"{src} imports {dst}")
+    return {
+        a: [{"package": b, "reason": why} for b, why in list(found.items())[:COORDINATE_CAP]]
+        for a, found in out.items()
+    }
+
+
+def annotate_packages(
+    packages: list[Package],
+    units: list[Unit],
+    *,
+    context: BacklogContext,
+    max_package: float,
+    weight: Callable[[Unit], float],
+) -> None:
+    """The fields read across packages: first engagement, unsplittable, coordinate with."""
+    by_id = {u["id"]: u for u in units}
+    first = set(first_engagement(packages))
+    linked = _coordinate(packages, by_id, context.imports)
+    for pkg in packages:
+        for key in ("first_engagement", "unsplittable", "coordinate_with"):
+            pkg.pop(key, None)  # type: ignore[misc]
+        if pkg["id"] in first:
+            pkg["first_engagement"] = True
+        members = [by_id[u] for u in pkg["units"]]
+        if len(members) == 1 and weight(members[0]) > max_package:
+            pkg["unsplittable"] = True
+        if pkg["id"] in linked:
+            pkg["coordinate_with"] = linked[pkg["id"]]
 
 
 def plan_backlog(
@@ -306,6 +388,8 @@ __all__ = [
     "DEFAULT_REASSESS_WEEKS",
     "Backlog",
     "BacklogContext",
+    "annotate_packages",
+    "first_engagement",
     "link_tests_first",
     "plan_backlog",
     "roadmap",

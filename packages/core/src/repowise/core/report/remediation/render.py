@@ -16,6 +16,7 @@ import io
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from repowise.core.analysis.health.effort import EFFORT_WEIGHT
 from repowise.core.report.remediation.backlog import sum_hours
 from repowise.core.report.remediation.seams import RenderOptions, remediation_renderers
 from repowise.core.report.render import (
@@ -212,8 +213,13 @@ class _Doc:
 
 
 def _location(unit: Mapping[str, Any]) -> str:
+    """File, function and line; a unit with no location (knowledge) names its component."""
     loc = (unit.get("locations") or [{}])[0]
     where = loc.get("path") or ""
+    if not where:
+        files = ((unit.get("facts") or {}).get("extra") or {}).get("files")
+        count = f", {_plural(files, 'file')}" if isinstance(files, int) else ""
+        return f"component {unit.get('component') or 'root'}{count}"
     if loc.get("symbol"):
         where += f" :: {loc['symbol']}"
     if loc.get("line_start"):
@@ -420,15 +426,34 @@ def _roadmap_rows(doc: _Doc) -> list[list[str]]:
 
 
 def _first_engagement(doc: _Doc) -> list[str]:
-    first = [p for p in doc.open if p["phase"] in (0, 1)]
+    first = [p for p in doc.open if p.get("first_engagement")]
     if not first:
         return []
+    early = all(p["phase"] in (0, 1) for p in first)
+    where = (
+        "phases 0 and 1"
+        if early
+        else f"phases 0 and 1 hold no work, so the top of phase {first[0]['phase']} by risk "
+        "and change frequency"
+    )
+    names = ", ".join(f"{doc.label(p['id'])} {_title(doc, p)}" for p in first[:3])
+    more = f" and {len(first) - 3} more" if len(first) > 3 else ""
     return [
         "",
-        f"**Proposed first engagement**: phases 0 and 1, {_plural(len(first), 'work package')}, "
-        f"{doc.effort(first)}. A re-run against this document (`--baseline`) then shows each "
-        "of their units closed or still open.",
+        _line(
+            f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
+            f"({names}{more}), {doc.effort(first)}. A re-run against this document "
+            "(`--baseline`) then shows each of their units closed or still open."
+        ),
     ]
+
+
+def _title(doc: _Doc, pkg: Mapping[str, Any]) -> str:
+    """The package title, without its repo suffix in a one-repository document."""
+    title = pkg["title"]
+    if len(doc.d.get("repos") or ()) == 1:
+        title = title.replace(f" ({pkg['repo']})", "")
+    return title
 
 
 def _coverage_line(doc: _Doc) -> str:
@@ -765,7 +790,10 @@ def _roadmap(doc: _Doc) -> list[str]:
         shown = pkgs[:MAX_PACKAGES]
         out += _table(
             ["Package", "Title", "Effort", "Depends on"],
-            ([doc.label(p["id"]), p["title"], doc.effort([p]), _depends(doc, p)] for p in shown),
+            (
+                [doc.label(p["id"]), _title(doc, p), doc.effort([p]), _depends(doc, p)]
+                for p in shown
+            ),
         )
         out += _more(len(pkgs), len(shown), "package")
     return out
@@ -824,10 +852,15 @@ def _unit_rows(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     for u in shown:
         size = u.get("size") or {}
         driver = f"{size.get('value')} {str(size.get('driver', '')).replace('_', ' ')}"
-        row = [u["id"], u["title"], _location(u), f"{size.get('bucket')} ({driver})"]
-        rows.append([*row, _hours(_unit_hours(u)) or "no estimate"] if doc.in_hours else row)
+        # In hours the bucket (from lines) would contradict the hours, so it is left out.
+        row = [u["id"], u["title"], _location(u)]
+        rows.append(
+            [*row, _hours(_unit_hours(u)) or "no estimate"]
+            if doc.in_hours
+            else [*row, f"{size.get('bucket')} ({driver})"]
+        )
     return [
-        *_table(["Unit", "What", "Where", "Size", *(["Hours"] if doc.in_hours else [])], rows),
+        *_table(["Unit", "What", "Where", "Hours" if doc.in_hours else "Size"], rows),
         *_more(len(ids), len(shown), "unit"),
     ]
 
@@ -853,16 +886,32 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     return _line(text + ".")
 
 
+def _priority_text(pkg: Mapping[str, Any]) -> str | None:
+    prio = pkg.get("priority")
+    if not prio:
+        return None
+    return (
+        f"**Order in phase**: value {prio.get('value', 0)} of 4, "
+        f"{_plural(prio.get('bug_fixes_6m', 0), 'bug-fix commit')} in 6 months and "
+        f"{_plural(prio.get('commits_90d', 0), 'commit')} in 90 days over its files."
+    )
+
+
 def _card_head(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     owner = f" · owner team {_line(pkg['owner_team'])}" if pkg.get("owner_team") else ""
-    return [
+    first = " · proposed first engagement" if pkg.get("first_engagement") else ""
+    prio = _priority_text(pkg)
+    out = [
         "",
-        f"### {doc.label(pkg['id'])} · {_line(pkg['title'])} · Phase {pkg['phase']}",
+        f"### {doc.label(pkg['id'])} · {_line(_title(doc, pkg))} · Phase {pkg['phase']}",
         "",
-        f"`{pkg['id']}`{owner}",
+        f"`{pkg['id']}`{owner}{first}",
         "",
         f"**Scope.** {_line(pkg.get('scope') or '')}",
     ]
+    if pkg.get("unsplittable"):
+        out += ["", "One unit over the package limit: it cannot split further, plan it in stages."]
+    return [*out, *(["", prio] if prio and pkg.get("units") else [])]
 
 
 def _files_line(pkg: Mapping[str, Any]) -> list[str]:
@@ -871,8 +920,12 @@ def _files_line(pkg: Mapping[str, Any]) -> list[str]:
     if not shown:
         return []
     text = ", ".join(
-        f"{f['path']} ({', '.join(f.get('functions') or []) or 'whole file'})" for f in shown
+        f"{f['path']} ({', '.join(f.get('functions') or []) or 'whole file'})"
+        for f in shown
+        if f.get("path")
     )
+    if not text:  # knowledge units name components, which the scope lists
+        return []
     left = len(files) - len(shown)
     tail = f", and {_plural(left, 'more file')}" if left > 0 else ""
     return ["", _line(f"**Files**: {text}{tail}.")]
@@ -896,13 +949,14 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         *(f"- {_line(r)}" for r in risks),
         "",
         f"**Depends on**: {_depends(doc, pkg)}",
+        *_coordinate_lines(doc, pkg),
         "",
         f"**Tests that protect it**: {_package_tests(doc, pkg)}",
         "",
         f"**Agent-executable plans**: {len(plans.get('units') or [])} of "
         f"{len(pkg.get('units') or [])} units ({_pct(plans.get('share'))} of the units' own effort).",
         "",
-        "**Done when** (checked by the next run):",
+        "**Done when**:",
         *(f"- {_line(a)}" for a in pkg.get("acceptance") or ()),
     ]
     override = pkg.get("phase_override")
@@ -915,6 +969,23 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _coordinate_lines(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    linked = pkg.get("coordinate_with") or []
+    if not linked:
+        return []
+    text = "; ".join(f"{doc.label(c['package'])} ({c['reason']})" for c in linked)
+    return ["", _line(f"**Schedule alongside**: {text}.")]
+
+
+def _first_steps(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    ids = [u for u in (pkg.get("units") or [])[:MAX_UNITS_PER_PACKAGE] if u in doc.units]
+    steps = [(u, doc.units[u].get("first_step")) for u in ids]
+    steps = [(u, step) for u, step in steps if step]
+    if not steps:
+        return []
+    return ["", "**First steps**", *(f"- `{u}`: {_line(step)}" for u, step in steps)]
+
+
 def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     if not pkg.get("units"):
         return _card_head(doc, pkg)  # closed: the scope line says so
@@ -922,6 +993,7 @@ def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         *_card_head(doc, pkg),
         *_files_line(pkg),
         *_effort_lines(doc, pkg),
+        *_first_steps(doc, pkg),
         *_card_tail(doc, pkg),
     ]
 
@@ -1172,7 +1244,7 @@ def _unit_csv(unit: Mapping[str, Any], pkg: Mapping[str, Any] | None) -> list[An
         size.get("bucket"),
         size.get("driver"),
         size.get("value"),
-        None,
+        EFFORT_WEIGHT.get(size.get("bucket"), None),
         *_hours_cells((unit.get("effort") or {}).get("hours")),
         loc.get("path"),
         loc.get("symbol"),

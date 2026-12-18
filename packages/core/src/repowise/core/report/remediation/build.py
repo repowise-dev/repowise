@@ -34,6 +34,7 @@ from repowise.core.report.remediation.backlog import (
     DEFAULT_GROUPING_POINTS,
     Backlog,
     BacklogContext,
+    annotate_packages,
     link_tests_first,
     plan_backlog,
     roadmap,
@@ -130,6 +131,7 @@ def _context(
         dispositions=_dispositions(members, profile.get("disposition_overrides") or {}),
         cycle_files=_cycle_files(units),
         co_change={m.alias: m.co_change for m in members},
+        imports={m.alias: m.imports for m in members},
         phase_overrides=profile.get("phase_overrides") or {},
     )
 
@@ -379,6 +381,10 @@ def _plan(
             units, baseline, context=context, grouping=grouping, weight=weight, payoff=payoff
         )
     _size_packages(backlog.packages, backlog.units, sizer, profile)
+    cap = grouping.get("max_package", DEFAULT_GROUPING_POINTS["max_package"])
+    annotate_packages(
+        backlog.packages, backlog.units, context=context, max_package=cap, weight=weight
+    )
     for m in read:
         m.row["backlog"] = _backlog_column(m.alias, backlog)
     return backlog
