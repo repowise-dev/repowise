@@ -43,6 +43,7 @@ from .adr import (
     is_numbered_adr,
     read_front_matter,
 )
+from .adr_files import AdrFileBinder
 from .commit_mining import (
     _BATCH_MAX_TOKENS,
     _MAX_PR_BODIES,
@@ -281,6 +282,7 @@ class DecisionExtractor:
         # marker scan reads it instead of walking and re-reading the tree.
         self._source_map = source_map
         self._existing_pr_shas = set(existing_pr_shas) if existing_pr_shas is not None else None
+        self._adr_binder: AdrFileBinder | None = None
 
     def _llm(self, source: str) -> Any | None:
         """The provider *source* may use, or None when its model stage is off.
@@ -514,7 +516,21 @@ class DecisionExtractor:
             elif provider:
                 decisions.extend(await self._mine_unstructured_adr(provider, rel, content))
 
+        for d in decisions:
+            self._bind_adr_files(d)
         return decisions
+
+    def _bind_adr_files(self, decision: ExtractedDecision) -> None:
+        """Scope an ADR record to the code files its decision text names.
+
+        Leaves the text-inferred modules alone when nothing binds.
+        """
+        if self._adr_binder is None:
+            self._adr_binder = AdrFileBinder(self._repo_path, self._parsed_files, self._source_map)
+        files = self._adr_binder.files_for(decision.decision, decision.evidence_file or "")
+        if files:
+            decision.affected_files = files
+            decision.affected_modules = self._infer_modules(files)
 
     async def rescan_adrs(self, changed_files: Collection[str]) -> list[ExtractedDecision]:
         """The ADRs among *changed_files*, re-read and gated as ``extract_all`` gates them."""
