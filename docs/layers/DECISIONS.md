@@ -178,7 +178,7 @@ An accepted decision has a currency, derived from the code on every read:
 | Currency | Meaning | In force? |
 |----------|---------|-----------|
 | `active` | Still describes the code | Yes |
-| `needs_review` | At least half of the files it names changed since it was recorded or last accepted | Yes |
+| `needs_review` | At least half of the files it names changed since it was recorded or last accepted, or what its rule rests on is gone, or two or more of the paths, names and literals it states are in no code file at HEAD | Yes |
 | `uncheckable` | Names no file or module, so it cannot be checked against the code | Not delivered at edit time |
 | `stale` | Every file it names is gone at HEAD (renames followed) | No |
 | `superseded` | Replaced by a later decision someone named | No |

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from repowise.core.analysis.decisions.lifecycle import status_rank
+from repowise.core.analysis.decisions.lifecycle import RULE_DRIFTED, rule_drift_reason, status_rank
 from repowise.server.mcp_server._budget import (
     OmissionCollector,
     cap_collection,
@@ -24,6 +24,16 @@ def _authority_of(decision_id: str, accepted: set[str]) -> str:
     Stamped on every emitted row so a ruling reads apart from a guess.
     """
     return "accepted" if decision_id in accepted else "candidate"
+
+
+def rule_changed(decision: object) -> dict:
+    """``rule_changed`` naming what the code lacks, on a record whose rule drifted; else nothing.
+
+    Set only where true, so a row whose rule holds is served in the same bytes.
+    """
+    if getattr(decision, "rule_check", None) != RULE_DRIFTED:
+        return {}
+    return {"rule_changed": rule_drift_reason(decision.rule_check_basis)}
 
 
 def _path_decision_sort_key(d: Any) -> tuple[int, float, float]:
@@ -57,6 +67,7 @@ def _governing_decision_entry(
         "confidence": d.confidence,
         "staleness_score": d.staleness_score,
         "lineage": lineage if len(lineage) > 1 else [],
+        **rule_changed(d),
     }
     _cap_affected_files(entry, d.id, affected_files, collector)
     return entry
@@ -113,6 +124,7 @@ def _merge_decisions(
             "source": d.source,
             "confidence": d.confidence,
             "lineage": lineage_by_id.get(d.id, []),
+            **rule_changed(d),
         }
         _cap_affected_files(entry, d.id, affected_files, collector)
         if folded:
