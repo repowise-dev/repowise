@@ -25,6 +25,9 @@ from repowise.core.changes.collect import (
     with_current_components,
     with_item,
 )
+from repowise.core.changes.briefing import DEPTHS, SINCE, WINDOW_DAYS
+from repowise.core.changes.briefing import Request as BriefingRequest
+from repowise.core.changes.briefing import briefing as change_briefing
 from repowise.core.changes.evidence import ChangeEvidence, item_line
 from repowise.core.changes.record import change_record
 from repowise.core.changes.summary import start_if_missing, summaries_for
@@ -37,6 +40,7 @@ from repowise.server.auth import read_route
 from repowise.server.deps import get_db_session, resolve_request_session_factory, verify_api_key
 from repowise.server.routers._history_filters import HistoryParams, history_params
 from repowise.server.schemas.changes import (
+    ChangeBriefingResponse,
     ChangeEvidenceSummary,
     ChangeListResponse,
     ChangeRecord,
@@ -187,6 +191,42 @@ async def changes_summary(
         touches_hotspot=params.touches_hotspot,
     )
     return period_response(summary, params.since, params.until)
+
+
+@router.get("/{repo_id}/changes/briefing", response_model=ChangeBriefingResponse)
+async def changes_briefing(
+    request: Request,
+    repo_id: str,
+    window: str = Query("7d", description="7d | 30d | since (with ``since``)"),
+    since: str | None = Query(None, description="ISO 8601 start of a ``since`` window"),
+    depth: str = Query("plain", description="plain | technical"),
+    session: AsyncSession = Depends(get_db_session),
+) -> ChangeBriefingResponse:
+    """What changed in a window, its components ranked against each other.
+
+    Answers at once with what is ready. Structure still to read and prose
+    still to write carry on in the background: ``coverage.structure_pending``
+    and ``prose_status: "writing"`` say so, and a later request reads them.
+    """
+    if window not in (*WINDOW_DAYS, SINCE):
+        raise HTTPException(status_code=422, detail=f"window must be one of {[*WINDOW_DAYS, SINCE]}")
+    if depth not in DEPTHS:
+        raise HTTPException(status_code=422, detail=f"depth must be one of {list(DEPTHS)}")
+    start = _when(since, "since")
+    if window == SINCE and start is None:
+        raise HTTPException(status_code=422, detail="a since window needs since")
+    repo = await crud.get_repository(session, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    out = await change_briefing(
+        resolve_request_session_factory(request),
+        repo_id,
+        repo.local_path,
+        BriefingRequest(window=window, since=start, depth=depth),
+    )
+    if out is None:
+        raise HTTPException(status_code=404, detail="No changes indexed")
+    return ChangeBriefingResponse(**out)
 
 
 @router.get("/{repo_id}/changes/{change_id}", response_model=ChangeRecord)

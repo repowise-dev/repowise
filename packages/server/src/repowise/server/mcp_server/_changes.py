@@ -669,6 +669,69 @@ async def overview_changes(session: Any, repository: Any) -> dict[str, Any]:
     return block
 
 
+#: How long get_overview waits for structure still to read and prose still to write.
+BRIEFING_WAIT_SECONDS = 20.0
+#: Themes, changes per theme and breaking rows an agent is handed.
+BRIEFING_THEMES = 5
+BRIEFING_THEME_CHANGES = 3
+BRIEFING_BREAKING = 8
+
+
+def _briefing_change(ch: dict[str, Any]) -> dict[str, Any]:
+    return {"id": ch["id"], "title": ch["headline"] or ch["title"]}
+
+
+def _briefing_break(row: dict[str, Any]) -> dict[str, Any]:
+    keys = ("change_id", "component", "path", "symbol", "change", "reason")
+    return {k: row[k] for k in keys if row.get(k) is not None}
+
+
+async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, Any] | None:
+    """The last week's "what changed" briefing at the technical depth, trimmed
+    for an agent: ranked themes, what might break, the shape of the code, and
+    the model's prose when one is configured."""
+    from repowise.core.changes.briefing import Request, briefing
+
+    full = await briefing(
+        session_factory,
+        repository.id,
+        repository.local_path,
+        Request(window="7d", depth="technical"),
+        wait=BRIEFING_WAIT_SECONDS,
+    )
+    if full is None:
+        return None
+    shape = full["shape"]
+    out: dict[str, Any] = {
+        "window": full["window"],
+        "themes": [
+            {
+                "component": t["component"],
+                "root": t["root"],
+                "signals": t["signals"],
+                "changes": [_briefing_change(c) for c in t["changes"][:BRIEFING_THEME_CHANGES]],
+            }
+            for t in full["themes"][:BRIEFING_THEMES]
+        ],
+        "might_break": [_briefing_break(r) for r in full["might_break"][:BRIEFING_BREAKING]],
+        "shape": {
+            "files": shape["files"],
+            "dependencies": [
+                f"{d['change']} {d['name']} ({d['ecosystem']})" for d in shape["dependencies"]
+            ],
+            "links": len(shape["links"]),
+        },
+        "prose_status": full["prose_status"],
+    }
+    if len(full["might_break"]) > BRIEFING_BREAKING:
+        out["might_break_total"] = len(full["might_break"])
+    if full["coverage"]["structure_pending"]:
+        out["structure_pending"] = full["coverage"]["structure_pending"]
+    if full["prose"]:
+        out["prose"] = full["prose"]
+    return out
+
+
 # -- get_context(include=["suspects"]) -----------------------------------------
 
 #: Suspects listed; ``candidates`` counts the whole window.

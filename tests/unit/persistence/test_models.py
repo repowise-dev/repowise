@@ -317,6 +317,8 @@ def test_base_includes_all_models():
         "change_commits",
         "change_files",
         "change_summaries",
+        "change_shapes",
+        "change_briefings",
         "changes",
         "decision_records",
         "decision_evidence",

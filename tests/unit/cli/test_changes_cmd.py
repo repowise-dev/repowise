@@ -402,3 +402,29 @@ def test_structure_lines_put_what_may_break_first():
         "new link web -> lib: web/x.py imports lib/y.py",
         "api: over the 200-file ceiling",
     ]
+
+
+def test_brief_prints_themes_shape_and_what_might_break():
+    from repowise.cli.commands.changes_cmd import brief_lines
+
+    out = {
+        "window": {"kind": "7d", "since": "2026-03-03T00:00:00+00:00", "until": "2026-03-10T00:00:00+00:00",
+                   "changes": 3, "production_changes": 2, "components_touched": 2},
+        "depth": "plain",
+        "themes": [{"component": "api", "title": "HTTP API", "signals": {"lines": 1200, "changes": 2, "breaking": 1},
+                    "changes": [{"id": "pr-7", "title": "feat: ranges", "headline": "Downloads resume"}]}],
+        "might_break": [{"change_id": "pr-7", "symbol": "get", "path": "api/routes.py", "change": "removed"}],
+        "shape": {"files": {"added": 1, "removed": 0, "renamed": 0}, "files_added": [],
+                  "dependencies": [{"change": "added", "name": "httpx"}], "links": []},
+        "other_changes": 1,
+    }
+    lines = brief_lines(out)
+    assert lines[0] == "What changed in the 7 days to 2026-03-10: 3 change(s), 2 to production code, 2 component(s)."
+    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 public API changes" in lines
+    assert "     pr-7  Downloads resume" in lines  # plain reads the headline
+    assert "     pr-7  get in api/routes.py removed" in lines
+    assert any("dependencies added httpx" in line for line in lines)
+    out["depth"], out["might_break"] = "technical", []
+    lines = brief_lines(out)
+    assert "     pr-7  feat: ranges" in lines
+    assert "     Nothing measured changes a public interface." in lines

@@ -257,3 +257,94 @@ class SuspectsResponse(BaseModel):
     symptom_files: list[str] = []
     suspects: list[Suspect]
     note: str
+
+
+# -- the "since you looked" briefing ---------------------------------------------
+
+
+class BriefingWindow(BaseModel):
+    """``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from."""
+
+    kind: str
+    since: str | None = None
+    until: str | None = None
+    changes: int
+    #: Changes that edited production code (by ``code_origin``).
+    production_changes: int
+    #: Components whose production code or shape changed.
+    components_touched: int
+
+
+class BriefingChange(BaseModel):
+    id: str
+    title: str
+    #: The change's summary headline, when a model wrote one.
+    headline: str | None = None
+    merged_at: str | None = None
+    #: Production lines this change added and deleted in the theme's component.
+    production_lines: int | None = None
+
+
+class BriefingTheme(BaseModel):
+    """One of the window's top-ranked components and the changes behind it."""
+
+    component: str
+    title: str | None = None
+    #: The directory the component covers, when it was derived from one.
+    root: str | None = None
+    #: Relative to the window's other components, 0..1.
+    score: float
+    highlight: bool
+    #: Counts behind the score: lines, changes, files_added, links,
+    #: dependencies, breaking, visible.
+    signals: dict[str, int]
+    changes: list[BriefingChange]
+    more_changes: int = 0
+
+
+class BriefingShape(BaseModel):
+    """What the window did to the code's shape, measured; each row names its change."""
+
+    files: dict[str, int]
+    files_added: list[dict[str, Any]]
+    dependencies: list[dict[str, Any]]
+    links: list[dict[str, Any]]
+
+
+class BriefingRanked(BaseModel):
+    component: str
+    root: str | None = None
+    score: float
+    highlight: bool
+
+
+class BriefingCoverage(BaseModel):
+    """How much of the window the ranking read; ``structure_pending`` > 0 while
+    the largest changes' structure is still being read."""
+
+    changes: int
+    structure_read: int
+    structure_pending: int
+    summaries: int
+
+
+class ChangeBriefingResponse(BaseModel):
+    """What changed in a window: ranked themes, shape and what might break, and
+    the model's prose over them when a model is configured."""
+
+    window: BriefingWindow
+    depth: Literal["plain", "technical"]
+    themes: list[BriefingTheme]
+    #: Public API the window removed or changed in a way not known to be safe.
+    might_break: list[dict[str, Any]]
+    shape: BriefingShape
+    #: Changes outside the themes.
+    other_changes: int
+    #: Every component the window touched, highest score first.
+    ranked: list[BriefingRanked]
+    coverage: BriefingCoverage
+    #: Markdown, written by the repository's model; null until written or without one.
+    prose: str | None = None
+    #: ``ready`` | ``writing`` | ``off`` (no model, offline or switched off) |
+    #: ``failed`` | ``none`` (no changes in the window).
+    prose_status: str

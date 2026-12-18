@@ -184,6 +184,54 @@ that shape.
 - Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE`
   set, or with no model configured.
 
+### Since you looked
+
+`repowise changes brief` says what changed in a window: since a time you give,
+or the 7 or 30 days before the newest change. A busy week touches most of a
+codebase, so listing everything that changed says little. The briefing ranks
+the components the window touched against each other and leads with the top
+few.
+
+```bash
+repowise changes brief                     # the last 7 days
+repowise changes brief --window 30d --depth technical
+repowise changes brief --since 2026-03-01
+```
+
+Each component is ranked on four signals, each as a rank among the window's
+components, so one huge change cannot drown the rest:
+
+- production lines changed in it (files whose code origin is production; tests,
+  docs, examples and generated files never count);
+- what changed in its shape: production files added, new links to other
+  components, dependencies declared or dropped;
+- public API removed or changed in a way not known to be safe;
+- changes whose summary says something a user would notice, when summaries
+  exist.
+
+At most 7 components lead, and never more than half of those the window
+touched. Each comes with its changes, largest first. Then come the shape of
+the code over the window and a "Might break for you" list of the public API
+changes, each naming its change.
+
+- Works with no model: the ranking, shape and breaking facts are measured.
+- With a model (the same switch, gate and spend rules as the summaries above),
+  the repository's model also writes the briefing as prose, at a `plain` or
+  `technical` depth, over the stored summaries and the measured facts. It
+  always has a "Might break for you" section and cites change ids. Spend is
+  recorded under `change_briefing`; on the validation repositories one
+  briefing cost under $0.01.
+- Shape facts cost a git read and a parse per change, so they are read for the
+  window's 30 largest changes and every change that edits a dependency
+  manifest, once each, and kept. A change's kept checklist supplies them
+  when it has one.
+- The prose is written once per set of changes and depth and kept; it is
+  written again only once more summaries have landed for the same changes.
+- The REST route and the dashboard answer at once with what is ready and
+  carry on reading in the background (`coverage.structure_pending`,
+  `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during
+  an index or update.
+
 ### Suspects
 
 ```bash
@@ -260,14 +308,16 @@ as correct when its file set matches the forge's:
 | CLI `changes list` | Each row reads the summary's headline where the change has one, else its title. `[--category C] [--shape merge\|squash\|commit] [--grep TEXT] [--needs-attention] [--limit N] [--offset N] [--format table\|json]`. `--limit` defaults to 30 (1 to 1,000). `--needs-attention` keeps changes whose kept checklist flags an item and builds none |
 | CLI `changes show REF` | `[--format table\|json\|in-toto] [--evidence/--no-evidence] [--refresh]`. The summary first when there is one; the checklist is on by default; `--refresh` rebuilds it |
 | CLI `changes export` | `[--since D] [--until D] [--format json\|csv] [--refresh]`. Every change in the window with its checklist, as JSON Lines or one CSV row per change and item |
+| CLI `changes brief` | `[--window 7d\|30d] [--since T] [--depth plain\|technical] [--format table\|json]`. What changed in a window, its components ranked; the model's prose when one is configured. Waits for the structure reads and the prose |
 | CLI `report changes` | The change management report for a period, see [REPORTS.md](REPORTS.md#the-change-report-period) |
 | REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset`; each row carries `headline` when the change has a summary |
+| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`: `window`, `themes` (the top components with their `signals` and changes), `might_break`, `shape`, `ranked` (every touched component with its `score` and `highlight`), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
 | REST summary | `GET /api/repos/{id}/changes/summary`: a period's changes counted by health kind |
 | REST detail | `GET /api/repos/{id}/changes/{change_id}`: `summary` and `headline` when the change has one; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
 | MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files; `headline` stands in for `title` when it is no longer. `include=["full_doc"]` adds the rest of the summary |
 | MCP | `get_context(include=["changes"])` and `get_risk(include=["changes"])` on a file: its 5 newest changes, with `recent_changes_total` when there are more. A row carries `headline` in place of `title` when the headline is no longer |
 | MCP | `get_context(include=["changes"])` on a symbol (`path::Class.method`): the changes that edited its lines, `changes_scope: "symbol"`; the file's changes with `changes_scope: "file"` and the reason when git cannot walk them |
-| MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on |
+| MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on, and `briefing`: the last 7 days at the technical depth (top 5 themes with 3 changes each, up to 8 `might_break` rows, `shape`, and `prose` once written). The call waits up to 20 seconds for structure reads and prose |
 | MCP | `get_change_risk(include=["evidence"])`: the checklist for a revspec, the kept one when the revspec names a stored change |
 | Chat | Charts of changes by category, by week and by provenance, from the `get_overview` block |
 | Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change led by its summary, with the shape of the change and a link to each touched component on the knowledge graph |

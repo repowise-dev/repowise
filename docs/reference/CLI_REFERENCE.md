@@ -1436,11 +1436,12 @@ repowise packages check pypi:requests@2.31.0
 
 ### `repowise changes`
 
-List, show and export merged changes read from git at each index and update.
+List, show and export merged changes read from git at each index and update, and say what changed in a window.
 
 ```bash
 repowise changes list --needs-attention
 repowise changes show pr-123 --format in-toto
+repowise changes brief --window 30d --depth technical
 ```
 
 A change is one first-parent commit, identified by its Perforce changelist (from a git-p4 or p4-fusion mirror), PR or
@@ -1456,6 +1457,9 @@ MR number, Gerrit `Change-Id`, or sha, in that order.
 | `--needs-attention` | `list` | Changes whose kept checklist flags an item. Changes never opened or exported have no checklist and are skipped. | off |
 | `--limit` / `--offset` | `list` | Page size / skip. | `30` / `0` |
 | `--since` / `--until` | `export` | Merged on or after / before (UTC, `--until` exclusive). | |
+| `--window` | `brief` | `7d` or `30d` back from the newest change. | `7d` |
+| `--since` | `brief` | Changes merged since this time (UTC); overrides `--window`. | |
+| `--depth` | `brief` | `plain` or `technical`: who the model's prose is for. | `plain` |
 | `--format` | all | `table` or `json`. `show` adds `in-toto` (Statement v1). `export` is `json` (JSON Lines) or `csv`. | `table`; `export`: `json` |
 | `--evidence` / `--no-evidence` | `show` | Print the checklist. | on |
 | `--refresh` | `show`, `export` | Rebuild checklists. | off |
