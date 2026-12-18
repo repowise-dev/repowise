@@ -320,6 +320,10 @@ class ClassComplexity:
     # Kotlin ``val`` without a getter): an injected dependency two classes can
     # both hold.
     fixed_fields: frozenset[str] = frozenset()
+    # A C# ``partial`` type, measured from this part alone. Another part may
+    # live in another file, which only the repository can tell, so the health
+    # pass clears the cohesion fields when it does (``clear_split_partials``).
+    partial: bool = False
 
 
 @dataclass(frozen=True)

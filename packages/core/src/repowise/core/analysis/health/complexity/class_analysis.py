@@ -10,9 +10,12 @@ detected, so an unmapped language never produces a false ``low_cohesion`` hit.
 A member reference is explicit (``self.x`` / ``this.x``) or, for a language
 whose map names its field declarations, implicit: a bare name that resolves to
 a field declared in the class body or to a sibling method, and that no
-parameter or local of the method rebinds. A C# ``partial`` class is never
-scored, because its other parts live in files this pass does not see, and in
-those languages only components that hold state count (``_stateful_groups``).
+parameter or local of the method rebinds. A C# ``partial`` class is scored
+from the part in this file and flagged, and the health pass clears the score
+when the repository holds another part (``clear_split_partials``). A part whose
+other half the build writes (markup code-behind, members a source generator
+completes) or that shares its file with another part is never scored. In those
+languages only components that hold state count (``_stateful_groups``).
 A Rust trait impl is not scored either: its methods are the trait's contract.
 A member a class only calls and never reads or writes (``self.x()`` on an
 inherited, abstract or trait-provided method) links the methods that call it
@@ -22,6 +25,7 @@ but is not counted as a field.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 from ....ingestion.python_overload import is_python_overload
@@ -73,15 +77,24 @@ class _MemberRefs(NamedTuple):
     contracts: frozenset[int] = frozenset()
 
 
+#: The code-behind half of a markup type. The build generates the other half
+#: from the markup, with the named elements as fields and the handlers wired.
+_CODE_BEHIND_SUFFIXES = (".xaml.cs", ".axaml.cs", ".razor.cs", ".cshtml.cs")
+
+
 def cohesion_applies(file_path: str, language: str) -> bool:
     """Whether class cohesion findings and splits apply to *file_path*.
 
     Not in test files of implicit-receiver languages: a test class groups its
     tests by the fixtures they share (a date fixture pair, a datetime pair),
     which reads as a split but is how the tests are meant to be organised.
+    Not in markup code-behind either: the markup and the half the build writes
+    from it read the members too.
     """
     lmap = get_language_map(language)
     implicit = lmap is not None and bool(lmap.field_decl_kinds)
+    if file_path.lower().endswith(_CODE_BEHIND_SUFFIXES):
+        return False
     return not (implicit and is_test_related_path(file_path, language))
 
 
@@ -185,6 +198,57 @@ def _collect_class_body(
         elif node.type not in lmap.nested_type_kinds:
             stack.extend(node.children)
     return body
+
+
+def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether a source generator writes another part of this ``partial`` type.
+
+    A ``partial`` member (method, property, event) is a declaration the
+    generator completes, and an attribute on a field (``[ObservableProperty]``)
+    asks it to write the property the methods use in the field's place. Neither part is in the
+    repository, so the cohesion graph would miss the links they make.
+    """
+    members = [m for child in class_node.children for m in child.children]
+    types = lmap.class_kinds | lmap.nested_type_kinds  # a nested partial type is no member
+    if any(m.type not in types and "partial" in _decl_words(m) for m in members):
+        return True
+    return any(
+        c.type == "attribute_list"
+        for m in members
+        if m.type in lmap.field_decl_kinds
+        for c in m.children
+    )
+
+
+def clear_split_partials(
+    classes: list[ClassComplexity], split_names: frozenset[str] | None
+) -> list[ClassComplexity]:
+    """*classes* with the cohesion score cleared on each ``partial`` type the
+    repository also declares elsewhere: in this file (two parts side by side)
+    or in another (*split_names*, from the .NET index). One part alone does not
+    show the fields and calls the other parts share. *split_names* ``None``
+    means nothing says which types are split (a pass over a change's files
+    alone), so every ``partial`` type is cleared."""
+    counts: dict[str, int] = {}
+    for cls in classes:
+        if cls.partial:
+            counts[cls.name] = counts.get(cls.name, 0) + 1
+    return [
+        replace(
+            cls,
+            lcom4=1,
+            field_count=0,
+            components=[],
+            tcc=1.0,
+            # What a split by responsibility reads, as an unscored class keeps it.
+            member_use=(),
+            fixed_fields=frozenset(),
+        )
+        if cls.partial
+        and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
+        else cls
+        for cls in classes
+    ]
 
 
 def _decl_words(node: Node) -> set[str]:
@@ -1018,12 +1082,14 @@ def _class_complexity(
 ) -> ClassComplexity:
     """Metrics for one class, its out-of-line methods included."""
     body = _collect_class_body(class_node, lmap, language, source_str)
+    partial = "partial" in _decl_words(class_node)
+    generated = partial and _generated_part(class_node, lmap)
     body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
     refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
-    scored = not ("partial" in _decl_words(class_node) or contract_impl)
+    scored = not (contract_impl or generated)
     constructors = _constructor_indices(body.methods, method_fcs, lmap) if scored else frozenset()
     if scored:
         lcom4, field_count, components, tcc = _compute_lcom4(
@@ -1056,6 +1122,7 @@ def _class_complexity(
             for node, fc in zip(body.methods, method_fcs, strict=True)
             if _is_pinned(node, fc.name)
         ),
+        partial=partial,
     )
 
 

@@ -66,6 +66,8 @@ from .constants import (
     _BARE_NAME_USE_LANGUAGES,
     _NON_CODE_LANGUAGES,
     _TOOL_CONFIG_LOAD_KEYS,
+    VIEW_COMMENT,
+    VIEW_SUFFIXES,
     is_runner_file,
     is_tool_config,
 )
@@ -781,9 +783,22 @@ def _loaded(finding: DeadCodeFindingData, namers: Iterable[str], loads: _ConfigL
     loaders = [n for n in configs if loads.loads(n, path)]
     if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
         others = (n for n in namers if n not in configs)
-        return bool(loaders) or any(map(is_runner_file, others))
+        return bool(loaders) or any(
+            is_runner_file(n) and _names_outside_comments(n, path, loads.source_map) for n in others
+        )
     source = loads.source_map.get(path)
     return bool(loaders) and "default" in export_shape(path, frozenset(), source)
+
+
+def _names_outside_comments(namer: str, path: str, source_map: dict[str, bytes]) -> bool:
+    """Whether *namer*, known to name *path*, does so in what it runs.
+
+    Read for Razor views, where a commented-out ``<script>`` tag is common.
+    Ceiling: a path in a shell or workflow comment still counts.
+    """
+    if not namer.endswith(VIEW_SUFFIXES):
+        return True
+    return path in _files_naming({path}, {namer: VIEW_COMMENT.sub(b" ", source_map[namer])})
 
 
 @dataclass
