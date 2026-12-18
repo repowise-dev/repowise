@@ -506,7 +506,7 @@ async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_facto
             progress,
             job_id,
             status="cancelled",
-            error_message="Cancelled by user",
+            error_message="Cancelled by user" if cancel_token.cancelled else "Worker cancelled",
         )
     except Exception as exc:
         logger.exception("job_failed", job_id=job_id, error=str(exc))
