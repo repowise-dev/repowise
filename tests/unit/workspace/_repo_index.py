@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.health.coverage.model import TestCoverage
 from repowise.core.persistence.crud.analysis.coverage_map import save_test_coverage
+from repowise.core.persistence.crud.external_call_sites import replace_external_call_sites
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.workspace.registry import open_repo_db
 from repowise.core.workspace.repo_index import RepoIndex, open_repo_index
@@ -33,6 +34,7 @@ async def make_repo_index(
     graph_nodes: Sequence[tuple[str, bool]] = (),
     graph_edges: Sequence[tuple[str, str, str]] = (),
     coverage: Sequence[tuple[str, str, str]] = (),
+    call_sites: Mapping[str, Sequence[Any]] | None = None,
 ) -> RepoIndex:
     """Persist *symbols_by_file* to ``repo``'s wiki.db and open it.
 
@@ -45,7 +47,8 @@ async def make_repo_index(
     ``(node_id, is_test)`` file nodes, *graph_edges* are
     ``(source, target, edge_type)`` rows, and *coverage* are
     ``(test_id, test_file, source_file)`` triples written through
-    :func:`save_test_coverage` so a measured row exists.
+    :func:`save_test_coverage` so a measured row exists. *call_sites* is a
+    graph build's ``external_call_sites``, stored with the current stamp.
     """
     (repo / ".repowise").mkdir(parents=True, exist_ok=True)
     engine, session_factory = await open_repo_db(repo)
@@ -115,6 +118,10 @@ async def make_repo_index(
                     for test_id, test_file, source_file in coverage
                 ],
                 source_format="lcov",
+            )
+        if call_sites is not None:
+            await replace_external_call_sites(
+                session, _REPO_ID, call_sites, scope=None, live_paths=list(call_sites)
             )
         await session.commit()
     await engine.dispose()
