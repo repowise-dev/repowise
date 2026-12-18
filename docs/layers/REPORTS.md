@@ -58,8 +58,14 @@ spec:
   lifecycle: production
 ```
 
-With no file, components are derived from workspace services, module pages or
-top-level directories. A repo those do not divide (every file at the root, or only
+With no file, components are derived from workspace services, then build units,
+then module pages or top-level directories. Build units are the projects and modules
+build files declare (a `.csproj`, a Gradle or Maven module, a `package.json` workspace
+package, a Go module, a Python package), plus each folder that keeps its members in
+type folders, such as a mainframe application's `cbl`, `cpy` and `jcl` folders. They
+are used when the units below the repo root hold at least half of the code files, so a
+lone root manifest divides nothing. Files outside every unit form
+one component, `outside-build-units`, so bus factor and test reach still count them. A repo those do not divide (every file at the root, or only
 layout and test directories such as `src` and `test`) is one component named after
 the repo. A full example is in
 [examples/components](../../examples/components/components.yaml).
