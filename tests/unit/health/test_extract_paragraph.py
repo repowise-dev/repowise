@@ -458,3 +458,101 @@ def test_the_worker_job_hands_its_clones_to_the_detector(monkeypatch, tmp_path) 
     job = file_evaluator.ExtractMethodJob(str(path), "cobol", "DEMO.cbl", source, [], (clone,))
     file_evaluator.run_extract_method_job(job)
     assert seen and seen[0].clones == [clone]
+
+
+def test_the_new_paragraph_never_splits_a_paragraph_from_its_exit() -> None:
+    # Nothing performs WORK-PARA THRU WORK-PARA-EXIT and nothing jumps to the
+    # exit, but the pair is written for that range: a paragraph between them
+    # would run inside it. The exit itself takes the new paragraph.
+    work = [line for line in _WORK if "GO TO" not in line]
+    at = work.index("           IF WS-D > 9")
+    work[at : at + 2] = ["           IF WS-D > 9", "               DISPLAY 'BIG'"]
+    main = ("       MAIN-PARA.", "           PERFORM WORK-PARA", "           GOBACK.")
+    source = _program(*main, *work, *_LOG)
+    sealed = _sealed_names(source, "WORK-PARA")
+    assert "WORK-PARA" not in sealed and "WORK-PARA-EXIT" in sealed
+    place = xp.placement(_procedures(source)["WORK-PARA"])
+    assert place is not None and place.after == "WORK-PARA-EXIT"
+
+
+@pytest.mark.parametrize("exit_name", ["VALIDATE-EXIT", "9000-EXIT"])
+def test_a_paragraph_between_a_jump_and_its_exit_is_no_boundary(exit_name: str) -> None:
+    # VALIDATE jumps over VALIDATE-ERROR to the exit it shares with it, by its
+    # own name or by a numbered one.
+    source = _program(
+        *_MAIN,
+        *_WORK,
+        "       VALIDATE.",
+        "           SET WS-OK TO TRUE",
+        f"           GO TO {exit_name}.",
+        "       VALIDATE-ERROR.",
+        "           SET WS-BAD TO TRUE.",
+        f"       {exit_name}.",
+        "           EXIT.",
+        *_LOG,
+    )
+    sealed = _sealed_names(source, "WORK-PARA")
+    assert not {"VALIDATE", "VALIDATE-ERROR"} & sealed
+    assert {"MAIN-PARA", "WORK-PARA-EXIT"} <= sealed
+
+
+def test_a_jump_to_an_exit_in_a_copybook_runs_to_the_end() -> None:
+    # WORK-PARA's exit is not in this text: no boundary after it is known safe.
+    work = [line.replace("WORK-PARA-EXIT", "WORK-OUT-EXIT") for line in _WORK[:-2]]
+    main = ("       MAIN-PARA.", "           PERFORM WORK-PARA", "           GOBACK.")
+    sealed = _sealed_names(_program(*main, *work, *_LOG), "WORK-PARA")
+    assert sealed == {"MAIN-PARA"}
+
+
+def test_a_paragraph_with_no_exit_partner_keeps_its_boundary() -> None:
+    # LOG-IT has no exit paragraph and nothing falls into it: the boundary
+    # after it stays, as do those after MAIN-PARA and WORK-PARA-EXIT.
+    source = _program(*_MAIN, *_WORK, *_LOG, "       TAIL-PARA.", "           DISPLAY 'T'.")
+    sealed = _sealed_names(source, "WORK-PARA")
+    assert {"MAIN-PARA", "WORK-PARA-EXIT", "LOG-IT"} <= sealed
+
+
+def test_a_program_with_sections_keeps_its_boundaries() -> None:
+    # The entry section is never performed and the range returns at its exit:
+    # the new paragraph follows WORK-PARA-EXIT, inside the host's section.
+    source = _program(
+        "       MAIN-SEC SECTION.",
+        "       MAIN-PARA.",
+        "           PERFORM WORK-PARA THRU WORK-PARA-EXIT",
+        "           GOBACK.",
+        *_WORK,
+        *_LOG,
+    )
+    place = xp.placement(_procedures(source)["WORK-PARA"])
+    assert place is not None and place.after == "WORK-PARA-EXIT"
+
+
+def test_a_section_is_not_split_from_its_exit_paragraph() -> None:
+    # MAIN-SEC and MAIN-SEC-EXIT are a pair too: the new paragraph follows
+    # the exit, never the section's body before it.
+    source = _program(
+        "       MAIN-SEC SECTION.",
+        "           PERFORM WORK-PARA THRU WORK-PARA-EXIT",
+        "           GOBACK.",
+        "       MAIN-SEC-EXIT.",
+        "           EXIT.",
+        *_WORK,
+        *_LOG,
+    )
+    sealed = _sealed_names(source, "WORK-PARA")
+    assert "MAIN-SEC" not in sealed and "MAIN-SEC-EXIT" in sealed
+
+
+def test_an_exit_paragraph_in_another_section_still_closes_the_pair() -> None:
+    source = _program(
+        "       MAIN-SEC SECTION.",
+        "       MAIN-PARA.",
+        "           PERFORM WORK-PARA",
+        "           GOBACK.",
+        *_WORK[:-2],
+        *_LOG,
+        "       EXIT-SEC SECTION.",
+        "       WORK-PARA-EXIT.",
+        "           EXIT.",
+    )
+    assert not {"WORK-PARA", "LOG-IT"} & _sealed_names(source, "WORK-PARA")

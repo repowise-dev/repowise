@@ -34,9 +34,9 @@ leave a finding as it was before this pass existed.
 
 A plugin host names no implementation at all: ``GetExports<IScheduledTask>()``
 instantiates every loaded type assignable to the interface. A concrete class
-that inherits, directly or transitively, from a type passed to one of the
-scanning call shapes in :func:`scanned_implementations`, or that MEF exports,
-counts as named too. A DI registration that names the implementation
+that inherits, directly or transitively, from a type the repository's source
+scans for (:mod:`.csharp_scans`), or that MEF exports, counts as named too.
+A DI registration that names the implementation
 (``AddScoped<IFoo, Foo>()``) needs no rule: the name rescue already sees it.
 """
 
@@ -45,13 +45,17 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
-from .constants import never_flag_match
+from ...ingestion.type_names import bare_type_name
+from .constants import VIEW_COMMENT, VIEW_SUFFIXES, never_flag_match
+from .csharp_scans import TAG_HELPER_CONTRACT, read_scans
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
 #: Sources a C# type can be named from. ``.vb`` because a mixed solution can
@@ -67,7 +71,21 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 _STRING_OR_COMMENT = re.compile(STRING_OR_COMMENT_PATTERN.encode(), re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
-_ATTRIBUTE = b"Attribute"
+#: An ending a use leaves off: ``[NotNullWhen(...)]`` names
+#: ``NotNullWhenAttribute``. A view names ``CategoryMenuViewComponent`` as
+#: ``Component.InvokeAsync("CategoryMenu")``, read by :func:`_view_components`.
+_VIEW_COMPONENT = b"ViewComponent"
+_DROPPED_ENDINGS: tuple[bytes, ...] = (b"Attribute",)
+#: ``<vc:category-menu>``, the tag form of a view component.
+_VIEW_COMPONENT_TAG = re.compile(rb"<vc:([a-z0-9-]+)")
+#: ``{wpf:Text Key}`` or, in the default namespace, ``{Text Key}``: XAML names
+#: the markup extension ``TextExtension``.
+_MARKUP_EXTENSION = re.compile(rb"\{[ \t]*(?:[A-Za-z_]\w*:)?([A-Za-z_]\w*)")
+#: ``Component.InvokeAsync("CategoryMenu")``, the call form of a view component.
+#: A string literal holding one identifier: ``"CategoryWidget"``.
+_STRING_WORD = re.compile(rb'"([A-Za-z_][A-Za-z0-9_]*)"')
+_VIEW_COMPONENT_CALL = re.compile(rb"\bComponent\s*\.\s*InvokeAsync\s*\(\s*\"(\w+)\"")
+_MARKUP_SUFFIXES: tuple[str, ...] = (".xaml", ".axaml")
 #: An extension method's first parameter; a long signature wraps after ``(``.
 _THIS_PARAM = re.compile(r"\(\s*this\s")
 #: ``delegate void Handler(...)``: the parser emits no symbol for a delegate.
@@ -89,46 +107,46 @@ _ASSEMBLY_EFFECT = re.compile(
 )
 
 
-#: Calls that instantiate or register every type assignable to the type they
-#: name, so no source names the implementations. Deliberately explicit: the
-#: jellyfin/Emby plugin host (``GetExports<T>``, ``GetExportTypes<T>``), MEF
-#: (``GetExportedValues<T>``), Scrutor (``AssignableTo<T>()``,
-#: ``AssignableTo(typeof(T))``) and the hand-written reflection loop
-#: (``typeof(T).IsAssignableFrom``, ``t.IsAssignableTo(typeof(T))``).
-#: Group 1 is the type's name, namespace-qualified or not.
-#: The NUnit constraint ``Is.AssignableTo<T>()`` is an assertion, not a scan,
-#: and FluentAssertions' ``BeAssignableTo<T>()`` never meets the word boundary.
-_SCANNING_CALL = re.compile(
-    rb"\b(?:GetExports|GetExportTypes|GetExportedValues|(?<!Is\.)AssignableTo)"
-    rb"\s*<\s*([A-Za-z_][\w.]*)"
-    rb"|\btypeof\s*\(\s*([A-Za-z_][\w.]*)[^()]*\)\s*\.\s*IsAssignableFrom\b"
-    rb"|\b(?:IsAssignableTo|(?<!Is\.)AssignableTo)\s*\(\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+#: Library base classes and the contract each implements, so a class deriving
+#: one is found by a scan for the contract: FluentValidation, FluentMigrator.
+_LIBRARY_HERITAGE: Mapping[str, frozenset[str]] = {
+    "AbstractValidator": frozenset({"IValidator"}),
+    "Migration": frozenset({"MigrationBase"}),
+    "ForwardOnlyMigration": frozenset({"MigrationBase"}),
+    "AutoReversingMigration": frozenset({"MigrationBase"}),
+    "MigrationBase": frozenset({"IMigration"}),
+}
+#: Every ASP.NET Core tag helper class is named ``*TagHelper``
+#: (see :func:`_parents_by_name`).
+_TAG_HELPER_SUFFIX = "TagHelper"
+#: The attribute that says which element a tag helper rewrites. It marks one
+#: whose heritage does not (``LabelTagHelper : Microsoft...LabelTagHelper``
+#: reads as a class deriving itself).
+_TAG_HELPER_ATTRIBUTES: frozenset[str] = frozenset(
+    {"HtmlTargetElement", "HtmlTargetElementAttribute"}
 )
-_SCANNING_HINTS: tuple[bytes, ...] = (b"GetExport", b"Assignable")
-#: Framework types nearly any class is assignable to. A scan over one of them
-#: (``typeof(IDisposable).IsAssignableFrom`` in a cleanup loop) says nothing
-#: about which plugin types a host loads, and would rescue every implementer
-#: in the repository. Any ``System.``-qualified name is skipped too.
-_UNSCANNED_TYPES: frozenset[str] = frozenset(
+#: Attributes that register the class they sit on: MEF's ``[Export]``, ABP's
+#: ``[ExposeServices]`` and ``[Dependency]``, and the source-generated DI
+#: registrations ``[RegisterSingleton<IFoo, Foo>]``, ``[RegisterScoped]`` and
+#: ``[RegisterTransient]`` (Injectio). MEF's ``[InheritedExport]`` on a base type
+#: exports every type deriving from it.
+_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {
-        "IDisposable",
-        "IAsyncDisposable",
-        "IComparable",
-        "IEquatable",
-        "IEnumerable",
-        "ICloneable",
-        "Exception",
-        "Attribute",
-        "object",
-        "Object",
-        "Task",
-        "Stream",
-        "ValueType",
+        name + ending
+        for name in (
+            "Export",
+            "ExposeServices",
+            "Dependency",
+            "RegisterSingleton",
+            "RegisterScoped",
+            "RegisterTransient",
+        )
+        for ending in ("", "Attribute")
     }
 )
-#: MEF attributes: ``[Export]`` on a class exports it, ``[InheritedExport]`` on
-#: a base type exports every type deriving from it.
-_EXPORT_ATTRIBUTES: frozenset[str] = frozenset({"Export", "ExportAttribute"})
+#: The attribute's own name, before its type or call arguments:
+#: ``Ns.RegisterSingleton`` of ``Ns.RegisterSingleton<IFoo, Foo>(Duplicate = ...)``.
+_ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
@@ -333,11 +351,50 @@ def _declared_names(graph: Any, path: str, blob: bytes | None) -> tuple[set[byte
             extensions.add(name)
     if blob and b"delegate" in blob:
         types.update(m.group(1) for m in _DELEGATE_DECL.finditer(_code_only(blob)))
-    # ``[NotNullWhen(...)]`` names ``NotNullWhenAttribute``.
-    types.update(name[: -len(_ATTRIBUTE)] for name in list(types) if name.endswith(_ATTRIBUTE))
+    types.update(*map(_short_names, list(types)))
     types.discard(b"")
     extensions.discard(b"")
     return types, extensions
+
+
+def _short_names(name: bytes) -> list[bytes]:
+    """*name* without an ending its uses may leave off."""
+    return [name[: -len(ending)] for ending in _DROPPED_ENDINGS if name.endswith(ending)]
+
+
+def _view_components(blob: bytes) -> set[bytes]:
+    """The view components a view invokes, by call or ``<vc:my-menu>`` tag, as ``MyMenu``."""
+    names = set(_VIEW_COMPONENT_CALL.findall(blob))
+    for tag in _VIEW_COMPONENT_TAG.findall(blob):
+        names.add(b"".join(part.capitalize() for part in tag.split(b"-")))
+    return names
+
+
+def _component_names(path: str, blob: bytes) -> set[bytes]:
+    """The class names a view component reference in *path* can mean.
+
+    A view's call or ``<vc:pager>`` tag names a view component, which MVC
+    finds as ``PagerViewComponent`` or as a class ``Pager`` deriving
+    ``ViewComponent``. A string literal in code may name anything, so it
+    counts only with the ending. Ceiling: a tag matches a same-named class
+    that is no view component, which only hides a finding.
+    """
+    if path.endswith(VIEW_SUFFIXES):
+        return {form for name in _view_components(blob) for form in (name, name + _VIEW_COMPONENT)}
+    if path.endswith((".cs", ".vb")) and b'"' in blob:
+        return {name + _VIEW_COMPONENT for name in _STRING_WORD.findall(blob)}
+    return set()
+
+
+def _written_names(path: str, blob: bytes) -> set[bytes]:
+    """Every identifier *blob* writes, XAML's ``{local:Text}`` as ``TextExtension`` too.
+
+    View components are read apart, by :func:`_view_components`.
+    """
+    names = set(_IDENT.findall(blob))
+    if path.endswith(_MARKUP_SUFFIXES):
+        names.update(name + b"Extension" for name in _MARKUP_EXTENSION.findall(blob))
+    return names
 
 
 def _defined_symbols(graph: Any, path: str) -> Iterable[dict]:
@@ -439,11 +496,8 @@ def build_csharp_named_types(
             if holder in group
         }
         types = {name.encode("ascii", "ignore"): (path, name) for name in group}
-        # ``[NotNullWhen(...)]`` names ``NotNullWhenAttribute``.
         types.update(
-            (token[: -len(_ATTRIBUTE)], owner)
-            for token, owner in list(types.items())
-            if token.endswith(_ATTRIBUTE)
+            (short, owner) for token, owner in list(types.items()) for short in _short_names(token)
         )
         names.add(path, types, extensions)
     names.scan_corpus(graph, source_map, dotnet_index, repo_root)
@@ -454,34 +508,10 @@ def build_csharp_named_types(
 def _attribute_bases(data: dict) -> set[str]:
     """``Export`` for ``[System.ComponentModel.Composition.Export(typeof(I))]``."""
     return {
-        str(text).split("(", 1)[0].strip().rsplit(".", 1)[-1]
+        match.group(1).rsplit(".", 1)[-1]
         for text in data.get("decorators") or ()
+        if (match := _ATTRIBUTE_NAME.match(str(text)))
     }
-
-
-def _simple_type_name(name: str) -> str:
-    """``IFoo`` for ``Ns.IFoo<A, B>``: generic arguments and namespace dropped."""
-    return name.split("<", 1)[0].strip().rsplit(".", 1)[-1]
-
-
-def _scanned_type_names(graph: Any, source_map: Mapping[str, bytes]) -> set[str]:
-    """Simple names of the types a scanning call shape collects implementations of.
-
-    Test files are not read: a test that scans an assembly checks the host, it
-    does not load plugins.
-    """
-    names: set[str] = set()
-    for path, blob in source_map.items():
-        if not path.endswith(CSHARP_SUFFIX) or not any(h in blob for h in _SCANNING_HINTS):
-            continue
-        if graph.nodes.get(path, {}).get("is_test", False):
-            continue
-        for match in _SCANNING_CALL.finditer(_code_only(blob)):
-            raw = next(group for group in match.groups() if group).decode("utf-8", "ignore")
-            name = _simple_type_name(raw)
-            if not raw.startswith("System.") and name not in _UNSCANNED_TYPES:
-                names.add(name)
-    return names
 
 
 def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
@@ -496,9 +526,7 @@ def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[s
     for path, parsed in parsed_files.items():
         if path.endswith(CSHARP_SUFFIX):
             for rel in getattr(parsed, "heritage", ()) or ():
-                out.setdefault((path, rel.child_name), set()).add(
-                    _simple_type_name(rel.parent_name)
-                )
+                out.setdefault((path, rel.child_name), set()).add(bare_type_name(rel.parent_name))
     for child, parent, edge in graph.edges(data=True):
         if edge.get("edge_type") not in _HERITAGE_EDGE_TYPES:
             continue
@@ -558,17 +586,17 @@ def scanned_implementations(
     """``(file, class)`` for each concrete C# class the runtime discovers by type.
 
     A class qualifies when it inherits, directly or transitively, from a type a
-    scanning call names (:data:`_SCANNING_CALL`), carries MEF ``[Export]``, or
+    scan collects (:func:`.csharp_scans.read_scans`), carries MEF ``[Export]``, ends in a name
+    an assembly's types are registered by, or
     derives from a type carrying ``[InheritedExport]``. Above the class itself
     the walk is by simple name, so same-named bases union their parents, and a
     type parameter (``GetExports<T>`` inside the host's own generic method)
-    matches nothing: a wider match only widens a rescue.
+    matches nothing: a wider match only widens a rescue. A library base class
+    the walk meets is followed to its contract (:data:`_LIBRARY_HERITAGE`).
     """
     types = list(_csharp_types(graph))
     heritage = _heritage_names(graph, parsed_files or {})
-    by_name: dict[str, set[str]] = {}
-    for (_path, name), parents in heritage.items():
-        by_name.setdefault(name, set()).update(parents)
+    by_name = _parents_by_name(heritage)
 
     export_attr_names = set(_EXPORT_ATTRIBUTES)
     inherited_export_attr_names = set(_INHERITED_EXPORT_ATTRIBUTES)
@@ -586,23 +614,94 @@ def scanned_implementations(
             if name.endswith("Attribute"):
                 inherited_export_attr_names.add(name[: -len("Attribute")])
 
-    bases = _scanned_type_names(graph, source_map) | {
+    scans = read_scans(graph, source_map)
+    bases = scans.types | {
         data.get("name") or ""
         for data in types
         if _attribute_bases(data) & inherited_export_attr_names
     }
+    if TAG_HELPER_CONTRACT in bases:
+        export_attr_names |= _TAG_HELPER_ATTRIBUTES
+    if scans.by_interface:
+        bases |= _used_interfaces(types, heritage, source_map)
     classes = [data for data in types if _is_concrete_class(data)]
-    out = {_class_key(d) for d in classes if _attribute_bases(d) & export_attr_names}
+    out = {
+        _class_key(d)
+        for d in classes
+        if _attribute_bases(d) & export_attr_names or (d.get("name") or "").endswith(scans.suffixes)
+    }
     if not bases:
         return frozenset(out)
-    heritage = _heritage_names(graph, parsed_files or {})
-    by_name: dict[str, set[str]] = {}
-    for (_path, name), parents in heritage.items():
-        by_name.setdefault(name, set()).update(parents)
     out.update(
         _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
     )
     return frozenset(out)
+
+
+def _used_interfaces(
+    types: list[dict],
+    heritage: Mapping[tuple[str, str], set[str]],
+    source_map: Mapping[str, bytes],
+) -> set[str]:
+    """The repository's interfaces some code uses, not only declares or implements.
+
+    A container registering an assembly's classes under their interfaces
+    creates one only when something resolves an interface it implements. A
+    file's mentions of a name beyond its declarations and the base lists of
+    its types are uses: a constructor parameter, a field, a ``Resolve<IFoo>()``.
+    """
+    names = {data.get("name") or "" for data in types if data.get("kind") == "interface"}
+    names.discard("")
+    expected = _declaring_mentions(types, heritage, names)
+    tokens = {name.encode("ascii", "ignore"): name for name in names}
+    used: set[str] = set()
+    for path, blob in source_map.items():
+        if path.endswith(CSHARP_SUFFIX) and not tokens.keys().isdisjoint(_IDENT.findall(blob)):
+            used.update(_mentioned_more(path, blob, tokens, expected))
+    return used
+
+
+def _declaring_mentions(
+    types: list[dict], heritage: Mapping[tuple[str, str], set[str]], names: AbstractSet[str]
+) -> Counter[tuple[str, str]]:
+    """``{(file, name): count}`` of the declarations and base-list entries of *names*."""
+    expected: Counter[tuple[str, str]] = Counter(
+        (data.get("file_path") or "", data["name"]) for data in types if data.get("name") in names
+    )
+    expected.update(
+        (path, parent) for (path, _child), parents in heritage.items() for parent in parents & names
+    )
+    return expected
+
+
+def _mentioned_more(
+    path: str, blob: bytes, tokens: Mapping[bytes, str], expected: Mapping[tuple[str, str], int]
+) -> Iterable[str]:
+    """The names of *tokens* written in *path* more often than its *expected* mentions."""
+    counts = Counter(t for t in _IDENT.findall(_code_only(blob)) if t in tokens)
+    return [
+        tokens[token]
+        for token, count in counts.items()
+        if count > expected.get((path, tokens[token]), 0)
+    ]
+
+
+def _parents_by_name(heritage: Mapping[tuple[str, str], set[str]]) -> dict[str, set[str]]:
+    """``{type name: base names}`` over every declaration, plus the library hops.
+
+    A ``*TagHelper`` base the repository does not declare (``TextAreaTagHelper``)
+    is an ASP.NET Core tag helper.
+    """
+    by_name: dict[str, set[str]] = {}
+    for (_path, name), parents in heritage.items():
+        by_name.setdefault(name, set()).update(parents)
+    external = {p for parents in by_name.values() for p in parents} - by_name.keys()
+    for name in external:
+        if name.endswith(_TAG_HELPER_SUFFIX):
+            by_name.setdefault(name, set()).add(TAG_HELPER_CONTRACT)
+    for name, parents in _LIBRARY_HERITAGE.items():
+        by_name.setdefault(name, set()).update(parents)
+    return by_name
 
 
 def _extension_holders(graph: Any, path: str) -> Iterable[tuple[bytes, str]]:
@@ -626,6 +725,14 @@ class _NameIndex:
         self.extensions: dict[bytes, list[tuple[str, Any]]] = {}
         self.declarers: dict[bytes, set[str]] = {}
         self._scope: dict[str, tuple[frozenset[str], frozenset[str] | None]] = {}
+
+    @cached_property
+    def _by_lower_name(self) -> dict[bytes, list[tuple[str, Any]]]:
+        """:attr:`types` keyed by lower-cased name, read once all names are added."""
+        out: dict[bytes, list[tuple[str, Any]]] = {}
+        for name, owners in self.types.items():
+            out.setdefault(name.lower(), []).extend(owners)
+        return out
 
     def add(self, path: str, types: Mapping[bytes, Any], extensions: Mapping[bytes, Any]) -> None:
         """Register *path*'s names, each mapped to the owner a match marks."""
@@ -662,27 +769,40 @@ class _NameIndex:
         found = self._claimable(path, project, blob)
         if found and path.endswith((".cs", ".vb")):
             found = self._claimable(path, project, _code_only(blob))
+        elif found and path.endswith((*VIEW_SUFFIXES, *_MARKUP_SUFFIXES)):
+            found = self._claimable(path, project, VIEW_COMMENT.sub(b" ", blob))
         self.named.update(found)
 
     def _claimable(self, path: str, project: str | None, blob: bytes) -> set[Any]:
         found: set[Any] = set()
-        for token in set(_IDENT.findall(blob)) & self.types.keys():
+        for token in _written_names(path, blob) & self.types.keys():
             # A file declaring the name is declaring it, not using it.
             if path not in self.declarers.get(token, ()):
                 found.update(self._visible(self.types[token], path, project))
+        # MVC finds a view component by name, without regard to case, in every
+        # loaded assembly: a view invokes one from a module its project does
+        # not reference, and code hands the name over as a string
+        # (``InvokeAsync(widget.ViewComponentName)`` fed ``"CategoryWidget"``).
+        for name in _component_names(path, blob):
+            owners = self._by_lower_name.get(name.lower(), [])
+            found.update(self._visible(owners, path, project, anywhere=True))
         if self.extensions:
             for token in set(_MEMBER.findall(blob)) & self.extensions.keys():
                 found.update(self._visible(self.extensions[token], path, project))
         return found
 
     def _visible(
-        self, owners: list[tuple[str, Any]], user: str, project: str | None
+        self,
+        owners: list[tuple[str, Any]],
+        user: str,
+        project: str | None,
+        anywhere: bool = False,
     ) -> Iterable[Any]:
         for path, owner in owners:
             if owner in self.named:
                 continue
             not_users, projects = self._scope[path]
-            if user not in not_users and (projects is None or project in projects):
+            if user not in not_users and (anywhere or projects is None or project in projects):
                 yield owner
 
 

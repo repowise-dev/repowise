@@ -48,7 +48,7 @@ async def test_a_refusal_is_its_own_channel_not_a_failed_step(repo):
     persist_pkg.prune_deleted_file_rows = _refuse  # type: ignore[assignment]
     try:
         degraded: list[str] = []
-        failed_steps: list[str] = []
+        skipped: list[str] = []
         refusals: list[str] = []
         await prune_deleted_files(
             object(),
@@ -57,7 +57,7 @@ async def test_a_refusal_is_its_own_channel_not_a_failed_step(repo):
             _GraphStub(),
             {"src/a.py"},
             health_report=None,
-            skip=lambda _s, _e: None,
+            skip=lambda step, _e: skipped.append(step),
             log=lambda _m: None,
             degraded=degraded,
             timings=None,
@@ -69,31 +69,34 @@ async def test_a_refusal_is_its_own_channel_not_a_failed_step(repo):
     assert len(refusals) == 1, "the refusal did not reach the caller at all"
     # Not an error and not a skipped step: it must not look like either, or a
     # caller reading those lists will either hide it or over-react to it.
-    assert "Deleted-file prune (refused)" not in failed_steps
+    # ``skip`` is what feeds ``failed_steps`` in the writers.
+    assert skipped == []
     assert not any(entry.startswith("Deleted-file prune:") for entry in degraded)
 
 
-async def test_persist_exposes_the_refusals_to_the_writer(repo, monkeypatch):
-    """persist_incremental_index forwards refusals out of the writer context."""
+async def test_persist_aborts_on_refusal_before_publication(repo, monkeypatch):
     from repowise.core.pipeline.incremental import persist_index as inc
+    from repowise.core.pipeline.incremental.prune import PruneHoldError
 
-    async def _prune(session, repo_id, repo_path, graph_builder, live_paths, **kwargs):
-        # Mirrors the real shape: the refusals are collected on the list the
-        # caller handed the writer, so what lands here is visible out there.
+    async def _prune(*args, **kwargs):
         kwargs["prune_refusals"].append("prune refused")
 
-    monkeypatch.setattr(inc, "prune_deleted_files", _prune, raising=False)
-    refusals: list[str] = []
-    await persist_incremental_index(
-        repo,
-        object(),
-        {"src/a.py": {"file_path": "src/a.py"}},
-        None,
-        None,
-        ["src/a.py"],
-        log=lambda _m: None,
-        degraded=[],
-        failed_steps=[],
-        prune_refusals=refusals,
-    )
-    assert refusals, "the writer did not hand the refusals back to the caller"
+    async def _publish(*args, **kwargs):
+        pytest.fail("Refused transactions must not publish")
+
+    monkeypatch.setattr(inc, "prune_deleted_files", _prune)
+    monkeypatch.setattr(inc, "publish_index_persistence", _publish)
+    with pytest.raises(PruneHoldError, match="Sync pointers held"):
+        await persist_incremental_index(
+            repo, object(), {"src/a.py": {"file_path": "src/a.py"}}, None, None, ["src/a.py"],
+        )
+
+
+def test_held_retry_without_a_commit_has_no_head_to_stamp(tmp_path):
+    """A content-synced folder has no HEAD: its held retry must still run, or the hold never clears."""
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.incremental.persist_index import retry_update_head
+
+    assert retry_update_head(SimpleNamespace(retry_prune=True, repo_path=tmp_path)) is None
+    assert retry_update_head(SimpleNamespace(retry_prune=False, repo_path=tmp_path)) is None

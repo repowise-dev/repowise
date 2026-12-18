@@ -100,10 +100,10 @@ key, MCP returns `error: "no_provider"`.
 
 | Type | What the plan names |
 |------|---------------------|
-| **Extract Class** | The cohesive groups (methods and fields) an incohesive or god class splits into. |
+| **Extract Class** | The groups of methods and fields that leave an incohesive or god class for classes of their own, what stays, and how the new classes are wired in. |
 | **Extract Method** | A line span to lift out of a long or complex function, with the helper's parameters and return value. |
 | **Extract Helper** | Every occurrence of a duplicated block and where the shared helper belongs. When one copy is already a whole function, the other sites get the call that replaces them. |
-| **Move Method** | A method that uses another class more than its own, and the class it belongs in. |
+| **Move Method** | A method that works on a parameter's class more than its own, the class it belongs in, and which parameter becomes the instance. |
 | **Break Cycle** | The smallest set of import edges to invert to break a runtime dependency cycle. Advisory: see below. |
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
@@ -237,9 +237,10 @@ Most plans answer a health finding, so per-path marker rules in
   the form: `async Task` or `async Task<T>`.
 - A COBOL plan (Extract Paragraph) moves the span into a new paragraph and
   replaces it with `PERFORM`, and names the procedure the new paragraph goes
-  after, chosen so control never falls into it. A paragraph whose decisions
-  only set fields, such as a screen's attribute or message setup, gets no plan
-  and stays out of Fix first.
+  after, chosen so control never falls into it and never between a paragraph
+  and its `-EXIT` paragraph. A paragraph whose decisions only set fields, such
+  as a screen's attribute or message setup, gets no plan and stays out of Fix
+  first.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.
@@ -247,6 +248,32 @@ Most plans answer a health finding, so per-path marker rules in
   get a staged plan, applied one stage at a time in batches of at most five
   with tests between batches. A plan that would still leave code above the
   break-up bar says so and ranks after work that finishes the job.
+- Extract Class never splits a class that extends another class: its methods
+  may use inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention. It also leaves alone a class nested
+  in another, a class another class in the repository extends, and a class under
+  200 lines.
+- An Extract Class plan keeps the largest group in place and moves each other
+  group of at least three methods and 30 lines. A group does not move when it
+  calls a member the class does not declare, or holds a bound method: an
+  override or overridable method, a `synchronized` one, a protocol method
+  (`__len__`, `toString`, a property accessor), one that names a static field
+  of the class or passes `this` on, or one a framework finds by an annotation,
+  attribute or decorator (a route, a transaction boundary).
+- A god class whose methods all share a few injected dependencies is split by
+  responsibility. A group moves when it owns two or more fields, shares only
+  fields fixed at construction (`final`, `readonly`, `val`) and calls nothing
+  that stays.
+- Move Method proposes a target only when the method is handed an instance of
+  it as a parameter, and that parameter becomes the instance after the move. The
+  method may call nothing of its own class or its ancestors, name none of its
+  static fields and not pass `this` on. A nullable, `ref`/`out`, variadic or
+  union-typed parameter never qualifies. A
+  class reached through a static call or a lookup, or a utility class named
+  `Util` or `Helper` anywhere in its name, is never a target. Untyped parameters
+  (plain Python or JavaScript) never qualify.
 - Split File suggests a split only when the groups are clearly separable.
   Python and TypeScript splits usually need a re-export shim, flagged as
   `shim_required`.

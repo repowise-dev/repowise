@@ -11,6 +11,10 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.health.complexity import walk_file
+from repowise.core.analysis.health.complexity.class_analysis import (
+    clear_split_partials,
+    cohesion_applies,
+)
 
 
 def _classes(language: str, source: str, path: str = "Sample") -> dict:
@@ -108,11 +112,13 @@ class Settings
 public sealed partial class MainWindow : Window
 {
     private int _a;
+    private int _a2;
     private int _b;
-    public void A1() { _a = 1; }
-    public void A2() { _a = 2; }
-    public void B1() { _b = 1; }
-    public void B2() { _b = 2; }
+    private int _b2;
+    public void A1() { _a = 1; _a2 = 1; }
+    public void A2() { _a = 2; _a2 = 2; }
+    public void B1() { _b = 1; _b2 = 1; }
+    public void B2() { _b = 2; _b2 = 2; }
     public void Loner() { }
 }
 """
@@ -124,11 +130,48 @@ def test_csharp_bare_fields_and_properties_link_methods():
     assert settings.field_count == 2  # _count and Key; the const is not state
 
 
-def test_csharp_partial_class_has_no_cohesion_signal():
-    window = _classes("csharp", CSHARP, "MainWindow.xaml.cs")["MainWindow"]
+def test_csharp_partial_class_is_scored_from_its_part_and_flagged():
+    # Many codebases mark every class ``partial`` so a customisation can add a
+    # part. One part alone is the whole class until the repository says not.
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    assert window.partial
     assert window.method_count == 5
+    assert window.lcom4 == 2
+
+
+def test_csharp_markup_code_behind_is_not_judged():
+    for path in ("MainWindow.xaml.cs", "Shell.axaml.cs", "Counter.razor.cs", "Index.cshtml.cs"):
+        assert not cohesion_applies(path, "csharp")
+    assert cohesion_applies("MainWindow.cs", "csharp")
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "    [ObservableProperty] private string _title;",
+        "    partial void OnLoaded();",
+    ],
+)
+def test_csharp_partial_completed_by_a_generator_is_not_scored(member):
+    source = CSHARP.replace("    public void Loner() { }", member + "\n    public void Loner() { }")
+    window = _classes("csharp", source, "MainWindow.cs")["MainWindow"]
     assert window.lcom4 == 1
     assert window.components == []
+
+
+def test_partial_type_with_another_part_is_cleared():
+    window = _classes("csharp", CSHARP, "MainWindow.cs")["MainWindow"]
+    settings = _classes("csharp", CSHARP, "MainWindow.cs")["Settings"]
+    # The .NET index found another part in another file.
+    cleared = clear_split_partials([window, settings], frozenset({"MainWindow", "Settings"}))
+    assert (cleared[0].lcom4, cleared[0].components, cleared[0].field_count) == (1, [], 0)
+    assert cleared[1] is settings  # not partial: a shared name says nothing
+    # Two parts side by side in one file are cleared too.
+    two = clear_split_partials([window, window], frozenset())
+    assert [c.lcom4 for c in two] == [1, 1]
+    assert clear_split_partials([window], frozenset()) == [window]
+    # Nothing says which types are split (a change's files alone): cleared.
+    assert clear_split_partials([window], None)[0].components == []
 
 
 CPP = """
@@ -499,6 +542,74 @@ impl R {
     assert [set(g.methods) for g in r.components] == [{"reset", "sum_a"}, {"set_b", "sum_b"}]
 
 
+@pytest.mark.parametrize(
+    ("language", "path", "source", "expected"),
+    [
+        ("java", "A.java", "class A extends B implements C { }", True),
+        ("java", "A.java", "class A implements C { }", False),
+        ("apex", "A.cls", "public class A extends B { }", True),
+        ("typescript", "a.ts", "class A extends B implements C { }", True),
+        ("typescript", "a.ts", "class A implements C { }", False),
+        ("javascript", "a.js", "class A extends LightningElement { }", True),
+        ("javascript", "a.js", "class A { }", False),
+        ("csharp", "A.cs", "class A : BasePublicController, IFoo { }", True),
+        ("csharp", "A.cs", "class A : Nop.Core.IFoo, IBar<int> { }", False),
+        ("csharp", "A.cs", "class A : Outer<int>.IFoo { }", False),
+        ("csharp", "A.cs", "class A : /* note */ IFoo { }", False),
+        ("csharp", "A.cs", "struct A : Contract { }", False),
+        ("csharp", "A.cs", "class A : IOBase { }", True),
+        ("csharp", "A.cs", "record A(int X) : IOBase(X);", True),
+        ("kotlin", "A.kt", "class A : B {\n    constructor() : super() {}\n}", True),
+        ("kotlin", "A.kt", "class A : B(), C { }", True),
+        ("kotlin", "A.kt", "class A : C { }", False),
+    ],
+)
+def test_a_class_that_extends_another_is_marked(language, path, source, expected):
+    assert _classes(language, source, path)["A"].extends_class is expected
+
+
+@pytest.mark.parametrize(
+    "nested",
+    ["private partial struct Cell { }", "private partial record Row(int X);",
+     "public partial interface IHook { }"],
+)
+def test_a_nested_partial_type_is_no_generated_member(nested):
+    source = f"""
+public partial class Store
+{{
+    private int _a;
+    private int _b;
+    private string _c;
+    private string _d;
+    {nested}
+    public int Sum() {{ return _a + _b; }}
+    public int Diff() {{ return _a - _b; }}
+    public string Join() {{ return _c + _d; }}
+    public string Pick() {{ return _c ?? _d; }}
+}}
+"""
+    assert _classes("csharp", source, "Store.cs")["Store"].lcom4 == 2
+
+
+def test_a_partial_class_with_a_partial_property_is_not_scored():
+    source = """
+public partial class Settings
+{
+    private int _a;
+    private int _b;
+    private string _c;
+    private string _d;
+    public partial string Title { get; set; }
+    public int Sum() { return _a + _b; }
+    public int Diff() { return _a - _b; }
+    public string Join() { return _c + _d; }
+    public string Pick() { return _c ?? _d; }
+    public string Label() { return Title; }
+}
+"""
+    settings = _classes("csharp", source, "Settings.cs")["Settings"]
+    assert settings.lcom4 == 1
+    assert settings.components == []
 INJECTED = {
     "java": (
         "Billing.java",

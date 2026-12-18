@@ -80,6 +80,14 @@ LowPriority = Literal[
     "above_bar_after",
 ]
 
+#: Reasons that say a function's size is inherent to its shape (one dispatch,
+#: one chain, a straight sequence, a flat run of checks): splitting it buys
+#: little however large it is, so among later items it ranks with the smallest.
+INHERENT_SHAPE: frozenset[str] = frozenset({"dispatch", "chain", "straight", "flat"})
+#: Reasons a function-size problem waits on its size alone: among later items
+#: they rank by that size.
+SIZE_WAITS: frozenset[str] = frozenset({"near_bar", "deep_block", "above_bar_after"})
+
 #: Why an item can wait, as the tier reason a surface shows beside it.
 LOW_PRIORITY_LABEL: dict[str, str] = {
     "dispatch": (
@@ -126,6 +134,9 @@ _ERROR_KINDS: dict[str, LowPriority] = {
     "unsafe_unwrap": "unwrap",
     "panic_macro": "unwrap",
 }
+#: Reasons a fix is one condition or one error site: among later items it ranks
+#: with the smallest, whatever the size of the function around it.
+LOCAL_FIX: frozenset[str] = frozenset({*_LOCAL_MARKERS.values(), *_ERROR_KINDS.values()})
 
 
 def dormant(facts: Mapping[str, Any]) -> bool:
@@ -566,12 +577,15 @@ __all__ = [
     "CHAIN_SHARE",
     "COST_PROOFS",
     "EXTREME_MAGNITUDE",
+    "INHERENT_SHAPE",
+    "LOCAL_FIX",
     "LOW_PRIORITY_LABEL",
     "MEASURED_CONFIRMATIONS",
     "SIZE_CCN",
     "SIZE_MARKERS",
     "SIZE_NESTING",
     "SIZE_NLOC",
+    "SIZE_WAITS",
     "STATIC_COSTS",
     "TANGLED_CCN",
     "TANGLED_NESTING",

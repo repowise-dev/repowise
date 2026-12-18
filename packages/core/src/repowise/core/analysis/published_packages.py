@@ -17,10 +17,14 @@ What counts as published, per ecosystem:
 
 - .NET: a project that opts into packing (``IsPackable``, ``PackageId``,
   ``GeneratePackageOnBuild``), or keeps a public-API baseline
-  (``PublicAPI.Shipped.txt``). A library project a CI workflow or root build
-  script runs ``dotnet pack`` on, by name or as a member of the solution it
-  names, ships too, unless it opts out (``IsPackable`` false, a test project,
-  an executable or web app, code that is not production).
+  (``PublicAPI.Shipped.txt``). A library project ships too when the
+  ``Directory.Build.props`` it inherits sets ``IsPackable`` true, when a CI
+  workflow or build script runs ``dotnet pack`` on it (by name or as a member
+  of the solution it names), when a Nuke or Cake build packs it, or when a
+  ``.nuspec`` names its package or assembly. Such a project is left out when
+  it opts out (``IsPackable`` false, also from ``Directory.Build.targets``), is
+  a test project, an executable or web app, a .NET tool or template pack, or
+  code that is not production.
 - Go: a module whose root package is importable, or that has no ``main``
   package at all; its non-``main`` packages outside ``internal/``.
 - Rust: a crate with a library target (``[lib]`` or ``src/lib.rs``) and no
@@ -29,7 +33,10 @@ What counts as published, per ecosystem:
   (``distributionManagement``, a release-signing or central-publishing plugin,
   an OSS release parent); a Gradle module that applies a publishing plugin,
   itself or through a convention plugin of the build (``buildSrc``,
-  ``build-logic``) that applies one.
+  ``build-logic``) that applies one. When the repository releases its Gradle
+  build (CI runs a publishing task, or its build logic signs or names a
+  release plugin), every production project of the root build that is no app
+  publishes, as the release may be set up by a plugin from elsewhere.
   A war, a Spring Boot or an ``application`` module is an app.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
@@ -44,12 +51,15 @@ What counts as published, per ecosystem:
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shlex
 import tomllib
+from collections import ChainMap
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -118,29 +128,54 @@ def dotnet_published(facts: BuildFacts) -> dict[str, str | None]:
     if index is None:
         return {}
     root = Path(index.repo_path)
-    packed = _ci_packed_projects(facts, root)
+    packed = _packed_projects(facts, index, root)
+    shared: dict[Path, Any] = {}
     out: dict[str, str | None] = {}
     for project in index.projects.values():
         rel = _relative(project.project_dir, root)
         if rel is None:
             continue
         name = project.published_id
-        if name is None and (
-            keeps_api_baseline(project.project_dir)
-            or (project.path.resolve() in packed and _packed_library(project, rel, root))
-        ):
+        if name is None and _ships(project, rel, root, packed, shared):
             name = project.assembly_name or project.path.stem
         out[rel] = name
     return out
 
 
-#: Where a repository's release is built: CI workflows and root build scripts.
+def _ships(project: Any, rel: str, root: Path, packed: frozenset[Path], shared: dict) -> bool:
+    """Whether *project*, silent about packing itself, ships a package all the same.
+
+    It keeps a public-API baseline, or it is packed (by a build, a ``.nuspec``,
+    or the ``IsPackable`` its ``Directory.Build.props`` sets) and is a library.
+    """
+    if keeps_api_baseline(project.project_dir):
+        return True
+    props = _shared_build_file(project, root, shared, _BUILD_PROPS)
+    properties = {**(props.properties if props is not None else {}), **project.properties}
+    opted_in = any(
+        properties.get(key, "").lower() == "true"
+        for key in ("ispackable", "generatepackageonbuild")
+    )
+    if not opted_in and project.path.resolve() not in packed:
+        return False
+    return _packed_library(project, rel, root, shared)
+
+
+#: Where a repository's release is built: CI workflows, root build scripts and
+#: the scripts and pipelines in a build folder.
 _CI_DIR = ".github/workflows"
 _ROOT_BUILD_FILES = re.compile(
-    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml|build\.(?:ps1|sh|cake))$",
+    r"^(?:azure-pipelines[\w.-]*\.ya?ml|\.gitlab-ci\.yml|appveyor\.yml"
+    r"|build[\w.-]*\.(?:ps1|sh|cake|cmd|bat))$",
     re.IGNORECASE,
 )
-_DOTNET_PACK = re.compile(r"\bdotnet\s+pack\b(.*)")
+#: Folders a build keeps its pipelines, scripts and build project in, read two levels deep.
+_BUILD_DIRS = ("build", "eng", "ci", ".azure", ".pipelines")
+_SCRIPT_SUFFIXES = frozenset({".yml", ".yaml", ".ps1", ".sh", ".cmd", ".bat", ".cake"})
+#: ``dotnet pack``, or a ``dotnet build`` that generates packages on the way.
+_DOTNET_PACK = re.compile(
+    r"\bdotnet\s+(?:pack\b|build\b(?=[^#\n]*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
+)
 #: A line that only talks about a command: a comment, one that prints it, or a
 #: workflow step's title (``- name: dotnet pack``).
 _NOT_RUN = re.compile(
@@ -152,6 +187,17 @@ _NOT_RUN = re.compile(
 _COMMAND_SEPARATOR = re.compile(r"(\"[^\"]*\"|'[^']*')|&&|\|\||[;|&]")
 #: A shell, PowerShell or cmd line continuation.
 _CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
+#: A workflow expression, which may hold spaces: ``${{ needs.version.outputs.v }}``.
+_EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
+#: A literal assignment in a script or pipeline: ``$sln = "All.sln"``,
+#: ``SLN=All.sln``, ``solution: All.sln``.
+_ASSIGNMENT = re.compile(
+    r"^[ \t]*(?:\$|set[ \t]+|export[ \t]+)?([A-Za-z_]\w*)[ \t]*[:=][ \t]*(.+?)[ \t]*$",
+    re.IGNORECASE,
+)
+_QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+#: A variable reference: ``${name}``, ``$(name)``, ``%name%``, ``$name``.
+_REFERENCE = re.compile(r"\$\{(\w+)\}|\$\((\w+)\)|%(\w+)%|\$(\w+)")
 #: ``dotnet pack`` options that take the next word as their value.
 _PACK_VALUE_OPTIONS = frozenset(
     {
@@ -183,22 +229,31 @@ _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
 _UNPACKED_SDKS = ("microsoft.net.sdk.web", "msbuild.sdk.systemweb", "microsoft.net.sdk.worker")
 
 
-def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
-    """The project files a CI workflow or root build script runs ``dotnet pack`` on.
+def _packed_projects(facts: BuildFacts, index: Any, root: Path) -> frozenset[Path]:
+    """The project files a build of the repository packs.
 
-    A command names a project, a solution (its member projects), or nothing,
-    which packs the solution at the repository root when there is exactly one.
-    Paths are read from the repository root; a path built from a variable
-    names nothing that can be checked, so it adds nothing.
+    A CI or build script's ``dotnet pack`` names a project, a solution (its
+    member projects), or nothing, which packs the solution at the repository
+    root when there is exactly one. Paths are read from the repository root; a
+    path built from a variable the script does not assign names nothing. A
+    Nuke or Cake build packs what its pack target names, and a ``.nuspec``
+    packs the project its id or assembly names.
     """
     out: set[Path] = set()
     for arguments in ci_command_arguments(root, _DOTNET_PACK):
         out |= _pack_target_projects(_pack_target(arguments), root)
+    out |= _build_code_packed(root)
+    names = _nuspec_names(facts)
+    out |= {
+        project.path.resolve()
+        for project in index.projects.values()
+        if (project.assembly_name or project.path.stem).casefold() in names
+    }
     return frozenset(out)
 
 
 def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
-    """What follows *command* on each line of a CI workflow or root build script that runs it.
+    """What follows *command* on each line of a CI workflow or build script that runs it.
 
     *command* captures the rest of the line in its first group
     (``\\bdotnet\\s+pack\\b(.*)``). Line continuations are joined first. A
@@ -206,13 +261,51 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     title is not a run, judged only within the command the match belongs to:
     ``echo building && dotnet pack`` runs it. Each command on a line is read
     on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``.
+    A variable the same file assigns
+    a literal (``$sln = "All.sln"``) is replaced by the value it last held above
+    the command, else by its last value in the file (a function defined above
+    the assignment). A workflow expression (``${{ ... }}``) is kept as one word.
+    Ceiling: a value computed at run time, or assigned in another file, stays unknown.
     """
     for text in _build_scripts(root):
-        for line in _CONTINUATION.sub(" ", text).splitlines():
-            for segment in _commands(line):
+        lines = _CONTINUATION.sub(" ", text).splitlines()
+        assignments = [_literal_assignment(line) for line in lines]
+        # The last assignment decides, a computed one (None) included.
+        later = {a[0]: a[1] for a in assignments if a is not None}
+        held: dict[str, str | None] = {}
+        for line, assignment in zip(lines, assignments, strict=True):
+            if assignment is not None:
+                held[assignment[0]] = assignment[1]
+            # An expression may hold ``&&`` or ``||``: make it one word first.
+            for segment in _commands(_EXPRESSION.sub("{{expression}}", line)):
                 match = command.search(segment)
-                if match is not None and not _NOT_RUN.search(segment[: match.start()]):
-                    yield match.group(1)
+                if match is None or _NOT_RUN.search(segment[: match.start()]):
+                    continue
+                yield _bind(match.group(1), ChainMap(held, later))
+
+
+def _literal_assignment(line: str) -> tuple[str, str | None] | None:
+    """``(name, value)`` when *line* assigns a variable, else None.
+
+    The value is None when it is not one literal word (``$(choose)``), so a
+    later reference does not bind to an older literal.
+    """
+    match = _ASSIGNMENT.match(line)
+    if match is None:
+        return None
+    quoted = _QUOTED.findall(match.group(2))
+    word = (quoted[-1][0] or quoted[-1][1]) if quoted else match.group(2)
+    if not word or re.search(r"[\s$%]", word):
+        return match.group(1).casefold(), None
+    return match.group(1).casefold(), word
+
+
+def _bind(arguments: str, variables: Mapping[str, str | None]) -> str:
+    def value(match: re.Match[str]) -> str:
+        name = next(group for group in match.groups() if group)
+        return variables.get(name.casefold()) or match.group(0)
+
+    return _REFERENCE.sub(value, arguments)
 
 
 def _commands(line: str) -> list[str]:
@@ -226,15 +319,31 @@ def _commands(line: str) -> list[str]:
 
 
 def _build_scripts(root: Path) -> Iterator[str]:
-    """The text of each CI workflow and root build script."""
+    """The text of each CI workflow, root build script and build-folder script."""
     workflows = root / _CI_DIR
     paths = [p for p in _listdir(workflows) if p.suffix in (".yml", ".yaml")]
     paths += [p for p in _listdir(root) if _ROOT_BUILD_FILES.match(p.name)]
+    paths += [p for p in _build_dir_files(root) if p.suffix.lower() in _SCRIPT_SUFFIXES]
     for path in paths:
-        try:
-            yield path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        yield _read(path)
+
+
+def _build_dir_files(root: Path) -> list[Path]:
+    """The files in each of :data:`_BUILD_DIRS` and its direct subfolders."""
+    out: list[Path] = []
+    for name in _BUILD_DIRS:
+        folder = root / name
+        out += _listdir(folder)
+        for sub in _subdirs(folder):
+            out += _listdir(sub)
+    return out
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _listdir(folder: Path) -> list[Path]:
@@ -242,6 +351,139 @@ def _listdir(folder: Path) -> list[Path]:
         return [p for p in folder.iterdir() if p.is_file()]
     except OSError:
         return []
+
+
+def _subdirs(folder: Path) -> list[Path]:
+    try:
+        return [p for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return []
+
+
+#: A Nuke build that takes the packing component, which packs the build's solution.
+_NUKE_PACK = re.compile(r"\bclass\s+\w+\s*:[^{;]*\bIPack\b")
+_NUKE_BUILD = re.compile(r"\bNukeBuild\b")
+#: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
+_BUILD_TARGET = re.compile(r"^\s*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
+#: A ``DotNet*`` call other than a pack: ``DotNetBuild(``, ``DotNetTest(``.
+_OTHER_DOTNET_CALL = re.compile(r"\bDotNet(?!(?:Core)?Pack\b)\w+\s*\(")
+#: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
+_CODE_PACK = re.compile(r"\bDotNet(?:Core)?Pack\s*\(")
+#: A C# string literal holding a relative path (``"./src/Lib"``) or a project or solution file.
+_PATH_LITERAL = re.compile(
+    r"\"((?:\.{1,2}[/\\])*[\w-][\w.-]*[/\\][\w./\\-]*|[\w.-]+\.(?:sln|slnx|csproj|vbproj|fsproj))\""
+)
+_NUKE_PARAMETERS = ".nuke/parameters.json"
+
+
+def _build_code_packed(root: Path) -> set[Path]:
+    """The project files a Nuke or Cake build packs.
+
+    A target that calls ``DotNetPack`` packs the projects, solutions and project
+    folders its string literals name; a build that takes Nuke's ``IPack``
+    packs its solution. Ceiling: a pack target that names its project only
+    through a variable assigned elsewhere packs nothing that can be checked.
+    """
+    out: set[Path] = set()
+    nuke_packs = False
+    for path in _listdir(root) + _build_dir_files(root):
+        if path.suffix.lower() in (".cs", ".cake"):
+            text = _read(path)
+            out |= _named_by_pack_targets(text, root)
+            nuke_packs = nuke_packs or (
+                _NUKE_BUILD.search(text) is not None and _NUKE_PACK.search(text) is not None
+            )
+    if nuke_packs:
+        out |= _pack_target_projects(_nuke_solution(root), root)
+    return out
+
+
+def _named_by_pack_targets(text: str, root: Path) -> set[Path]:
+    """The project files the string literals of each pack target in *text* name.
+
+    Literals inside another ``DotNet*`` call of the target (``DotNetBuild``,
+    ``DotNetTest``) name what that call builds, not what is packed.
+    """
+    return {
+        project
+        for target in _BUILD_TARGET.split(text)
+        if _CODE_PACK.search(target)
+        for literal in _PATH_LITERAL.findall(_without_other_calls(target))
+        for project in _pack_target_projects(literal, root)
+    }
+
+
+def _without_other_calls(target: str) -> str:
+    """*target* with the argument text of each non-pack ``DotNet*`` call cut out."""
+    kept, start = [], 0
+    for call in _OTHER_DOTNET_CALL.finditer(target):
+        if call.start() < start:
+            continue
+        kept.append(target[start : call.end()])
+        start = _closing_paren(target, call.end())
+    return "".join(kept) + target[start:]
+
+
+def _closing_paren(text: str, start: int) -> int:
+    """The index just past the parenthesis closing the one before *start*."""
+    depth = 1
+    for end in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[end], 0)
+        if depth == 0:
+            return end + 1
+    return len(text)
+
+
+def _nuke_solution(root: Path) -> str | None:
+    """The solution a Nuke build names in ``.nuke/parameters.json``, or None."""
+    try:
+        solution = json.loads(_read(root / _NUKE_PARAMETERS) or "{}").get("Solution")
+    except (ValueError, AttributeError):
+        return None
+    return solution if isinstance(solution, str) and solution else None
+
+
+_NUSPEC_ID = re.compile(r"<id>\s*([^<\s]+)\s*</id>", re.IGNORECASE)
+_NUSPEC_FILE = re.compile(r"<file\b[^>]*>", re.IGNORECASE)
+_NUSPEC_ATTRIBUTE = re.compile(r"\b(src|target)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
+#: A tool or template package: what it ships is a program or project templates, not an API.
+_NUSPEC_NOT_LIBRARY = re.compile(
+    r"<packageType\b[^>]*\bname\s*=\s*[\"'](?:DotnetTool|Template)[\"']", re.IGNORECASE
+)
+
+
+#: Where a ``.nuspec`` is a fixture or an example, not the repository's package.
+_NOT_SHIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored"})
+
+
+def _nuspec_names(facts: BuildFacts) -> set[str]:
+    """The package ids and library assembly names the repository's ``.nuspec`` files ship, casefolded."""
+    from repowise.core.code_origin import path_origin
+
+    names: set[str] = set()
+    for rel_dir, files in facts.tree.items():
+        if path_origin(_join(rel_dir, "x.cs")) in _NOT_SHIPPED_ORIGINS:
+            continue
+        for name in files:
+            if name.lower().endswith(".nuspec"):
+                names |= _nuspec_ships(name[: -len(".nuspec")], facts.read(rel_dir, name) or "")
+    return names
+
+
+def _nuspec_ships(stem: str, text: str) -> set[str]:
+    """What one nuspec ships: its id, its file name, and the assemblies it puts in ``lib/`` or ``ref/``."""
+    if _NUSPEC_NOT_LIBRARY.search(text):
+        return set()
+    names = {stem.casefold(), *(found.casefold() for found in _NUSPEC_ID.findall(text))}
+    for element in _NUSPEC_FILE.findall(text):
+        attributes = {
+            k.lower(): (double or single).replace("\\", "/")
+            for k, double, single in _NUSPEC_ATTRIBUTE.findall(element)
+        }
+        source, target = attributes.get("src", ""), attributes.get("target", "lib")
+        if source.lower().endswith(".dll") and target.lower().startswith(("lib", "ref")):
+            names.add(PurePosixPath(source).stem.casefold())
+    return names
 
 
 def _pack_target(arguments: str) -> str | None:
@@ -272,18 +514,22 @@ def _pack_target_projects(target: str | None, root: Path) -> set[Path]:
     if target is None:
         solutions = [p for p in _listdir(root) if p.suffix.lower() in _SOLUTION_SUFFIXES]
         return _solution_projects(solutions[0]) if len(solutions) == 1 else set()
-    path = (root / target.replace("\\", "/")).resolve()
-    if path.is_dir():
-        # ``dotnet pack src/Lib`` packs the one project or solution in that folder.
-        inside = [
-            p for p in _listdir(path) if p.suffix.lower() in _PROJECT_SUFFIXES + _SOLUTION_SUFFIXES
-        ]
-        path = inside[0] if len(inside) == 1 else path
+    path = _folder_build_file((root / target.replace("\\", "/")).resolve())
     if path.suffix.lower() in _PROJECT_SUFFIXES:
         return {path} if path.is_file() else set()
     if path.suffix.lower() in _SOLUTION_SUFFIXES:
         return _solution_projects(path)
     return set()
+
+
+def _folder_build_file(path: Path) -> Path:
+    """``dotnet pack src/Lib`` packs the one project or solution in that folder."""
+    if not path.is_dir():
+        return path
+    inside = [
+        p for p in _listdir(path) if p.suffix.lower() in _PROJECT_SUFFIXES + _SOLUTION_SUFFIXES
+    ]
+    return inside[0] if len(inside) == 1 else path
 
 
 def _solution_projects(solution: Path) -> set[Path]:
@@ -301,15 +547,28 @@ def _solution_projects(solution: Path) -> set[Path]:
     }
 
 
-def _packable(project: Any, root: Path) -> bool:
-    """Whether *project*, with the nearest ``Directory.Build.props`` it inherits, packs a library.
+_BUILD_PROPS = "Directory.Build.props"
+_BUILD_TARGETS = "Directory.Build.targets"
 
-    Its own literal ``IsPackable`` and ``OutputType`` win over the shared file's.
+
+def _shared_build_file(project: Any, root: Path, cache: dict, name: str) -> Any:
+    """The nearest *name* (``Directory.Build.props``) above *project*, parsed once per *cache*."""
+    from repowise.core.ingestion.resolvers.dotnet.msbuild import _shared_props
+
+    return _shared_props(project, root, cache, name)
+
+
+def _packable(project: Any, root: Path, cache: dict) -> bool:
+    """Whether *project*, with the shared build files it inherits, packs a library.
+
+    Its own literal ``IsPackable`` and ``OutputType`` win over the nearest
+    ``Directory.Build.props``. The nearest ``Directory.Build.targets`` is read
+    after the project, so its ``IsPackable`` false wins over both.
     """
-    from repowise.core.ingestion.resolvers.dotnet.msbuild import _nearest_above, parse_csproj
-
-    shared_path = _nearest_above(project.project_dir, root, "Directory.Build.props")
-    shared = parse_csproj(shared_path) if shared_path is not None else None
+    targets = _shared_build_file(project, root, cache, _BUILD_TARGETS)
+    if targets is not None and targets.is_packable is False:
+        return False
+    shared = _shared_build_file(project, root, cache, _BUILD_PROPS)
     packable = project.is_packable
     if packable is None and shared is not None:
         packable = shared.is_packable
@@ -322,14 +581,19 @@ def _packable(project: Any, root: Path) -> bool:
 _SLNX_PROJECT = re.compile(r"<Project\b[^>]*?\bPath\s*=\s*\"([^\"]+\.(?:cs|vb|fs)proj)\"")
 
 
-def _packed_library(project: Any, rel: str, root: Path) -> bool:
-    """Whether a packed *project* ships a library: not opted out, a test, an app or non-production."""
+def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
+    """Whether a packed *project* ships a library.
+
+    Not when it opts out, or is a test, an app, a .NET tool, a template pack
+    or code that is not production.
+    """
     from repowise.core.code_origin import unscored_origin
     from repowise.core.dotnet_test_projects import is_test_project_csproj
 
-    if project.is_test_project or not _packable(project, root):
+    if project.is_test_project or not _packable(project, root, cache):
         return False
-    if project.sdk.lower().startswith(_UNPACKED_SDKS):
+    shared = _shared_build_file(project, root, cache, _BUILD_PROPS)
+    if project.sdk.lower().startswith(_UNPACKED_SDKS) or _tool_or_template(project, shared):
         return False
     try:
         if is_test_project_csproj(project.path.read_text(encoding="utf-8-sig", errors="replace")):
@@ -338,6 +602,18 @@ def _packed_library(project: Any, rel: str, root: Path) -> bool:
         return False
     file = f"{rel}/{project.path.name}" if rel else project.path.name
     return unscored_origin(file, root) == "production"
+
+
+def _tool_or_template(project: Any, shared: Any) -> bool:
+    """A ``PackAsTool`` project ships a program and a ``Template`` package ships project templates.
+
+    Read from the project, else from the *shared* ``Directory.Build.props`` it inherits.
+    """
+    properties = {**(shared.properties if shared is not None else {}), **project.properties}
+    return (
+        properties.get("packastool", "").lower() == "true"
+        or "template" in properties.get("packagetype", "").lower()
+    )
 
 
 def _join(rel_dir: str, child: str) -> str:
@@ -543,7 +819,19 @@ _MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.ski
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
-_GRADLE_APPS = frozenset({"application", "war", "org.springframework.boot", "com.android.application"})
+_GRADLE_APPS = frozenset(
+    {
+        "application",
+        "war",
+        "org.springframework.boot",
+        # Spring Boot applied by version catalog alias (``alias(libs.plugins.spring.boot)``).
+        "spring.boot",
+        "spring-boot",
+        "com.android.application",
+        "android.application",
+        "android-application",
+    }
+)
 #: A module the repository deploys, which no other module depends on: a war or
 #: ear a server runs, or a runnable application its build packages.
 _MAVEN_RUNS_RE = re.compile(
@@ -551,7 +839,30 @@ _MAVEN_RUNS_RE = re.compile(
     r"<artifactId>\s*(?:spring-boot|quarkus)-maven-plugin\s*</artifactId>"
 )
 _POM_MANAGED_PLUGINS_RE = re.compile(r"<pluginManagement>.*?</pluginManagement>", re.DOTALL)
-_GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {"io.quarkus"}
+_GRADLE_DEPLOYED = _GRADLE_APPS | _MAVEN_DEPLOYED_PACKAGING | {
+    "io.quarkus",
+    "io.micronaut.application",
+    "com.google.cloud.tools.jib",
+    "io.ktor.plugin",
+}
+#: A module whose own script names the class it runs, or builds a Spring Boot jar.
+_GRADLE_RUNNABLE_RE = re.compile(r"\bmainClass\b|\bbootJar\b")
+#: Plugins that stage, sign or upload a release to a public repository, as a
+#: build script names them: by plugin id, by artifact coordinate or by version
+#: catalog alias, compared with every separator read as a dot
+#: (``io.github.gradle-nexus:publish-plugin``, ``libs.io.github.gradle.nexus.publish.plugin``).
+_GRADLE_RELEASE_TOKENS = ("nexus.publish", "vanniktech", "jreleaser", "nmcp", "nexus.staging")
+#: A URL, read past so a repository host (``https://nexus-staging.example``) names no plugin.
+_URL_RE = re.compile(r"\w+://\S+")
+_GRADLE_SEPARATOR_RE = re.compile(r"[-:_]")
+_GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
+#: A Gradle run in CI: the wrapper or ``gradle`` as a command word, then its
+#: tasks and options (not ``uses: gradle/actions/...`` or ``~/.gradle``).
+_GRADLE_RUN = re.compile(r"(?:^|[\s(])(?:\./)?gradlew?(?:\.bat)?(?=\s|$)(.*)")
+#: Options whose next word is a task Gradle leaves out.
+_GRADLE_EXCLUDE_OPTIONS = frozenset({"-x", "--exclude-task"})
+#: Options that run nothing, or run another build than the root one.
+_GRADLE_NO_RELEASE_OPTIONS = frozenset({"-m", "--dry-run", "-p", "--project-dir", "-b", "--build-file"})
 
 
 @dataclass(frozen=True)
@@ -623,19 +934,48 @@ _JVM_SOURCE_DIRS = ("src/main/java", "src/main/kotlin", "src/main/groovy")
 _JVM_SOURCE_SUFFIXES = (".java", ".kt", ".groovy")
 
 
-def _gradle(facts: BuildFacts, rel_dir: str, conventions: Mapping[str, frozenset[str]]) -> _Build:
-    from repowise.core.ingestion.resolvers.jvm_gradle import detect_gradle_plugins
+def _gradle(
+    facts: BuildFacts, rel_dir: str, scripts: frozenset[str], conventions: Mapping[str, frozenset[str]]
+) -> _Build:
+    from repowise.core.ingestion.resolvers.jvm_gradle import (
+        plugins_in_script,
+        strip_gradle_comments,
+    )
 
-    root = Path(facts.repo_root or ".")
-    declared = detect_gradle_plugins(root / rel_dir)
+    texts = [facts.read(rel_dir, s) or "" for s in scripts]
+    declared = frozenset().union(*(plugins_in_script(text) for text in texts))
     plugins = _with_conventions(declared, conventions)
+    runnable = any(_GRADLE_RUNNABLE_RE.search(strip_gradle_comments(text)) for text in texts)
+    custom = scripts - _GRADLE_BUILD_FILES
+    name = _GRADLE_SCRIPT_PLUGIN_RE.sub(r"\1", next(iter(custom))) if custom else PurePosixPath(rel_dir).name
     return _Build(
-        name=PurePosixPath(rel_dir).name or root.name,
+        name=name or Path(facts.repo_root or ".").name,
         deploys=_gradle_publishes(declared),
         app=bool(plugins & _GRADLE_APPS),
-        deployed=bool(plugins & _GRADLE_DEPLOYED),
+        deployed=runnable or bool(plugins & _GRADLE_DEPLOYED),
         publishes_itself=_gradle_publishes(plugins),
     )
+
+
+def _gradle_scripts(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> frozenset[str]:
+    """The build script of the Gradle project in *rel_dir*, or nothing when it holds none.
+
+    ``build.gradle(.kts)``, or a project's own script named for it
+    (``web/spring-security-web.gradle``, which settings points at with
+    ``buildFileName``): the one Gradle script of a folder that holds ``src/``
+    and no settings file.
+    """
+    standard = names & _GRADLE_BUILD_FILES
+    if standard:
+        return standard
+    scripts = [n for n in names if n.endswith(_GRADLE_SCRIPT_SUFFIXES)]
+    if (
+        len(scripts) == 1
+        and not any(n.startswith("settings.gradle") for n in names)
+        and _join(rel_dir, "src") in facts.tree
+    ):
+        return frozenset(scripts)
+    return frozenset()
 
 
 def _gradle_publishes(plugins: frozenset[str]) -> bool:
@@ -757,16 +1097,115 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
 def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
-    gradle_dirs = [d for d, names in facts.tree.items() if d not in poms and names & _GRADLE_BUILD_FILES]
+    scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
+    gradle_dirs = {d: found for d, found in scripts.items() if found}
     conventions = _gradle_conventions(facts) if gradle_dirs else {}
-    gradle = {d: _gradle(facts, d, conventions) for d in gradle_dirs}
+    gradle = {d: _gradle(facts, d, found, conventions) for d, found in gradle_dirs.items()}
     return gradle, poms
 
 
 def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
     gradle, poms = _jvm_builds(facts)
-    return {**_publishing(gradle), **_publishing(poms)}
+    published = _publishing(gradle)
+    if gradle and _gradle_build_releases(facts):
+        published |= _released_modules(facts, gradle)
+    return {**published, **_publishing(poms)}
+
+
+def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:
+    """The modules of a Gradle build that releases, where none of their own
+    scripts says so: every project of the root build that is no app, no
+    deployed module, and production code by its origin. The root project
+    counts only when it is the build's one project.
+
+    The release may be set up where the repository cannot show it (a plugin
+    published from another repository applies ``maven-publish``), so the
+    repository-level evidence of :func:`_gradle_build_releases` stands in for
+    each module's. A project under a settings file of its own (an included
+    build, a test fixture) or under ``buildSrc`` is another build. Ceiling:
+    only the root build is judged; a nested build is left to its own scripts.
+    """
+    # Deferred: code_origin reads the language registry, which imports analysis.
+    from repowise.core.code_origin import path_origin
+
+    settings = {d: d for d, names in facts.tree.items() if any(n.startswith("settings.gradle") for n in names)}
+    projects = [d for d in gradle if _innermost(d, settings) == "" and "buildSrc" not in PurePosixPath(d).parts]
+    return {
+        d: gradle[d].name
+        for d in projects
+        # The root project of a multi-project build only aggregates the others.
+        if (d or len(projects) == 1)
+        and not (gradle[d].app or gradle[d].deployed)
+        and path_origin(_join(d, "Module")) == "production"
+    }
+
+
+def _gradle_build_releases(facts: BuildFacts) -> bool:
+    """Whether the repository releases its whole Gradle build to a public repository.
+
+    Either a CI workflow (or a root script :data:`_ROOT_BUILD_FILES` lists)
+    runs a build-wide publishing task (``./gradlew publishToSonatype``; not one
+    that installs locally, one it excludes with ``-x``, a dry run, a run of
+    another build (``-p tools``), or one scoped to a single project,
+    ``:client:publish``, which is that project's own business),
+    or the build logic applies ``signing`` or names a plugin that stages or
+    uploads a release (:data:`_GRADLE_RELEASE_TOKENS`). Build logic is the root
+    build script, ``buildSrc`` and any build the root settings file composes in
+    with ``includeBuild`` (``build-logic``), never a module's own script: one app signing its jar
+    says nothing about its siblings.
+    """
+    root = Path(facts.repo_root or ".")
+    if any(_publish_task(arguments) for arguments in ci_command_arguments(root, _GRADLE_RUN)):
+        return True
+    logic = _build_logic_roots(facts)
+    return any(
+        _names_release(facts, d, names)
+        for d, names in facts.tree.items()
+        if _build_logic(d) and (d == "" or _innermost(d, logic) is not None)
+    )
+
+
+def _build_logic_roots(facts: BuildFacts) -> dict[str, str]:
+    """``buildSrc`` and every build the root settings file composes in with ``includeBuild``."""
+    from repowise.core.ingestion.resolvers.jvm_gradle import included_builds
+
+    text = "".join(facts.read("", n) or "" for n in ("settings.gradle", "settings.gradle.kts"))
+    roots = [posixpath.normpath(d.removeprefix("./")) for d in included_builds(text)] + ["buildSrc"]
+    return {d: d for d in roots if d in facts.tree}
+
+
+def _publish_task(arguments: str) -> bool:
+    """Whether a Gradle command line runs a build-wide publishing task of the root build."""
+    words = arguments.partition(" #")[0].split()
+    if _GRADLE_NO_RELEASE_OPTIONS.intersection(words):
+        return False
+    excluded = {word for before, word in pairwise(words) if before in _GRADLE_EXCLUDE_OPTIONS}
+    return any(
+        # ``publishToSonatype``, or a repository plugin's own (``artifactoryPublish``).
+        (word.startswith("publish") or word.endswith("Publish"))
+        and word not in excluded
+        # A ``:client:publish`` task is that project's own; its script says whether it ships.
+        and ":" not in word
+        and not word.endswith(("MavenLocal", "MavenLocalRepository"))
+        for word in words
+    )
+
+
+def _names_release(facts: BuildFacts, rel_dir: str, names: frozenset[str]) -> bool:
+    from repowise.core.ingestion.resolvers.jvm_gradle import (
+        plugins_in_script,
+        strip_gradle_comments,
+    )
+
+    for name in names:
+        text = facts.read(rel_dir, name) if name.endswith(_GRADLE_SCRIPT_SUFFIXES) else None
+        if not text:
+            continue
+        code = _GRADLE_SEPARATOR_RE.sub(".", _URL_RE.sub("", strip_gradle_comments(text))).lower()
+        if any(token in code for token in _GRADLE_RELEASE_TOKENS) or "signing" in plugins_in_script(text):
+            return True
+    return False
 
 
 def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
