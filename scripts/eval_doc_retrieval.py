@@ -3,6 +3,8 @@
     uv run python scripts/eval_doc_retrieval.py --repo .
 
 Use a clean checkout with an existing mock index and a mock/keyless embedder.
+An index built with `init --no-prose --embedder mock` names no provider, so set
+REPOWISE_PROVIDER=mock for the run.
 Synthesis records local costs under .repowise/ even with mock. A real provider
 could incur charges, so this baseline only runs with mock. No score gates CI.
 
