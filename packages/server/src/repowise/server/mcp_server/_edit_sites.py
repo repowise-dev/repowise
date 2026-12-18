@@ -68,6 +68,9 @@ SMALL_SET_LINES = 20
 # to those holding the name; past it the set is reported incomplete rather
 # than read without bound.
 MAX_FILES = 1000
+# Ceiling on files the unscanned-name check reads; past it the holders it
+# did not read are counted in a reason rather than read without bound.
+_MAX_UNSCANNED_FILES = 100
 # Ceiling on files the importer walk collects from the index (nothing is read).
 MAX_IMPORTERS = 5000
 # Share of the response budget one edit set may fill; the card keeps the rest.
@@ -1758,7 +1761,11 @@ def _defines_own(lines: list[str], name: str) -> bool:
     Such a file's uses are that symbol's, not this one's (a mirrored
     constant, another package's class of the same name), so it is no
     evidence of a missed site. A declaration keyword, a typed method
-    header, or a plain assignment of the name counts.
+    header, or a plain assignment of the name counts. An assignment only
+    counts outside any open bracket: ``name=name`` inside an open call is
+    a keyword argument, which is a use, so bracket depth is tracked (a
+    plain count, as for import statements) and the line must open at
+    depth zero.
     """
     esc = re.escape(name)
     own = re.compile(
@@ -1768,37 +1775,54 @@ def _defines_own(lines: list[str], name: str) -> bool:
         rf"|(?:class|interface|enum|struct|trait|protocol|record|object|type)\s+{esc}\b"
         rf"|(?:const|let|var|val)\s+{esc}\b"
         rf"|(?!(?:return|if|while|for|new|throw|yield|await|case)\b)[\w<>\[\].?]+\s+{esc}"
-        rf"\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?[{{;]"
-        rf"|{esc}\s*(?::[^=]+)?=(?!=))"
+        rf"\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?[{{;])"
     )
-    return any(own.match(t) for t in lines)
+    assign = re.compile(rf"^\s*{esc}\s*(?::[^=]+)?=(?!=)")
+    depth = 0
+    for text in lines:
+        if own.match(text) or (depth == 0 and assign.match(text)):
+            return True
+        depth = max(
+            0, depth + sum(text.count(c) for c in "({[") - sum(text.count(c) for c in ")}]")
+        )
+    return False
 
 
 def _unscanned_hits(
     root: Path, name: str, candidates: list[str], member_exts: frozenset[str] | None
 ) -> tuple[str | None, list[str], int]:
     """``(first same-family file, other files, unverified rest)`` among
-    *candidates* that name *name* as a word and define no symbol of it.
+    *candidates* that name *name* as a word.
 
     *member_exts* is the member's language-family extensions, or ``None``
-    for a symbol that is not a member. Reading stops once three other
-    files are named and the member file is found; the rest are only
-    known to hold the name as text, and are counted, not read.
+    for a symbol that is not a member. A same-family file naming a member
+    is reported even when it defines its own symbol of the name: it may
+    still reach the target through an untyped receiver, so the same-name
+    carve-out applies only outside the family (and to non-members).
+    Same-family files are read first, so the member answer is settled
+    before other languages spend the read ceiling; reading stops once
+    three other files are named or ``_MAX_UNSCANNED_FILES`` files have
+    been read. The rest are only known to hold the name as text, and are
+    counted, not read.
     """
     word = _word(name)
+    if member_exts is not None:
+        candidates = sorted(
+            candidates, key=lambda rel: PurePosixPath(rel).suffix not in member_exts
+        )
     member_hit: str | None = None
     others: list[str] = []
     for i, rel in enumerate(candidates):
-        if len(others) >= 3 and (member_hit is not None or member_exts is None):
+        if len(others) >= 3 or i >= _MAX_UNSCANNED_FILES:
             return member_hit, others, len(candidates) - i
         lines = _read_lines(root, rel)
         if lines is not None and not any(word.search(t) for t in lines):
             continue
-        if lines is not None and _defines_own(lines, name):
-            continue
         if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
             # The first such file is enough to say why, and keeps the reason short.
             member_hit = member_hit or rel
+        elif lines is not None and _defines_own(lines, name):
+            continue
         else:
             others.append(rel)
     return member_hit, others, 0
@@ -1821,7 +1845,8 @@ def _unscanned_reasons(
     the name, outside the scan, that names it as a word may hold another
     site, whatever its language. Documents are left out: naming it there
     is the wider ``doc`` kind, and release notes record history. A file
-    defining its own symbol of the name is left out too.
+    defining its own symbol of the name is left out too, except a
+    same-family file naming a member, which may still call the target's.
     """
     member = node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1
     exts = REGISTRY.extensions_for(_language_family(language)) if member else ()
@@ -1843,6 +1868,10 @@ def _unscanned_reasons(
         if more:
             reason += f" and {more} more unscanned files hold the name"
         reasons.append(reason)
+    elif more:
+        # The read ceiling stopped the check before these could be
+        # cleared, so the set cannot answer complete on their account.
+        reasons.append(f"{more} more unscanned files hold the name")
     return reasons
 
 

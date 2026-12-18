@@ -2766,3 +2766,86 @@ async def test_an_unscanned_longer_word_stays_complete(session, repo_id, tmp_pat
     out = await reference_edit_set(session, repo_id, tmp_path, node)
 
     assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_member_named_by_a_same_name_definer_is_never_complete(session, repo_id, tmp_path):
+    """A same-family file defining its own ``fetch_rows`` may still call the
+    target's through an untyped receiver, so the member check reports it:
+    the same-name carve-out is for symbols that are not members."""
+    node = await _seed_method(session, repo_id, tmp_path, "fetch_rows_total = 0\n")
+    _write_outside(
+        tmp_path,
+        {
+            "other/cache.py": (
+                "class Cache:\n"
+                "    def fetch_rows(self):\n"
+                "        return []\n"
+                "\n"
+                "def load(store):\n"
+                "    return store.fetch_rows()\n"
+            ),
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert "member: an unscanned file names it: other/cache.py" in out["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_a_keyword_argument_line_is_not_a_definition(session, repo_id, tmp_path):
+    """``backend_of=backend_of`` inside a multi-line call is a use passed as a
+    keyword argument, not the file defining its own ``backend_of``."""
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(
+        tmp_path,
+        {
+            "app/wiring.py": (
+                "def wire(backend_of):\n"
+                "    return build(\n"
+                "        backend_of=backend_of,\n"
+                "    )\n"
+            ),
+            "app/wiring_last.py": (
+                "def wire(backend_of):\n"
+                "    return build(\n"
+                "        backend_of=backend_of\n"
+                "    )\n"
+            ),
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert "an unscanned file names it: app/wiring.py, app/wiring_last.py" in out["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_the_unscanned_check_reads_a_bounded_number_of_files(
+    session, repo_id, tmp_path, monkeypatch
+):
+    """A common member name held as a substring by many files must not make
+    the check read every one; the unread rest break completeness instead."""
+    node = await _seed_method(session, repo_id, tmp_path, "fetch_rows_total = 0\n")
+    _write_outside(
+        tmp_path,
+        {f"bulk/f{i:03d}.json": '{"fetch_rows_total": 0}\n' for i in range(150)},
+    )
+    bulk_reads: list[str] = []
+    read_lines = _edit_sites._read_lines
+
+    def counting(root, rel):
+        if rel.startswith("bulk/"):
+            bulk_reads.append(rel)
+        return read_lines(root, rel)
+
+    monkeypatch.setattr(_edit_sites, "_read_lines", counting)
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert any("more unscanned files hold the name" in r for r in out["reasons"])
+    assert len(bulk_reads) <= 100
