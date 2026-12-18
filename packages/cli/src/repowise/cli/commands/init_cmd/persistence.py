@@ -238,7 +238,10 @@ async def persist_result(
     from repowise.core.pipeline.progress import substep
 
     repair_prune = PRUNE_REFUSED_AT in load_state(repo_path)
-    if repair_prune and getattr(result, "git_summary", None) is None:
+    # A folder with no commit has no Git index to wait for; its traversal is
+    # the authoritative rewrite on its own.
+    repair_head = get_head_commit(repo_path) if repair_prune else None
+    if repair_head and getattr(result, "git_summary", None) is None:
         raise RuntimeError("Cannot reconcile the refused prune without a successful Git index")
 
     # When a ResumeController persisted the INDEX phase incrementally during

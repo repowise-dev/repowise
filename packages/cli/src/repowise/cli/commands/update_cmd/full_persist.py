@@ -537,12 +537,13 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         await ctx.engine.dispose()
     await save_graph_snapshot(ctx)
     await publish_index_persistence(ctx.repo_id, Path(ctx.repo_path))
-    if retry_head is not None:
+    if ctx.retry_prune:
         try:
             async with get_session(sf) as session:
                 ctx.session = session
                 await record_generation_job(ctx)
-                await stamp_retried_update(session, ctx.repo_id, retry_head)
+                if retry_head is not None:
+                    await stamp_retried_update(session, ctx.repo_id, retry_head)
         finally:
             await ctx.engine.dispose()
     return ctx.total_pages

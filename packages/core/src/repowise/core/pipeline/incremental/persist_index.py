@@ -887,10 +887,9 @@ def retry_update_head(ctx: IncrementalPersist) -> str | None:
         return None
     from repowise.core.workspace.update.state import get_head_commit
 
-    head = get_head_commit(Path(ctx.repo_path))
-    if not head:
-        raise PruneHoldError(["Resolve retry HEAD"])
-    return head
+    # A folder with no commit (content-synced) has no head to stamp. Raising
+    # here would leave its hold with no way to clear.
+    return get_head_commit(Path(ctx.repo_path))
 
 
 async def open_update_repository(ctx: IncrementalPersist, session: Any, name: str) -> Any:
