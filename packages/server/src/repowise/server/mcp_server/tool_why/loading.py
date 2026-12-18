@@ -259,7 +259,8 @@ async def _label_removed_adrs(session: Any, result: dict[str, Any], records: lis
 
     def visit(value: object) -> None:
         if isinstance(value, dict):
-            label = notes.get(value.get("id")) if "title" in value else None
+            did = value.get("id")
+            label = notes.get(did) if isinstance(did, str) and "title" in value else None
             if label:
                 value["removed"] = label
                 if isinstance(value.get("decision"), str):

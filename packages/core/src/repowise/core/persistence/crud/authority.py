@@ -1355,6 +1355,8 @@ async def deprecation_notes(session: AsyncSession, decision_ids: Iterable[str]) 
 
     A decision's is on its latest ``deprecated`` log row, a candidate's on its
     review row; the log wins when both exist, since only a decision has one.
+    The latest row counts even when its note is empty: a later deprecation
+    without a reason still replaces the earlier one's.
     """
     ids = list(dict.fromkeys(decision_ids))
     if not ids:
@@ -1368,7 +1370,7 @@ async def deprecation_notes(session: AsyncSession, decision_ids: Iterable[str]) 
     a = acceptances()
     logged = await session.execute(
         select(a.decision_id, a.note)
-        .where(a.decision_id.in_(ids), a.action == "deprecated", a.note != "")
+        .where(a.decision_id.in_(ids), a.action == "deprecated")
         .order_by(a.seq)
     )
     # Ascending, so each id ends on its latest deprecation.

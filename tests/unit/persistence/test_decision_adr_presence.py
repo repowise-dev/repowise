@@ -229,3 +229,44 @@ async def test_get_why_labels_a_removed_adr_and_bounds_its_text(async_session, r
     assert removed["removed"].startswith("from the tree in ")
     assert len(removed["decision"]) <= 300
     assert "removed" not in live and live["decision"] == queue.decision
+
+
+async def test_a_later_deprecation_by_a_person_is_not_undone_when_the_file_returns(
+    async_session, repo_root
+):
+    from repowise.core.persistence.crud.authority import deprecate_decision
+
+    repo, (queue, _cache, _auth) = await _three_adrs(async_session)
+    await accept(async_session, queue.id)
+    _git(repo_root, "rm", "-q", _ADRS[0])
+    _git(repo_root, "commit", "-q", "-m", "drop the queue ADR")
+    await apply_adr_presence(async_session, repo.id, str(repo_root))
+    # A person withdraws it again, giving no reason.
+    await deprecate_decision(async_session, queue, accepter="tester")
+    _git(repo_root, "revert", "--no-edit", "HEAD")
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+
+    assert result["restored"] == 0
+    assert await current_currency(async_session, queue) == "dismissed"
+
+
+async def test_a_rename_onto_a_path_a_same_titled_record_holds_moves_nothing(
+    async_session, repo_root
+):
+    repo, (_queue, _cache, auth) = await _three_adrs(async_session)
+    target = "docs/decisions/0003-auth.md"
+    twin = DecisionRecord(
+        repository_id=repo.id, title=auth.title, source="adr", evidence_file=target
+    )
+    async_session.add(twin)
+    await async_session.flush()
+    (repo_root / "docs" / "decisions").mkdir()
+    _git(repo_root, "mv", _ADRS[2], target)
+    _git(repo_root, "commit", "-q", "-m", "move the auth ADR")
+
+    result = await apply_adr_presence(async_session, repo.id, str(repo_root))
+    await async_session.flush()
+
+    assert result["moved"] == 0
+    assert auth.evidence_file == _ADRS[2]

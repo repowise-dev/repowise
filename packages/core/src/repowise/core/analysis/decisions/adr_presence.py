@@ -16,7 +16,6 @@ window would look like a deletion.
 
 from __future__ import annotations
 
-import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -102,8 +101,7 @@ async def _judge(
     back = tree.current(rec.evidence_file)
     if back is None or not note.startswith(REMOVED_FROM_TREE):
         return None
-    await _restore(session, rec, back)
-    return "restored"
+    return "restored" if await _restore(session, rec, back) else None
 
 
 async def _follow_or_retire(
@@ -120,8 +118,7 @@ async def _follow_or_retire(
     if new == old:
         return None
     if new is not None:
-        await _move_evidence(session, rec, old, new)
-        return "moved"
+        return "moved" if await _move_evidence(session, rec, old, new) else None
     try:
         await deprecate_decision(
             session,
@@ -136,11 +133,27 @@ async def _follow_or_retire(
     return "removed"
 
 
-async def _move_evidence(session: Any, rec: Any, old: str, new: str) -> None:
-    """Point *rec* and its ADR evidence rows at *new*; the id is untouched."""
+async def _move_evidence(session: Any, rec: Any, old: str, new: str) -> bool:
+    """Point *rec* and its ADR evidence rows at *new*; the id is untouched.
+
+    False, moving nothing, when a record of the same title already reads
+    *new*: the two would collide on the record key. Ceiling: the duplicate is
+    left for review rather than merged here.
+    """
     from sqlalchemy import select
 
-    from repowise.core.persistence.models import DecisionEvidence
+    from repowise.core.persistence.models import DecisionEvidence, DecisionRecord
+
+    clash = await session.execute(
+        select(DecisionRecord.id).where(
+            DecisionRecord.repository_id == rec.repository_id,
+            DecisionRecord.title == rec.title,
+            DecisionRecord.source == rec.source,
+            DecisionRecord.evidence_file == new,
+        )
+    )
+    if clash.first() is not None:
+        return False
 
     rows = (
         (
@@ -160,10 +173,14 @@ async def _move_evidence(session: Any, rec: Any, old: str, new: str) -> None:
         else:
             row.evidence_file = new
     rec.evidence_file = new
+    return True
 
 
-async def _restore(session: Any, rec: Any, path: str) -> None:
-    """Undo this pass's retirement of *rec*, whose file is back at *path*."""
+async def _restore(session: Any, rec: Any, path: str) -> bool:
+    """Undo this pass's retirement of *rec*, whose file is back at *path*.
+
+    False when it could not: the path is taken, or the log refused the grant.
+    """
     from repowise.core.persistence.crud.authority import (
         AcceptanceRefusedError,
         is_accepted,
@@ -172,11 +189,13 @@ async def _restore(session: Any, rec: Any, path: str) -> None:
     from repowise.core.persistence.decision_graph import sync_links_from_record
     from repowise.core.persistence.models import DecisionCandidateMeta
 
-    if rec.evidence_file != path:
-        await _move_evidence(session, rec, rec.evidence_file, path)
+    if rec.evidence_file != path and not await _move_evidence(
+        session, rec, rec.evidence_file, path
+    ):
+        return False
     if await is_accepted(session, rec.id):
         # The tracked file granted it once and is back to grant it again.
-        with contextlib.suppress(AcceptanceRefusedError):
+        try:
             await record_acceptance(
                 session,
                 rec,
@@ -186,7 +205,9 @@ async def _restore(session: Any, rec: Any, path: str) -> None:
                 kind="import",
                 note="accepted by a tracked decision record back in the tree",
             )
-        return
+        except AcceptanceRefusedError:
+            return False
+        return True
     meta = await session.get(DecisionCandidateMeta, rec.id)
     if meta is not None:
         meta.dismissed_reason = ""
@@ -194,3 +215,4 @@ async def _restore(session: Any, rec: Any, path: str) -> None:
     # ``proposed``, as a reverted revert restores: one confirm away from active.
     rec.status = "proposed"
     await sync_links_from_record(session, rec)
+    return True
