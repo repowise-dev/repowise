@@ -237,6 +237,253 @@ def test_a_project_nested_in_a_packaged_one_is_judged_on_its_own(tmp_path: Path)
     assert library.confidence == PUBLISHED_API_CONFIDENCE
 
 
+def _held(root: Path, *paths: str) -> list[bool]:
+    """Whether each file's unused export is held as published API."""
+    findings = [_export(p, "Thing") for p in paths]
+    _demote(root, *findings)
+    return [f.confidence == PUBLISHED_API_CONFIDENCE for f in findings]
+
+
+def _props(root: Path, rel: str, properties: str) -> None:
+    _write(root, {rel: f"<Project><PropertyGroup>{properties}</PropertyGroup></Project>"})
+
+
+def test_is_packable_inherited_from_the_shared_build_file_publishes_its_libraries(
+    tmp_path: Path,
+) -> None:
+    _props(tmp_path, "src/Directory.Build.props", "<IsPackable>True</IsPackable>")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/App/App.csproj", "<OutputType>Exe</OutputType>")
+    _project(tmp_path, "src/Off/Off.csproj", "<IsPackable>false</IsPackable>")
+    _project(tmp_path, "tests/Other/Other.csproj")
+    assert _held(
+        tmp_path, "src/Lib/Api.cs", "src/App/Main.cs", "src/Off/Api.cs", "tests/Other/Api.cs"
+    ) == [True, False, False, False]
+
+
+def test_is_packable_false_in_the_shared_targets_file_opts_out(tmp_path: Path) -> None:
+    """``Directory.Build.targets`` is read after the project, so its opt-out wins."""
+    _workflow(tmp_path, "dotnet pack All.sln")
+    _props(tmp_path, "apps/Directory.Build.targets", "<IsPackable>false</IsPackable>")
+    _project(tmp_path, "apps/Shared/Shared.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "apps\\Shared\\Shared.csproj", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "apps/Shared/Api.cs", "src/Lib/Api.cs") == [False, True]
+
+
+def test_a_workflow_expression_in_the_pack_options_is_not_the_target(tmp_path: Path) -> None:
+    _workflow(
+        tmp_path,
+        "dotnet pack --no-build -c Release"
+        " -p:PackageVersion=${{ needs.version.outputs.version }} -o ./artifacts",
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [True]
+
+
+def test_a_pack_target_held_in_a_script_variable_is_read(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.ps1": (
+                '$solution_file = Join-Path $path "All.sln"\n'
+                "target deploy {\n  Invoke-Dotnet pack $solution_file -c $configuration\n}\n"
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [True]
+
+
+def test_a_pack_target_from_an_unassigned_variable_packs_nothing(tmp_path: Path) -> None:
+    _write(tmp_path, {"build.sh": "dotnet pack $PROJECT -c Release\n"})
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_build_folder_pipeline_that_generates_packages_packs_its_solution(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "build/azure-pipelines.yml": (
+                "variables:\n  solution: All.sln\nsteps:\n"
+                "  - script: dotnet build $(solution) --configuration Release"
+                " --property:GeneratePackageOnBuild=true\n"
+                "  - script: dotnet build $(solution) --configuration Debug\n"
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [True]
+
+
+def test_a_plain_build_in_a_build_folder_packs_nothing(tmp_path: Path) -> None:
+    _write(tmp_path, {"build/ci.yml": "steps:\n  - script: dotnet build All.sln -c Release\n"})
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_nuke_build_with_the_pack_component_packs_its_solution(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build/Build.cs": "partial class Build : NukeBuild, ITest, IPack\n{\n}\n",
+            ".nuke/parameters.json": '{"Solution": "src/All.sln"}',
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Server/Server.csproj", "<OutputType>Exe</OutputType>")
+    _solution(tmp_path, "src/All.sln", "Lib\\Lib.csproj", "Server\\Server.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Server/Main.cs") == [True, False]
+
+
+def test_a_nuke_pack_target_packs_only_the_projects_it_names(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build/build.cs": (
+                "class Build : NukeBuild\n{\n"
+                "    Target Test => _ => _\n"
+                '        .Executes(() => RunTestProject("src/Helpers/Helpers.csproj"));\n\n'
+                "    Target Pack => _ => _\n        .Executes(() =>\n        {\n"
+                '            var projects = new[] { "./src/Lib", "./src/Lib.Extras" };\n'
+                "            foreach (var project in projects)\n"
+                '                DotNetPack(s => s.SetProject(project).SetOutputDirectory("./artifacts"));\n'
+                "        });\n}\n"
+            )
+        },
+    )
+    for name in ("Lib", "Lib.Extras", "Helpers"):
+        _project(tmp_path, f"src/{name}/{name}.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj", "src\\Helpers\\Helpers.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Lib.Extras/Api.cs", "src/Helpers/Api.cs") == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_a_cake_pack_task_packs_the_project_it_names(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.cake": (
+                'Task("Test").Does(() => DotNetTest("./src/Other/Other.csproj"));\n'
+                'Task("Pack").Does(() => DotNetPack("./src/Lib/Lib.csproj", settings));\n'
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Other/Api.cs") == [True, False]
+
+
+def test_a_nuspec_ships_the_project_whose_assembly_it_packs(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "nuspecs/Acme.nuspec": (
+                "<package><metadata><id>Acme</id></metadata><files>"
+                '<file src="netstandard2.0\\Acme.Core.dll" target="lib\\netstandard2.0" />'
+                "</files></package>"
+            ),
+            "nuspecs/Acme.Sql.nuspec": "<package><metadata><id>Acme.Sql</id></metadata></package>",
+        },
+    )
+    for name in ("Acme.Core", "Acme.Sql", "Acme.Samples"):
+        _project(tmp_path, f"src/{name}/{name}.csproj")
+    assert _held(
+        tmp_path, "src/Acme.Core/Api.cs", "src/Acme.Sql/Api.cs", "src/Acme.Samples/Api.cs"
+    ) == [True, True, False]
+
+
+def test_a_conditioned_is_packable_in_the_shared_build_file_is_no_opt_in(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "src/Directory.Build.props": (
+                "<Project><PropertyGroup><IsPackable Condition=\"'$(Configuration)' == 'Publish'\">"
+                "true</IsPackable></PropertyGroup></Project>"
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_variable_holds_the_value_assigned_above_the_command(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.sh": (
+                'PROJECT=src/Cli/Cli.csproj\ndotnet pack "$PROJECT"\n'
+                'PROJECT=src/Lib/Lib.csproj\ndotnet build "$PROJECT"\n'
+            )
+        },
+    )
+    _project(tmp_path, "src/Cli/Cli.csproj")
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Cli/Api.cs", "src/Lib/Api.cs") == [True, False]
+
+
+def test_pack_words_outside_a_build_pack_nothing(tmp_path: Path) -> None:
+    """An ``IPack`` that is no Nuke build's base, a commented build property."""
+    _write(
+        tmp_path,
+        {
+            "build/IPack.cs": "public interface IPack { }\n",
+            "build/ci.yml": "steps:\n  - script: dotnet build All.sln # -p:GeneratePackageOnBuild=true\n",
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_tool_nuspec_ships_no_library(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "Tool.nuspec": (
+                "<package><metadata><id>Acme.Tool</id></metadata><files>"
+                '<file src="bin/Internal.dll" target="tools/net8.0/any" /></files></package>'
+            ),
+            "Cli.nuspec": (
+                "<package><metadata><id>Internal</id><packageTypes>"
+                '<packageType name="DotnetTool" /></packageTypes></metadata></package>'
+            ),
+        },
+    )
+    _project(tmp_path, "src/Internal/Internal.csproj")
+    assert _held(tmp_path, "src/Internal/Api.cs") == [False]
+
+
+def test_a_packed_tool_or_template_ships_no_library(tmp_path: Path) -> None:
+    """A repository that packs only its CLI tool and its templates keeps its app code reported."""
+    _workflow(tmp_path, "dotnet pack All.sln")
+    _project(tmp_path, "src/Cli/Cli.csproj", "<PackAsTool>true</PackAsTool>")
+    _project(tmp_path, "templates/Templates.csproj", "<PackageType>Template</PackageType>")
+    _props(tmp_path, "packs/Directory.Build.props", "<PackageType>Template</PackageType>")
+    _project(tmp_path, "packs/Web/Web.csproj")
+    _solution(
+        tmp_path,
+        "All.sln",
+        "src\\Cli\\Cli.csproj",
+        "templates\\Templates.csproj",
+        "packs\\Web\\Web.csproj",
+    )
+    assert _held(
+        tmp_path, "src/Cli/Options.cs", "templates/Content/Thing.cs", "packs/Web/Thing.cs"
+    ) == [False, False, False]
+
+
 # --- Other ecosystems: one rule table, read from each build's own manifest ---
 
 
@@ -676,6 +923,80 @@ def test_every_pack_on_a_line_and_its_framework_option_are_read(tmp_path: Path) 
     assert c.confidence == 0.6
 
 
+def test_narrow_publishing_evidence_holds_no_app_or_fixture(tmp_path: Path) -> None:
+    """A worker service, a project opting out of a shared GeneratePackageOnBuild, a
+    fixture nuspec, a path built in the pack target, an IPack outside a Nuke build."""
+    _write(
+        tmp_path,
+        {
+            "Directory.Build.props": (
+                "<Project><PropertyGroup><GeneratePackageOnBuild>true</GeneratePackageOnBuild>"
+                "</PropertyGroup></Project>"
+            ),
+            "tests/fixtures/Fixture.nuspec": "<package><metadata><id>Fixture</id></metadata></package>",
+            "build/build.cs": (
+                "class Build : NukeBuild\n{\n    Target Pack => _ => _\n        .Executes(() =>\n        {\n"
+                '            DotNetBuild(s => s.SetProjectFile("src/Built/Built.csproj"));\n'
+                '            DotNetPack(s => s.SetProject("src/Lib/Lib.csproj"));\n'
+                "        });\n}\n"
+            ),
+            "src/Handler.cs": "class Handler : IPack { }\n",
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(
+        tmp_path, "src/Off/Off.csproj", "<GeneratePackageOnBuild>false</GeneratePackageOnBuild>"
+    )
+    (tmp_path / "src/Worker").mkdir(parents=True)
+    (tmp_path / "src/Worker/Worker.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>'
+    )
+    for name in ("Fixture", "Built"):
+        _project(tmp_path, f"src/{name}/{name}.csproj", "<IsPackable>false</IsPackable>")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj", "src\\Built\\Built.csproj")
+    held = _held(
+        tmp_path,
+        "src/Lib/Api.cs",
+        "src/Off/Api.cs",
+        "src/Worker/Api.cs",
+        "src/Fixture/Api.cs",
+        "src/Built/Api.cs",
+    )
+    assert held == [True, False, False, False, False]
+
+
+def test_a_command_above_its_variables_takes_the_last_value_even_a_computed_one(
+    tmp_path: Path,
+) -> None:
+    """A function defined above the assignments: the file's last value decides."""
+    (tmp_path / "build.sh").write_text(
+        'pack() {\n  dotnet pack "$SLN"\n}\nSLN=All.sln\nSLN=$(pick_solution)\npack\n'
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _solution(tmp_path, "All.sln", "src\\Lib\\Lib.csproj")
+    _solution(tmp_path, "Other.sln", "src\\Lib\\Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+
+
+def test_a_reassigned_variable_forgets_its_older_literal(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.sh": (
+                "PROJECT=src/Internal/Internal.csproj\nPROJECT=$(choose_release_project)\n"
+                'dotnet pack "$PROJECT"\n'
+            ),
+            "Single.nuspec": (
+                "<package><metadata><id>Other</id></metadata><files>"
+                "<file src='bin/Single.dll' target='lib/net8.0' /></files></package>"
+            ),
+        },
+    )
+    _project(tmp_path, "src/Internal/Internal.csproj")
+    _project(tmp_path, "src/Single/Single.csproj")
+    assert _held(tmp_path, "src/Internal/Api.cs", "src/Single/Api.cs") == [False, True]
+
+
 def _releasing_build(root: Path, release: dict[str, str]) -> None:
     """A Gradle build whose modules apply only a convention plugin from outside the repository."""
     _write(
@@ -886,3 +1207,19 @@ def test_a_packed_solution_holds_no_web_or_worker_app(tmp_path: Path) -> None:
     _demote(tmp_path, lib, classic, worker)
     assert lib.confidence == PUBLISHED_API_CONFIDENCE
     assert classic.confidence == 0.6 and worker.confidence == 0.6
+
+
+def test_a_cake_dotnet_core_pack_call_packs_the_project_it_names(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.cake": (
+                'Task("Pack").Does(() => {\n'
+                '    DotNetCoreBuild("./src/Other/Other.csproj");\n'
+                '    DotNetCorePack("./src/Lib/Lib.csproj", settings);\n});\n'
+            )
+        },
+    )
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    _project(tmp_path, "src/Other/Other.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs", "src/Other/Api.cs") == [True, False]
