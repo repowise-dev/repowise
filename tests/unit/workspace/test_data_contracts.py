@@ -76,9 +76,20 @@ class TestNormalizeTableName:
             "information_schema.columns",
             "alembic_version",
             "core.alembic_version",
+            "sys.master_files",
+            "sys.tables",
+            "performance_schema.events_statements_summary_by_digest",
         ):
             assert is_system_table(sys_tbl), sys_tbl
-        for user_tbl in ("users", "page_views", "pgadmin", "analytics.events"):
+        for user_tbl in (
+            "users",
+            "page_views",
+            "pgadmin",
+            "analytics.events",
+            "sys_audit",
+            "analytics.sys_events",
+            "mysql.orders",
+        ):
             assert not is_system_table(user_tbl), user_tbl
 
 
@@ -508,6 +519,77 @@ class TestSqlStringConsumers:
         contracts = DataExtractor().extract(tmp_path, "api")
         consumers = [c for c in contracts if c.role == "consumer"]
         assert [c.contract_id for c in consumers] == ["data::orders"]
+
+    def test_sql_server_catalog_and_cursor_skipped(self, tmp_path: Path) -> None:
+        # nopCommerce MsSqlDataProvider.cs at 7fcd89b reported data::sys.master_files and
+        # data::cur_reindex: a catalog view and a cursor, neither a table any service owns.
+        _write(
+            tmp_path,
+            "src/Libraries/Nop.Data/DataProviders/MsSqlDataProvider.cs",
+            "public virtual async Task ReIndexTablesAsync()\n"
+            "{\n"
+            "    using var currentConnection = CreateDataConnection();\n"
+            '    var commandText = $@"\n'
+            "        DECLARE @TableName sysname \n"
+            "        DECLARE cur_reindex CURSOR FOR\n"
+            "        SELECT table_name\n"
+            "        FROM [{GetConnectionStringBuilder().InitialCatalog}].INFORMATION_SCHEMA.TABLES\n"
+            "        WHERE table_type = 'base table'\n"
+            "        OPEN cur_reindex\n"
+            "        FETCH NEXT FROM cur_reindex INTO @TableName\n"
+            "        WHILE @@FETCH_STATUS = 0\n"
+            "            BEGIN\n"
+            "                exec('ALTER INDEX ALL ON [' + @TableName + '] REBUILD')\n"
+            "                FETCH NEXT FROM cur_reindex INTO @TableName\n"
+            "            END\n"
+            "        CLOSE cur_reindex\n"
+            '        DEALLOCATE cur_reindex";\n'
+            "    await currentConnection.ExecuteAsync(commandText);\n"
+            "}\n"
+            "public virtual async Task<long> GetDatabaseSizeAsync()\n"
+            "{\n"
+            "    using var currentConnection = CreateDataConnection();\n"
+            '    var result = await currentConnection.QueryToListAsync<long>("SELECT dbSize = '
+            "SUM(size) * 8 FROM sys.master_files WITH(NOWAIT) WHERE database_id = DB_ID() "
+            'GROUP BY database_id;");\n'
+            "    return result.FirstOrDefault();\n"
+            "}\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "nopcommerce")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert "data::cur_reindex" not in ids
+        assert "data::sys.master_files" not in ids
+
+    def test_cursor_name_is_not_a_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/Report.cs",
+            'var sql = $"DECLARE c CURSOR FOR SELECT id FROM t WHERE region = {region} '
+            'OPEN c FETCH NEXT FROM c INTO @id CLOSE c DEALLOCATE c";\n'
+            'var scroll = $"DECLARE s INSENSITIVE SCROLL CURSOR FOR SELECT id FROM u WHERE k = {k} '
+            'OPEN s FETCH ABSOLUTE 3 FROM s INTO @id";\n'
+            'var global = $"DECLARE g CURSOR GLOBAL FOR SELECT id FROM v WHERE k = {k} '
+            'OPEN GLOBAL g FETCH NEXT FROM GLOBAL g INTO @id";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::t", "data::u", "data::v"}
+
+    def test_cursor_skip_keeps_tables(self, tmp_path: Path) -> None:
+        # Only the FETCH position of a declared cursor is skipped: a table that shares the
+        # cursor's name is still read, and a column named ``move`` is no MOVE statement.
+        _write(
+            tmp_path,
+            "src/Jobs.cs",
+            'var sql = $"DECLARE orders CURSOR FOR SELECT id FROM orders WHERE day = {day} '
+            'OPEN orders FETCH NEXT FROM orders INTO @id";\n'
+            'var moves = $"DECLARE g CURSOR FOR SELECT id, move FROM games WHERE id = {id} '
+            'OPEN g FETCH NEXT FROM g INTO @id, @move";\n'
+            'var custom = $"SELECT id FROM sys_audit WHERE id = {id}";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::orders", "data::games", "data::sys_audit"}
 
     def test_csharp_verbatim_sql(self, tmp_path: Path) -> None:
         _write(

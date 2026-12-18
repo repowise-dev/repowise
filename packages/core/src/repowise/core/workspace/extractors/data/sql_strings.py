@@ -90,6 +90,39 @@ _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 _WRITE_VERBS = frozenset({"insert", "update", "delete"})
 
+# ``FETCH [direction] FROM <cursor>`` (and PostgreSQL's ``MOVE``) names a cursor, not a
+# table, though the FROM capture above reads it as one (``DECLARE c CURSOR FOR ...``
+# then ``FETCH NEXT FROM c``). The capture is skipped where it starts at the FROM of
+# such a clause and names a cursor the literal declares; the second condition keeps
+# ``SELECT move FROM games``. A table that shares a cursor's name is still read where
+# a query reads it. T-SQL's ``FROM GLOBAL <cursor>`` is read the same way. A
+# ``@variable`` cursor never matches the table token.
+_CURSOR_NAME = r'(?P<name>"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_]\w*)'
+_CURSOR_DECLARE_RE = re.compile(
+    r"\bDECLARE\s+" + _CURSOR_NAME + r"(?:\s+(?:BINARY|ASENSITIVE|INSENSITIVE|NO|SCROLL))*"
+    r"\s+CURSOR\b",
+    re.IGNORECASE,
+)
+_CURSOR_FETCH_RE = re.compile(
+    r"\b(?:FETCH|MOVE)"
+    r"(?:\s+(?:NEXT|PRIOR|FIRST|LAST|ABSOLUTE|RELATIVE|FORWARD|BACKWARD|ALL|[-+]?\d+|@\w+))*"
+    r"\s+(?P<kw>FROM|IN)\s+(?:GLOBAL\s+)?" + _CURSOR_NAME + r"(?![\w.])",
+    re.IGNORECASE,
+)
+
+
+def _cursor_fetches(literal: str) -> set[int]:
+    """The offsets of the FROM in each ``FETCH ... FROM <cursor>`` of a cursor *literal* declares."""
+    cursors = {strip_quotes(m["name"]).lower() for m in _CURSOR_DECLARE_RE.finditer(literal)}
+    if not cursors:
+        return set()
+    return {
+        m.start("kw")
+        for m in _CURSOR_FETCH_RE.finditer(literal)
+        if strip_quotes(m["name"]).lower() in cursors
+    }
+
+
 # Identifier-shaped tokens a naive FROM/JOIN capture can grab instead of a
 # table name: SQL keywords (``FROM (SELECT``) and English stopwords from prose
 # that slipped past the literal gate. Normalization already rejects
@@ -524,8 +557,11 @@ class SqlStringsDialect:
             return parsed
         found: list[tuple[str, str]] = []
         scopes = _cte_scopes(literal)
+        cursor_fetches = _cursor_fetches(literal)
         for verb, pattern in _VERB_TABLE_RES:
             for m in pattern.finditer(literal):
+                if m.start() in cursor_fetches:
+                    continue
                 name = m.group(1)
                 schema, table = split_qualified(name)
                 # The target of a write is a table, though a WITH binds its name. Only an
