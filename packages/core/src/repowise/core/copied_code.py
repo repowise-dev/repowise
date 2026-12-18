@@ -8,7 +8,8 @@ beside it or in the notices its files keep. A notice means little on its own: a
 contributor's, an employer's, the one a fork inherited and the one a file keeps
 for a single borrowed function all look alike. So notices count only for a whole
 folder on a library shelf, read against whose names the rest of the repository
-carries. A lone file with a foreign notice stays production.
+carries. A lone file with a foreign notice stays production, unless the notice
+names the file itself as its holder (:func:`licenses_itself`).
 """
 
 from __future__ import annotations
