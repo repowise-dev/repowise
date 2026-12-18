@@ -161,8 +161,11 @@ item, in the stores the web app and `repowise next` read. `ack` and
 `false-positive` need `--reason`. A security finding is never marked a false
 positive there. Use a `repowise-security-ignore` comment on its line, or the
 security baseline. The report's "Work through this report" prompt
-(`repowise report --prompt`) lists the open items with their ids and asks the
-agent to mark each one.
+(`repowise report --prompt`) lists the open items with their ids, places and
+one-line text, and asks the agent to mark each one. It lists what each section
+shows and says how many open items that leaves out, which `--format json` holds.
+Standing conditions such as a bus factor of 1 are not tasks, so the prompt leaves
+them out.
 
 The wording comes from templates over the stored findings, with no model and no
 cost. When a model is configured, it writes the wording once at `init`, and

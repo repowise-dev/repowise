@@ -22,6 +22,8 @@ from repowise.core.agent_prompts import (
 )
 
 from .model import FirstLookReport, Item, section_cap
+from .rank import STANDING_RULES
+from .text import item_text
 
 
 def perf_detail(row: Any) -> dict[str, Any]:
@@ -136,6 +138,12 @@ async def render_item_prompt(
     return render(flavor)
 
 
+def _open_task(item: Item, statuses: Mapping[str, str]) -> bool:
+    """Open, and a job someone can finish: a standing condition (one person
+    holds the code) is none."""
+    return statuses.get(item.id, "open") == "open" and item.rule not in STANDING_RULES
+
+
 def render_report_prompt(
     report: FirstLookReport,
     *,
@@ -145,18 +153,24 @@ def render_report_prompt(
     statuses: Mapping[str, str] | None = None,
 ) -> str:
     """The "Work through this report" prompt: the open items a page shows, in
-    report order (*per_section* each, else :func:`.model.section_cap`).
+    report order (*per_section* each, else :func:`.model.section_cap`), each
+    with its one-line text, and how many open items the caps left out.
     *statuses* is each item's status (:mod:`.marks`); an item with none reads
-    as open."""
+    as open. Standing conditions (:data:`.rank.STANDING_RULES`) stay out."""
     statuses = statuses or {}
+    prose = (report.prose or {}).get("items") or {}
+    open_items = {s.key: [i for i in s.items if _open_task(i, statuses)] for s in report.sections}
     items: list[Mapping[str, Any]] = [
-        i.to_json()
-        for s in report.sections
-        for i in [i for i in s.items if statuses.get(i.id, "open") == "open"][
-            : per_section or section_cap(s.key)
-        ]
+        {**i.to_json(), "text": " ".join((prose.get(i.id) or item_text(i)).split())}
+        for key, listed in open_items.items()
+        for i in listed[: per_section or section_cap(key)]
     ]
-    return render_first_look_report(items, flavor, repo_name or report.repo.get("name"))
+    return render_first_look_report(
+        items,
+        flavor,
+        repo_name or report.repo.get("name"),
+        total=sum(map(len, open_items.values())),
+    )
 
 
 __all__ = ["perf_detail", "render_item_prompt", "render_item_prompts", "render_report_prompt"]

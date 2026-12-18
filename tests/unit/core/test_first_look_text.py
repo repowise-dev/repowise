@@ -352,3 +352,27 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
 
     assert describes_section("The hygiene section has 2 items.")
     assert not describes_section("Two import cycles tie modules together.")
+
+
+def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
+    text = item_text(_item("health", "lowest_health_file", "src/big.py"))
+    assert "`repowise health --file src/big.py`" in text
+
+
+def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
+    from repowise.core.report.first_look.model import section_cap
+    from repowise.core.report.first_look.prompts import render_report_prompt
+
+    cap = section_cap("hygiene")
+    cycles = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(cap + 3)]
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([*cycles, owner])
+    prompt = render_report_prompt(report)
+    lead = report.section("hygiene").items[0]
+
+    assert f"## Items ({cap} of {cap + 3})" in prompt
+    assert "The other 3 open items are in `repowise report repo --format json`." in prompt
+    first = next(line for line in prompt.splitlines() if line.startswith("1. "))
+    assert first.endswith(item_text(lead)) and f"(`{lead.id}`)" in first
+    # A standing condition is no task: it stays out of the list.
+    assert owner.id not in prompt

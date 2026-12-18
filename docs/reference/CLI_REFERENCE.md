@@ -1644,7 +1644,7 @@ what was resolved since the first look.
 | `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened), `md` (the top section, reads on its own), or `json` (for agents). Markdown and JSON carry no prompt. | `html` |
 | `--out` | Output file. | stdout for `md` and `json` |
 | `--since-last` | What was fixed, changed or found new since the report was written. | off |
-| `--prompt` | Print the whole-report agent prompt: the open items with their ids and the `repowise mark` commands. | off |
+| `--prompt` | Print the whole-report agent prompt: the open items each section shows, with their ids, places and one-line text, how many more are open, and the `repowise mark` commands. Standing conditions (bus factor) stay out. | off |
 | `--llm` | Write a new report at HEAD whose prose one model call writes. Prints the cost first and asks. | off |
 | `--yes`, `-y` | With `--llm`, skip the cost question. | off |
 

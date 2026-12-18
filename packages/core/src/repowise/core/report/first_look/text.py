@@ -168,10 +168,11 @@ def _fix(item: Item) -> str:
 def _lowest(item: Item) -> str:
     f = item.title_facts
     lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
-    return (
-        f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files. "
-        "Open its health page for the findings behind the score."
-    )
+    head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
+    if not item.locations:
+        return head
+    command = code(f"repowise health --file {item.locations[0].path}")
+    return f"{head} {command} lists the findings behind the score."
 
 
 def _file_name(item: Item) -> str | None:
