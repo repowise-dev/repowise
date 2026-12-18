@@ -143,9 +143,10 @@ def licenses_itself(stem: str, head: str) -> bool:
     """Whether the file's notice names the file as its copyright holder and carries
     a license text (``Copyright (c) 2017 TGASharpLib`` over the MIT text in
     ``TGASharpLib.cs``): a single-file library that keeps its own license. A
-    repository's own notice names a person or an organisation, not each file."""
+    repository's own notice names a person or an organisation, not each file, and
+    a file that names another holder beside itself is not only its own."""
     notice = _notice(head)
-    return notice.has_license_text and squash(stem) in notice.holders
+    return notice.has_license_text and notice.holders == {squash(stem)}
 
 
 # --------------------------------------------------------------------------

@@ -843,7 +843,7 @@ _HEADER_LINES = 20
 # A link to a license file (``.../blob/master/LICENSE.md``) is a license line too.
 _LICENSE_RE = re.compile(
     r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b"
-    r"|https?://\S*/licen[cs]e(?:\.(?:md|txt))?\b",
+    r"|https?://\S*/licen[cs]e(?:\.(?:md|txt))?(?![\w./-])",
     re.IGNORECASE,
 )
 # What says the header names a project and its release, rather than an owner:
@@ -858,7 +858,7 @@ _LICENSE_VERSION_RE = re.compile(
 _URL_RE = re.compile(r"https?://\S+")
 # A comment a minifier keeps: ``/*!`` or one that opens with ``@preserve``
 # (Leaflet's ``/* @preserve``).
-_PRESERVED_OPENER_RE = re.compile(r"/\*(?:!|\*?\s*@preserve\b)")
+_PRESERVED_OPENER_RE = re.compile(r"/\*(!|\*?\s*@preserve(?![\w-]))")
 # A single-header library copied into the source tree (``src/json.hpp``), or
 # a browser library dropped in the root ``scripts/`` folder. Outside asset
 # directories the header rule runs only on these, only when the project is
@@ -951,7 +951,7 @@ def _homepage_names(stem: str, comments: str) -> bool:
 def _comment_lines(header: str) -> list[str]:
     lines: list[str] = []
     in_block = False
-    for raw in header.splitlines()[:_HEADER_LINES]:
+    for raw in header.lstrip("\ufeff").splitlines()[:_HEADER_LINES]:
         line = raw.strip()
         # A block comment's body lines need no leading ``*`` (json.hpp 3.10).
         text = line if in_block else _comment_text(line, False)
@@ -1002,7 +1002,9 @@ def _has_banner(
 ) -> bool:
     # The comment prefix is stripped from *comments*, so a preserved opener is
     # read from the raw head.
-    if _PRESERVED_OPENER_RE.match(header.lstrip()):
+    opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
+    # ``@preserve`` keeps any comment, so it names a library only with a release.
+    if opener and (opener.group(1) == "!" or _RELEASE_RE.search(comments)):
         return True
     if names_file:
         # "protocol v1.2" in a first-party header is not a release banner.

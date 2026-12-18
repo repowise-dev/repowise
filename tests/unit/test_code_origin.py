@@ -2214,6 +2214,9 @@ def test_a_preserve_banner_under_resources_is_vendored() -> None:
     assert code_origin(path, leaflet, project="cargotracker") == "vendored"
     own = "/* Copyright (c) 2024 Example. Cargo map widget. */\n$(function () {})\n"
     assert code_origin("src/main/webapp/resources/js/progress.js", own) == "production"
+    assert code_origin(path, "\ufeff" + leaflet, project="cargotracker") == "vendored"
+    kept = "/* @preserve Copyright (c) 2024 Example Corp. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", kept) == "production"
     mention = "/* Mapping helpers, see @preserve notes below. (c) Example */\nvar a = 1\n"
     assert code_origin("src/main/webapp/resources/js/map.js", mention) == "production"
 
@@ -2226,6 +2229,8 @@ def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
     assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
     own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
     assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    page = "/*! Billing 2.0.1 | see https://example.org/license-check */\n"
+    assert code_origin("static/js/billing.js", page, project="shop") == "production"
     unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
     assert code_origin(path, unlicensed + "!function(){}();", project="pretix") == "production"
 
@@ -2245,5 +2250,10 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
     person = notice.replace("TGASharpLib", "Jane Doe")
     assert code_origin(path, person + "using System;", project="playnite") == "production"
+    mixed = notice.replace(
+        "Copyright (c) 2017 TGASharpLib",
+        "Portions Copyright (c) 2017 TGASharpLib\n    Copyright (c) 2024 Shop",
+    )
+    assert code_origin(path, mixed + "using System;", project="playnite") == "production"
     bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
     assert code_origin(path, bare, project="playnite") == "production"
