@@ -123,7 +123,12 @@ def mark_command(
             raise
         error = {"error": {"code": "usage_error", "message": exc.format_message()}}
         click.echo(json.dumps(error), err=True)
-        raise SystemExit(exc.exit_code) from None
+        from repowise.cli.errors import FAILURE_REASONS, failed_exit
+
+        reason = getattr(exc, "reason", None)
+        if reason not in FAILURE_REASONS:
+            reason = "invalid_args"
+        raise failed_exit(reason, code=exc.exit_code) from None
     except MarkError as exc:
         if as_json:
             # stdout carries only a result; an error is JSON on stderr.
