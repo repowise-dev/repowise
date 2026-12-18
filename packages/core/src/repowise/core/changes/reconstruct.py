@@ -444,7 +444,7 @@ class _Builder:
         if kind == KIND_MERGE and commits and title.startswith(_BOILERPLATE_MERGE):
             # A plain ``git merge`` leaves only git's own subject. The oldest
             # commit on the branch names the work, as its author opened it.
-            return self.graph[commits[-1]].subject
+            return self.graph[commits[-1]].subject.strip() or title
         return title
 
     def _emit(

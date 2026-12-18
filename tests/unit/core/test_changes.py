@@ -201,6 +201,18 @@ def test_plain_merge_title_comes_from_the_oldest_branch_commit(tmp_path):
     assert {c.change_id: c for c in _changes(r)}[f"merge-{head}"].title == "Add the importer"
 
 
+def test_plain_merge_keeps_its_subject_when_the_branch_commit_has_none(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "topic")
+    (r.root / "a.py").write_text("a\n", encoding="utf-8")
+    r.git("add", "a.py")
+    r.git("commit", "-q", "--allow-empty-message", "-m", "")
+    r.git("checkout", "-q", "main")
+    head = r.merge("topic", "Merge branch 'topic'")
+    assert {c.change_id: c for c in _changes(r)}[f"merge-{head}"].title == "Merge branch 'topic'"
+
+
 def test_merge_with_a_body_title_keeps_it(tmp_path):
     r = _Repo(tmp_path / "repo")
     r.commit("README.md", "init")
