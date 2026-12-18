@@ -361,11 +361,20 @@ class InstrumentedGroup(click.Group):
             # ``invoked_subcommand`` is only populated once ``super().invoke``
             # has parsed and dispatched, so it is read here, not before. It is
             # ``None`` for bare ``--help``/``--version`` (nothing to record).
+            # Which module a failed import named, as a fixed label: the class
+            # alone cannot say what a partial install lacks. Only on a failed
+            # run: one that handled an optional import and exited on purpose
+            # did not fail for lack of that module.
+            missing = (
+                telemetry.missing_module_label(sys.exc_info()[1]) if status == "error" else None
+            )
             command = ctx.invoked_subcommand
+            if command is None and missing is not None:
+                # A command whose own module failed to import is never
+                # dispatched, so Click never names it. Only a registered name.
+                named = pending[0] if pending else None
+                command = named if named in self.list_commands(ctx) else None
             if command and command != "*":
-                # Which module a failed import named, as a fixed label: the
-                # class alone cannot say what a partial install lacks.
-                missing = telemetry.missing_module_label(sys.exc_info()[1])
                 if missing is not None:
                     telemetry.add_command_outcome(missing_module=missing)
                 duration_ms = int((time.monotonic() - start) * 1000)

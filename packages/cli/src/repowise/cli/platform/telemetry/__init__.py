@@ -82,8 +82,10 @@ def bucket_count(n: int) -> str:
 
 #: Top-level modules a failed import may name in ``missing_module``: repowise
 #: itself, the packages it installs and theirs that the server loads (by import
-#: name), and the standard-library modules a broken Python can lack. Anything else is reported as ``other``,
-#: so the label never carries a name from the user's own environment.
+#: name), and the standard-library modules a broken Python can lack. Anything
+#: else is reported as ``other``, so the label never carries a name from the
+#: user's own environment. Ceiling: kept by hand; a new dependency missing from
+#: it reads as ``other`` until it is added here.
 _KNOWN_MODULES = frozenset(
     {
         "repowise",

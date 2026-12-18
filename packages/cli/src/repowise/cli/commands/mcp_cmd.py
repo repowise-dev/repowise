@@ -199,6 +199,10 @@ def mcp_command(
         # here as often as in the server itself. Same one-line refusal.
         if _own_module(exc):
             raise
+        from repowise.cli.platform import telemetry
+
+        # The literal, not the server's constant: its module may be the one missing.
+        telemetry.add_command_outcome(transport=transport, transport_outcome="server_refused")
         raise _missing_module_error(exc) from exc
 
 

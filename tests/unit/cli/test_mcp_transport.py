@@ -659,6 +659,23 @@ def test_a_module_missing_before_the_server_starts_is_the_same_refusal(
     assert runs[-1]["error_type"] == "ClickException"
     assert runs[-1]["extra"]["failure_reason"] == "missing_dependency"
     assert runs[-1]["extra"]["missing_module"] == "mcp"
+    assert runs[-1]["extra"]["transport_outcome"] == "server_refused"
+
+
+def test_a_command_whose_module_cannot_import_is_still_recorded(monkeypatch) -> None:
+    """Click never names a command it could not load, so the event went missing."""
+    runs = _record_runs(monkeypatch)
+
+    def no_rich(_ctx, _name):
+        raise ModuleNotFoundError("No module named 'rich'", name="rich")
+
+    monkeypatch.setattr(cli, "get_command", no_rich)
+
+    CliRunner().invoke(cli, ["mcp"])
+
+    assert runs[-1]["command"] == "mcp"
+    assert runs[-1]["error_type"] == "ModuleNotFoundError"
+    assert runs[-1]["extra"]["missing_module"] == "rich"
 
 
 def test_a_module_missing_at_startup_is_a_refusal(
