@@ -103,8 +103,10 @@ def _top_file_details(summary: dict[str, Any]) -> list[str]:
 
 
 def _what(top: dict[str, Any]) -> str:
-    if top["unreachable"]:
+    if top["whole"] == "file":
         return "unreachable file"
+    if top["whole"] == "package":
+        return "unused package"
     return f"{top['findings']} unused symbol(s)"
 
 
