@@ -153,7 +153,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | Dead-code confidence | Certainty from age, recent commits, importers, dynamic imports and deprecation hints. | `1.0` for a year-old unreachable file |
 | Safe-to-delete flag | Confidence passes the delete threshold and no dynamic pattern blocks deletion. | `safe_to_delete: true` |
 | Dead-code evidence | Readable reasons for the finding. | `["in_degree=0 (no files import this)", "No commits in last 90 days"]` |
-| Estimated deletable lines | Lines in safe findings. | `deletable_lines: 420` |
+| Estimated deletable lines | Lines in safe findings, each line counted once where findings overlap. | `deletable_lines: 420` |
 | Finding status | Your triage status. | `open`, `acknowledged`, `resolved`, `false_positive` |
 
 ## Decisions And Governance

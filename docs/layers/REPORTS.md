@@ -207,7 +207,15 @@ and every value it used. JSON is the canonical document. Markdown, CSV and any
 `remediation-renderer` plugin render that document and never read the index,
 so `--from remediation.json` renders it on another machine. Each repository
 also carries the `components`, `hotspots`, `bus-factor`, `test-reach` and
-`dead-code` sections of the assessment report.
+`dead-code` sections of the assessment report. Markdown prints test reach and line
+coverage there as percentages, as everywhere else in the document.
+
+The `dead-code` section counts open findings as candidates to investigate. Its line
+total counts each line once, so an unused export inside an unreachable file adds
+nothing to that file's lines. When every production code language of a repository is
+one dead-code analysis leaves out, such as COBOL, the section reads "not analysed for
+COBOL" with basis `unresolved`, never 0. Test reach does the same when no test reached
+a file and none of the production languages has a test naming or layout convention.
 
 #### What the analysis could not see
 
@@ -226,18 +234,23 @@ the share of scored production NLOC at Needs work or At risk, critical risks ope
 provider keys, advisories shown `package_called` or `imported`, and At risk hotspots
 with a bug fix in about six months), test reach, bus factor 1 on components
 declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
-Markdown shows the At risk hotspots in a column of their own, beside the keys and advisories.
+The executive summary gives live secrets, reached advisories and At risk hotspots a
+column each. Its share of effort and the theme heat map read one calculation: hours when
+every open unit has them, else size points. When code outside any component holds the
+most effort, the summary says so and names the largest component beside it. Its lowest
+health names the file and its component.
 A risk with nothing to check (no advisory file imported, no git history) is `null` in the
 row and reads as not checked, never as 0. The estate's share at risk weighs each
 repository by its scored code.
 
 Each repository, and each component inside one, gets a disposition from two
 measured axes. Change activity is the commits in the last 90 indexed days
-against the estate median, or against one commit a week when there is no
-median to use (a single repository, or a median of zero). Health is hotspot
-health, or average health when no hotspot is scored, against 7.0.
+against the estate median, and never against fewer than 13 (one a week), so a
+quiet estate is not active by its own median. A single repository is compared with
+the 13. Health is hotspot health, or average health when no hotspot is scored,
+against 7.0.
 
-| | Health below 7.0 | Health 7.0 or above |
+| | Hotspot health below 7.0 | Hotspot health 7.0 or above |
 |---|---|---|
 | Active | Invest | Maintain |
 | Quiet | Contain | Leave |
@@ -246,7 +259,9 @@ A quiet component declared `repowise.dev/criticality: critical` with a critical
 risk open in its files moves to Invest. A quiet repository moves when one of its
 components is declared critical and the repository has a critical risk open. A sizing profile can override a disposition by repo
 or `repo/component` (`disposition_overrides`), and the basis keeps the measured
-one. The quadrant in the report places each repository by the two axes alone (`quadrant`
+one. A repository with nothing open in its backlog is never Invest: it reads Maintain,
+and the basis says why. A Leave repository with 25% or more of its scored code at risk
+stays Leave, and the report asks for a review of its business criticality. The quadrant in the report places each repository by the two axes alone (`quadrant`
 in the row) and names a disposition set otherwise beside it. A row with no git history or no scored production file gets no
 disposition. The axes are change activity and code health, not business value.
 
@@ -284,7 +299,8 @@ A remediation report built against a baseline document carries a `delta` block. 
 baseline unit gets one state: `resolved_verified` (no longer detected in a file the re-run
 analysed again, with a plan payoff of `applied`, a measure that moved the right way, or a
 change to the file since the baseline commit),
-`resolved_removed` (its file was deleted), `open`, `withdrawn` (marked a false positive or
+`resolved_removed` (its file was deleted and no file left imports it), `open` (still detected,
+or deleted while another file still imports it, named in `still_referenced_from`), `withdrawn` (marked a false positive or
 acknowledged, with the reason), `not_assessed` (its repo, its layer's input or the
 `finding_precision.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
 counted as progress). A unit that moved to another file, as a Split File does, stays open
@@ -297,7 +313,10 @@ packages with an `-r2` suffix on the first re-run, `-r3` on the next. Each packa
 units resolved and the size points or hours resolved, read from the baseline's own
 estimate. A unit resolved in one re-run stays in its package's total on the next. KPIs (health, at-risk share, live secrets, reached advisories, high-tier dead
 lines, test reach, bus factor 1 components) are compared over the repos in both runs, and
-the block names the repos left out. A KPI row says whether it is comparable.
+the block names the repos left out. A KPI row says whether it is comparable. High-tier
+dead lines count each line once. Markdown prints each KPI on its own scale (health out of
+10, shares and coverage as percentages) and lists a KPI read in only one of the two runs
+once, as not compared.
 
 #### How to read them
 
