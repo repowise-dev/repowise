@@ -1278,9 +1278,12 @@ async def _function_sizes(c: _Collector) -> None:
         found = dict(row._mapping)
         by_function[(found["file_path"], found["function_name"])].append(found)
     for unit, _ in c.units:
-        nloc = measure(by_function.get(_unit_place(unit), ())).get("nloc")
-        if nloc:
-            unit["facts"]["function_nloc"] = nloc
+        shape = measure(by_function.get(_unit_place(unit), ()))
+        if shape.get("nloc"):
+            unit["facts"]["function_nloc"] = shape["nloc"]
+        if shape.get("ccn"):
+            # The function's own CCN, as its title quotes it, not the file's maximum.
+            unit["facts"]["ccn"] = shape["ccn"]
 
 
 async def _look_up_tests(c: _Collector) -> None:
@@ -1291,6 +1294,7 @@ async def _look_up_tests(c: _Collector) -> None:
     ``unknown``: there is nothing to pair by, which is not the same as untested.
     """
     from repowise.core.analysis.test_reach.db import any_tests_reaching, cached_test_files
+    from repowise.core.test_paths import is_test_name
 
     pending = [
         (u, path)
@@ -1307,15 +1311,19 @@ async def _look_up_tests(c: _Collector) -> None:
     for unit, path in pending:
         row = rows.get(path)
         reached = row.reached if row is not None else None
-        tests = list(reached.tests) if reached is not None else []
+        found = list(reached.tests) if reached is not None else []
+        # A test project's bootstrap or a stub provider reaches the file without
+        # testing it (``Startup.cs``): only a file named as a test counts.
+        tests = [t for t in found if is_test_name(PurePosixPath(t).name)]
         unit["tests"] = {
             "reaching": tests,
             "basis": "graph",
-            "missing": row is None,
+            "missing": not tests,
             "nearest_test_file": None,
         }
-        if reached is not None:
-            unit["facts"]["reaching_tests"] = max(reached.total, len(tests))
+        if tests:
+            total = reached.total if len(tests) == len(found) else len(tests)
+            unit["facts"]["reaching_tests"] = max(total, len(tests))
 
 
 async def _churn(ctx: ReportContext) -> tuple[set[str], dict[str, int]]:

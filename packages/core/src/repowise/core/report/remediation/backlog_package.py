@@ -53,6 +53,8 @@ _VERB = {
     "tests": "Add a test safety net",
     "knowledge": "Spread knowledge",
 }
+#: A behaviour-changing package is done only when the client's own checks agree.
+_REGRESSION = "the client's build and the regression scenarios agreed for these functions pass"
 _ACCEPTANCE = {
     "security": ["no new security finding of these kinds in these files"],
     "dependencies": ["no reached advisory on these packages"],
@@ -61,9 +63,10 @@ _ACCEPTANCE = {
     "complexity": [
         "each named function's CCN below its value in this report when it is re-run",
         "no new complexity finding in the functions changed",
+        _REGRESSION,
     ],
-    "performance": ["no new performance finding in these files"],
-    "structure": ["no new structure finding in these files"],
+    "performance": ["no new performance finding in these files", _REGRESSION],
+    "structure": ["no new structure finding in these files", _REGRESSION],
     "dead-code": ["no new dead code in these files"],
     "tests": ["every target function reached by a test"],
     # Deliverables a contract can name and a client can check, then the measure

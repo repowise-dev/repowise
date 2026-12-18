@@ -383,7 +383,16 @@ def _no_work(doc: _Doc) -> str:
         return "No open unit of work: no repository index was read."
     if doc.units:
         return "No open unit of work: every unit was answered or closed."
-    return "No open unit of work: nothing in scope cleared the finding precision table."
+    counts = (doc.d.get("observations") or {}).get("counts") or {}
+    held = sum(counts.values())
+    if not held:
+        return "No open unit of work: nothing in scope cleared the finding precision table."
+    reasons = {k.rsplit(":", 1)[-1].replace("_", " ") for k in counts}
+    return (
+        f"No open unit of work is sized, which is not a clean bill: {held} finding(s) are "
+        f"counted as observations ({', '.join(sorted(reasons))}), listed under Observations. "
+        "A kind below the precision bar on this stack is observation-only in this release."
+    )
 
 
 def _weakest_text(doc: _Doc) -> str | None:
@@ -447,7 +456,7 @@ def _first_engagement(doc: _Doc) -> list[str]:
         "",
         f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
         f"({names}{more}), {doc.effort(first)}. A re-run against this document "
-        "(`--baseline`) then shows each of their units closed or still open.",
+        "(`--baseline`) then shows each of their units as resolved, still open, withdrawn by a mark, or not assessed.",
     ]
 
 
@@ -901,7 +910,8 @@ def _priority_text(pkg: Mapping[str, Any]) -> str | None:
     if not prio:
         return None
     return (
-        f"**Order in phase**: value {prio.get('value', 0)} of 4, "
+        f"**Order in phase**: value {prio.get('value', 0)} (1, plus one each for a hotspot, "
+        "bug fixes in 6 months, and security or dependency work), "
         f"{_plural(prio.get('bug_fixes_6m', 0), 'bug-fix commit')} in 6 months and "
         f"{_plural(prio.get('commits_90d', 0), 'commit')} in 90 days over its files."
     )
@@ -1138,7 +1148,13 @@ def _method(doc: _Doc) -> list[str]:
         "origin, a provider key in any file), confidence high or medium, and a kind the "
         "finding precision table sizes for its language. Units group into work packages by "
         "repository, component and theme. A unit a reviewer marked false positive or "
-        "acknowledged leaves the scope and stays counted.",
+        "acknowledged leaves the scope and stays counted. Complexity units come from the Fix "
+        "first queue, which names the lead function of each file: further complex functions "
+        "in a file already listed are not sized here, and the file's package is where they "
+        "are found. Tests reach a file, not a function, and only tests the index reads "
+        "count: integration and end-to-end suites outside it are not seen. Dead code is a "
+        "list of candidates to review, not confirmed: dependency injection, views and "
+        "reflection give false positives.",
         *_precision(doc),
         "",
         "### Effort model",
