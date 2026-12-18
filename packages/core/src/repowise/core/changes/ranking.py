@@ -66,6 +66,8 @@ class Shape:
     dependencies: list[dict[str, Any]] | None = None
     links: list[dict[str, Any]] | None = None
     api: list[dict[str, Any]] | None = None
+    #: The read failed: every fact is unknown, and it is not read again.
+    failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,7 @@ class ChangeFacts:
     #: ``None`` without a summary; otherwise whether a user would notice it.
     visible: bool | None = None
     shape: Shape | None = None
+    head_sha: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,8 @@ class Coverage:
     summaries: int
     #: Changes whose structure the ranking wants and has not read yet.
     structure_pending: int = 0
+    #: Changes whose structure could not be read: their facts are unknown.
+    structure_failed: int = 0
 
 
 # -- ranking ---------------------------------------------------------------------
@@ -287,12 +292,17 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "dependencies": shape.dependencies,
         "links": shape.links,
         "api": shape.api,
+        "failed": shape.failed,
     }
 
 
 def shape_of(data: Mapping[str, Any]) -> Shape:
     return Shape(
-        list(data.get("files") or []), data.get("dependencies"), data.get("links"), data.get("api")
+        list(data.get("files") or []),
+        data.get("dependencies"),
+        data.get("links"),
+        data.get("api"),
+        bool(data.get("failed")),
     )
 
 
@@ -314,7 +324,10 @@ async def read_shapes(
                 # One unreadable change costs its own facts only, and is kept
                 # as read with every fact unknown, so no request reads it again.
                 logger.debug("change_shape_failed", change=row.change_id, error=str(exc))
-                return row.head_sha, Shape()
+                # Ceiling: a transient failure (a git lock) is kept too, until
+                # SHAPE_VERSION moves; reading it on every request would cost
+                # every reader the same failing parse.
+                return row.head_sha, Shape(failed=True)
         return row.head_sha, shape_from_facts(facts)
 
     return dict(await asyncio.gather(*(one(r) for r in rows)))
@@ -359,6 +372,14 @@ class WindowFacts:
     coverage: Coverage
     #: The rows whose structure is still to read (:func:`fill_shapes`).
     pending: list[Any] = field(default_factory=list)
+
+    by_id: dict[str, ChangeFacts] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "by_id", {c.change_id: c for c in self.changes})
+
+    def change(self, change_id: str) -> ChangeFacts:
+        return self.by_id[change_id]
 
 
 async def _components(
@@ -416,11 +437,17 @@ async def window_facts(
             headline=(summaries.get(r.head_sha) or {}).get("headline"),
             visible=is_visible(summaries.get(r.head_sha)),
             shape=shapes.get(r.change_id),
+            head_sha=r.head_sha,
         )
         for r in rows
     ]
+    failed = sum(s.failed for s in shapes.values())
     coverage = Coverage(
-        len(rows), len(shapes), sum(r.head_sha in summaries for r in rows), len(pending)
+        len(rows),
+        len(shapes) - failed,
+        sum(r.head_sha in summaries for r in rows),
+        len(pending),
+        failed,
     )
     return WindowFacts(rows, changes, component_of, components, summaries, coverage, pending)
 

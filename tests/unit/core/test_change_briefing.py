@@ -201,3 +201,41 @@ async def test_no_changes_is_no_briefing_and_bad_input_is_refused(tmp_path):
             br.Request(depth="deep")
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_prose_waits_for_structure_a_running_index_kept_from_being_kept(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    provider = _Provider("## The short version\n- x [pr-7]")
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
+    monkeypatch.setattr(
+        "repowise.core.changes.summary.build_provider",
+        lambda _root, tracker: setattr(provider, "_cost_tracker", tracker) or provider,
+    )
+    monkeypatch.setattr("repowise.core.pipeline.commit_health_drain._run_active", lambda _p: True)
+    busy = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    # Nothing kept beside the index, and no prose that would say nothing breaks.
+    assert busy["coverage"]["structure_pending"] == 1
+    assert busy["prose"] is None and busy["prose_status"] == "writing"
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_structure_read_is_kept_as_unknown_and_not_read_again(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    import repowise.core.changes.collect as collect
+
+    calls = []
+
+    async def broken(*a, **k):
+        calls.append(1)
+        raise OSError("git is gone")
+
+    monkeypatch.setattr(collect, "change_structure", broken)
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert got["coverage"]["structure_failed"] == 1 and got["coverage"]["structure_read"] == 0
+    assert got["coverage"]["structure_pending"] == 0
+    assert got["might_break"] == [] and got["themes"][0]["signals"]["lines"] == 4
+    await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert len(calls) == 1

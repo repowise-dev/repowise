@@ -210,7 +210,7 @@ components, so one huge change cannot drown the rest:
   exist.
 
 At most 7 components lead, and never more than half of those the window
-touched. Each comes with its changes, largest first. Then come the shape of
+touched (one when it touched one). Each comes with its changes, largest first. Then come the shape of
 the code over the window and a "Might break for you" list of the public API
 changes, each naming its change.
 
@@ -224,9 +224,11 @@ changes, each naming its change.
 - Shape facts cost a git read and a parse per change, so they are read for the
   window's 30 largest changes and every change that edits a dependency
   manifest, once each, and kept. A change's kept checklist supplies them
-  when it has one.
-- The prose is written once per set of changes and depth and kept; it is
-  written again only once more summaries have landed for the same changes.
+  when it has one. A change whose structure cannot be read is counted in
+  `coverage.structure_failed` and its facts are unknown.
+- The prose is written once per set of changes and depth and kept, only once
+  the structure is read; it is written again only once more summaries have
+  landed for the same changes. A failed call is tried again after 10 minutes.
 - The REST route and the dashboard answer at once with what is ready and
   carry on reading in the background (`coverage.structure_pending`,
   `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during

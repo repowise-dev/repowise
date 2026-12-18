@@ -521,6 +521,7 @@ export interface BriefingCoverage {
   changes: number;
   structure_read: number;
   structure_pending: number;
+  structure_failed?: number;
   summaries: number;
 }
 

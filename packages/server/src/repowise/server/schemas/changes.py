@@ -325,6 +325,8 @@ class BriefingCoverage(BaseModel):
     changes: int
     structure_read: int
     structure_pending: int
+    #: Changes whose structure could not be read; their facts are unknown.
+    structure_failed: int = 0
     summaries: int
 
 

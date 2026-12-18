@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import hashlib
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -166,7 +167,7 @@ def _iso(moment: datetime | None) -> str | None:
 
 
 def _change_entry(facts: WindowFacts, change_id: str, lines: int | None = None) -> dict[str, Any]:
-    ch = next(c for c in facts.changes if c.change_id == change_id)
+    ch = facts.change(change_id)
     entry: dict[str, Any] = {
         "id": ch.change_id,
         "title": ch.title,
@@ -252,6 +253,7 @@ def build_briefing(
             "changes": facts.coverage.changes,
             "structure_read": facts.coverage.structure_read,
             "structure_pending": facts.coverage.structure_pending,
+            "structure_failed": facts.coverage.structure_failed,
             "summaries": facts.coverage.summaries,
         },
         "prose": None,
@@ -263,9 +265,8 @@ def build_briefing(
 
 
 def _material_line(facts: WindowFacts, change_id: str, depth: str) -> str:
-    ch = next(c for c in facts.changes if c.change_id == change_id)
-    row = next(r for r in facts.rows if r.change_id == change_id)
-    summary = facts.summaries.get(row.head_sha) or {}
+    ch = facts.change(change_id)
+    summary = facts.summaries.get(ch.head_sha) or {}
     parts = [f"[{change_id}] {summary.get('headline') or ch.title}"]
     keys = ("before_after", "architecture", "watch")
     if depth == "technical":
@@ -425,9 +426,16 @@ async def _complete(factory: Any, repo_id: str, root: Path, req: Request) -> str
         async with get_session(factory) as session:
             await fill_shapes(session, repo_id, root, facts.pending)
         window, facts, kept = await _read(factory, repo_id, root, req)
-    if kept or not prose_wanted(root) or window is None or facts is None:
+    # Prose written before the structure is read would say nothing breaks, and
+    # be kept: it waits until the shapes are kept (after a running index).
+    if kept or facts is None or facts.pending or window is None or not prose_wanted(root):
         return kept
-    return await _write_and_keep(factory, repo_id, root, req, window, facts)
+    if _recently_failed(req, repo_id):
+        return None
+    prose = await _write_and_keep(factory, repo_id, root, req, window, facts)
+    if prose is None:
+        _FAILED[_key(repo_id, req)] = time.monotonic()
+    return prose
 
 
 async def _write_and_keep(
@@ -465,12 +473,33 @@ async def _write_and_keep(
     return text
 
 
+#: When a model call for a key last failed; it is not tried again for :data:`RETRY_SECONDS`,
+#: so a reader polling a failing briefing does not pay for a call per poll.
+_FAILED: dict[tuple[str, str, str, str], float] = {}
+RETRY_SECONDS = 600.0
+
+
+def _key(repo_id: str, req: Request) -> tuple[str, str, str, str]:
+    return (repo_id, req.window, _iso(req.since) or "", req.depth)
+
+
+def _recently_failed(req: Request, repo_id: str) -> bool:
+    at = _FAILED.get(_key(repo_id, req))
+    return at is not None and time.monotonic() - at < RETRY_SECONDS
+
+
+def _finished(key: tuple[str, str, str, str], task: asyncio.Task[str | None]) -> None:
+    if _TASKS.get(key) is task:
+        _TASKS.pop(key, None)
+    _result(task)  # an error is logged whether or not a reader waited for it
+
+
 def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[str | None]:
     task = _TASKS.get(key)
     if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
         task = asyncio.create_task(start())
         _TASKS[key] = task
-        task.add_done_callback(lambda t, k=key: _TASKS.pop(k, None) if _TASKS.get(k) is t else None)
+        task.add_done_callback(lambda t, k=key: _finished(k, t))
     return task
 
 
@@ -486,17 +515,20 @@ def _result(task: asyncio.Task[str | None]) -> str | None:
     if task.cancelled():
         return None
     if exc := task.exception():
-        logger.debug("change_briefing_task_failed", error=f"{type(exc).__name__}: {exc}")
+        logger.warning("change_briefing_task_failed", error=f"{type(exc).__name__}: {exc}")
         return None
     return task.result()
 
 
-def _status(task: asyncio.Task[str | None] | None, wanted: bool, prose: str | None) -> str:
+def _status(
+    task: asyncio.Task[str | None] | None, wanted: bool, prose: str | None, pending: bool
+) -> str:
     if prose:
         return "ready"
     if not wanted:
         return "off"
-    if task is not None and not task.done():
+    # Still running, or the prose waits on structure a running index kept from being kept.
+    if pending or (task is not None and not task.done()):
         return "writing"
     return "failed"
 
@@ -531,7 +563,7 @@ async def briefing(
         window, facts, rank_components(facts.changes, facts.component_of), req.depth
     )
     out["prose"] = kept
-    out["prose_status"] = _status(task, wanted, kept) if facts.rows else "none"
+    out["prose_status"] = _status(task, wanted, kept, bool(facts.pending)) if facts.rows else "none"
     return out
 
 
@@ -542,10 +574,7 @@ def _start(
     when nothing is left to do."""
     if not facts.rows or not (facts.pending or prose):
         return None
-    return _task(
-        (repo_id, req.window, _iso(req.since) or "", req.depth),
-        lambda: _complete(factory, repo_id, root, req),
-    )
+    return _task(_key(repo_id, req), lambda: _complete(factory, repo_id, root, req))
 
 
 __all__ = [
