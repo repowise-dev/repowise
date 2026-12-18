@@ -50,6 +50,8 @@ byte unchanged:
                                   awaited earlier in the method (C# ``.Result``
                                   after ``await Task.WhenAll(t)``), so it does
                                   not block.
+``zero_timeout_call(node)``       the blocking call passes a zero timeout — a
+                                  ready-poll, not a block (C# ``Wait(0)``).
 ``list_bound_names(root)``        names provably bound to a list literal /
                                   comprehension in this file — the gate for the
                                   ``membership_test_against_list_in_loop`` marker.
@@ -886,6 +888,13 @@ class BasePerfDialect:
         """True if the blocking ``node`` (a ``blocking_sync_api`` call or an
         ``async_blocking_member`` read) targets a task that is provably complete
         because it was awaited earlier in the same method. Default ``False``.
+        """
+        return False
+
+    def zero_timeout_call(self, node: Node) -> bool:
+        """True if the blocking call *node* passes a zero timeout, making it a
+        ready-poll rather than a block (C# ``Wait(0)`` / ``Wait(TimeSpan.Zero)``).
+        Default ``False``.
         """
         return False
 

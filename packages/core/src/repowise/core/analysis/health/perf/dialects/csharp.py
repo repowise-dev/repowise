@@ -377,6 +377,28 @@ class CSharpPerfDialect(IterableSources):
                     return True
         return False
 
+    def zero_timeout_call(self, node: Node) -> bool:
+        """True if a ``Wait`` call's first argument is the literal ``0`` or
+        ``TimeSpan.Zero``: it returns at once with "is it done yet", so it is
+        a poll, not a block. ``Wait()`` / ``Wait(50)`` / ``Wait(token)`` / a
+        variable timeout keep firing.
+        """
+        if node.type != "invocation_expression":
+            return False
+        args = node.child_by_field_name("arguments")
+        if args is None or args.type != "argument_list":
+            return False
+        first = next((a for a in args.named_children if a.type == "argument"), None)
+        if first is None:
+            return False
+        expr = first.child_by_field_name("expression")
+        if expr is None:
+            expr = first.named_children[0] if first.named_children else None
+        if expr is None:
+            return False
+        txt = (expr.text or b"").decode("utf-8", "replace").strip()
+        return txt in ("0", "TimeSpan.Zero")
+
     # -- what a loop walks (perf/dialects/iterables.py) ---------------------------
 
     function_kinds = _CS_FN_KINDS

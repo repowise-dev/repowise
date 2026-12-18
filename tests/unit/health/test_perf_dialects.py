@@ -560,6 +560,40 @@ def test_csharp_result_without_prior_await_still_blocks(body):
     assert _csharp_async(body) == [("blocking_sync_in_async", ".Result")]
 
 
+_WAIT_ZERO_NOT_BLOCKING = [
+    ("t.Wait(0);", "literal zero"),
+    ("t.Wait(TimeSpan.Zero);", "TimeSpan.Zero"),
+    ("while (i < n && t.Wait(0)) { i++; }", "poll inside a while condition"),
+    ("await t; t2.Wait(0);", "Wait(0) after an awaited task"),
+]
+
+
+@pytest.mark.parametrize(
+    "body", [c[0] for c in _WAIT_ZERO_NOT_BLOCKING], ids=[c[1] for c in _WAIT_ZERO_NOT_BLOCKING]
+)
+def test_csharp_wait_zero_timeout_not_blocking(body):
+    """A zero-timeout ``Wait`` is a ready-poll, not a block (CsvHelper
+    ``RunAsync`` drains what is ready, then awaits the rest)."""
+    assert _csharp_async(body) == []
+
+
+_WAIT_STILL_BLOCKING = [
+    ("t.Wait();", "no timeout"),
+    ("t.Wait(50);", "nonzero timeout"),
+    ("t.Wait(timeout);", "variable timeout"),
+    ("t.Wait(ct);", "cancellation token"),
+    ("t.Wait(TimeSpan.FromSeconds(1));", "nonzero TimeSpan"),
+]
+
+
+@pytest.mark.parametrize(
+    "body", [c[0] for c in _WAIT_STILL_BLOCKING], ids=[c[1] for c in _WAIT_STILL_BLOCKING]
+)
+def test_csharp_wait_nonzero_timeout_still_blocks(body):
+    """Only a zero timeout excuses the hit; every other ``Wait`` form fires."""
+    assert _csharp_async(body) == [("blocking_sync_in_async", ".Wait()")]
+
+
 def test_go_sql_rows_scan_not_io_in_loop():
     """``rows.Scan`` inside ``for rows.Next()`` is a cursor decode, not a sink.
 
