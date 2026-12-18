@@ -36,7 +36,7 @@ import {
   type GraphToolbarCopy,
   type GraphNodeFilterCopy,
 } from "./graph-toolbar";
-import { GraphLegend, type GraphLegendCopy } from "./graph-legend";
+import { GRAPH_LEGEND_COPY, GraphLegend, type GraphLegendCopy } from "./graph-legend";
 import { GraphNodeFilter } from "./graph-toolbar";
 import { GraphCanvasShell } from "./graph-canvas-shell";
 import { GraphContextMenu } from "./graph-context-menu";
@@ -1360,7 +1360,9 @@ export function GraphFlow(props: GraphFlowProps) {
   // have nothing to act on and the key would describe marks that are not
   // there, so both go; the node filter stays, as the way back from an empty
   // dead or hot view.
-  const isEmptyCanvas = !isLoading && !(displayGraph && displayGraph.order > 0);
+  const legendCopy = { ...GRAPH_LEGEND_COPY, ...copy.legend };
+  const isEmptyCanvas =
+    !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
   const nodeFilterControl =
     // Withdrawn inside a community: the slice endpoint returns the whole
     // community whatever the signal says, so the pill lit, the URL changed
@@ -1375,7 +1377,11 @@ export function GraphFlow(props: GraphFlowProps) {
   // hand, docs are asked for by name, a community panel follows a hub click,
   // and the inspector is merely a selection. Three panels used to stack on the
   // same edge with a host callback arbitrating between them.
-  const railContent = showPathFinder && renderPathFinder
+  // An empty canvas has nothing to trace or inspect, and its toolbar is gone,
+  // so a path finder or flow panel left open would have no way to close.
+  const railContent = isEmptyCanvas
+    ? rail
+    : showPathFinder && renderPathFinder
     ? renderPathFinder({
         initialFrom: pathFrom,
         initialTo: pathTo,
@@ -1573,7 +1579,25 @@ export function GraphFlow(props: GraphFlowProps) {
       rail={railContent}
       footer={
         isEmptyCanvas ? (
-          nodeFilterControl
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {nodeFilterControl}
+            {/* A scope of third-party modules alone (the module select offers
+                them) is empty while they are hidden: the switch that shows
+                them stays. */}
+            {overviewData && overviewData.hiddenExternal > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)]">
+                {legendCopy.thirdPartyHidden(overviewData.hiddenExternal)}
+                <button
+                  type="button"
+                  onClick={() => setShowExternal(true)}
+                  aria-label={legendCopy.showThirdParty}
+                  className="rounded px-1 py-0.5 font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                >
+                  {legendCopy.show}
+                </button>
+              </span>
+            )}
+          </div>
         ) : (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <GraphLegend

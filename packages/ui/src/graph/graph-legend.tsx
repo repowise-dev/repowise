@@ -75,7 +75,7 @@ export interface GraphLegendCopy {
   otherLanguage: string;
   deselectAll: string;
   selectAll: string;
-  /** Names a drawn community when the host lists none (1-based). */
+  /** Names a drawn community by its id when the host lists none. */
   communityPlaceholder: (n: number) => string;
   edgeKinds: Record<LegendEdgeKind, string>;
   /** Inside one community. */
@@ -400,7 +400,7 @@ export const GraphLegend = memo(function GraphLegend({
   // `drawnCommunityIds` is legitimately empty for those frames — and a key with
   // no rows must not still offer a control that dims everything.
   // With no summary (a small repo whose groups fall under its floor), the
-  // drawn communities are keyed by number, so every row is a real group on
+  // drawn communities are keyed by id, so every row is a real group on
   // the canvas in its real colour. Stock "Community 1..6" rows used to stand
   // in, painted in hues no mark carried, even over an empty canvas.
   const keyedCommunities: [number, string][] =
@@ -409,8 +409,10 @@ export const GraphLegend = memo(function GraphLegend({
           ([cid]) => !drawnCommunityIds || drawnCommunityIds.has(cid),
         )
       : [...(drawnCommunityIds ?? [])]
+          // -1 is "unassigned" (third-party nodes), not a group to key.
+          .filter((cid) => cid >= 0)
           .sort((a, b) => a - b)
-          .map((cid, i): [number, string] => [cid, c.communityPlaceholder(i + 1)]);
+          .map((cid): [number, string] => [cid, c.communityPlaceholder(cid)]);
   const hasCommunityRows = keyedCommunities.length > 0;
 
   // Inside a community the whole-repo key describes the wrong thing. Its eight

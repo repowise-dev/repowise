@@ -78,6 +78,19 @@ describe("GraphFlow shell", () => {
     expect(screen.getByRole("radio", { name: /^Dead/ })).toBeTruthy();
   });
 
+  it("keeps the third-party switch on a scope emptied by hiding third-party modules", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        fullGraph={{ nodes: [fileNode("external:requests", "python")], links: [] } as never}
+      />,
+    );
+    expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show third-party modules" }));
+    expect(screen.getByTestId("sigma-canvas")).toBeTruthy();
+  });
+
   it("draws a small repo whose files link to nothing but third-party code", () => {
     render(
       <GraphFlow
