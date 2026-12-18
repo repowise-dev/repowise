@@ -979,11 +979,9 @@ def _writable_spans(
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines, borrows)
-        if reason is None and tied is not None:
-            reason = _tied_to_caller(analysis, x, tied)
-        if reason is None and _sizes_a_passed_array(x, sized):
-            reason = ARRAY_DECAYS
+        reason = _unwritable(analysis, x, language, def_lines, borrows) or _passing_refusal(
+            analysis, x, tied, sized
+        )
         if reason is None:
             kept.append(x)
         else:
@@ -1008,10 +1006,21 @@ def _unwritable(
     return None
 
 
-def _sizes_a_passed_array(x: Extraction, sized: list[tuple[int, str]]) -> bool:
-    """Whether *x* takes ``sizeof`` of a local array it passes to its helper
-    (*sized* from :func:`sizeof_arrays`)."""
-    return any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized)
+def _passing_refusal(
+    analysis: FunctionAnalysis,
+    x: Extraction,
+    tied: TiedLocals | None,
+    sized: list[tuple[int, str]],
+) -> str | None:
+    """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
+    its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
+    takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
+    a pointer. None when every value can."""
+    if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):
+        return reason
+    if any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized):
+        return ARRAY_DECAYS
+    return None
 
 
 def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals) -> str | None:
