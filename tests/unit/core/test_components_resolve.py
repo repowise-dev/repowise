@@ -465,9 +465,20 @@ def test_a_root_unit_takes_what_no_deeper_unit_holds():
 
 
 def test_a_one_letter_unit_beats_the_repo_root_unit():
-    files = ["a/x.py", "y.py"]
+    files = ["a/x.py", "a/z.py", "y.py"]
     resolved = resolve_components([], derive_from_build_units([("", ""), ("a", "a")], files, "r"), files)
-    assert resolved.files == {"r": ["y.py"], "a": ["a/x.py"]}
+    assert resolved.files == {"r": ["y.py"], "a": ["a/x.py", "a/z.py"]}
+
+
+def test_a_root_unit_alone_divides_nothing():
+    # A tooling package.json at the root of a Python codebase.
+    files = ["package.json", "svc/a.py", "lib/b.py"]
+    assert derive_from_build_units([("tools", "")], files, "r") == []
+
+
+def test_top_level_type_folders_are_left_to_the_other_derivations():
+    files = ["cbl/A.cbl", "cpy/B.cpy", "jcl/C.jcl", "docs/x.md"]
+    assert derive_from_build_units([], files, "r") == []
 
 
 def test_units_holding_under_half_the_code_fall_back():

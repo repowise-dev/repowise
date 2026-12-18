@@ -8,9 +8,11 @@ knows, first source that yields any:
    (a ``.csproj``, a Gradle or Maven module, a ``package.json`` workspace
    package, a Go module, a Python package), plus each folder that keeps its
    members in type folders (``app/cbl``, ``app/cpy``, ``app/jcl``: a mainframe
-   application, which no build file declares). They are used when they hold
-   at least half of the repo's code files. Files outside every unit go to one
-   component, ``outside-build-units``, so they are counted rather than dropped,
+   application, which no build file declares). They are used when the units
+   below the repo root hold at least half of the repo's code files (a root
+   unit alone, such as a tooling ``package.json``, divides nothing). Files
+   outside every unit go to one component, ``outside-build-units``, so they
+   are counted rather than dropped,
 3. module pages of the structural wiki (``module``),
 4. top-level directories, the module-health bucket (``directory``).
 
@@ -140,11 +142,18 @@ def _unit_roots(
 
 
 def _holds_most_code(named: dict[str, str], files: list[str]) -> bool:
-    """Whether the unit roots in *named* hold at least half of the code files in *files*."""
+    """Whether the units below the repo root in *named* hold at least half of the
+    code files in *files*.
+
+    A unit at the root holds every file by folder, so it proves nothing: a
+    root ``package.json`` for tooling beside a Python codebase would otherwise
+    make the whole repo one component.
+    """
+    nested = [r for r in named if r]
     code = _code_suffixes()
     code_files = [p for p in files if p.lower().endswith(code)]
-    held = sum(1 for p in code_files if _held(named, p))
-    return bool(named) and held * 2 >= len(code_files)
+    held = sum(1 for p in code_files if _held(nested, p))
+    return bool(nested) and held * 2 >= len(code_files)
 
 
 def _held(roots: Iterable[str], path: str) -> bool:
@@ -189,13 +198,13 @@ def _unit_slug(text: str) -> str:
 
 
 def type_folder_roots(file_paths: Iterable[str]) -> list[str]:
-    """Folders that keep their members in two or more type folders, at least one of code.
+    """Folders below the repo root that keep their members in two or more type
+    folders, at least one of code.
 
     A type folder is named after the extension most of its files carry
     (``cbl`` of ``.cbl`` programs, ``jcl`` of ``.jcl`` jobs). A mainframe
     application is laid out this way (``app/cbl``, ``app/cpy``, ``app/jcl``)
-    with no build file to declare it, so its folder is its unit. ``""`` is
-    the repo root.
+    with no build file to declare it, so its folder is its unit.
     """
     exts: dict[str, dict[str, int]] = {}
     for path in file_paths:
@@ -211,7 +220,9 @@ def type_folder_roots(file_paths: Iterable[str]) -> list[str]:
         leaf = leaf.lower()
         if leaf and counts.get(leaf, 0) * 2 > sum(counts.values()):
             shelves.setdefault(parent, []).append(f".{leaf}" in code)
-    return sorted(p for p, kinds in shelves.items() if len(kinds) >= 2 and any(kinds))
+    # A repo root of type folders is left to the other derivations: it may hold
+    # far more than one application.
+    return sorted(p for p, kinds in shelves.items() if p and len(kinds) >= 2 and any(kinds))
 
 
 def derive_from_modules(modules: Iterable[tuple[str, str | None]]) -> list[Component]:
