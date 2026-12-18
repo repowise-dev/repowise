@@ -928,6 +928,8 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     run.index_only = _resolve_index_only_mode(
         index_only=opts.index_only, docs_flag=opts.docs_flag, state=state
     )
+    if not run.index_only and PRUNE_REFUSED_AT in state:
+        _defer_docs_while_prune_held(run)
     # ``or``, not a ``get`` default: ``last_docs_commit`` can be an explicit null.
     base_ref = opts.since or (
         state.get("last_sync_commit")
@@ -955,6 +957,29 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
         run.unchecked_repair = unchecked_repair_marker(run.state, run.base_ref, None)
 
     _verify_sync_base(run)
+
+
+def _defer_docs_while_prune_held(run: UpdateRun) -> None:
+    """Run a held retry index-only, so no model is paid for a write that may roll back.
+
+    The prune decides inside the persist transaction, after generation. If it
+    refuses again, the transaction rolls back and every page this run paid
+    for is thrown away, on every commit the hook sees until the hold clears.
+    Index-only, the prune still decides on the index alone. A clean prune
+    advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
+    so the first update after the hold regenerates the pages for the range.
+
+    Deliberately not a dry run of the floor first: a copy of the rule run on
+    the stored rows reads a different set than the prune does mid-transaction,
+    and the case where it says "clear" while the prune refuses is the case
+    that pays for pages again on every run.
+    """
+    console.print(
+        "[yellow]The deleted-file prune is unresolved, so this update re-checks the "
+        "index only and writes no documentation. Pages for this range are "
+        "regenerated on the first update after the prune clears.[/yellow]"
+    )
+    run.index_only = True
 
 
 def _load_content_baseline(run: UpdateRun) -> None:

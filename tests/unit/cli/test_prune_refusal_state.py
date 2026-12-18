@@ -407,3 +407,71 @@ def test_workspace_cli_reports_refusal_as_failure(repo):
     events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert events[-1]["outcome"] == "prune_refused"
     assert events[-1]["ok"] is False
+
+
+def test_held_docs_retry_pays_for_no_pages(repo, monkeypatch):
+    """A docs-mode retry under a hold the prune still refuses calls no model (#5410).
+
+    The prune decides inside the persist transaction, after generation, so a
+    docs run would pay for every page and then roll them back, on every
+    commit the post-commit hook sees until the hold clears.
+    """
+    from repowise.core.providers.llm.mock import MockProvider
+
+    root, old = repo
+    head = _delete(root)
+    _index(root, _seed_state(root, old, docs_mode="llm", provider="mock", model="mock-model"), head)
+    assert _state(root)["prune_refused_at"] == old
+
+    calls = []
+    real_generate = MockProvider.generate
+
+    async def counting_generate(self, *args, **kwargs):
+        calls.append(args)
+        return await real_generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", counting_generate)
+    result = CliRunner().invoke(cli, ["update", str(root), "--provider", "mock", "--no-workspace"])
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert "writes no documentation" in result.output
+    assert "Sync pointers held" in result.output
+    assert calls == []
+    state = _state(root)
+    assert state["last_sync_commit"] == state["last_docs_commit"] == state["prune_refused_at"] == old
+    _assert_stale(root, old, {f"f{i}.py" for i in range(10, 40)})
+
+
+def test_held_docs_retry_that_clears_leaves_the_pages_to_the_next_update(repo, monkeypatch):
+    """The index-only retry clears the hold and keeps the docs pointer for the next run."""
+    from repowise.core.providers.llm.mock import MockProvider
+    from repowise.core.update_lock import release_own_update_lock
+
+    root, old = repo
+    (root / "f0.py").write_text("def func0():\n    return 'changed'\n")
+    head = _delete(root, range(35, 40))
+    _seed_state(
+        root, old, docs_mode="llm", provider="mock", model="mock-model", prune_refused_at=old,
+        pending_repair={"from_commit": old, "steps": ["Deleted-file prune (refused)"]},
+    )
+    calls = []
+    real_generate = MockProvider.generate
+
+    async def counting_generate(self, *args, **kwargs):
+        calls.append(args)
+        return await real_generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", counting_generate)
+    update = ["update", str(root), "--provider", "mock", "--no-workspace"]
+    result = CliRunner().invoke(cli, update)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert calls == []
+    state = _state(root)
+    assert "prune_refused_at" not in state and "pending_repair" not in state
+    assert (state["last_sync_commit"], state["last_docs_commit"]) == (head, old)
+
+    # A finished CLI process drops its lock at exit; one test process runs both.
+    release_own_update_lock(root)
+    result = CliRunner().invoke(cli, update)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert calls, ("the first update after the hold regenerates the range's pages", result.output)
+    assert _state(root)["last_docs_commit"] == head
