@@ -48,7 +48,7 @@ describe("OwnershipLede", () => {
   it("reads plain when low and never names the truck-factor person", () => {
     const { container } = render(<OwnershipLede coverage={coverage(0.3)} summary={summary} hrefForTab={href} />);
     expect(screen.queryByText("Well shared")).toBeNull();
-    expect(screen.getByText("Fewest people holding half the owned files")).toBeTruthy();
+    expect(screen.getByText("Fewest people holding more than half the owned files")).toBeTruthy();
     expect(container.textContent).not.toContain("Ana Example");
   });
 

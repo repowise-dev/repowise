@@ -211,18 +211,18 @@ export const DEFAULT_OWNERSHIP_LABELS: OwnershipLabels = {
   readQuiet: "Quiet owners of changing code",
   readQuietUnit: (n) => (n === 1 ? "person" : "people"),
   readQuietWhy: (days) => `No commit in ${days} days, yet files they own changed in that time.`,
-  readTruck: "Fewest people holding half the owned files",
+  readTruck: "Fewest people holding more than half the owned files",
   readTruckUnit: (n) => (n === 1 ? "person" : "people"),
   // Counts people, so it can read 1 while no file has a single author: say so.
   readTruckWhy:
-    "This counts people, not files. One person can own half the files while each file still has a second author. Open the off-boarding view to see what depends on them.",
+    "The truck factor. It counts people, not files. One person can own more than half the files while each file still has a second author. Open the off-boarding view to see what depends on them.",
 
   everyone: "Everyone",
   everyoneDescription:
     "A dot marks sole-owned files held by someone who has stopped committing, so a clean column means nothing to chase.",
-  // The people behind current files, fewer than everyone who ever committed.
+  // Everyone on a current file's author list, fewer than everyone who committed.
   people: (n, all) =>
-    `${all ? s(n, "contributor", "contributors") : s(n, "person", "people")} ${n === 1 ? "owns" : "own"} code today`,
+    `${all ? s(n, "contributor", "contributors") : s(n, "person", "people")} on current files`,
   searchPlaceholder: "Filter by name or email…",
   searchLabel: "Filter people by name or email",
   showAutomation: (n) => `Show ${formatNumber(n)} bot and agent ${n === 1 ? "identity" : "identities"}`,
