@@ -51,7 +51,7 @@ CONCURRENCY = 4
 HIGHLIGHT_MAX = 7
 
 #: Weight of each signal's rank in a component's score; they sum to 1.
-WEIGHTS = {"lines": 0.45, "structure": 0.2, "breaking": 0.2, "visible": 0.15}
+WEIGHTS = {"lines": 0.5, "structure": 0.15, "breaking": 0.2, "visible": 0.15}
 
 #: Headline prefixes a summary uses for a change nobody using the product sees.
 QUIET_PREFIXES = ("Docs:", "Tests:", "Internal:")

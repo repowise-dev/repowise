@@ -125,3 +125,15 @@ def test_structure_is_read_for_the_largest_changes_and_every_manifest_edit(monke
     # A read shape is never read again, and the target set does not slide down.
     known = {"c": rk.Shape(), "b": rk.Shape()}
     assert [r.change_id for r in rk.structure_targets(rows, lines, known)] == ["d"]
+
+
+def test_one_added_file_does_not_outrank_the_work_users_will_notice():
+    owner = {"it/new_test.py": "itests"}
+    shape = rk.Shape(files=[{"kind": "file", "status": "added", "path": "it/new_test.py"}])
+    changes = [
+        _change("pr-1", {"itests": 21}, shape=shape, visible=True),
+        *[_change(f"pr-c{i}", {"cli": 20}, visible=True) for i in range(4)],
+        *[_change(f"pr-o{i}", {f"other{i}": 10 * (i + 1)}) for i in range(8)],
+    ]
+    ranked = rk.rank_components(changes, owner)
+    assert ranked[0].name == "cli"
