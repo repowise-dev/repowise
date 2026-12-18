@@ -8,7 +8,9 @@ on, and a coordinate that two repositories build is fetched from neither. Where
 one coordinate is declared twice, two types that Maven stores in one file
 (``ejb`` and ``jar``, ``test-jar`` and the classifier ``tests``) count as two
 declarations, and of two at one depth the parent pom's comes first, where Maven
-puts the module's own first.
+puts the module's own first. In a repo with no root pom, a pom in test or
+example material is no project, also one that is a build of its own, such as
+``integration-tests/pom.xml``.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from repowise.core.ingestion.external_systems.maven_model import (
     MavenProject,
     load_maven_reactor,
 )
+from repowise.core.support_paths import is_test_or_example_path
 
 _STRUCTURAL_SCOPES = frozenset({"compile", "runtime"})
 #: Types whose artifact holds its own dependencies, so Maven hands none of them
@@ -79,7 +82,7 @@ def _declared_reactor_projects(
     by_manifest = {project.manifest: project for project in projects}
     root = by_manifest.get("pom.xml")
     if root is None:
-        return projects
+        return tuple(p for p in projects if not is_test_or_example_path(p.manifest))
 
     selected: list[MavenProject] = []
     pending = [root.manifest]

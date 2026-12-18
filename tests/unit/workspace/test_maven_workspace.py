@@ -464,6 +464,26 @@ def test_root_reactor_ignores_unlisted_nested_fixture_poms(tmp_path: Path) -> No
     assert [diagnostic.code for diagnostic in diagnostics] == ["external_coordinate"]
 
 
+def test_a_test_pom_of_a_repo_with_no_root_pom_is_no_build(tmp_path: Path) -> None:
+    modules = "<packaging>pom</packaging><modules><module>a</module><module>b</module></modules>"
+    _write(tmp_path / "lib", "pom.xml", _project("com.acme", "lib", dependencies=modules))
+    for name in ("a", "b"):
+        _write(tmp_path / "lib", f"{name}/pom.xml", _project("com.acme", name))
+    for manifest, name, target in (
+        ("cli/pom.xml", "cli", "a"),
+        ("cli/src/test/resources/fixture/pom.xml", "fixture", "b"),
+    ):
+        needs = f"<dependencies>{_dependency('com.acme', target)}</dependencies>"
+        _write(tmp_path / "tools", manifest, _project("com.tools", name, dependencies=needs))
+    repos = {alias: tmp_path / alias for alias in ("lib", "tools")}
+
+    deps, _diagnostics, _total = detect_package_dependencies_with_diagnostics(repos)
+    packages, _ = find_workspace_packages(repos)
+
+    assert [(d.source_manifest, d.target_package) for d in deps] == [("cli/pom.xml", "com.acme:a")]
+    assert [p.name for p in packages] == ["com.acme:a"]
+
+
 def test_malformed_root_does_not_promote_nested_fixture_pom(tmp_path: Path) -> None:
     producer = tmp_path / "producer"
     consumer = tmp_path / "consumer"
