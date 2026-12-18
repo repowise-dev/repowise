@@ -347,6 +347,28 @@ class CSharpPerfDialect(IterableSources):
             return False  # invocation / element access / this -> not a type path
         return False
 
+    def zero_timeout_wait(self, node: Node) -> bool:
+        """``Wait(0)`` / ``Wait(TimeSpan.Zero)`` is a poll, not a block.
+
+        A zero timeout makes ``Wait`` return at once with "is it done yet", the
+        drain-what-is-ready loop over a ``SemaphoreSlim`` /
+        ``ManualResetEventSlim`` that then awaits the rest. ``Wait()``,
+        ``Wait(50)``, ``Wait(token)`` and ``Wait(timeout)`` with a variable keep
+        the caller on the thread, so they still fire.
+        """
+        parts = self.call_parts(node)
+        if parts is None:
+            return False
+        method, _, args = parts
+        if method != "Wait" or len(args) != 1:
+            return False
+        arg = args[0]
+        if arg.type == "integer_literal":
+            return _text(arg).replace("_", "") == "0"
+        if arg.type == "member_access_expression":
+            return _text(arg) == "TimeSpan.Zero"
+        return False
+
     def task_already_complete(self, node: Node) -> bool:
         """True if the ``.Result`` / ``.Wait()`` / ``.GetAwaiter().GetResult()``
         receiver is a local task already awaited earlier in the method.
