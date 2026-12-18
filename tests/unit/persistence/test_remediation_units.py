@@ -841,7 +841,7 @@ async def test_a_function_unit_carries_its_own_code_lines(ctx) -> None:
             biomarker_type="long_method",
             severity="high",
             function_name="run",
-            details_json=json.dumps({"nloc": 48}),
+            details_json=json.dumps({"nloc": 48, "ccn": 31}),
         )
     )
     await ctx.session.flush()
@@ -852,6 +852,7 @@ async def test_a_function_unit_carries_its_own_code_lines(ctx) -> None:
         if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
     )
     assert unit["facts"]["function_nloc"] == 48
+    assert unit["facts"]["ccn"] == 31  # the function's, not the file's maximum
 
 
 async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch) -> None:
@@ -863,10 +864,14 @@ async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch)
         return frozenset({"tests/test_x.py"})
 
     async def reaching(_s, _r, paths, **_k):
+        tests = {
+            "src/core.py": ["tests/test_x.py", "tests/Startup.cs"],
+            "src/settings.py": ["tests/Startup.cs"],
+        }
         return {
-            p: ReachRow("reached", ReachedBy(["tests/test_x.py"], "import", total=1))
+            p: ReachRow("reached", ReachedBy(tests[p], "import", total=len(tests[p])))
             for p in paths
-            if p == "src/core.py"
+            if p in tests
         }
 
     monkeypatch.setattr(db, "cached_test_files", test_files)
@@ -878,6 +883,9 @@ async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch)
         if unit["locations"][0]["path"] == "src/core.py":
             assert unit["tests"]["reaching"] == ["tests/test_x.py"]
             assert unit["tests"]["missing"] is False
+        if unit["locations"][0]["path"] == "src/settings.py":
+            # A test project's bootstrap reaches the file but tests nothing.
+            assert unit["tests"]["reaching"] == [] and unit["tests"]["missing"] is True
     assert not [u for u in units if u["tests"]["basis"] == "unknown" and u["locations"]]
 
 
