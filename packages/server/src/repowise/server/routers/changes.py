@@ -215,8 +215,10 @@ async def changes_briefing(
     if depth not in DEPTHS:
         raise HTTPException(status_code=422, detail=f"depth must be one of {list(DEPTHS)}")
     start = _when(since, "since")
-    if window == SINCE and start is None:
-        raise HTTPException(status_code=422, detail="a since window needs since")
+    if (start is None) == (window == SINCE):
+        raise HTTPException(
+            status_code=422, detail="a since window needs since, and since needs window=since"
+        )
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
