@@ -207,14 +207,6 @@ SETTINGS: tuple[Setting, ...] = (
         reload="reindex",
     ),
     _e(
-        "REPOWISE_OPENROUTER_MODEL_DISCOVERY",
-        "bool",
-        True,
-        "Consult the OpenRouter /models catalog to discover embedding models "
-        "and their widths. Set to 0 to skip the catalog lookup.",
-        reload="reindex",
-    ),
-    _e(
         "REPOWISE_DOC_MODEL",
         "str",
         None,
