@@ -577,14 +577,14 @@ class TestSqlStringConsumers:
 
     def test_cursor_skip_keeps_tables(self, tmp_path: Path) -> None:
         # Only the FETCH position of a declared cursor is skipped: a table that shares the
-        # cursor's name is still read, and a column named ``move`` is no MOVE statement.
+        # cursor's name is still read, also where a column named ``move`` precedes its FROM.
         _write(
             tmp_path,
             "src/Jobs.cs",
             'var sql = $"DECLARE orders CURSOR FOR SELECT id FROM orders WHERE day = {day} '
             'OPEN orders FETCH NEXT FROM orders INTO @id";\n'
-            'var moves = $"DECLARE g CURSOR FOR SELECT id, move FROM games WHERE id = {id} '
-            'OPEN g FETCH NEXT FROM g INTO @id, @move";\n'
+            'var moves = $"DECLARE games CURSOR FOR SELECT id, move FROM games WHERE id = {id} '
+            'OPEN games FETCH NEXT FROM games INTO @id, @move";\n'
             'var custom = $"SELECT id FROM sys_audit WHERE id = {id}";\n',
         )
         contracts = DataExtractor().extract(tmp_path, "api")
