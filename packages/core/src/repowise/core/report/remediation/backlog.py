@@ -267,25 +267,25 @@ def roadmap(packages: list[Package]) -> list[Phase]:
     return out
 
 
-#: Packages the first engagement takes from the earliest phase holding work
-#: when phases 0 and 1 are empty.
+#: Code packages the first engagement takes from the first phase after 1 with code work.
 FIRST_ENGAGEMENT_FALLBACK = 2
 #: Packages a package lists in ``coordinate_with``.
 COORDINATE_CAP = 5
 
 
 def first_engagement(packages: list[Package]) -> list[str]:
-    """The packages to sell first: every open package of phases 0 and 1, else the
-    first :data:`FIRST_ENGAGEMENT_FALLBACK` code packages (not knowledge transfer) of
-    the earliest phase with code work, in order."""
+    """The packages to sell first: every open package of phases 0 and 1, then the
+    first :data:`FIRST_ENGAGEMENT_FALLBACK` code packages (not knowledge transfer)
+    of the next phase with code work, in order: a safety net alone may sit on
+    quiet code, and the engagement should also reach where change happens."""
     open_ = [p for p in packages if p["units"]]
     early = [p["id"] for p in open_ if p["phase"] in (0, 1)]
-    if early or not open_:
+    later = [p for p in open_ if p["phase"] > 1]
+    code = [p for p in later if p["theme"] != "knowledge"] or ([] if early else later)
+    if not code:
         return early
-    # Code work leads a first engagement: knowledge transfer only when nothing else is open.
-    code = [p for p in open_ if p["theme"] != "knowledge"] or open_
     phase = min(p["phase"] for p in code)
-    return [p["id"] for p in code if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
+    return early + [p["id"] for p in code if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
 
 
 def _file_owners(

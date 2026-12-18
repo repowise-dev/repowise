@@ -83,9 +83,7 @@ def _points(n: int) -> str:
 def _more(total: int, shown: int, what: str) -> list[str]:
     left = total - shown
     return (
-        ["", f"... and {_plural(left, what)} more, listed in the JSON document."]
-        if left > 0
-        else []
+        ["", f"... and {_plural(left, what)} more, listed in the JSON and CSV."] if left > 0 else []
     )
 
 
@@ -429,15 +427,16 @@ def _first_engagement(doc: _Doc) -> list[str]:
     first = [p for p in doc.open if p.get("first_engagement")]
     if not first:
         return []
-    early = all(p["phase"] in (0, 1) for p in first)
+    later = sorted({p["phase"] for p in first} - {0, 1})
+    early = len(later) < len({p["phase"] for p in first})
+    top = f"the top of phase {later[0]} by risk and change frequency" if later else ""
     where = (
-        "phases 0 and 1"
+        "phases 0 and 1" + (f", then {top}" if top else "")
         if early
-        else f"phases 0 and 1 hold no work, so the top of phase {first[0]['phase']} by risk "
-        "and change frequency"
+        else f"phases 0 and 1 hold no work, so {top}"
     )
-    names = ", ".join(f"{doc.label(p['id'])} {_line(_title(doc, p))}" for p in first[:3])
-    more = f" and {len(first) - 3} more" if len(first) > 3 else ""
+    names = ", ".join(f"{doc.label(p['id'])} {_line(_title(doc, p))}" for p in first[:5])
+    more = f" and {len(first) - 5} more" if len(first) > 5 else ""
     return [
         "",
         f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
@@ -868,9 +867,9 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     count = tests.get("reaching") or 0
     bases = {(doc.units[u].get("tests") or {}).get("basis") for u in pkg["units"]}
     if tests.get("top_files"):
-        text = f"{_plural(count, 'test file')} reach these units"
+        text = f"{_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these units"
     elif count:  # a count per unit, with no file to tell which tests are shared
-        text = f"at least {_plural(count, 'test file')} reach these units"
+        text = f"at least {_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these units"
     elif "measured" in bases:
         text = "measured by the coverage report, which names no test file"
     elif bases & {"graph", "none"}:  # looked up, and nothing found

@@ -248,7 +248,7 @@ def test_markdown_caps_long_unit_lists_and_says_how_many_were_left_out() -> None
     doc["packages"][0]["units"] += [u["id"] for u in extra]
     assert validate(doc) == []
     text = render_markdown(doc)
-    assert "... and 4 units more, listed in the JSON document." in text
+    assert "... and 4 units more, listed in the JSON and CSV." in text
 
 
 def test_csv_has_one_row_per_package_and_per_unit() -> None:

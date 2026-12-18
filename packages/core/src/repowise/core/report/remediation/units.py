@@ -227,11 +227,15 @@ class _Collector:
         # Bug fixes are counted over the defect window, as ``fix_count_6m`` and the
         # package's lead note count them, so one package never mixes two windows for one fact.
         if self.fixes.get(path):
-            lines.append(f"{self.fixes[path]} bug-fix commit(s) in {PRIOR_DEFECT_WINDOW_LABEL}")
+            n = self.fixes[path]
+            lines.append(
+                f"{n} bug-fix commit{'' if n == 1 else 's'} in {PRIOR_DEFECT_WINDOW_LABEL}"
+            )
         found = self.files.facts.files.get(path)
         if found is not None:
             if found.commits_90d:
-                lines.append(f"{found.commits_90d} commit(s) in 90 days")
+                n = found.commits_90d
+                lines.append(f"{n} commit{'' if n == 1 else 's'} in 90 days")
             if found.dependents:
                 lines.append(f"{found.dependents} file(s) depend on it")
         return lines
@@ -1036,7 +1040,7 @@ async def _knowledge(c: _Collector) -> None:
     from repowise.core.components.store import component_ownership, component_rollups
 
     found = await c.report.components()
-    chosen = _knowledge_components(c, found)
+    chosen = await _active_components(c, _knowledge_components(c, found))
     if not chosen:
         return
     # Bus factor over the production files the unit is sized on, not the tests.
@@ -1056,6 +1060,39 @@ async def _knowledge(c: _Collector) -> None:
             if c.sells("knowledge", "ownership", kind, None, component=comp.name):
                 active = "no_active_owner" not in kinds
                 _knowledge_unit(c, comp, files, kind, bus.get(comp.name) or {}, active)
+
+
+async def _active_components(
+    c: _Collector, chosen: list[tuple[Any, list[str]]]
+) -> list[tuple[Any, list[str]]]:
+    """The components knowledge work is worth selling for.
+
+    With one active author in 90 days, spreading knowledge has no second person
+    to spread it to, so none is (observed, not sized). A derived component no
+    one changed in 90 days is dormant: its single owner is a fact, not a risk
+    to the work. A component declared critical always stays.
+    """
+    from repowise.core.components.ownership import CRITICAL_LEVELS
+    from repowise.core.components.store import load_activity
+
+    if not chosen:
+        return chosen
+    activity = await load_activity(
+        c.report.session, c.report.repository_id, [p for _, files in chosen for p in files]
+    )
+    if not activity.available:
+        return chosen
+    authors = {who for people in activity.recent.values() for who in people}
+    kept = []
+    for comp, files in chosen:
+        critical = comp.criticality in CRITICAL_LEVELS
+        if len(authors) <= 1 and not critical:
+            c.observe("knowledge", "bus_factor_1", "single_active_author", component=comp.name)
+        elif not critical and not any(activity.recent_commits.get(p) for p in files):
+            c.observe("knowledge", "bus_factor_1", "dormant_component", component=comp.name)
+        else:
+            kept.append((comp, files))
+    return kept
 
 
 def _knowledge_components(c: _Collector, found: Any) -> list[tuple[Any, list[str]]]:

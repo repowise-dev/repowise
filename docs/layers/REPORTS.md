@@ -279,7 +279,9 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 #### Remediation work packages
 
 The remediation backlog groups its units of work by repo, component and theme. A
-repo's knowledge units make one package, split by component when it is over the cap. A
+repo's knowledge units make one package, split by component when it is over the cap.
+Knowledge units are listed only for components someone changed in the last 90 days, or
+declared critical, and only when more than one person is active. A
 package over the size cap (160 hours, or 40 size points without a sizer) splits by
 directory, keeping files that change together in one part. Packages under the floor
 (8 hours, or 2 points) fold into the repo's "small fixes" package of the same theme.
@@ -295,8 +297,8 @@ splits, knowledge transfer and work in components set to Contain or Leave), and 
 package never sits in an earlier phase than a package it depends on, or before it
 inside a phase. Inside a phase, packages run by disposition and declared criticality,
 then by their highest unit value, bug fixes in 6 months and commits in 90 days over
-their files, then by smaller effort. The proposed first engagement is phases 0 and 1,
-or the first two code packages of the earliest phase with code work when those are empty.
+their files, then by smaller effort. The proposed first engagement is phases 0 and 1, then
+the first two code packages of the next phase with code work.
 Packages that change the same file, or whose files import each other's, list each
 other under "schedule alongside", which never moves a phase. A one-unit package over
 the cap is marked to plan in stages.

@@ -37,8 +37,6 @@ QUICK_WIN_CAP = 15
 QUICK_WIN_PER_THEME = 5
 #: A unit with at most this many dependents (or callers) has a local blast radius.
 QUICK_WIN_MAX_DEPENDENTS = 3
-#: Health the files of a complexity package should reach (the top of "At risk").
-ACCEPTANCE_HEALTH = 4.0
 #: Evidence lines a package keeps in ``risk_if_not_done``; test files in ``top_files``.
 RISK_LINES = 3
 TOP_TEST_FILES = 5
@@ -58,9 +56,11 @@ _VERB = {
 _ACCEPTANCE = {
     "security": ["no new security finding of these kinds in these files"],
     "dependencies": ["no reached advisory on these packages"],
+    # What the sized work can promise: the named functions simpler than today. A
+    # file health target would sell work the package does not size.
     "complexity": [
-        "no new complexity finding in these files",
-        f"health of the files at {ACCEPTANCE_HEALTH} or above",
+        "each named function's CCN below its value in this report when it is re-run",
+        "no new complexity finding in the functions changed",
     ],
     "performance": ["no new performance finding in these files"],
     "structure": ["no new structure finding in these files"],

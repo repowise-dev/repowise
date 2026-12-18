@@ -630,7 +630,7 @@ def test_inside_a_phase_risk_then_change_frequency_then_effort_order_packages() 
     }
 
 
-def test_first_engagement_falls_back_to_the_top_of_the_earliest_phase() -> None:
+def test_first_engagement_is_phases_0_and_1_then_the_top_of_the_next_code_phase() -> None:
     from repowise.core.report.remediation.backlog import first_engagement
 
     units = [_unit(n, component=n, bucket="L") for n in ("a", "b", "c")]
@@ -638,6 +638,9 @@ def test_first_engagement_falls_back_to_the_top_of_the_earliest_phase() -> None:
     assert all(p["phase"] == 2 for p in packages)
     assert first_engagement(packages) == [p["id"] for p in packages[:2]]
     packages[2]["phase"] = 1
+    assert first_engagement(packages) == [packages[2]["id"], packages[0]["id"], packages[1]["id"]]
+    for p in packages[:2]:
+        p["theme"] = "knowledge"
     assert first_engagement(packages) == [packages[2]["id"]]
 
 
