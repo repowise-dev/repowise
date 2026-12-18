@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -29,6 +29,7 @@ from repowise.core.ingestion.package_roots import (
 from repowise.core.ingestion.special_handlers import iter_docker_stages
 from repowise.core.ingestion.symbol_identity import is_type_forward_declaration
 from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbol_use_edges
+from repowise.core.ingestion.workspace_members import root_description
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
 from ..categories import file_category
@@ -66,7 +67,7 @@ from .module_facts import (
     module_budget,
     symbol_weight,
 )
-from .readme_digest import module_readmes
+from .readme_digest import module_readmes, readme_opening
 from .token_budget import (
     estimate_kg_tokens,
     estimate_tokens,
@@ -86,6 +87,12 @@ _MAX_IMPORTS = 30
 _MODULE_EXCERPT_HARD_CAP = 15_000
 # Maximum top-files to include in repo overview
 _MAX_TOP_FILES = 20
+
+# The keyless overview's opening description: at most this many sentences of
+# the project's own words, and never longer than this many characters.
+_DESCRIPTION_SENTENCES = 2
+_DESCRIPTION_CHARS = 300
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 # How many rows the concept index may carry. A module page groups directories,
 # so a wide one can reach several hundred public symbols and the table would
@@ -1047,6 +1054,7 @@ class ContextAssembler:
             decision_records=decision_records or [],
             package_stats=package_stats,
             material=material,
+            description=_project_description(self._repo_path),
         )
 
     # ------------------------------------------------------------------
@@ -1258,6 +1266,31 @@ def _resolved_call_sites(symbol: Symbol, graph: Any) -> list[dict]:
     # count matches what ``symbol_use`` ranked the symbol by.
     scored.sort(key=lambda s: (-s[0], s[1]["caller_file"], s[1]["caller"]))
     return [site for _, site in scored]
+
+
+def _project_description(repo_path: Any | None) -> str:
+    """What the project says it is: the root manifest's description, else the
+    README's opening paragraph, cut to its first sentences. "" when neither.
+
+    The same order the C4 system context uses for its description.
+    """
+    if repo_path is None:
+        return ""
+    root = Path(repo_path)
+    try:
+        text = root_description(root) or readme_opening(root)
+    except Exception as exc:
+        log.warning(
+            "overview_description_unavailable", error=str(exc), error_type=type(exc).__name__
+        )
+        return ""
+    sentences = _SENTENCE_END.split(" ".join(text.split()))
+    out = " ".join(sentences[:_DESCRIPTION_SENTENCES])
+    if len(out) > _DESCRIPTION_CHARS:
+        out = sentences[0]
+    if len(out) > _DESCRIPTION_CHARS:
+        out = out[:_DESCRIPTION_CHARS].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return out
 
 
 def _code_language_share(distribution: dict[str, float]) -> dict[str, float]:

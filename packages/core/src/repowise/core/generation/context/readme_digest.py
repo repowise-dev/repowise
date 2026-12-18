@@ -1,8 +1,9 @@
 """The README's first prose paragraph: what the repository says it is.
 
 Used where one sentence of the project's own framing is wanted (the C4
-system context). The repository overview reads the README in full sections
-instead (``generation.onboarding.docs``).
+system context, and the keyless repository overview's opening). The written
+repository overview reads the README in full sections instead
+(``generation.onboarding.docs``).
 """
 
 from __future__ import annotations
