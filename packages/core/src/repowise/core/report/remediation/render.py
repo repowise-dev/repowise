@@ -479,6 +479,10 @@ def _since_baseline(doc: _Doc) -> list[str]:
         f"{counts.get('open', 0)} open, {counts.get('new', 0)} new, "
         f"{counts.get('unknown', 0)} unknown."
     )
+    line += (
+        " Resolved means the finding is gone from code that changed, or its plan's payoff was"
+        " measured. It does not replace the client's own build and regression run."
+    )
     if not delta.get("comparable"):
         line += f" Not comparable, so nothing counts as progress: {delta.get('comparable_reason')}."
     return ["", _line(line), *_burn_down(doc, delta), *_kpi_moves(delta)]
