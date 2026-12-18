@@ -967,6 +967,36 @@ class Change(Base):
     )
 
 
+class ChangeSummary(Base):
+    """A model-written summary of one change, keyed by its head commit and the prompt.
+
+    Kept apart from ``changes`` so a full re-index, which rebuilds that table,
+    never pays for the same summary twice: the same head sha under the same
+    prompt version is the same input. Written by ``repowise.core.changes.summary``.
+    """
+
+    __tablename__ = "change_summaries"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "head_sha", "prompt_version", name="uq_change_summary"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"headline", "before_after", "mechanism", "architecture", "watch"}
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
 class ChangeCommit(Base):
     """One commit a change landed: ``changes.commit_shas_json`` as rows.
 

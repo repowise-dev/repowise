@@ -202,6 +202,7 @@ def _no_background_commit_health():
 
     mp = MonkeyPatch()
     mp.setenv("REPOWISE_COMMIT_HEALTH_BACKGROUND", "0")
+    mp.setenv("REPOWISE_CHANGE_SUMMARIES_BACKGROUND", "0")
     yield
     mp.undo()
 

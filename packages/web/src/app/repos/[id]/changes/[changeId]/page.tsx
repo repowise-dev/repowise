@@ -16,6 +16,7 @@ import { ChangeHealthLede, ChangeGotWorse } from "@/components/changes/change-he
 import { ChangeChecks } from "@/components/changes/change-checks";
 import { ChangeOutcomes } from "@/components/changes/change-outcomes";
 import { ChangeStructure } from "@/components/changes/change-structure";
+import { ChangeSummary } from "@/components/changes/change-summary";
 import { ChangePromptAction } from "@/components/changes/change-prompt-action";
 
 interface Props {
@@ -107,7 +108,10 @@ async function ChangeEvidence({ repoId, change }: { repoId: string; change: Chan
   );
 }
 
-/** One Change Record: what it did to code health, then its evidence, files and commits. */
+/**
+ * One Change Record: what it did in plain words (with a model), what it did
+ * to code health, then its shape, evidence, files and commits.
+ */
 export default async function ChangeDetailPage({ params }: Props) {
   const { id, changeId } = await params;
   const t = await getTranslations("views.changes");
@@ -125,6 +129,8 @@ export default async function ChangeDetailPage({ params }: Props) {
       <div className="-mt-2">
         <MetaLine change={change} />
       </div>
+
+      <ChangeSummary summary={change.summary} />
 
       {/* Health leads from the change's own rollup, so it paints with the page. */}
       <ChangeHealthLede

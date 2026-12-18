@@ -163,6 +163,27 @@ the five repositories it was validated on (Python, Go, JavaScript, Java and
 this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
 the checklist's own build.
 
+### In plain words
+
+With a model configured (the one the repository already uses for its docs),
+each change also gets a short summary: a headline anyone can read, what is
+different before and after, how it works, what it did to the structure and
+what to keep in mind. The model is given the change's title, message, files,
+a diff excerpt and the measured shape above, and is told never to contradict
+that shape.
+
+- Written in the background, never on the index's clock. After each
+  `repowise update` a detached process summarises the newest 50 changes that
+  have none. `init` leaves its index untouched once it returns, so its changes
+  are summarised by the next update, or when the dashboard or REST API first
+  lists changes without a summary.
+- Each summary is kept under the change's head commit and the prompt's
+  version, so the same change is never sent twice, and a re-index keeps them.
+- Spend is recorded under `change_summary` in `repowise costs`. On the
+  validation repositories it came to under $0.001 per change.
+- Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE`
+  set, or with no model configured.
+
 ### Suspects
 
 ```bash
@@ -236,20 +257,20 @@ as correct when its file set matches the forge's:
 
 | Surface | Use |
 |---|---|
-| CLI `changes list` | `[--category C] [--shape merge\|squash\|commit] [--grep TEXT] [--needs-attention] [--limit N] [--offset N] [--format table\|json]`. `--limit` defaults to 30 (1 to 1,000). `--needs-attention` keeps changes whose kept checklist flags an item and builds none |
-| CLI `changes show REF` | `[--format table\|json\|in-toto] [--evidence/--no-evidence] [--refresh]`. The checklist is on by default; `--refresh` rebuilds it |
+| CLI `changes list` | Each row reads the summary's headline where the change has one, else its title. `[--category C] [--shape merge\|squash\|commit] [--grep TEXT] [--needs-attention] [--limit N] [--offset N] [--format table\|json]`. `--limit` defaults to 30 (1 to 1,000). `--needs-attention` keeps changes whose kept checklist flags an item and builds none |
+| CLI `changes show REF` | `[--format table\|json\|in-toto] [--evidence/--no-evidence] [--refresh]`. The summary first when there is one; the checklist is on by default; `--refresh` rebuilds it |
 | CLI `changes export` | `[--since D] [--until D] [--format json\|csv] [--refresh]`. Every change in the window with its checklist, as JSON Lines or one CSV row per change and item |
 | CLI `report changes` | The change management report for a period, see [REPORTS.md](REPORTS.md#the-change-report-period) |
-| REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset` |
+| REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset`; each row carries `headline` when the change has a summary |
 | REST summary | `GET /api/repos/{id}/changes/summary`: a period's changes counted by health kind |
-| REST detail | `GET /api/repos/{id}/changes/{change_id}`; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
-| MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files |
-| MCP | `get_context(include=["changes"])` and `get_risk(include=["changes"])` on a file: its 5 newest changes, with `recent_changes_total` when there are more |
+| REST detail | `GET /api/repos/{id}/changes/{change_id}`: `summary` and `headline` when the change has one; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
+| MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files; `headline` stands in for `title` when it is no longer. `include=["full_doc"]` adds the rest of the summary |
+| MCP | `get_context(include=["changes"])` and `get_risk(include=["changes"])` on a file: its 5 newest changes, with `recent_changes_total` when there are more. A row carries `headline` in place of `title` when the headline is no longer |
 | MCP | `get_context(include=["changes"])` on a symbol (`path::Class.method`): the changes that edited its lines, `changes_scope: "symbol"`; the file's changes with `changes_scope: "file"` and the reason when git cannot walk them |
 | MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on |
 | MCP | `get_change_risk(include=["evidence"])`: the checklist for a revspec, the kept one when the revspec names a stored change |
 | Chat | Charts of changes by category, by week and by provenance, from the `get_overview` block |
-| Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change, with the shape of the change and a link to each touched component on the knowledge graph |
+| Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change led by its summary, with the shape of the change and a link to each touched component on the knowledge graph |
 | PR bot | Its evidence section (off by default) builds the same checklist, with the same wording, for the pull request |
 
 REST list filters:

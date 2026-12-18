@@ -531,6 +531,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
             await refresh_commit_health_after_update(
                 sf, ctx.repo_id, str(ctx.repo_path), background=True
             )
+        # The new changes' summaries, written by a detached process once this
+        # run releases its locks; nothing when no model is configured.
+        from repowise.core.changes.summary import start_summaries
+
+        start_summaries(ctx.repo_path, ctx.repo_id)
         with timed(timings, "persist.planner_stats"):
             await refresh_planner_stats(ctx.engine)
     finally:

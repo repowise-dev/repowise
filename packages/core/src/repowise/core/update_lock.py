@@ -29,6 +29,9 @@ INIT_LOCK_FILENAME = ".init.lock"
 #: Held by whichever process is scanning commit health, so one scanner runs per repo.
 COMMIT_HEALTH_LOCK_FILENAME = ".commit_health.lock"
 
+#: Held by the one process writing change summaries, so one runs per repo.
+CHANGE_SUMMARY_LOCK_FILENAME = ".change_summaries.lock"
+
 #: Held by the one commit-health drain waiting for its turn, so a burst of
 #: updates queues one drain behind the running one instead of one per update.
 DRAIN_QUEUE_LOCK_FILENAME = ".commit_health_queue.lock"
@@ -561,3 +564,23 @@ def release_drain_queue(repo_path: Path) -> None:
     """Free the slot, only when this process holds it: the next waiter may already."""
     if _is_own(read_drain_queue(repo_path)):
         _release_lock_at(_drain_queue_lock_path(repo_path))
+
+
+def _change_summary_lock_path(repo_path: Path) -> Path:
+    return Path(repo_path) / ".repowise" / CHANGE_SUMMARY_LOCK_FILENAME
+
+
+def try_acquire_change_summary_lock(repo_path: Path) -> dict[str, Any] | None:
+    """Take the change-summary lock. ``None`` means acquired; see :func:`try_acquire_update_lock`."""
+    return _try_acquire_lock_at(_change_summary_lock_path(repo_path), None)
+
+
+def read_change_summary_lock(repo_path: Path) -> dict[str, Any] | None:
+    """The running summariser's lock payload, or ``None`` when none runs."""
+    return _read_lock_at(_change_summary_lock_path(repo_path))
+
+
+def release_change_summary_lock(repo_path: Path) -> None:
+    """Free the lock, only when this process holds it."""
+    if _is_own(read_change_summary_lock(repo_path)):
+        _release_lock_at(_change_summary_lock_path(repo_path))

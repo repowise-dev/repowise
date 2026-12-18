@@ -316,6 +316,7 @@ def test_base_includes_all_models():
         "doc_drift_references",
         "change_commits",
         "change_files",
+        "change_summaries",
         "changes",
         "decision_records",
         "decision_evidence",

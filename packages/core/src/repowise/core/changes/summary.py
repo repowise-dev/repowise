@@ -1,0 +1,312 @@
+"""A plain-words summary of each change, written by the repo's configured model.
+
+One call per change, fed the change's title, message, files, its deterministic
+structure facts (:mod:`.structure`, so the text cannot contradict them) and a
+diff excerpt. The reply is kept in ``change_summaries`` under the change's head
+sha and :data:`PROMPT_VERSION`: the same input is never sent twice, and a full
+re-index, which rebuilds ``changes``, keeps every summary.
+
+Nothing here runs on the index's clock. :func:`start_summaries` hands the work
+to a detached process (:mod:`.summary_job`) after an update commits, and does
+nothing when ``changes.summaries`` is off, ``REPOWISE_OFFLINE`` is set or no
+model is configured.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+logger = structlog.get_logger(__name__)
+
+#: Bumped when the prompt or the fields change; older summaries are then
+#: written again, once, for the changes still in the window.
+PROMPT_VERSION = 1
+
+#: The fields every surface reads, in order.
+FIELDS = ("headline", "before_after", "mechanism", "architecture", "watch")
+
+#: Changes summarised per run: the newest this many that have none yet.
+NEWEST = 50
+
+#: Calls in flight at once.
+CONCURRENCY = 4
+
+#: The label the spend is recorded under (``repowise costs``).
+OPERATION = "change_summary"
+
+#: Characters of diff the model reads; the structure facts carry the rest.
+DIFF_CHARS = 14_000
+
+MAX_TOKENS = 1_200
+
+#: Longest headline kept whole; surfaces that list changes show it in place of the title.
+HEADLINE_CHARS = 100
+
+SYSTEM_PROMPT = """You explain one code change to people who must keep an accurate picture of a codebase that changes fast.
+Write for two readers at once: someone who uses or directs the product and wants to know what is now different, and an engineer who wants the mechanism.
+Be concrete and faithful to the diff. Never invent behaviour the diff does not show. The structural facts are measured: never contradict them, and do not call anything breaking unless they list a public API change. Plain words, no hype, no em dashes.
+Return JSON with keys:
+ "headline": one sentence of at most 90 characters a non-programmer understands, saying what this change made different for someone using the product. When the change only edits documentation, tests or release notes, start with "Docs:" or "Tests:" and say what that text now says, never describing the feature as if this change built it; start with "Internal:" when nothing visible changed,
+ "before_after": one or two sentences, "Before, ... Now, ..." in plain words,
+ "mechanism": two or three sentences for an engineer: which parts changed and how they now work, naming files or functions,
+ "architecture": one sentence on any structural effect (new module, new link between parts, new dependency, moved responsibility) taken from the structural facts, or "none",
+ "watch": one sentence on what a reader should keep in mind (a new rule, a behaviour that could surprise, a risk), or "none"."""
+
+
+# -- the input ------------------------------------------------------------------
+
+
+def _structure_facts(facts: Any) -> dict[str, Any]:
+    """The measured facts as the model reads them; an unread one is left out."""
+    out: dict[str, Any] = {}
+    files = {s: [r["path"] for r in facts.files if r["status"] == s] for s in ("added", "removed")}
+    out.update({f"files_{k}": v[:30] for k, v in files.items() if v})
+    renamed = [f"{r['from']} -> {r['path']}" for r in facts.files if r["status"] == "renamed"]
+    if renamed:
+        out["files_renamed"] = renamed[:15]
+    if facts.dependencies:
+        out["dependencies"] = [f"{r['change']}: {r['name']} ({r['ecosystem']})" for r in facts.dependencies]
+    if facts.links:
+        out["new_links_between_components"] = [
+            f"{r['from_component']} -> {r['to_component']}" for r in facts.links
+        ][:20]
+    if facts.api is not None:
+        out["public_api_changes"] = [
+            f"{r['symbol_id']} {r['change']}" + (f": {r['reason']}" if r.get("reason") else "")
+            for r in facts.api
+        ][:20]
+    return out
+
+
+def _diff_paths(files: Sequence[Mapping[str, Any]], origins: Mapping[str, str]) -> list[str]:
+    """Production files first, then the rest; generated and vendored files never."""
+    skipped = {"generated", "vendored", "build"}
+    paths = [f["path"] for f in files if origins.get(f["path"]) not in skipped]
+    return sorted(paths, key=lambda p: origins.get(p) != "production")[:25]
+
+
+def build_input(repo_root: Path | str, row: Any, facts: Any, origins: Mapping[str, str]) -> str:
+    """The text one call reads for the stored change *row*."""
+    from repowise.core.git_refs import _read
+
+    root = str(repo_root)
+    files = json.loads(row.files_json or "[]")
+    message = _read(root, ["log", "-1", "--format=%B", row.head_sha])[:3000]
+    listed = "\n".join(
+        f"  {f['path']} (+{f.get('added', 0)} -{f.get('deleted', 0)})" for f in files[:40]
+    )
+    paths = _diff_paths(files, origins)
+    diff = _read(root, ["diff", "-U2", f"{row.head_sha}^1", row.head_sha, "--", *paths]) if paths else ""
+    return (
+        f"Change {row.change_id} ({row.shape}, +{row.lines_added} -{row.lines_deleted}, "
+        f"{row.files_changed} files)\nTitle: {row.title}\n\nMessage:\n{message}\n\n"
+        f"Files:\n{listed}\n\nStructural facts (measured):\n"
+        f"{json.dumps(_structure_facts(facts), indent=1)}\n\nDiff excerpt:\n{diff[:DIFF_CHARS]}"
+    )
+
+
+# -- the reply ------------------------------------------------------------------
+
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
+
+
+def read_reply(content: str) -> dict[str, str] | None:
+    """The kept fields of a reply, or ``None`` when it is not the asked-for JSON."""
+    try:
+        data = json.loads(_FENCE.sub("", content.strip()))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("headline"), str):
+        return None
+    out = {}
+    for key in FIELDS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            # No em dashes in any surface's copy; the model is told so, and held to it.
+            out[key] = value.strip().replace(" — ", ", ").replace("—", ", ")
+    if not out.get("headline"):
+        return None
+    out["headline"] = out["headline"][:HEADLINE_CHARS]
+    return out
+
+
+# -- the run ------------------------------------------------------------------
+
+
+def summaries_wanted(repo_path: Path | str) -> bool:
+    """Whether summaries run here: the setting on, online, and a model configured.
+
+    Constructs nothing and never raises: a broken config reads as no model.
+    """
+    from repowise.core.platform.offline import is_offline
+    from repowise.core.providers.llm.registry import provider_available_for_repo
+    from repowise.core.settings.writers import current
+
+    try:
+        if not current(repo_path, "changes.summaries").value:
+            return False
+    except Exception:
+        return False
+    return not is_offline() and provider_available_for_repo(repo_path)
+
+
+def build_provider(repo_path: Path | str, tracker: Any) -> Any:
+    """The repo's configured provider and model, its spend recorded on *tracker*."""
+    from repowise.core.providers import get_provider
+    from repowise.core.providers.llm.resolve import llm_provider_kwargs, resolve_llm
+
+    selection = resolve_llm(repo_path)
+    if selection.provider is None:
+        return None
+    provider = get_provider(selection.provider, **llm_provider_kwargs(selection, repo_path))
+    provider._cost_tracker = tracker
+    return provider
+
+
+async def _ask(provider: Any, text: str, gate: asyncio.Semaphore) -> dict[str, str] | None:
+    async with gate:
+        try:
+            reply = await provider.generate(
+                SYSTEM_PROMPT, text, max_tokens=MAX_TOKENS, temperature=0.2, reasoning="low"
+            )
+        except Exception as exc:  # one failed call costs its own change only
+            logger.debug("change_summary_failed", error=f"{type(exc).__name__}: {exc}")
+            return None
+    return read_reply(reply.content)
+
+
+async def _inputs(
+    session: Any, repo_id: str, repo_root: Path, rows: Sequence[Any]
+) -> list[tuple[Any, str]]:
+    """``(row, text)`` per change whose facts could be read; read one at a time
+    because they share *session*."""
+    from repowise.core.changes.collect import change_structure, file_origins
+
+    out = []
+    for row in rows:
+        try:
+            facts = await change_structure(session, repo_id, repo_root, row)
+            files = [f["path"] for f in json.loads(row.files_json or "[]")]
+            origins = await file_origins(session, repo_id, files)
+            text = await asyncio.to_thread(build_input, repo_root, row, facts, origins)
+        except Exception as exc:  # an unreadable change is skipped, and tried again next run
+            logger.debug("change_summary_input_failed", change=row.change_id, error=str(exc))
+            continue
+        out.append((row, text))
+    return out
+
+
+async def summarize_pending(
+    session_factory: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    provider: Any,
+    *,
+    newest: int = NEWEST,
+    stop: Any = None,
+) -> int:
+    """Summarise the newest *newest* changes that have none; returns how many were kept.
+
+    *stop* is a callable checked before each write: true when an update has
+    started, so this run yields the store and the next one picks up the rest.
+    """
+    from repowise.core.persistence.crud import changes_without_summary, keep_change_summary
+    from repowise.core.persistence.database import get_session
+
+    root = Path(repo_root)
+    async with get_session(session_factory) as session:
+        rows = await changes_without_summary(session, repo_id, PROMPT_VERSION, newest=newest)
+        work = await _inputs(session, repo_id, root, rows)
+    if not work:
+        return 0
+    gate = asyncio.Semaphore(CONCURRENCY)
+    tracker = getattr(provider, "_cost_tracker", None)
+    scope = tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext()
+    with scope:
+        replies = await asyncio.gather(*(_ask(provider, text, gate) for _, text in work))
+    kept = 0
+    for (row, _), summary in zip(work, replies, strict=True):
+        if summary is None or (stop is not None and stop()):
+            continue
+        async with get_session(session_factory) as session:
+            await keep_change_summary(
+                session,
+                repo_id,
+                row.head_sha,
+                PROMPT_VERSION,
+                summary,
+                provider=str(getattr(provider, "provider_name", "") or ""),
+                model=str(getattr(provider, "model_name", "") or ""),
+            )
+        kept += 1
+    return kept
+
+
+async def summaries_for(
+    session: Any, repo_id: str, head_shas: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """``{head_sha: summary}`` kept under the current prompt, for every surface."""
+    from repowise.core.persistence.crud import get_change_summaries
+
+    if not head_shas:
+        return {}
+    return await get_change_summaries(session, repo_id, head_shas, PROMPT_VERSION)
+
+
+async def start_if_missing(session: Any, repo_id: str, repo_path: Path | str) -> bool:
+    """For a surface: start a run when one of the newest changes has no summary.
+
+    What gets an ``init``'s changes summarised when no update has run since.
+    One SQL read when summaries do not run here or every change has one.
+    """
+    from repowise.core.persistence.crud import changes_without_summary
+
+    if not repo_path or not summaries_wanted(repo_path):
+        return False
+    if not await changes_without_summary(session, repo_id, PROMPT_VERSION, newest=NEWEST):
+        return False
+    return start_summaries(repo_path, repo_id, reader=True)
+
+
+def start_summaries(repo_path: Path | str, repo_id: str, *, reader: bool = False) -> bool:
+    """Hand summaries to a detached process; never raises.
+
+    An update calls it once its index has committed. ``init`` does not: an
+    init that has returned leaves ``wiki.db`` alone (callers archive it at
+    once), so the changes it read are summarised by the next update, or when
+    a surface first finds them without a summary (*reader*). ``False``
+    (nothing started) when summaries do not run here, or one run is already
+    going: it reads the window when it starts, so it covers this one.
+    """
+    try:
+        if not summaries_wanted(repo_path):
+            return False
+        from repowise.core.changes.summary_job import start
+
+        return start(Path(repo_path), repo_id, reader=reader)
+    except Exception as exc:
+        logger.debug("change_summary_start_failed", error=str(exc))
+        return False
+
+
+__all__ = [
+    "FIELDS",
+    "NEWEST",
+    "PROMPT_VERSION",
+    "build_input",
+    "build_provider",
+    "read_reply",
+    "start_if_missing",
+    "start_summaries",
+    "summaries_for",
+    "summaries_wanted",
+    "summarize_pending",
+]
