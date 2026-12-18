@@ -1420,9 +1420,11 @@ async def test_the_opportunity_prompt_route_is_not_read_as_a_plan_id(client, app
 @pytest.mark.asyncio
 async def test_next_lists_the_due_items_every_surface_counts(client, app):
     """`repowise next`, the web Do next and get_overview's actions read one
-    view: its Fix first rows are Fix first's due items, one row each, the
-    count the Fix first route, the health overview and get_health carry."""
+    view: its Fix first rows are the head of Fix first's due items, one row
+    each up to the view's cap, from the count the Fix first route, the health
+    overview and get_health carry."""
     from repowise.core.analysis.actions.engine import rule_actions
+    from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
     from repowise.core.persistence.crud.analysis.actions import load_repo_facts
 
     repo_id = await _seed_mixed(client, app)
@@ -1432,7 +1434,9 @@ async def test_next_lists_the_due_items_every_surface_counts(client, app):
     fix_first = (await client.get(f"/api/repos/{repo_id}/health/fix-first")).json()
     overview = (await client.get(f"/api/repos/{repo_id}/health/overview")).json()
 
-    assert fix_first["counts"]["due"] > 0
-    assert len(rows) == fix_first["counts"]["due"] == overview["queue_counts"]["items"]["due"]
-    due = sorted(i["title"] for i in fix_first["items"] if i["tier"] in ("now", "next"))
-    assert sorted(a["title"] for a in rows) == due
+    due = fix_first["counts"]["due"]
+    assert due > 0
+    assert due == overview["queue_counts"]["items"]["due"]
+    assert len(rows) == min(due, FIX_FIRST_ACTIONS)
+    head = [i["title"] for i in fix_first["items"] if i["tier"] in ("now", "next")]
+    assert sorted(a["title"] for a in rows) == sorted(head[:FIX_FIRST_ACTIONS])
