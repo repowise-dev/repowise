@@ -195,17 +195,20 @@ def _path_anchor(span: str) -> str | None:
     path from parts. A home or absolute path, a URL, and a ``type/subtype`` or
     ``this/that`` pair name no repository path.
     """
-    span = span.strip().strip("\"'")
-    if "/" not in span or any(c.isspace() for c in span) or _URL_RE.match(span):
+    span = span.strip().strip("\"'").removeprefix("./")
+    if "/" not in span or span[0] in "~/" or any(c.isspace() for c in span) or _URL_RE.match(span):
         return None
-    if span[0] in "~/":
-        return None
-    head = _PATH_STOP_RE.split(span, maxsplit=1)[0].removeprefix("./")
-    if head.endswith("/") and len(head.strip("./")) >= 4:
-        return head
-    name = head.rsplit("/", 1)[-1]
+    head = _PATH_STOP_RE.split(span, maxsplit=1)[0]
+    if head.endswith("/"):
+        return head if len(head.strip("./")) >= 4 else None
+    return _file_name(span) if head == span else None
+
+
+def _file_name(path: str) -> str | None:
+    """The name of the file *path* names, or None when it has no extension."""
+    name = path.rsplit("/", 1)[-1]
     stem, dot, ext = name.rpartition(".")
-    return name if head == span.removeprefix("./") and dot and stem and ext.isalnum() else None
+    return name if dot and stem and ext.isalnum() else None
 
 
 def _anchor_of(token: str) -> str | None:
