@@ -372,13 +372,11 @@ async def _unbuilt_verdicts(
     stored ``not_in_code`` the check no longer finds is cleared, so a record
     whose files moved is read for churn again on the next run.
     """
-    from repowise.core.analysis.decisions.rule_check import (
-        CODE_QUOTE_SOURCES,
-        NOT_IN_CODE,
-        RuleClaim,
-        unbuilt_rules,
-    )
+    from repowise.core.analysis.decisions.rule_check import NOT_IN_CODE, RuleClaim, unbuilt_rules
 
+    read = [d for d in decisions if rule_files.get(d.id) and _describes_code(d, found)]
+    if not read:
+        return {}
     claims = {
         d.id: RuleClaim(
             texts=(d.title or "", d.decision or ""),
@@ -387,25 +385,30 @@ async def _unbuilt_verdicts(
             anchor=datetime.fromtimestamp(0, UTC),
             set_aside=tuple(json.loads(d.alternatives_json or "[]")),
         )
-        for d in decisions
-        if d.status == "active"
-        and d.source not in CODE_QUOTE_SOURCES
-        and d.source != "conventions"
-        and rule_files.get(d.id)
-        and not _drifted_elsewhere(d, found, NOT_IN_CODE)
+        for d in read
     }
-    if not claims:
-        return {}
     unbuilt = unbuilt_rules(repo_path, claims, await _code_file_test(session, repository_id))
-    cleared = {
-        d.id: None
-        for d in decisions
-        if d.id in claims
-        and d.id not in unbuilt
-        and d.id not in found
-        and (d.rule_check_basis or "").startswith(NOT_IN_CODE)
-    }
+    # A stored reading the check no longer makes, and no other verdict replaced.
+    kept = unbuilt.keys() | found.keys()
+    cleared = {d.id: None for d in read if d.id not in kept and _read_unbuilt(d, NOT_IN_CODE)}
     return {**cleared, **unbuilt}
+
+
+def _read_unbuilt(dec: DecisionRecord, unbuilt: str) -> bool:
+    return (dec.rule_check_basis or "").startswith(unbuilt)
+
+
+def _describes_code(dec: DecisionRecord, found: dict[str, RuleCheck | None]) -> bool:
+    """Whether *dec* is in force, describes code it was not read from, and has no
+    verdict yet naming something its code lost."""
+    from repowise.core.analysis.decisions.rule_check import CODE_QUOTE_SOURCES, NOT_IN_CODE
+
+    return (
+        dec.status == "active"
+        and dec.source not in CODE_QUOTE_SOURCES
+        and dec.source != "conventions"
+        and not _drifted_elsewhere(dec, found, NOT_IN_CODE)
+    )
 
 
 def _drifted_elsewhere(

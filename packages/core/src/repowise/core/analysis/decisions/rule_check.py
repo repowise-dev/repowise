@@ -837,19 +837,31 @@ def unbuilt_rules(
     repo = str(repo_path)
     head_sha = _rev_parse(repo, head) if claims else None
     wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
-    anchors = sorted({a for names in (wanted or {}).values() for a in names})
-    tracked = _tracked(repo, head_sha) if anchors else None
-    found = _found_in(repo, head_sha, anchors) if tracked is not None else None
-    if found is None:
+    if not wanted:
         return {}
-    present = {anchor for path, anchor in found if holds_code(path)}
+    anchors = {a for names in wanted.values() for a in names}
+    absent = _absent_from_tree(repo, head_sha, anchors, holds_code)
+    if absent is None:
+        return {}
     out: dict[str, RuleCheck] = {}
     for cid, names in wanted.items():
-        missing = sorted(a for a in names - present if not _a_tracked_path(a, tracked))
+        missing = sorted(names & absent)
         if len(missing) >= UNBUILT_MIN:
             basis = f"{NOT_IN_CODE}:{', '.join(missing[:_UNBUILT_NAMED])}"
             out[cid] = RuleCheck(DRIFTED, basis, head_sha)
     return out
+
+
+def _absent_from_tree(
+    repo: str, head: str, anchors: set[str], holds_code: Callable[[str], bool]
+) -> set[str] | None:
+    """Which *anchors* no code file at *head* holds and no tracked path is; None if git failed."""
+    tracked = _tracked(repo, head)
+    found = _found_in(repo, head, sorted(anchors)) if tracked is not None else None
+    if found is None:
+        return None
+    present = {anchor for path, anchor in found if holds_code(path)}
+    return {a for a in anchors - present if not _a_tracked_path(a, tracked)}
 
 
 def _not_in_scope(
