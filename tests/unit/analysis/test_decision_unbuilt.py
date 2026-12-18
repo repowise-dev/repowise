@@ -86,7 +86,7 @@ def _verdict(repo: Path, text: str = _LOCK_ADR, set_aside: tuple[str, ...] = ())
 def test_a_rule_whose_code_never_landed_reads_drifted_naming_what_is_missing(repo: Path) -> None:
     assert _verdict(repo) == ("drifted", "not_in_code:.app/locks/, O_EXCL, pruneStale")
     assert rule_drift_reason("not_in_code:.app/locks/, O_EXCL, pruneStale") == (
-        "no file outside tests and docs holds `.app/locks/`, `O_EXCL`, `pruneStale`"
+        "no code or test file holds `.app/locks/`, `O_EXCL`, `pruneStale`"
     )
 
 

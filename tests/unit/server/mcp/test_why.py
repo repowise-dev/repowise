@@ -772,7 +772,7 @@ async def test_a_rule_whose_code_is_missing_says_so_in_place_of_churn(
         .values(rule_check="drifted", rule_check_basis="not_in_code:O_EXCL, pruneStale")
     )
     await session.flush()
-    said = "no file outside tests and docs holds `O_EXCL`, `pruneStale`"
+    said = "no code or test file holds `O_EXCL`, `pruneStale`"
 
     path = await get_why("src/auth/service.py")
     drifted = [d for d in path["decisions"] if d["id"].startswith("bulk")]

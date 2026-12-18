@@ -256,7 +256,7 @@ async def test_a_verdict_on_a_record_whose_files_no_longer_moved_is_cleared(sess
         ("quote_gone", "the comment it came from was removed"),
         ("symbol_gone:retry_limit", "`retry_limit` no longer exists"),
         ("literal_gone:500_000", "`500_000` was removed from the code it names"),
-        ("not_in_code:O_EXCL, pruneStale", "no file outside tests and docs holds `O_EXCL`, `pruneStale`"),
+        ("not_in_code:O_EXCL, pruneStale", "no code or test file holds `O_EXCL`, `pruneStale`"),
     ],
 )
 def test_every_surface_names_what_left_the_rule_in_words(basis: str, reason: str) -> None:

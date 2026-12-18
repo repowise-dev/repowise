@@ -271,7 +271,7 @@ NEEDS_REVIEW_STALENESS: float = 0.5
 RULE_HOLDS = "holds"
 RULE_DRIFTED = "drifted"
 RULE_UNKNOWN = "unknown"
-#: A ``drifted`` basis: what the rule names is in no file outside tests, docs and data.
+#: A ``drifted`` basis: what the rule names is in no code or test file.
 RULE_NOT_IN_CODE = "not_in_code"
 
 
@@ -286,7 +286,7 @@ def rule_drift_reason(basis: str | None) -> str:
         return f"`{what}` was removed from the code it names"
     if kind == RULE_NOT_IN_CODE:
         names = ", ".join(f"`{name}`" for name in what.split(", "))
-        return f"no file outside tests and docs holds {names}"
+        return f"no code or test file holds {names}"
     return basis or "its rule changed"
 
 #: Currencies that still bind future work. ``needs_review`` deliberately does:
