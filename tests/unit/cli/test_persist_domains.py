@@ -248,6 +248,52 @@ async def test_decision_vectors_from_analysis_reach_the_generation_delete(
         assert not any(f"decision:d{a}" in ids for a in range(1, analysis_attempt))
 
 
+async def test_decision_vectors_are_debt_once_analysis_commits(monkeypatch, tmp_path):
+    # A non-connection failure after the analysis commit ends the run before the
+    # generation domain deletes the vectors. Their records are already gone, so
+    # the ids must be left as debt for the next run to delete.
+    from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    h = _Harness(
+        monkeypatch,
+        domain="generation",
+        stage="work",
+        errors=[ValueError("bug")],
+        note_decisions=True,
+    )
+    with pytest.raises(ValueError):
+        await persistence.persist_result(h.result, tmp_path)
+    assert "decision:d1" in load_cleanup_debt(tmp_path)["vectors"]
+
+
+async def test_decision_vector_debt_settles_with_the_generation_delete(monkeypatch, tmp_path):
+    from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    h = _Harness(monkeypatch, note_decisions=True)
+    await persistence.persist_result(h.result, tmp_path)
+    assert "decision:d1" in {
+        i for call in h.store.delete_many.await_args_list for i in call.args[0]
+    }
+    assert "decision:d1" not in load_cleanup_debt(tmp_path)["vectors"]
+
+
+async def test_a_rolled_back_analysis_leaves_no_decision_vector_debt(monkeypatch, tmp_path):
+    # Every analysis attempt rolled back, so the records still exist: recording
+    # their vectors as debt would have the next run delete live embeddings.
+    from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    h = _Harness(
+        monkeypatch,
+        domain="analysis",
+        stage="commit",
+        errors=[ConnectionDoesNotExistError(), ConnectionDoesNotExistError()],
+        note_decisions=True,
+    )
+    with pytest.raises(ConnectionDoesNotExistError):
+        await persistence.persist_result(h.result, tmp_path)
+    assert not any(i.startswith("decision:") for i in load_cleanup_debt(tmp_path)["vectors"])
+
+
 @pytest.mark.parametrize("domain", ["generation", "prune"])
 async def test_delete_failure_replays_domain(monkeypatch, tmp_path, domain):
     h = _Harness(monkeypatch, domain=domain, stage="delete", errors=[ConnectionDoesNotExistError()])

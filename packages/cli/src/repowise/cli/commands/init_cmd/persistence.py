@@ -541,6 +541,11 @@ async def persist_result(
         persisted_repo_id = await _persist_domain(sf, "repository", _repository, timings)
         if index_done:
             decision_vector_ids = await _persist_domain(sf, "analysis", _analysis, timings)
+            # The records are gone from SQL now and their vectors go only in the
+            # generation domain, so a failure or kill in between must leave them
+            # as debt the next run deletes. Recorded after the commit, not before:
+            # a rolled-back attempt's ids name records that still exist.
+            record_cleanup_debt(repo_path, "vectors", decision_vector_ids)
         swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
         tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
         swept_page_ids = [*swept_page_ids, *tombstoned]
