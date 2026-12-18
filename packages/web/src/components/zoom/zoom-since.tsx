@@ -1,0 +1,215 @@
+"use client";
+
+/**
+ * The knowledge graph's "since" mode: the briefing's highlighted components
+ * lit on the map, every other card faint (see `since-mode.ts`).
+ *
+ * It reads the same window and marker as the Overview's "Since you looked"
+ * panel (`since-marker.ts`, `useChangeBriefing`) and only reads them: the
+ * Overview is where the marker moves. The lit set feeds the canvas's existing
+ * highlight, the dimming the map key's container pick uses, so there is one
+ * way a card goes faint.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import { useTranslations } from "next-intl";
+import { Segmented } from "@repowise-dev/ui/shared/segmented";
+import { formatDate } from "@repowise-dev/ui/lib/format";
+import type { ZoomMap } from "@repowise-dev/ui/zoom";
+import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
+import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
+import { defaultWindow, readVisitMarker } from "@/lib/since-marker";
+import {
+  BreakList,
+  signalsText,
+  ThemeChanges,
+  windowSummary,
+} from "@/components/overview/since-you-looked";
+import { sinceLight, type SinceLight } from "./since-mode";
+
+const WINDOWS: readonly BriefingWindowKind[] = ["since", "7d", "30d"];
+
+export function isWindowKind(value: string | null | undefined): value is BriefingWindowKind {
+  return WINDOWS.includes(value as BriefingWindowKind);
+}
+
+const MICRO = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+
+export interface ZoomSince {
+  marker: string | null;
+  kind: BriefingWindowKind;
+  setKind: (kind: BriefingWindowKind) => void;
+  briefing: ChangeBriefingResponse | undefined;
+  notFound: boolean;
+  light: SinceLight | null;
+}
+
+/**
+ * The briefing and its lit cards while `on`. `initialKind` (from the link
+ * that opened the page) wins over the default window; a `since` window
+ * without a marker falls back to seven days.
+ */
+export function useZoomSince(
+  repoId: string,
+  zoomMap: ZoomMap | undefined,
+  on: boolean,
+  initialKind: BriefingWindowKind | null,
+): ZoomSince {
+  const [marker, setMarker] = useState<string | null | undefined>(undefined);
+  const [kind, setKind] = useState<BriefingWindowKind>("7d");
+  useEffect(() => {
+    if (!on || marker !== undefined) return;
+    const stored = readVisitMarker(repoId);
+    setMarker(stored);
+    setKind(initialKind && (initialKind !== "since" || stored) ? initialKind : defaultWindow(stored));
+  }, [on, repoId, marker, initialKind]);
+
+  const { briefing, notFound } = useChangeBriefing(
+    on && marker !== undefined ? repoId : null,
+    kind,
+    "plain",
+    marker ?? null,
+  );
+  const current = briefing && briefing.window.kind === kind ? briefing : undefined;
+  const light = useMemo(
+    () => (zoomMap && current ? sinceLight(zoomMap.nodes, current.ranked) : null),
+    [zoomMap, current],
+  );
+  return { marker: marker ?? null, kind, setKind, briefing: current, notFound, light };
+}
+
+/** The header's switch, and the window picker while it is on. */
+export function ZoomSinceToggle({
+  on,
+  onChange,
+  since,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  since: ZoomSince;
+}) {
+  const t = useTranslations("zoom.since");
+  const o = useTranslations("overview.since");
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(event) => onChange(event.target.checked)}
+          className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+        />
+        {t("toggle")}
+      </label>
+      {on && (
+        <Segmented<BriefingWindowKind>
+          label={o("windowLabel")}
+          value={since.kind}
+          onChange={since.setKind}
+          options={[
+            { value: "since", label: o("windowSince"), disabledReason: since.marker ? undefined : o("windowSinceFirst") },
+            { value: "7d", label: o("window7d") },
+            { value: "30d", label: o("window30d") },
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+function SinceStatus({ since }: { since: ZoomSince }) {
+  const t = useTranslations("zoom.since");
+  const o = useTranslations("overview.since");
+  const b = since.briefing;
+  if (since.notFound) return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("noChanges")}</p>;
+  if (!b) return <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{o("loading")}</p>;
+  if (b.window.changes === 0) {
+    return (
+      <p className="m-0 text-xs text-[var(--color-text-secondary)]">
+        {b.window.kind === "since" ? o("nothingSince", { date: formatDate(since.marker ?? b.window.since) }) : o("nothingInWindow")}
+      </p>
+    );
+  }
+  return (
+    <p className="m-0 text-xs leading-relaxed text-[var(--color-text-secondary)]">{windowSummary(b, since.marker, o)}</p>
+  );
+}
+
+/**
+ * Beside the map while nothing is selected: the window in one line, then the
+ * lit components, each a button that selects its card. A component the map
+ * cannot place is listed without one.
+ */
+export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (cardId: string) => void }) {
+  const t = useTranslations("zoom.since");
+  const o = useTranslations("overview.since");
+  const themes = since.briefing?.themes ?? [];
+  return (
+    <aside
+      aria-label={t("panelLabel")}
+      className="absolute right-3 top-3 z-10 flex max-h-[calc(100%-1.5rem)] w-72 max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-auto rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3 shadow-lg"
+    >
+      <span className={MICRO}>{t("toggle")}</span>
+      <SinceStatus since={since} />
+      {themes.length > 0 && (
+        <>
+          <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("litNote", { count: themes.length })}</p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {themes.map((theme) => {
+              const card = since.light?.cardOf.get(theme.component);
+              const name = theme.title || theme.component;
+              return (
+                <li key={theme.component} className="flex flex-col">
+                  {card ? (
+                    <button
+                      type="button"
+                      onClick={() => onPick(card)}
+                      className="self-start text-left text-[13px] font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    >
+                      {name}
+                    </button>
+                  ) : (
+                    <span className="text-[13px] font-medium text-[var(--color-text-primary)]">
+                      {name} <span className="font-normal text-[var(--color-text-tertiary)]">{t("notOnMap")}</span>
+                    </span>
+                  )}
+                  <span className="text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+                    {signalsText(theme.signals, o)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </aside>
+  );
+}
+
+/** The detail sheet's section for a lit card: its component's changes, counts and what might break there. */
+export function ZoomSinceSection({
+  repoId,
+  briefing,
+  component,
+}: {
+  repoId: string;
+  briefing: ChangeBriefingResponse;
+  component: string;
+}) {
+  const t = useTranslations("zoom.since");
+  const o = useTranslations("overview.since");
+  const theme = briefing.themes.find((th) => th.component === component);
+  if (!theme) return null;
+  const rows = briefing.might_break.filter((row) => row.component === component);
+  const capped = (briefing.might_break_total ?? 0) > briefing.might_break.length;
+  return (
+    <section className="flex flex-col gap-2 border-t border-[var(--color-border-default)] pt-3">
+      <span className={MICRO}>{t("sectionTitle", { name: theme.title || theme.component })}</span>
+      <p className="m-0 text-[12px] tabular-nums text-[var(--color-text-secondary)]">{signalsText(theme.signals, o)}</p>
+      <ThemeChanges repoId={repoId} theme={theme} />
+      <span className={MICRO}>{o("mightBreakTitle")}</span>
+      <BreakList repoId={repoId} rows={rows} total={rows.length} />
+      {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
+    </section>
+  );
+}

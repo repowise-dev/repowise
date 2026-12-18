@@ -2015,6 +2015,15 @@
         "network": "Network",
         "service": "Service"
       }
+    },
+    "since": {
+      "toggle": "Since you looked",
+      "panelLabel": "What changed, on the map",
+      "noChanges": "No changes indexed for this repository yet.",
+      "litNote": "{count, plural, one {The component that changed most is lit} other {The # components that changed most are lit}}, everything else is faint.",
+      "notOnMap": "(not on the map)",
+      "sectionTitle": "Since you looked: {name}",
+      "breakCapped": "The briefing lists the first 20 public API changes across all components, so this list may be partial."
     }
   },
   "architecture": {

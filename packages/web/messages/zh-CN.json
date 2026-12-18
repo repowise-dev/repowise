@@ -1828,6 +1828,15 @@
         "network": "网络",
         "service": "服务"
       }
+    },
+    "since": {
+      "toggle": "自你上次查看以来",
+      "panelLabel": "图谱上的变更",
+      "noChanges": "此仓库尚未索引任何变更。",
+      "litNote": "变化最多的 {count} 个组件被点亮，其余都变淡显示。",
+      "notOnMap": "（不在图谱上）",
+      "sectionTitle": "自你上次查看以来：{name}",
+      "breakCapped": "简报只列出所有组件中的前 20 项公共 API 变更，因此此列表可能不完整。"
     }
   },
   "architecture": {
