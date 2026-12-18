@@ -488,6 +488,19 @@ def perf_facets(row: Any) -> Mapping[str, Any]:
     return field(row, "facets") or detail_map(row).get("facets") or {}
 
 
+def first_call_site(row: Any) -> Mapping[str, Any] | None:
+    """The first plan step at a call a loop repeats, or ``None``.
+
+    A site holds its own ``file_path``, ``line`` (the call), ``loop_line``
+    and enclosing ``symbol``. Read its line with its own file: a batched
+    cause's callee often lives elsewhere (an interface), and its plan opens
+    with a step that adds the batched form there, with no line. A step with
+    a line but no file is skipped, since its line names no file.
+    """
+    steps = (detail_map(row).get("plan") or {}).get("steps") or ()
+    return next((s for s in steps if s.get("line") and s.get("file_path")), None)
+
+
 def execution_role(row: Any) -> str:
     """The role running a cause's loop: the stored column, else its facet;
     ``unknown`` on an index stored before roles were. Which role a function
