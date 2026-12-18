@@ -395,6 +395,7 @@ class _CFGBuilder:
             # control flow in a carrier node; classify the real statement.
             if st.type in self.lmap.statement_wrapper_kinds and st.named_child_count:
                 st = st.named_children[-1]
+            st = unlabelled(st, self.lmap)
             if cur is None:
                 # Statements after a terminator: dead code with no predecessor.
                 # Captured in an ``unreachable`` block so the statement is not
@@ -776,6 +777,14 @@ class _CFGBuilder:
         none, a handler whose types match no raise."""
         types, name = self.dialect.handler_head(clause) if self.dialect else ((), None)
         return Handler(clause.start_point[0] + 1, clause.end_point[0] + 1, types, name)
+
+
+def unlabelled(node: Node, lmap: LanguageNodeMap) -> Node:
+    """The statement a labelled statement (``outer: for ...``) labels, which
+    is what the flow graph and a staged cut classify; *node* otherwise."""
+    while node.type in lmap.label_kinds and node.named_child_count > 1:
+        node = node.named_children[-1]
+    return node
 
 
 def _try_region(

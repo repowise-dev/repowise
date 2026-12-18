@@ -1798,3 +1798,267 @@ def test_import_scope_controls_extractability(prefix, inside, floor, offered):
         mp.setattr(slicer, "_MIN_SLICE_NLOC", 1)
         spans = find_extractions(_first(src), get_language_map("python"))
     assert any(floor < x.start_line <= 4 <= x.end_line for x in spans) is offered
+
+
+def _spans_of(language: str, ext: str, src: str):
+    if _get_language(language) is None:
+        pytest.skip(f"tree-sitter language pack missing for {language}")
+    res = analyze_file(f"m.{ext}", language, textwrap.dedent(src).encode(), flagged_only=False)
+    if res.stats.functions_seen == 0:
+        pytest.skip(f"tree-sitter language pack missing for {language}")
+    return find_extractions(res.functions[0], get_language_map(language))
+
+
+# Each loop sits inside a statement the flow graph does not split (C# ``using``
+# / ``lock``, Java ``synchronized``) or behind a label; every span below the
+# loop header reads its variable ``item``.
+_ENCLOSED_LOOPS = {
+    "csharp-using": ("csharp", "cs", """
+        class C {
+            void M(List<string> items, string dir) {
+                using (var z = Open()) {
+                    foreach (var item in items) {
+                        var a = item.Trim();
+                        if (a == "x") { Log(a); }
+                        else { Log(dir); }
+                        if (item.Length > 2) { Log(item); }
+                        Log(a + dir);
+                        Log(a);
+                    }
+                }
+            }
+        }
+        """),
+    "java-synchronized": ("java", "java", """
+        class C {
+            void m(List<String> items, String dir) {
+                synchronized (this) {
+                    for (String item : items) {
+                        String a = item.trim();
+                        if (a.equals("x")) { log(a); }
+                        else { log(dir); }
+                        if (item.length() > 2) { log(item); }
+                        log(a + dir);
+                        log(a);
+                    }
+                }
+            }
+        }
+        """),
+    "go-labelled": ("go", "go", """
+        package m
+
+        func m(items []string, dir string) {
+        outer:
+            for _, item := range items {
+                a := strings.TrimSpace(item)
+                if a == "x" {
+                    log(a)
+                } else {
+                    log(dir)
+                }
+                if len(item) > 2 {
+                    log(item)
+                }
+                log(a + dir)
+                log(a)
+            }
+        }
+        """),
+    "ts-labelled": ("typescript", "ts", """
+        function m(items: string[], dir: string) {
+            outer: for (const item of items) {
+                const a = item.trim();
+                if (a === "x") { log(a); }
+                else { log(dir); }
+                if (item.length > 2) { log(item); }
+                log(a + dir);
+                log(a);
+            }
+        }
+        """),
+    "cpp-labelled": ("cpp", "cpp", """
+        void m(std::vector<std::string> items, std::string dir) {
+        outer:
+            for (auto& item : items) {
+                auto a = trim(item);
+                if (a == "x") { log(a); }
+                else { log(dir); }
+                if (item.size() > 2) { log(item); }
+                log(a + dir);
+                log(a);
+            }
+        }
+        """),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ENCLOSED_LOOPS))
+def test_a_loop_variable_read_in_the_span_is_a_parameter(case):
+    # The loop's header lies outside every span in its body, so the helper
+    # must take the variable. Inside a statement the flow graph walks whole
+    # or behind a label, the header was read as a use and the plan dropped it.
+    language, ext, src = _ENCLOSED_LOOPS[case]
+    spans = _spans_of(language, ext, src)
+    assert spans
+    assert all("item" in x.params for x in spans), [(x.start_line, x.params) for x in spans]
+
+
+_GOTO = {
+    "csharp": ("cs", """
+        class C {
+            void M(int[] xs, bool cancel) {
+                Log("start");
+                if (cancel) { goto done; }
+                foreach (var x in xs) {
+                    if (x > 2) { Log(x); }
+                    else { Log(-x); }
+                    if (x == 4) { Log(4); }
+                }
+                if (xs.Length > 1) { Log(xs.Length); }
+                Log("tail");
+                done:
+                Log("end");
+            }
+        }
+        """),
+    "c": ("c", """
+        void m(int *xs, int n, int cancel) {
+            log("start");
+            if (cancel) { goto done; }
+            for (int i = 0; i < n; i++) {
+                if (xs[i] > 2) { log(xs[i]); }
+                else { log(-xs[i]); }
+                if (xs[i] == 4) { log(4); }
+            }
+            if (n > 1) { log(n); }
+            log("tail");
+        done:
+            log("end");
+        }
+        """),
+    "go": ("go", """
+        package m
+
+        func m(xs []int, cancel bool) {
+            log("start")
+            if cancel {
+                goto done
+            }
+            for _, x := range xs {
+                if x > 2 {
+                    log(x)
+                } else {
+                    log(-x)
+                }
+            }
+            if len(xs) > 1 {
+                log(len(xs))
+            }
+            log("tail")
+        done:
+            log("end")
+        }
+        """),
+}
+
+
+@pytest.mark.parametrize("language", sorted(_GOTO))
+def test_a_span_holding_a_goto_or_its_label_is_refused(language):
+    # A helper cannot jump to a label left in its caller, nor be jumped into,
+    # so a span holding either is refused like one holding a ``break``. Spans
+    # between them stay offered.
+    ext, src = _GOTO[language]
+    lines = textwrap.dedent(src).splitlines()
+    goto_at = next(i for i, ln in enumerate(lines, 1) if "goto done" in ln)
+    label_at = next(i for i, ln in enumerate(lines, 1) if ln.strip() == "done:")
+    spans = _spans_of(language, ext, src)
+    assert spans
+    assert not [x for x in spans if x.start_line <= goto_at <= x.end_line]
+    assert not [x for x in spans if x.start_line <= label_at <= x.end_line]
+
+
+_GENERIC_JAVA = """
+class Selector {
+  public <T extends Method> List<T> matching(List<T> methods, Context context) {
+    if (context.skip()) {
+      return methods;
+    }
+    List<T> create = new ArrayList<>();
+    List<T> update = new ArrayList<>();
+    for (T method : methods) {
+      boolean isCreate = method.target() == null;
+      if (isCreate) {
+        create.add(method);
+      } else {
+        update.add(method);
+      }
+    }
+    if (context.preferUpdate() && !update.isEmpty()) {
+      return update;
+    }
+    return create;
+  }
+}
+"""
+
+
+def test_a_helper_lifted_from_a_generic_java_method_declares_its_type_parameters():
+    # The helper's parameters are typed ``List<T>``: without the host's
+    # ``<T extends Method>`` the header does not compile.
+    plan = _detect_in("java", "java", _GENERIC_JAVA)
+    assert plan.plan["new_symbol"]["signature_text"].startswith(
+        "private <T extends Method> List<T> extractedHelper("
+    )
+
+
+def test_a_helper_from_a_generic_java_method_without_its_type_parameters_stays_plain():
+    src = _GENERIC_JAVA.replace("List<T>", "List<Method>").replace("(T method", "(Method method")
+    plan = _detect_in("java", "java", src)
+    assert plan.plan["new_symbol"]["signature_text"].startswith("private List<Method> ")
+
+
+_SIZEOF_C = """
+void report(struct parms *p) {
+    char buf[80];
+    if (p->port) {
+        sprintf(buf, "port %d", p->port);
+        trace(buf);
+    }
+    if (strlen(p->user)) {
+        snprintf(buf, sizeof(buf), "user %s", p->user);
+        trace(buf);
+    }
+    if (strlen(p->ring)) {
+        snprintf(buf, sizeof buf, "ring %s", p->ring);
+        trace(buf);
+    }
+    if (p->verbose) {
+        trace("verbose");
+    }
+}
+"""
+
+
+def test_a_c_span_taking_sizeof_of_a_local_array_it_would_pass_is_refused():
+    # Passed to the helper, ``buf`` is a pointer and ``sizeof(buf)`` its size.
+    from repowise.core.analysis.health.refactoring.extract_method import (
+        ARRAY_DECAYS,
+        STAGE_REFUSED_DETAIL,
+    )
+
+    if _get_language("c") is None:
+        pytest.skip("tree-sitter language pack missing for c")
+    res = analyze_file("m.c", "c", _SIZEOF_C.encode(), flagged_only=False)
+    fn = res.functions[0]
+    finding = _Finding("complex_method", fn.name, fn.start_line, 1.5)
+    finding.details = {}
+    ctx = RefactoringContext(
+        file_path="m.c", language="c", nloc=100, findings=[finding], function_analyses=res.functions
+    )
+    plans = [p for p in ExtractMethodDetector().detect(ctx) if p.refactoring_type == "extract_method"]
+    sized = {9, 13}
+    for p in plans:
+        span = p.plan["span"]
+        assert not ("buf" in p.plan["params"] and any(span["start"] <= s <= span["end"] for s in sized))
+    assert ARRAY_DECAYS in finding.details.get(STAGE_REFUSED_DETAIL, [])

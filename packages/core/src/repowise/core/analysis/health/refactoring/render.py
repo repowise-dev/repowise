@@ -124,6 +124,8 @@ class HelperShape:
     out_rebound: bool = False
     typed_host: bool = False
     throws_clause: str | None = None
+    #: A Java generic host's type parameters (``<T extends Method>``) the helper repeats.
+    type_parameters: str | None = None
 
 
 class Rendered(NamedTuple):
@@ -343,7 +345,8 @@ def _java_sig(s: HelperShape) -> str:
     ret = _type(out, "java") if out else "void"
     static = "" if _method(s) else "static "
     throws = f" {s.throws_clause}" if s.throws_clause else ""
-    return f"private {static}{ret} {_name(s)}({_type_first(s, 'java')}){throws} {{"
+    generic = f"{s.type_parameters} " if s.type_parameters else ""
+    return f"private {static}{generic}{ret} {_name(s)}({_type_first(s, 'java')}){throws} {{"
 
 
 def _java_call(s: HelperShape) -> str:

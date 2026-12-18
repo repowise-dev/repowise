@@ -374,3 +374,37 @@ class CppDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = CppDefUseDialect()
+
+
+def sizeof_arrays(fn_node: Node) -> list[tuple[int, str]]:
+    """Each ``sizeof`` of a local array in *fn_node* (``char buf[80]`` ...
+    ``sizeof(buf)``), as ``(line, name)``. Passed to a helper the array decays
+    to a pointer, where the same ``sizeof`` gives the pointer's size.
+
+    Ceiling: ``sizeof`` only, not a macro over it (``ARRAY_SIZE(buf)``)."""
+    arrays: set[str] = set()
+    sites: list[tuple[int, str]] = []
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type == "array_declarator" and _local_declarator(node):
+            name = node.child_by_field_name("declarator")
+            if name is not None and name.type == "identifier":
+                arrays.add(node_text(name))
+        elif node.type == "sizeof_expression":
+            value = node.child_by_field_name("value")
+            while value is not None and value.type == "parenthesized_expression":
+                value = value.named_children[0] if value.named_children else None
+            if value is not None and value.type == "identifier":
+                sites.append((node.start_point[0] + 1, node_text(value)))
+    return [(line, name) for line, name in sites if name in arrays]
+
+
+def _local_declarator(node: Node) -> bool:
+    """Whether declarator *node* sits in a local ``declaration``, not a
+    parameter (already a pointer) or a struct field."""
+    parent = node.parent
+    while parent is not None and (parent.type in _DECLARATOR_WRAPPERS or parent.type == _INIT_DECLARATOR):
+        parent = parent.parent
+    return parent is not None and parent.type in _DECL_KINDS

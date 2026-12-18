@@ -221,11 +221,8 @@ class CSharpDefUseDialect(BaseDefUseDialect):
         self, node: Node, lmap: LanguageNodeMap, defs: list[Occurrence], uses: list[Occurrence]
     ) -> None:
         t = node.type
-        if t == _FOREACH:  # ``foreach (int r in records)`` / ``foreach (var (a, b) in pairs)``
-            start = len(defs)
-            self._targets(node.child_by_field_name("left"), defs, uses)
-            self._declare(defs, start, node.child_by_field_name("left") or node)
-            self._process(node.child_by_field_name("right"), defs, uses)
+        if t == _FOREACH:
+            self._foreach_head(node, defs, uses)
         elif t in lmap.loop_kinds:  # for: init/cond/update; while / do: cond
             self._process(node.child_by_field_name("initializer"), defs, uses)
             self._process(node.child_by_field_name("condition"), defs, uses)
@@ -235,12 +232,24 @@ class CSharpDefUseDialect(BaseDefUseDialect):
         else:
             self._process(node, defs, uses)
 
+    def _foreach_head(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
+        """``foreach (int r in records)`` / ``foreach (var (a, b) in pairs)``:
+        the binder is a def, the collection a read."""
+        start = len(defs)
+        self._targets(node.child_by_field_name("left"), defs, uses)
+        self._declare(defs, start, node.child_by_field_name("left") or node)
+        self._process(node.child_by_field_name("right"), defs, uses)
+
     # -- the unified expression / statement walk ------------------------------
 
     def _process(self, node: Node | None, defs: list[Occurrence], uses: list[Occurrence]) -> None:
         if node is None:
             return
         t = node.type
+        if t == _FOREACH:  # inside a statement walked whole (``using``, ``lock``)
+            self._foreach_head(node, defs, uses)
+            self._process(node.child_by_field_name("body"), defs, uses)
+            return
         if t == _CATCH:  # a handler walked whole (inside a lambda or a ``switch`` arm)
             sdu = self.handler_def_use(node)
             defs.extend(sdu.defs)
