@@ -23,16 +23,10 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
         return
     queue, counts = loaded
     backlog = max(counts.eligible - counts.due, 0)
-    backlog_line = (
-        f"[dim]Backlog: {backlog:,} lower-priority item{'s' if backlog != 1 else ''}, "
-        'kept apart from the queue (Code Health page; MCP get_health include=["backlog"]).[/dim]'
-    )
     if not queue.items:
-        if backlog:
-            console.print("\n[bold]Fix first[/bold]: nothing due in the stored analysis.")
-            console.print(backlog_line)
-        else:
-            console.print("\n[bold]Fix first[/bold]: nothing eligible in the stored analysis.")
+        empty = "nothing due" if backlog else "nothing eligible"
+        console.print(f"\n[bold]Fix first[/bold]: {empty} in the stored analysis.")
+        _render_backlog_line(backlog)
         return
     shown = queue.items
     console.print(
@@ -56,8 +50,17 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
             console.print(f"    [dim]verify:[/dim] {escape(item.verify.command)}{note}")
         for line in _measure_lines(item.verify.measure):
             console.print(line)
+    _render_backlog_line(backlog)
+
+
+def _render_backlog_line(backlog: int) -> None:
+    """The backlog's count on a line of its own, never among the queue's items."""
     if backlog:
-        console.print(backlog_line)
+        console.print(
+            f"[dim]Backlog: {backlog:,} lower-priority item{'s' if backlog != 1 else ''}, "
+            'kept apart from the queue (Code Health page; MCP get_health include=["backlog"]).'
+            "[/dim]"
+        )
 
 
 def _pytest_targets(command: str) -> list[str] | None:

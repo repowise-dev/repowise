@@ -9,7 +9,7 @@
  * Shared by every host: the host fetches, routes and writes, this renders.
  */
 
-import { useCallback, useState, type ElementType } from "react";
+import { useCallback, useState, type ElementType, type ReactNode } from "react";
 import type { FixFirstQueue, FixItem, FixPart, FixScope } from "@repowise-dev/types/fix-first";
 
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
@@ -182,26 +182,12 @@ export function FixFirstList({
       ) : null}
 
       {!error && waiting > 0 ? (
-        <details
-          className="group"
-          onToggle={(e) => {
-            if ((e.currentTarget as HTMLDetailsElement).open) onBacklogOpen?.();
-          }}
-        >
-          <summary className="cursor-pointer text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
-            Backlog: <span className="tabular-nums">{formatNumber(waiting)}</span> lower-priority{" "}
-            {waiting === 1 ? "item" : "items"}, kept apart from the queue
-          </summary>
-          {backlog ? (
-            <ol className="mt-2 flex flex-col divide-y divide-[var(--color-border-default)]">
-              {backlog.items.map(renderItem)}
-            </ol>
-          ) : (
-            <SkeletonRegion className="mt-2 flex flex-col gap-3" label="Loading the backlog">
-              <Skeleton className="h-12 w-full" />
-            </SkeletonRegion>
-          )}
-        </details>
+        <FixFirstBacklog
+          waiting={waiting}
+          backlog={backlog}
+          onOpen={onBacklogOpen}
+          renderItem={renderItem}
+        />
       ) : null}
 
       <AiPromptModal
@@ -217,6 +203,43 @@ export function FixFirstList({
         description="The change, why it ranks first, the steps in order, and how to verify it."
       />
     </OverviewSection>
+  );
+}
+
+/** The backlog under the queue: closed, its count on the summary, its items
+ *  read by the host only once it is opened. */
+function FixFirstBacklog({
+  waiting,
+  backlog,
+  onOpen,
+  renderItem,
+}: {
+  waiting: number;
+  backlog: FixFirstQueue | undefined;
+  onOpen: (() => void) | undefined;
+  renderItem: (item: FixItem) => ReactNode;
+}) {
+  return (
+    <details
+      className="group"
+      onToggle={(e) => {
+        if ((e.currentTarget as HTMLDetailsElement).open) onOpen?.();
+      }}
+    >
+      <summary className="cursor-pointer text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+        Backlog: <span className="tabular-nums">{formatNumber(waiting)}</span> lower-priority{" "}
+        {waiting === 1 ? "item" : "items"}, kept apart from the queue
+      </summary>
+      {backlog ? (
+        <ol className="mt-2 flex flex-col divide-y divide-[var(--color-border-default)]">
+          {backlog.items.map(renderItem)}
+        </ol>
+      ) : (
+        <SkeletonRegion className="mt-2 flex flex-col gap-3" label="Loading the backlog">
+          <Skeleton className="h-12 w-full" />
+        </SkeletonRegion>
+      )}
+    </details>
   );
 }
 
