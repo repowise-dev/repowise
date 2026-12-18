@@ -78,7 +78,7 @@ describe("SinceYouLooked", () => {
     expect(screen.getByText("Last 7 days line")).toBeTruthy();
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "7d", "plain", null);
     expect(screen.getByText(/12 changes merged in the 7 days up to/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph");
+    expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
     expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 public API change")).toBeTruthy();
     // The headline when a model wrote one, else the title, each to its change page.
     expect(screen.getByRole("link", { name: "Files now parse twice as fast" }).getAttribute("href")).toBe(

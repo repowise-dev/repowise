@@ -44,8 +44,11 @@ export function changeHref(repoId: string, changeId: string): string {
   return `/repos/${repoId}/changes/${encodeURIComponent(changeId)}`;
 }
 
-export function graphHref(repoId: string): string {
-  return `/repos/${repoId}/knowledge-graph`;
+/** The knowledge graph in "since" mode for the same window, with `component` selected when named. */
+export function graphHref(repoId: string, kind: BriefingWindowKind, component?: string): string {
+  const q = new URLSearchParams({ since: "true", window: kind });
+  if (component) q.set("component", component);
+  return `/repos/${repoId}/knowledge-graph?${q.toString()}`;
 }
 
 /** A change id as a reader scans it: a full commit sha cut to seven characters. */
@@ -177,7 +180,7 @@ export function BriefingPanel({
   );
 }
 
-function windowSummary(b: Briefing, marker: string | null, t: T): string {
+export function windowSummary(b: Briefing, marker: string | null, t: T): string {
   const w = b.window;
   if (w.changes === 0) return "";
   const range =
@@ -286,7 +289,10 @@ function MapLine({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
       <span className="text-[var(--color-text-tertiary)]">{t("mostChanged")}</span>
       {briefing.themes.map((theme, i) => (
         <span key={theme.component}>
-          <Link href={graphHref(repoId)} className="text-[var(--color-accent-primary)] hover:underline">
+          <Link
+            href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
+            className="text-[var(--color-accent-primary)] hover:underline"
+          >
             {componentName(theme)}
           </Link>
           {i < briefing.themes.length - 1 ? " ·" : null}
@@ -309,7 +315,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
             <li key={theme.component} className="flex flex-col gap-1">
               <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-sm">
                 <Link
-                  href={graphHref(repoId)}
+                  href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
                   title={t("onMap", { name: componentName(theme) })}
                   className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
                 >
@@ -319,18 +325,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
                   {signalsText(theme.signals, t)}
                 </span>
               </p>
-              <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
-                {theme.changes.map((ch) => (
-                  <li key={ch.id} className="min-w-0 truncate">
-                    <Link href={changeHref(repoId, ch.id)} className="hover:text-[var(--color-text-primary)] hover:underline">
-                      {ch.headline || ch.title}
-                    </Link>
-                  </li>
-                ))}
-                {(theme.more_changes ?? 0) > 0 && (
-                  <li className="text-[var(--color-text-tertiary)]">{t("moreChanges", { count: theme.more_changes ?? 0 })}</li>
-                )}
-              </ul>
+              <ThemeChanges repoId={repoId} theme={theme} />
             </li>
           ))}
         </ul>
@@ -352,6 +347,25 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
   );
 }
 
+/** A theme's top changes, each to its change page: the headline when a model wrote one, else the title. */
+export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefing["themes"][number] }) {
+  const t = useTranslations("overview.since");
+  return (
+    <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
+      {theme.changes.map((ch) => (
+        <li key={ch.id} className="min-w-0 truncate">
+          <Link href={changeHref(repoId, ch.id)} className="hover:text-[var(--color-text-primary)] hover:underline">
+            {ch.headline || ch.title}
+          </Link>
+        </li>
+      ))}
+      {(theme.more_changes ?? 0) > 0 && (
+        <li className="text-[var(--color-text-tertiary)]">{t("moreChanges", { count: theme.more_changes ?? 0 })}</li>
+      )}
+    </ul>
+  );
+}
+
 interface BreakRow {
   change_id?: string;
   symbol?: string;
@@ -362,38 +376,56 @@ interface BreakRow {
 
 function MightBreak({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
   const t = useTranslations("overview.since");
-  const rows = briefing.might_break as BreakRow[];
-  const total = briefing.might_break_total ?? rows.length;
   return (
     <div className="flex flex-col gap-1">
       <p className={MICRO}>{t("mightBreakTitle")}</p>
-      {rows.length === 0 ? (
-        <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("mightBreakNone")}</p>
-      ) : (
-        <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
-          {rows.map((row, i) => (
-            <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">
-              <span className="font-mono text-[var(--color-text-primary)]">{row.symbol}</span>{" "}
-              {t(row.change === "removed" ? "mightBreakRemoved" : "mightBreakChanged", {
-                path: row.path ?? "",
-              })}
-              {row.reason ? `: ${row.reason}` : null}
-              {row.change_id ? (
-                <>
-                  {" "}
-                  <Link href={changeHref(repoId, row.change_id)} className="font-mono text-[var(--color-accent-primary)] hover:underline">
-                    {shortChangeId(row.change_id)}
-                  </Link>
-                </>
-              ) : null}
-            </li>
-          ))}
-          {total > rows.length && (
-            <li className="text-[var(--color-text-tertiary)]">{t("moreBreaking", { count: total - rows.length })}</li>
-          )}
-        </ul>
-      )}
+      <BreakList
+        repoId={repoId}
+        rows={briefing.might_break}
+        total={briefing.might_break_total ?? briefing.might_break.length}
+      />
     </div>
+  );
+}
+
+/** Public API the window removed or changed incompatibly, each with its change; a sentence when none. */
+export function BreakList({
+  repoId,
+  rows: raw,
+  total,
+}: {
+  repoId: string;
+  rows: readonly Record<string, unknown>[];
+  total: number;
+}) {
+  const t = useTranslations("overview.since");
+  const rows = raw as readonly BreakRow[];
+  if (rows.length === 0) {
+    return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("mightBreakNone")}</p>;
+  }
+  return (
+    <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
+      {rows.map((row, i) => (
+        <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">
+          <span className="font-mono text-[var(--color-text-primary)]">{row.symbol}</span>{" "}
+          {t(row.change === "removed" ? "mightBreakRemoved" : "mightBreakChanged", {
+            path: row.path ?? "",
+          })}
+          {row.reason ? `: ${row.reason}` : null}
+          {row.change_id ? (
+            <>
+              {" "}
+              <Link href={changeHref(repoId, row.change_id)} className="font-mono text-[var(--color-accent-primary)] hover:underline">
+                {shortChangeId(row.change_id)}
+              </Link>
+            </>
+          ) : null}
+        </li>
+      ))}
+      {total > rows.length && (
+        <li className="text-[var(--color-text-tertiary)]">{t("moreBreaking", { count: total - rows.length })}</li>
+      )}
+    </ul>
   );
 }
 

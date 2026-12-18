@@ -120,6 +120,13 @@ All of it is computed from the parse and git history.
 A continuous-zoom canvas over the full graph, from the repo down through
 modules and files to symbols. `?focus=<node>` lands zoomed on one node.
 
+The **Since you looked** switch lights the components that changed most in a
+window (at most 7, never more than half of those touched) and keeps every
+other card faint. Their layers and folders stay at full strength, so you can
+zoom toward them. A panel lists the lit components. Selecting a lit card shows
+its changes and what might break in it. The Overview's component links open
+this mode (`?since=true&window=7d&component=<name>`).
+
 ## Code Health
 
 `/repos/<id>/code-health`
