@@ -43,6 +43,7 @@ class MemberEvidence:
     file_state: Callable[[str, str], Any] | None = None
     payoff: Callable[[str, str], Any] | None = None
     file_changed: Callable[[str, str], Any] | None = None
+    referenced: Callable[[str, str], Any] | None = None
 
 
 def detail_sections() -> list[tuple[str, Any]]:
@@ -107,12 +108,14 @@ async def _delta_readers(ev: MemberEvidence, ctx: ReportContext, baseline: Mappi
         changed_since_baseline,
         index_file_states,
         index_plan_payoffs,
+        index_references,
     )
 
     contexts = {ev.alias: ctx}
     ev.file_state = await index_file_states(contexts)
     ev.payoff = await index_plan_payoffs(contexts)
     ev.file_changed = changed_since_baseline(contexts, baseline)
+    ev.referenced = await index_references(contexts)
 
 
 async def read_member_evidence(

@@ -295,6 +295,7 @@ def _delta(
         file_state=_per_repo(members, "file_state", "not_indexed"),
         payoff=_per_repo(members, "payoff", None),
         file_changed=_per_repo(members, "file_changed", None),
+        referenced=_per_repo(members, "referenced", []),
     )
 
 
