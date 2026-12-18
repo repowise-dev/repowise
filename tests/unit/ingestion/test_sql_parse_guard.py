@@ -141,3 +141,32 @@ def test_embedded_sql_keeps_a_stray_backslash_an_error() -> None:
             error_level=sqlglot.ErrorLevel.RAISE,
             psql_meta_commands=False,
         )
+
+
+_TSQL_BATCHES = """\
+DECLARE @Count int
+IF @Count > 0 DROP PROC usp_get_order
+GO
+
+CREATE PROCEDURE usp_get_order
+    @OrderId int
+AS
+BEGIN
+    SET NOCOUNT ON
+    SELECT 1
+END
+GO
+
+CREATE TABLE Orders (OrderId int, CustomerId int)
+GO
+"""
+
+
+def test_tsql_go_separates_batches() -> None:
+    from sqlglot import exp
+
+    from repowise.core.ingestion.sql_parse import parse_sql
+
+    statements = parse_sql(_TSQL_BATCHES, dialect="tsql")
+    created = [s.kind.upper() for s in statements if isinstance(s, exp.Create)]
+    assert created == ["PROCEDURE", "TABLE"]

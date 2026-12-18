@@ -17,6 +17,7 @@ before parsing so they do not swallow the statement that follows them.
 from __future__ import annotations
 
 import logging
+import re
 from functools import lru_cache
 from typing import Any
 
@@ -97,6 +98,17 @@ def _budgeted(parser_class: type) -> type:
     return BudgetedParser
 
 
+# A T-SQL batch separator: ``GO`` alone on its line, an optional ``--`` comment
+# after it. It is client-tool syntax, not a statement, so sqlglot leaves the
+# whole file as one Command when a batch opens with a procedural guard.
+_TSQL_GO_RE = re.compile(r"(?im)^[ \t]*GO[ \t]*(?:--[^\n]*)?$")
+
+
+def _tsql_batches(text: str) -> list[str]:
+    """*text* split where a T-SQL client tool would send one batch per piece."""
+    return _TSQL_GO_RE.split(text)
+
+
 def parse_sql(
     text: str,
     *,
@@ -121,8 +133,16 @@ def parse_sql(
     logging.getLogger("sqlglot").setLevel(logging.ERROR)
     level = sqlglot.ErrorLevel.IGNORE if error_level is None else error_level
     sql_dialect = Dialect.get_or_raise(dialect)
-    tokens = sql_dialect.tokenize(text)
-    if psql_meta_commands and "\\" in text:
-        tokens = drop_psql_meta_commands(text, tokens)
-    parser = _budgeted(sql_dialect.parser_class)(dialect=sql_dialect, error_level=level)
-    return parser.parse(tokens, text)
+    batches = (
+        _tsql_batches(text) if type(sql_dialect).__name__.lower() in {"tsql", "mssql"} else [text]
+    )
+    statements: list[Any] = []
+    for batch in batches:
+        if not batch.strip():
+            continue
+        tokens = sql_dialect.tokenize(batch)
+        if psql_meta_commands and "\\" in batch:
+            tokens = drop_psql_meta_commands(batch, tokens)
+        parser = _budgeted(sql_dialect.parser_class)(dialect=sql_dialect, error_level=level)
+        statements.extend(parser.parse(tokens, batch))
+    return statements
