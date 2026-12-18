@@ -18,6 +18,7 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..calls import FileStrings, receiver_name
@@ -61,6 +62,10 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+# What may stand before `fetch` in a call of it: nothing (the name stands
+# alone), ofetch's `ofetch` / `$fetch`, or the global's own (`window.fetch`).
+# `prefetch(`, `refetch(` and `obj.fetch(` are other functions.
+_FETCH_PREFIX_RE = re.compile(r"(?<![\w$.])(?:[o$]|(?:window|globalThis|self)\.)\Z")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
 _URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
 _METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
@@ -241,9 +246,27 @@ def _enclosing_paren(content: str, before: int) -> int:
     return -1
 
 
+def _is_fetch_callee(content: str, start: int) -> bool:
+    """Whether the ``fetch`` at *start* is the function, not the tail of another name."""
+    if not start or not (content[start - 1].isalnum() or content[start - 1] in "_$."):
+        return True
+    return _FETCH_PREFIX_RE.search(content, max(0, start - 11), start) is not None
+
+
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET."""
+    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
+
+    A match inside a string literal (``'Failed to fetch ('``) is not a call.
+    """
+    code: str | None = None
     for m in _FETCH_RE.finditer(content):
+        start = m.start()
+        if not _is_fetch_callee(content, start):
+            continue
+        if code is None:
+            code = mask_source(content, ".js", strings=True)
+        if code[start] != content[start]:
+            continue
         yield ClientCallMatch(
             client="fetch",
             url=literal_span(content, m, 1),
