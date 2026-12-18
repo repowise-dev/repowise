@@ -14,7 +14,7 @@ _SOURCES = {
         "export function save(dir: string): string { return dir; }\n"
         "export function pruneStale(dir: string): void {}\n"
     ),
-    "src/locks.ts": "export class LockFile {\n  acquire(): void {}\n  release(): void {}\n}\n",
+    "src/locks.ts": "export class LockFile {\n  acquire(): void {}\n  releaseAll(): void {}\n}\n",
     "src/orchestrator.ts": "export function runLoop(): void {}\n",
     "src/a/helpers.ts": "export function sharedHelper(): void {}\n",
     "src/b/helpers.ts": "export function sharedHelper(): void {}\n",
@@ -132,3 +132,14 @@ async def test_a_named_test_file_binds_nothing(tmp_path):
         "# Locking\n\n## Decision\n\nKeep the cases in `../../src/SessionStore.test.ts`.\n",
     )
     assert d.affected_files == []
+
+
+async def test_members_bind_through_their_owner_and_packages_by_folder(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locks\n\n## Decision\n\nCall `releaseAll` at shutdown. Route through "
+        "`a.sharedHelper`. Keep the same stance as `runLoop`.\n",
+    )
+    assert d.affected_files == ["src/a/helpers.ts"]
+    d = await _adr(tmp_path, "# Locks\n\n## Decision\n\nCall `LockFile.releaseAll` at shutdown.\n")
+    assert d.affected_files == ["src/locks.ts"]

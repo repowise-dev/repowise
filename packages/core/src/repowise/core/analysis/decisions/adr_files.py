@@ -21,11 +21,12 @@ not take a rule's scope):
   extractor and resolved against the ADR's own folder as a reader would.
 * **Identifiers**: the backticked names ``rule_check`` reads out of a rule.
   A plain name binds only when it is code-shaped (snake, camel) and exactly
-  one production file defines it; ``Owner.member`` binds the one production file where
-  ``member`` is a member of ``Owner`` or is defined in a module named
-  ``Owner`` (a longer qualified name binds nothing). Anything defined twice, or nowhere (an external package, a
-  builtin), binds nothing, so a symbol id or a package name is never stored
-  as a file.
+  one production file defines it at top level (a method or field binds only
+  through its owner); ``Owner.member`` binds the one production file where
+  ``member`` is a member of ``Owner`` or is defined in a module or package
+  named ``Owner`` (a longer qualified name binds nothing). Anything defined
+  twice, or nowhere (an external package, a builtin), binds nothing, so a
+  symbol id or a package name is never stored as a file.
 
 Ceiling: a name the parser does not index as a symbol (a member of an object
 literal, a re-export under another name) does not bind; the ADR then keeps the
@@ -65,10 +66,11 @@ _REJECTED_LABEL_RE = re.compile(
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 _SENTENCE_RE = re.compile(r"(`[^`\n]*`)|[.;!?](?=\s|$)|\n")
 #: A sentence that names something only to rule it out ("never fall back to
-#: `legacyFallback()`", "do not touch `src/legacy.ts`") is not about that thing.
+#: `legacyFallback()`", "do not touch `src/legacy.ts`"), or to compare with it
+#: ("the same stance as `mkdirSecure`"), is not about that thing.
 _NEGATION_RE = re.compile(
     r"\b(?:never|not|no|nor|cannot|without|instead|rather|avoid\w*|forbid\w*|disallow\w*"
-    r"|deprecat\w*|\w+n['\u2019]t)\b",
+    r"|deprecat\w*|\w+n['\u2019]t|same \w+ as|similar to|akin to|analogous)\b",
     re.IGNORECASE,
 )
 
@@ -110,19 +112,23 @@ class AdrFileBinder:
             for pf in parsed_files
             if pf.file_info.language in code_languages
         }
-        # name -> files defining it; (owner, member) -> files where member sits in owner.
+        # Top-level name -> files defining it. (owner, member) -> files where
+        # member sits in class owner, or at the top of a module owner names:
+        # the file's stem or any folder above it (a Python package).
         self._defined: dict[str, set[str]] = defaultdict(set)
         self._members: dict[tuple[str, str], set[str]] = defaultdict(set)
         for path, pf in self._code.items():
-            stem = PurePosixPath(path).stem
+            pure = PurePosixPath(path)
+            modules = {pure.stem, *pure.parent.parts}
             for sym in pf.symbols:
                 if sym.is_declaration:
                     continue
-                self._defined[sym.name].add(path)
                 if sym.parent_name:
                     self._members[(sym.parent_name, sym.name)].add(path)
-                else:
-                    self._members[(stem, sym.name)].add(path)
+                    continue
+                self._defined[sym.name].add(path)
+                for module in modules:
+                    self._members[(module, sym.name)].add(path)
         self._origins: dict[str, bool] = {}
         self._project: str | None = None
 
