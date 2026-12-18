@@ -165,7 +165,7 @@ security baseline. The report's "Work through this report" prompt
 one-line text, and asks the agent to mark each one. It lists what each section
 shows and says how many open items that leaves out, which `--format json` holds.
 Standing conditions such as a bus factor of 1 are not tasks, so the prompt leaves
-them out.
+them out. A section's own prompt in the app keeps them.
 
 The wording comes from templates over the stored findings, with no model and no
 cost. When a model is configured, it writes the wording once at `init`, and
