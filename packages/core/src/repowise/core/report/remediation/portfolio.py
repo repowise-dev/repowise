@@ -489,6 +489,22 @@ def assign_dispositions(
         )
         row["quadrant"] = _quadrant(row.get("activity_90d"), row.get("health"), reference[0])
         row["disposition"], row["disposition_basis"] = _override(measured, row["repo"], overrides)
+        gaps = _unread(row, None if open_units is None else open_units.get(row["repo"], 0))
+        if gaps:
+            row["disposition_basis"] += f"; provisional: {gaps}"
+
+
+def _unread(row: PortfolioRow, open_units: int | None) -> str | None:
+    """What the disposition could not weigh: an analysis that does not cover the
+    repository's languages, or a hotspot at risk while nothing is in the backlog."""
+    gaps = []
+    reach = row.get("test_reach") or {}
+    if reach.get("basis") == "unresolved" and reach.get("reason"):
+        gaps.append(f"test reach {reach['reason']}")
+    hot = (row.get("critical_risks") or {}).get("at_risk_hotspots_fixed")
+    if hot and open_units == 0:
+        gaps.append(f"{hot} at-risk hotspot(s) with no unit sized, see the observations")
+    return ", ".join(gaps) or None
 
 
 def component_dispositions(

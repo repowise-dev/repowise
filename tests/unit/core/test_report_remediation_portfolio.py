@@ -525,3 +525,22 @@ def test_the_summary_names_the_heat_maps_largest_row_and_the_largest_component()
     text = render_markdown(doc)
     assert "67% of the effort in size points sits in code outside any component." in text
     assert "The largest named component is loans, at 22%." in text
+
+
+def test_a_disposition_missing_evidence_says_it_is_provisional() -> None:
+    from repowise.core.report.remediation.portfolio import assign_dispositions
+
+    rows = [
+        {
+            "repo": "legacy",
+            "activity_90d": {"commits": 1, "authors": 1},
+            "health": {"avg": 8.0, "hotspot": None, "worst": 2.0},
+            "at_risk_share": 0.1,
+            "critical_risks": {"at_risk_hotspots_fixed": 2},
+            "test_reach": {"basis": "unresolved", "reason": "not analysed for COBOL"},
+        }
+    ]
+    assign_dispositions(rows, open_units={"legacy": 0})
+    basis = rows[0]["disposition_basis"]
+    assert "provisional: test reach not analysed for COBOL" in basis
+    assert "2 at-risk hotspot(s) with no unit sized" in basis

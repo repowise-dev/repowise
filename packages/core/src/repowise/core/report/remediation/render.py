@@ -867,9 +867,9 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     count = tests.get("reaching") or 0
     bases = {(doc.units[u].get("tests") or {}).get("basis") for u in pkg["units"]}
     if tests.get("top_files"):
-        text = f"{_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these units"
+        text = f"{_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these files"
     elif count:  # a count per unit, with no file to tell which tests are shared
-        text = f"at least {_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these units"
+        text = f"at least {_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these files"
     elif "measured" in bases:
         text = "measured by the coverage report, which names no test file"
     elif bases & {"graph", "none"}:  # looked up, and nothing found
@@ -878,6 +878,9 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
         text = "not looked up"
     if tests.get("top_files"):
         text += f" ({', '.join(tests['top_files'][:3])})"
+    if count:
+        # Reach is read per file: a test that reaches the file may not run this function.
+        text += ". File-level reach, so pin the changed functions with their own tests first"
     if tests.get("missing"):
         text += f". Missing: {', '.join(tests['missing'][:5])}, characterization tests first"
     return _line(text + ".")

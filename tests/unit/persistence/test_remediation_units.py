@@ -879,3 +879,20 @@ async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch)
             assert unit["tests"]["reaching"] == ["tests/test_x.py"]
             assert unit["tests"]["missing"] is False
     assert not [u for u in units if u["tests"]["basis"] == "unknown" and u["locations"]]
+
+
+def test_an_uncleared_extraction_step_reads_as_a_lead() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.remediation.units import _uncleared_step
+
+    fix = SimpleNamespace(
+        action=SimpleNamespace(
+            steps=(SimpleNamespace(text="Extract lines 10-40 of run into extractedHelper(a) -> b"),)
+        )
+    )
+    assert _uncleared_step(fix) == (
+        "Plan the break-up of run in stages behind tests. A first cut to check: lines 10-40"
+    )
+    fix.action.steps = (SimpleNamespace(text="Add a guard clause"),)
+    assert _uncleared_step(fix) is None

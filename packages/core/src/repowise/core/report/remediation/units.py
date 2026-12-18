@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -676,12 +677,31 @@ def _fix_members(fix: Any) -> tuple[Member, ...]:
     return tuple(Member("health_finding", f) for f in fix.source.finding_ids)
 
 
+#: A planner's extraction step: ``Extract lines 1033-1065 of retrieveLoan into ...``.
+_EXTRACT_STEP_RE = re.compile(r"^Extract lines (\d+-\d+) of (\S+?)\b")
+
+
+def _uncleared_step(fix: Any) -> str | None:
+    """The first step of a unit whose extraction plan the precision table does not
+    clear: the cut it found is a lead to check, never a named helper to write."""
+    text = fix.action.steps[0].text if fix.action.steps else ""
+    found = _EXTRACT_STEP_RE.match(text or "")
+    if not found:
+        return None
+    lines, symbol = found.groups()
+    return (
+        f"Plan the break-up of {symbol} in stages behind tests. A first cut to check: lines {lines}"
+    )
+
+
 def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fields: Any) -> None:
     t = fix.target
     # The lines Fix first sized the item from; the target's span where it has none.
     lines = fix.effort.lines or _span(t.line_start, t.line_end)
     path = t.file_path
-    first = fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
+    first = fields.pop("first_step", None) or (
+        fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
+    )
     c.add(
         _fix_members(fix),
         theme=theme,
@@ -727,6 +747,7 @@ def _complexity_one(c: _Collector, fix: Any, plans: _Plans) -> None:
         "complexity",
         kind,
         "health",
+        first_step=_uncleared_step(fix) if plan is None else None,
         rule=f"fix_first:{fix.kind}",
         identity=identity,
         facts=c.facts(path, fix_first_id=fix.id, tier=fix.tier),
