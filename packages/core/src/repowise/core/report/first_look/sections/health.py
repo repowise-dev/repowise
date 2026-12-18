@@ -111,8 +111,11 @@ def _lowest_files(ctx: FirstLookContext) -> list[Item]:
             break
         if m.score is None or not ctx.is_production(m.file_path):
             continue
-        score = round(float(m.score), 1)
-        band = band_for(score)
+        raw_score = float(m.score)
+        score = round(raw_score, 1)  # one decimal for display only
+        # The band must come from the raw score: rounding to one decimal can
+        # cross a cutoff (8.46 -> 8.5) and drop a Good file as if Excellent.
+        band = band_for(raw_score)
         # "Do these first" is a to-do list: an Excellent file has nothing a
         # refactor would improve, and an empty file has no code to refactor.
         # The CLI says "nothing eligible" for the same clean repo.

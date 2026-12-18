@@ -29,6 +29,7 @@ from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
 from repowise.core.report.first_look.store import load_report, store_report
+from repowise.core.report.first_look.text import section_text
 from tests.unit.persistence.helpers import insert_repo
 
 SECRET = "Sup3rS3cretValue99"
@@ -329,6 +330,54 @@ async def test_empty_and_excellent_files_are_not_do_these_first(async_session) -
         i.locations[0].path for i in sections["dead_code"] if i.rule == "unreachable_file"
     } == {"src/known_unreachable.py", "src/unknown_unreachable.py"}
     assert "src/empty_unreachable.py" not in str(report.to_json())
+
+
+async def test_a_score_just_below_excellent_stays_on_the_to_do_list(async_session) -> None:
+    """The band comes from the raw score, not the display rounding: 8.46 is
+    Good even though it rounds to 8.5, so the file stays a do-these-first item."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "f" * 40
+    async_session.add(
+        HealthFileMetric(repository_id=rid, file_path="src/just_below.py", code_origin="production",
+                         score=8.46, nloc=100, is_test=False)
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    (item,) = _by_section(report)["health"]
+    assert item.locations[0].path == "src/just_below.py"
+    assert item.title_facts["band"] == "good"
+
+
+async def test_empty_findings_are_not_reported_as_lower_confidence(async_session) -> None:
+    """A 0-line high-confidence finding is dropped because it names nothing to
+    delete, not because it is lower-confidence, so it must not inflate the
+    dead-code intro's "lower-confidence finding" count."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "g" * 40
+    async_session.add_all(
+        [
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/low_conf.py", lines=40, confidence=0.6,
+                            safe_to_delete=False),
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/empty.py", lines=0, confidence=0.9,
+                            safe_to_delete=False),
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/listed.py", lines=40, confidence=0.9,
+                            safe_to_delete=False),
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    block = report.section("dead_code")
+    assert {i.locations[0].path for i in block.items if i.rule == "unreachable_file"} == {
+        "src/listed.py"
+    }
+    assert block.facts["open_findings"] == 3
+    assert block.facts["not_listed"] == 1  # only the 0.6 finding
+    assert "1 lower-confidence finding is in the app" in section_text(block)
 
 
 async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:
