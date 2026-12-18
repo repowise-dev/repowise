@@ -645,7 +645,22 @@ async def test_a_files_opportunities_are_one_indexed_lookup(client, app, test_en
 
 
 @pytest.mark.asyncio
-async def test_bare_get_health_leads_with_fix_first_and_links_the_opportunity(client, app):
+async def test_bare_get_health_leads_with_fix_first_and_links_the_opportunity(
+    client, app, monkeypatch
+):
+    from dataclasses import replace
+
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    # The seeded plans are small, so core tiers them ``later``: backlog, never
+    # the lead. Read as due, the lead links its opportunity.
+    async def due(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        return replace(queue, items=tuple(replace(i, tier="next") for i in queue.items))
+
+    monkeypatch.setattr(loading, "load_fix_first", due)
     repo_id = await _seed(client, app, files=12)
     get_health = await _mcp(app)
     result = await get_health()
