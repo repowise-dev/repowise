@@ -143,8 +143,16 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
     },
     [select],
   );
+  // The panel unmounts as the sheet opens; keyboard focus goes to the map.
+  const pickFromPanel = useCallback(
+    (id: string) => {
+      openCard(id);
+      canvasRef.current?.focus();
+    },
+    [openCard],
+  );
   // "Since" mode: what changed lit on the map, every other card faint.
-  const sinceMode = useGraphSince({ repoId, zoomMap, selected, containerIds, open: openCard });
+  const sinceMode = useGraphSince({ repoId, zoomMap, selected, containerIds, setContainer, open: openCard });
   const { since } = sinceMode;
   const canvasLabels = useZoomCanvasLabels();
   const showStats = process.env.NODE_ENV === "development";
@@ -181,17 +189,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             {t("showTestLinks")}
           </label>
         )}
-        {ready && (
-          <ZoomSinceToggle
-            on={sinceMode.on}
-            onChange={(on) => {
-              // One dimming at a time: the lit cards replace a picked container.
-              if (on) setContainer(null);
-              sinceMode.setOn(on);
-            }}
-            since={since}
-          />
-        )}
+        {ready && <ZoomSinceToggle on={sinceMode.on} onChange={sinceMode.setOn} since={since} />}
         {/* The export has its own endpoint and does not need the zoom map, but
             a map that failed to load is the cheapest signal that this repo has
             nothing indexed to export either. */}
@@ -230,10 +228,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
               onSelectedChange={setRelationVerbs}
               containers={containers}
               container={container}
-              onContainerChange={(next) => {
-                setContainer(next);
-                if (next) sinceMode.setOn(false);
-              }}
+              onContainerChange={sinceMode.pickContainer}
               hasExternals={hasExternals}
               linksLegend={
                 <ZoomLinksLegend
@@ -246,16 +241,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             />
             <ZoomHint />
           </ZoomControls>
-          {sinceMode.on && !selected && (
-            <ZoomSincePanel
-              since={since}
-              onPick={(id) => {
-                openCard(id);
-                // The panel unmounts as the sheet opens; keyboard focus goes to the map.
-                canvasRef.current?.focus();
-              }}
-            />
-          )}
+          {sinceMode.on && !selected && <ZoomSincePanel since={since} onPick={pickFromPanel} />}
           {selected && (
             <ZoomSheet onClose={closeSheet}>
               <ZoomC4Provider value={c4}>

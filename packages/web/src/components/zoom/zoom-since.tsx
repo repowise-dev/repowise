@@ -57,6 +57,15 @@ export interface ZoomSince {
   light: SinceLight | null;
 }
 
+/** The briefing when it is for `kind`; another window's is still on screen while the new one loads. */
+function forWindow(b: ChangeBriefingResponse | undefined, kind: BriefingWindowKind) {
+  return b && b.window.kind === kind ? b : undefined;
+}
+
+function loadFailed(error: unknown, briefing: ChangeBriefingResponse | undefined, notFound: boolean): boolean {
+  return !!error && !briefing && !notFound;
+}
+
 /** The Overview's rule, here too: a shown briefing that reaches back to the visit's marker moves it. */
 function useKeepMarker(repoId: string, marker: string | null | undefined, briefing: ChangeBriefingResponse | undefined) {
   useEffect(() => {
@@ -92,14 +101,13 @@ export function useZoomSince(
     "plain",
     marker ?? null,
   );
-  const current = briefing && briefing.window.kind === kind ? briefing : undefined;
+  const current = forWindow(briefing, kind);
   const light = useMemo(
     () => (zoomMap && current ? sinceLight(zoomMap.nodes, current.ranked) : null),
     [zoomMap, current],
   );
   useKeepMarker(repoId, marker, current);
-  const failed = !!error && !briefing && !notFound;
-  return { marker: marker ?? null, kind, setKind, briefing: current, notFound, failed, light };
+  return { marker: marker ?? null, kind, setKind, briefing: current, notFound, failed: loadFailed(error, briefing, notFound), light };
 }
 
 /** The header's switch, and the window picker while it is on. */
@@ -256,12 +264,15 @@ export function useGraphSince({
   zoomMap,
   selected,
   containerIds,
+  setContainer,
   open,
 }: {
   repoId: string;
   zoomMap: ZoomMap | undefined;
   selected: ZoomNode | null;
   containerIds: ReadonlySet<string> | null;
+  /** The map key's container pick; since mode and a pick replace each other. */
+  setContainer: (container: string | null) => void;
   /** Select and fly to a card; false while the canvas cannot frame it yet. */
   open: (cardId: string) => boolean;
 }) {
@@ -308,7 +319,15 @@ export function useGraphSince({
   }, [componentParam, placed, open, setComponentParam]);
   return {
     on,
-    setOn: (next: boolean) => void setOn(next || null),
+    setOn: (next: boolean) => {
+      // One dimming at a time: the lit cards replace a picked container.
+      if (next) setContainer(null);
+      void setOn(next || null);
+    },
+    pickContainer: (next: string | null) => {
+      setContainer(next);
+      if (next) void setOn(null);
+    },
     since,
     highlightIds: on ? (since.light?.highlightIds ?? null) : containerIds,
     component: on && selected ? since.light?.ownerOf.get(selected.id) : undefined,
