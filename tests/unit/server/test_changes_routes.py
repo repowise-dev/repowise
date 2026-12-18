@@ -459,3 +459,10 @@ async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClie
 
     for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}):
         assert (await client.get(url, params=params)).status_code == 422
+
+    # The structure reads the route started run on; let them end before the store closes.
+    import asyncio
+
+    from repowise.core.changes import briefing
+
+    await asyncio.gather(*briefing._TASKS.values(), return_exceptions=True)
