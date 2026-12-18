@@ -165,11 +165,18 @@ benchmark runs never count, because tests run dead code too. The order of
 Some files and symbols are never reported, because static reachability is the
 wrong tool for them. These are entry points and programs (`__main__.py`,
 `main.go`, files with a shebang), build and CI files and anything they name by
-path, test files, generated code, vendored trees, files a JS framework loads
-from where they sit, and symbols registered by a framework decorator or
-annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
-stereotypes, Jackson components, CDI observers and similar, including a
-repository's own annotation that carries one). Names that follow dynamic-dispatch conventions
+path, files a Razor view serves (`<script src="~/js/site.js">`), test files,
+generated code, vendored trees, files a JS framework loads from where they
+sit, and symbols registered by a framework decorator or annotation (pytest
+fixtures, Flask and FastAPI routes, Celery tasks, Spring stereotypes, Jackson
+components, CDI observers and similar, including a repository's own annotation
+that carries one). A C# class the runtime finds by type is live too: one that
+implements or derives from a type the repository scans for, through its own
+type finder (`FindClassesOfType<IRouteProvider>()`), a reflection loop, Scrutor,
+Autofac, MEF, ABP, FluentValidation, FluentMigrator, AutoMapper, MediatR or Razor
+`@addTagHelper`, or that carries a registration attribute (`[Export]`,
+`[RegisterSingleton<IFoo, Foo>]`). A container registering an assembly's
+classes by interface keeps a class only when code uses one of its interfaces. Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 A symbol an annotation processor, the compiler or a source generator writes
 (a Lombok builder, a MapStruct `*MapperImpl`, an AutoValue or Immutables

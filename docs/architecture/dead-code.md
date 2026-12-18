@@ -150,8 +150,42 @@ only at `>= 0.7` with no risk factor.
   file in scope, or further down its own file, is a use. Classes named by a
   `build.gradle(.kts)` (`classname`, `implementationClass`, `mainClass`) are
   live.
-- **C#**: a file a .NET reference assembly (`ref/*.cs`) lists is never
-  reported; packaged projects are held at `0.30` by `published_api.py`.
+- **C#** (`csharp_reachability.py`): a type named in another file of a
+  project that can see it is a use. A concrete class is live when it inherits
+  from a type the source scans for (`csharp_scans.py`): the argument of
+  `GetExports<T>`, `AssignableTo<T>`, `AsClosedTypesOf(typeof(T))` or of the
+  repository's own type finder (a method that enumerates types and tests each
+  against a type it was handed, or passes its type parameter to one), the types
+  a loop hands such a call by variable, the `T`
+  of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
+  types, an interface or base such a loop compares with `== typeof(T)`
+  (`GetGenericTypeDefinition()`, `BaseType`, or a type of `GetInterfaces()`)
+  or hands to a call on its variable (`type.HasInterface(typeof(T))`), the contract an instance
+  created from a computed type is cast to (`(IPlugin)Activator.CreateInstance(t)`), unless
+  the type was built from one the code spells out (`t = typeof(Converter<>).MakeGenericType(a)`),
+  the bases a library registration in
+  `framework_edges/dotnet_discovery.py` loads (FluentValidation,
+  FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and
+  tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
+  as an assembly registration asks (`t.Name.EndsWith("Repository")`). When a container
+  registers an assembly's classes under the interfaces they implement
+  (`RegisterMany(assemblies)`, `AsImplementedInterfaces()`), a class implementing
+  an interface of the repository is live when some code uses that interface
+  beyond declaring it and listing it as a base (a constructor parameter, a
+  field, a `Resolve<IFoo>()`). A view
+  names `CategoryMenuViewComponent`, or a class `CategoryMenu` deriving
+  `ViewComponent`, as `"CategoryMenu"` or `<vc:category-menu>`, and code names
+  the first by a string literal
+  (`"CategoryMenu"`), from any project, since MVC finds a view component by
+  name, in any case, in every loaded module, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
+  loads nothing, so it keeps no class alive. Finders are matched by method
+  name, so an unrelated method of the same name also counts. MEF `[Export]`
+  ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
+  `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
+  classes are live. A type finder that creates only classes with a
+  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
+  never reported, and packaged projects are held at `0.30` by
+  `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
   Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
   class carrying an attribute the repository declares and its own generator looks up by name
@@ -204,7 +238,7 @@ unused-internal passes.
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
 `asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
-files a CI workflow, task file, manifest or script names by path, framework
+files a CI workflow, task file, manifest, script or Razor view names by path, framework
 routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
 Blazor and Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
 Cython, Roslyn `*.g.cs`, Dart `*.g.dart`, `**/generated/**`), reflective
