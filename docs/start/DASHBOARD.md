@@ -46,6 +46,14 @@ each linking to its page, and one line on what moved in the last 7 days. While
 an essential setup step is open, a compact card names it. Then come the ask
 box and **Do next**, its top three items each with a "Copy prompt" button.
 
+Under the snapshot, **Since you looked** says what changed: the components
+that changed most with their changes, what might break, the shape of the code
+and the other changes, or the repository model's prose once it is written
+(see [Since you looked](../layers/CHANGES.md#since-you-looked)). Pick the
+window (since last visit, 7 days, 30 days) and Plain or Technical. The browser
+keeps, per repository, the newest change it has shown you. On a return visit
+the panel opens on what merged after it, in place of the 7-day line.
+
 ## Docs
 
 `/repos/<id>/docs`

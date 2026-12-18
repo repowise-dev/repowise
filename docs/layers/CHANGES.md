@@ -233,6 +233,9 @@ changes, each naming its change.
   summaries or their structure differ. Two markers over the same changes share
   one. A failed call is tried again after 10 minutes, and no call is made
   while an index runs.
+- The dashboard Overview shows the briefing as **Since you looked**. It
+  remembers, in the browser, the newest change it has shown you, so the next
+  visit opens on what merged after it.
 - The REST route answers at once with what is ready and
   carry on reading in the background (`coverage.structure_pending`,
   `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during

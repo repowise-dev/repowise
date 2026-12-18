@@ -39,6 +39,11 @@ export interface OverviewBodySlots {
   /** @deprecated Ignored: the report's Start here stays on the report page;
    *  "Do next" is the Overview's one work list. */
   startHere?: React.ReactNode;
+  /** What changed, under the snapshot. Called with the seven-day line the
+   *  page would render, so a host can keep it, replace it or show it beside
+   *  its own (OSS: the "since you looked" briefing replaces it for a
+   *  returning reader). Omitted, the line renders alone. */
+  change?: ((weekLine: React.ReactNode) => React.ReactNode) | undefined;
   /** The one next setup step (connect an agent, write docs with a model),
    *  directly under the change line. The host renders nothing once every
    *  step is done. */
@@ -161,6 +166,15 @@ export function OverviewBody({
     (e) => !carded.has(e.key) && !IN_SNAPSHOT.has(e.key),
   );
 
+  const weekLine = (
+    <WeekChangeLine
+      change={weekChange(summary, week, weekWins, now ?? newestSnapshot(summary))}
+      winHref={(sha) => `${base}/commits?commit=${sha}`}
+      LinkComponent={LinkComponent}
+      copy={c.week}
+    />
+  );
+
   return (
     <PageFrame>
       {slots.header}
@@ -174,12 +188,7 @@ export function OverviewBody({
           LinkComponent={LinkComponent}
           copy={c.snapshot}
         />
-        <WeekChangeLine
-          change={weekChange(summary, week, weekWins, now ?? newestSnapshot(summary))}
-          winHref={(sha) => `${base}/commits?commit=${sha}`}
-          LinkComponent={LinkComponent}
-          copy={c.week}
-        />
+        {slots.change ? slots.change(weekLine) : weekLine}
       </div>
 
       {slots.nextStep}
