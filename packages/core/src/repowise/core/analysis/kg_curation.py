@@ -42,7 +42,6 @@ from repowise.core.analysis.kg_modules import (  # noqa: F401  (re-exported)
 from repowise.core.analysis.kg_tour import (  # noqa: F401  (re-exported)
     _anchor_fanout_rank,
     _curate_tour,
-    _import_pairs_excluding_fanout,
 )
 from repowise.core.analysis.kg_validation import (
     _MAX_ENTRY_POINTS,
@@ -411,8 +410,25 @@ def _curate_entry_points(
         graph_builder, rank_entry_points(candidates, conventional_entry_stems(), manifest)
     )
     ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest, reach)
-    kg.project["entry_points"] = orientation_entry_points_view(ranked)[:_MAX_ENTRY_POINTS]
+    kg.project["entry_points"] = orientation_entry_points_view(_inert_last(ranked, reach))[
+        :_MAX_ENTRY_POINTS
+    ]
     kg.project["entry_candidates"] = ranked
+
+
+def _inert_last(ranked: list[str], reach: dict[str, int]) -> list[str]:
+    """*ranked* with the entries whose imports reach no repository file moved
+    after those whose imports do, order otherwise kept.
+
+    A declared launcher that prints a notice and exits (pino's retired
+    ``bin.js``) or an npm wrapper that loads a native build starts nothing of
+    the system, so it must not lead the list or open the tour. Moved, not
+    dropped: a self-contained one-file tool is a real way in. Without reach
+    (no import graph) the order stays as ranked.
+    """
+    if not any(reach.values()):
+        return ranked
+    return sorted(ranked, key=lambda path: reach.get(path, 0) == 0)
 
 
 def _betweenness(graph_builder: Any) -> dict[str, float]:
