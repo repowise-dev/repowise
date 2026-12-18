@@ -542,6 +542,29 @@ impl R {
     assert [set(g.methods) for g in r.components] == [{"reset", "sum_a"}, {"set_b", "sum_b"}]
 
 
+@pytest.mark.parametrize(
+    "nested",
+    ["private partial struct Cell { }", "private partial record Row(int X);",
+     "public partial interface IHook { }"],
+)
+def test_a_nested_partial_type_is_no_generated_member(nested):
+    source = f"""
+public partial class Store
+{{
+    private int _a;
+    private int _b;
+    private string _c;
+    private string _d;
+    {nested}
+    public int Sum() {{ return _a + _b; }}
+    public int Diff() {{ return _a - _b; }}
+    public string Join() {{ return _c + _d; }}
+    public string Pick() {{ return _c ?? _d; }}
+}}
+"""
+    assert _classes("csharp", source, "Store.cs")["Store"].lcom4 == 2
+
+
 def test_a_partial_class_with_a_partial_property_is_not_scored():
     source = """
 public partial class Settings

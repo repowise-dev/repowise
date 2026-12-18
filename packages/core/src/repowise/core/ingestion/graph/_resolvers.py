@@ -443,10 +443,11 @@ class ResolveMixin:
             index = get_or_build_index(ctx)
             added = 0
             # Present (even empty) once the index has said which types are
-            # split, so health can tell "not split" from "not known".
-            split: dict[str, list[str]] | None = None
-            if index is not None:
-                split = self._graph.graph["split_partial_types"] = {}  # a rebuild starts over
+            # split, so health can tell "not split" from "not known". Published
+            # only when complete: a map cut short by an error would read as
+            # "not split" for the types it missed.
+            self._graph.graph.pop("split_partial_types", None)  # a rebuild starts over
+            split: dict[str, list[str]] | None = {} if index is not None else None
             if index is not None and index.partial_types:
                 repo = index.repo_path
                 for fqn, files in sorted(index.partial_types.items()):
@@ -495,6 +496,8 @@ class ResolveMixin:
                                 hint_source="partial_class",
                             )
                             added += 1
+            if split is not None:
+                self._graph.graph["split_partial_types"] = split
             log.info("partial_class_edges", added=added)
         except Exception as exc:
             log.warning("dotnet_partials_failed", error=str(exc))

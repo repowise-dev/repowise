@@ -209,7 +209,8 @@ def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
     repository, so the cohesion graph would miss the links they make.
     """
     members = [m for child in class_node.children for m in child.children]
-    if any(m.type not in lmap.class_kinds and "partial" in _decl_words(m) for m in members):
+    types = lmap.class_kinds | lmap.nested_type_kinds  # a nested partial type is no member
+    if any(m.type not in types and "partial" in _decl_words(m) for m in members):
         return True
     return any(
         c.type == "attribute_list"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.resolvers.dotnet.namespace_map import (
     build_namespace_map,
@@ -130,6 +132,25 @@ class TestPartialClassEdges:
         graph = _build(tmp_path)
         split = graph.graph["split_partial_types"]
         assert sorted(split["a.cs"]) == sorted(split["b.cs"]) == ["Invoice", "Order"]
+
+    def test_a_split_map_cut_short_by_an_error_is_not_published(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Health reads the map as complete, so a partial one would score the
+        types it missed from one part. Unknown is the honest answer."""
+        import networkx as nx
+
+        add_edge = nx.DiGraph.add_edge
+
+        def failing(self, a, b, **attrs):
+            if attrs.get("hint_source") == "partial_class":
+                raise RuntimeError("boom")
+            return add_edge(self, a, b, **attrs)
+
+        monkeypatch.setattr(nx.DiGraph, "add_edge", failing)
+        for name in ("a.cs", "b.cs"):
+            (tmp_path / name).write_text("namespace Acme;\npublic partial class Order { }\n")
+        assert "split_partial_types" not in _build(tmp_path).graph
 
     def test_a_designer_part_outside_the_graph_still_makes_the_type_split(
         self, tmp_path: Path
