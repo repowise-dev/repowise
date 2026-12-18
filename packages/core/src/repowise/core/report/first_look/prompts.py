@@ -138,10 +138,15 @@ async def render_item_prompt(
     return render(flavor)
 
 
-def _open_task(item: Item, statuses: Mapping[str, str]) -> bool:
-    """Open, and a job someone can finish: a standing condition (one person
-    holds the code) is none."""
-    return statuses.get(item.id, "open") == "open" and item.rule not in STANDING_RULES
+def _open_task(item: Item, statuses: Mapping[str, str], standing: bool) -> bool:
+    """Open, and (unless *standing*) a job someone can finish: a standing
+    condition (one person holds the code) is none."""
+    return statuses.get(item.id, "open") == "open" and (standing or item.rule not in STANDING_RULES)
+
+
+def _one_line(item: Item, prose: Mapping[str, Any]) -> str:
+    text = prose.get(item.id)
+    return " ".join((text if isinstance(text, str) and text else item_text(item)).split())
 
 
 def render_report_prompt(
@@ -151,25 +156,29 @@ def render_report_prompt(
     repo_name: str | None = None,
     per_section: int | None = None,
     statuses: Mapping[str, str] | None = None,
+    standing: bool = False,
 ) -> str:
     """The "Work through this report" prompt: the open items a page shows, in
     report order (*per_section* each, else :func:`.model.section_cap`), each
     with its one-line text, and how many open items the caps left out.
     *statuses* is each item's status (:mod:`.marks`); an item with none reads
-    as open. Standing conditions (:data:`.rank.STANDING_RULES`) stay out."""
+    as open. Standing conditions (:data:`.rank.STANDING_RULES`) stay out
+    unless *standing*: one section's prompt asked for by name keeps them."""
     statuses = statuses or {}
     prose = (report.prose or {}).get("items") or {}
-    open_items = {s.key: [i for i in s.items if _open_task(i, statuses)] for s in report.sections}
+    open_items = [
+        (s.key, [i for i in s.items if _open_task(i, statuses, standing)]) for s in report.sections
+    ]
     items: list[Mapping[str, Any]] = [
-        {**i.to_json(), "text": " ".join((prose.get(i.id) or item_text(i)).split())}
-        for key, listed in open_items.items()
+        {**i.to_json(), "text": _one_line(i, prose)}
+        for key, listed in open_items
         for i in listed[: per_section or section_cap(key)]
     ]
     return render_first_look_report(
         items,
         flavor,
         repo_name or report.repo.get("name"),
-        total=sum(map(len, open_items.values())),
+        total=sum(len(listed) for _, listed in open_items),
     )
 
 

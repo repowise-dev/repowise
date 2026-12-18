@@ -371,6 +371,8 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
 def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     text = item_text(_item("health", "lowest_health_file", "src/big.py"))
     assert "`repowise health --file src/big.py`" in text
+    spaced = item_text(_item("health", "lowest_health_file", "src/my page.py"))
+    assert "`repowise health --file 'src/my page.py'`" in spaced
 
 
 def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
@@ -388,5 +390,7 @@ def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() ->
     assert "The other 3 open items are in `repowise report repo --format json`." in prompt
     first = next(line for line in prompt.splitlines() if line.startswith("1. "))
     assert first.endswith(item_text(lead)) and f"(`{lead.id}`)" in first
-    # A standing condition is no task: it stays out of the list.
+    # A standing condition is no task: it stays out of the list, unless its
+    # own section's prompt was asked for.
     assert owner.id not in prompt
+    assert owner.id in render_report_prompt(report, standing=True)

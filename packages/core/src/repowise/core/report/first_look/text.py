@@ -16,6 +16,7 @@ have one, so a new rule is a visible gap rather than a silent placeholder.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -171,7 +172,7 @@ def _lowest(item: Item) -> str:
     head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
     if not item.locations:
         return head
-    command = code(f"repowise health --file {item.locations[0].path}")
+    command = code(f"repowise health --file {shlex.quote(item.locations[0].path)}")
     return f"{head} {command} lists the findings behind the score."
 
 
