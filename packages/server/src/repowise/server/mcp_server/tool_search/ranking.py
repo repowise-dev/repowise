@@ -291,13 +291,29 @@ _CONFIG_PATH_TOKENS = (
 )
 
 
+# Build inputs that happen to be ``.txt``: config, not prose.
+_BUILD_TXT_RE = re.compile(r"(?:^|/)(?:cmakelists|(?:requirements|constraints)[\w.-]*)\.txt$")
+
+
 def _classify_hit_kind(target_path: str, page_type: str) -> str:
-    """Classify by the indexed path, or by the document section's provenance."""
+    """Bucket a hit into implementation / test / config / doc by its file.
+
+    A symbol page is classified by the file it documents. A document section
+    and a prose file (``.md``, ``.rst`` ...) are ``doc``. A page with no file
+    behind it (decision records, overviews, module rollups) is ``other``, which
+    no ``kind`` selects; ``page_type`` still reaches those pages.
+
+    ``test`` is the union of tests and test support: someone asking for
+    ``kind="implementation"`` does not want a ``conftest.py`` back. Config wins
+    over test: ``.github/workflows/tests.yml`` is a workflow whatever it is named.
+    """
     if page_type == "document_section":
         return "doc"
     path = file_path_of(page_type, target_path) if page_type else target_path
     if not path:
         return "other"
+    if _BUILD_TXT_RE.search(path.lower()):
+        return "config"
     if classification_token(path) in DOC_EXTENSIONS:
         return "doc"
     if any(token in path.lower() for token in _CONFIG_PATH_TOKENS):
@@ -325,34 +341,46 @@ def _filter_by_kind(output: list[dict], kind: str | None) -> list[dict]:
 
 
 _MAX_DOC_HITS = 2
+# Code results a document section may never rank above.
+_PROTECTED_CODE_HITS = 3
 
 
 def _cap_and_order_document_hits(
     output: list[dict], kind: str | None, limit: int
 ) -> tuple[list[dict], list[dict]]:
-    """Ensure document sections never push code results down and are capped when code is present.
+    """Keep document sections from pushing the top code results down.
 
-    Returns (window_hits, full_ranked_pool).
+    With code in the pool, a section never ranks above the first three code
+    results and at most two sections are served; past those three, a section
+    keeps its own rank, so a question a document answers still sees it in the
+    default window. Sections over the cap stay in the ranked pool, where
+    ``candidates`` reads them. Returns ``(window, ranked)``.
     """
-    if kind == "doc":
+    if kind == "doc" or not any(_hit_kind(item) in _CODE_KINDS for item in output):
         return output, list(output)
-
-    has_code = any(_hit_kind(item) in _CODE_KINDS for item in output)
-
-    if not has_code:
-        return output, list(output)
-
-    non_sections: list[dict] = []
-    doc_sections: list[dict] = []
-
-    for item in output:
+    head = _protected_head(output)
+    taken = {id(item) for item in head}
+    ranked = head + [item for item in output if id(item) not in taken]
+    window: list[dict] = []
+    sections = 0
+    for item in ranked:
         if item.get("page_type") == "document_section":
-            doc_sections.append(item)
-        else:
-            non_sections.append(item)
-
-    top_doc_sections = doc_sections[:_MAX_DOC_HITS]
-    window = non_sections + top_doc_sections
-    ranked = non_sections + doc_sections
-
+            if sections >= _MAX_DOC_HITS:
+                continue
+            sections += 1
+        window.append(item)
     return window, ranked
+
+
+def _protected_head(output: list[dict]) -> list[dict]:
+    """The rows down to the third code result, with document sections left out."""
+    head: list[dict] = []
+    code_seen = 0
+    for item in output:
+        if code_seen >= _PROTECTED_CODE_HITS:
+            break
+        if item.get("page_type") == "document_section":
+            continue
+        head.append(item)
+        code_seen += _hit_kind(item) in _CODE_KINDS
+    return head

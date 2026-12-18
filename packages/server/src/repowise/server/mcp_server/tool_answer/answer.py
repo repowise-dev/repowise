@@ -497,6 +497,7 @@ async def _run_retrieval_pipeline(
     with contextlib.suppress(Exception):
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
+    hits = _spread_document_sections(hits)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
@@ -749,13 +750,40 @@ async def _named_fix_history(ask: _Ask, hits: list[dict]) -> list[dict]:
     return history
 
 
+_MAX_SECTIONS_IN_TOP = 2
+
+
+def _spread_document_sections(hits: list[dict], top: int = 5) -> list[dict]:
+    """Keep one long document from filling the evidence cut.
+
+    A document is many section rows, so a question that matches one manual
+    can rank five of its sections first. Within the top *top*, a file keeps
+    its best section and sections take at most two slots; the rest move below
+    the cut in order, where ``candidates`` still sees them.
+    """
+    head: list[dict] = []
+    deferred: list[dict] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if len(head) < top and hit.get("page_type") == "document_section":
+            path = hit.get("target_path") or ""
+            taken = sum(h.get("page_type") == "document_section" for h in head)
+            if path in seen or taken >= _MAX_SECTIONS_IN_TOP:
+                deferred.append(hit)
+                continue
+            seen.add(path)
+        (head if len(head) < top else deferred).append(hit)
+    return head + deferred
+
+
 def _fallback_targets(hits: list[dict]) -> list[str]:
     """Readable paths of the top hits, for the agent to verify.
 
     A symbol row's target (``path::Name``) is reduced to its file: Read cannot
     open the ``::`` form, and two rows of one file name it once.
     """
-    paths = (str(h.get("section_id") or h.get("target_path") or "").split("::", 1)[0] for h in hits)
+    # A section's target is its file already: Read cannot open ``path#section``.
+    paths = (str(h.get("target_path") or "").split("::", 1)[0] for h in hits)
     return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
 

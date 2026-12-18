@@ -64,40 +64,26 @@ def _is_ruled_out(text: str, start: int, end: int) -> bool:
 
 def _resolve(named: str, hit_paths: list[str], known: list[str], repo_root: Path | None) -> str | None:
     """``named`` as an indexed path: exact, a unique suffix of one, or a live file.
-    A bare file name resolves only to the one hit that carries it."""
-    named = named.removeprefix("./")
+    A bare file name resolves only to the one hit that carries it. A document
+    section (``docs/guide.md#install``) resolves to its file: citations are
+    file paths, which grading compares with the hits and an agent can Read."""
+    named = named.removeprefix("./").split("#", 1)[0]
     if ".." in named.split("/"):
         return None
+    if "/" not in named:
+        same = list(dict.fromkeys(p for p in hit_paths if p.rsplit("/", 1)[-1] == named))
+        return same[0] if len(same) == 1 else None
     if named in known:
         return named
-    if "#" in named:
-        base, _ = named.split("#", 1)
-        if base in known or any(k.startswith(f"{base}#") for k in known):
-            return base
-        return None
-    if "/" not in named:
-        same = [p for p in hit_paths if p.rsplit("/", 1)[-1] == named]
-        return same[0] if len(same) == 1 else None
     suffixed = [k for k in known if k.endswith("/" + named)]
     if len(suffixed) == 1:
         return suffixed[0]
     if repo_root is not None:
         try:
-            base_file = named.split("#", 1)[0]
-            if (repo_root / base_file).is_file():
-                return base_file
+            if (repo_root / named).is_file():
+                return named
         except OSError:
             return None
-    return None
-
-
-def _hit_mention(h: dict, text: str) -> str | None:
-    sec_id = h.get("section_id")
-    if sec_id and sec_id in text:
-        return sec_id
-    tgt = h.get("target_path")
-    if tgt and tgt in text:
-        return sec_id or tgt
     return None
 
 
@@ -114,30 +100,15 @@ def answer_files(
     invented path is never cited. A file named positively anywhere stays cited.
     With nothing named, the top two fallback targets not ruled out are cited.
     """
-    hit_paths = [
-        h.get("section_id") or h["target_path"]
-        for h in hits
-        if h.get("target_path") or h.get("section_id")
-    ]
-    known = list(
-        dict.fromkeys(
-            hit_paths
-            + [
-                h.get("section_id") or h["target_path"]
-                for h in pool
-                if h.get("target_path") or h.get("section_id")
-            ]
-        )
-    )
+    hit_paths = [h["target_path"] for h in hits if h.get("target_path")]
+    known = list(dict.fromkeys(hit_paths + [h["target_path"] for h in pool if h.get("target_path")]))
     mentions = [
         (path, _is_ruled_out(answer_text, m.start(1), m.end(1)))
         for m in _PATH_RE.finditer(answer_text or "")
         if (path := _resolve(m.group(1), hit_paths, known, repo_root))
     ]
     named = [p for p, _ in mentions] + [
-        target
-        for h in hits
-        if (target := _hit_mention(h, answer_text)) is not None
+        h["target_path"] for h in hits if h.get("target_path") and h["target_path"] in answer_text
     ]
     ruled = {p for p, neg in mentions if neg} - {p for p, neg in mentions if not neg}
     citations = [p for p in dict.fromkeys(named) if p not in ruled]

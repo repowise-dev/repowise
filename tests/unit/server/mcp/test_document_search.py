@@ -227,7 +227,8 @@ async def test_search_codebase_ranking_caps_documents(setup_mcp):
     assert len(doc_results) <= 2
 
 
-def test_answer_files_cites_path_and_section():
+def test_answer_files_cites_the_file_a_section_names():
+    """A ``path#section`` mention cites its file: citations are paths to Read."""
     hits = [
         {
             "target_path": "docs/payments-spec.pdf",
@@ -244,7 +245,7 @@ def test_answer_files_cites_path_and_section():
         repo_root=None,
     )
     assert res.named is True
-    assert "docs/payments-spec.pdf#refunds" in res.citations
+    assert res.citations == ["docs/payments-spec.pdf"]
 
 
 def test_answer_files_fallback_cites_section():
@@ -260,10 +261,10 @@ def test_answer_files_fallback_cites_section():
         answer_text=answer_text,
         hits=hits,
         pool=hits,
-        fallback_targets=["docs/payments-spec.pdf#refunds"],
+        fallback_targets=["docs/payments-spec.pdf"],
         repo_root=None,
     )
-    assert "docs/payments-spec.pdf#refunds" in res.citations
+    assert res.citations == ["docs/payments-spec.pdf"]
 
 
 def test_answer_files_drops_invented_section_fragment():
@@ -447,4 +448,82 @@ async def test_hydrate_and_cite_document_section_path_and_section(setup_mcp):
         repo_root=None,
     )
     assert res.named is True
-    assert "docs/refunds.pdf#policy" in res.citations
+    assert res.citations == ["docs/refunds.pdf"]
+
+
+def _section(path: str, slug: str) -> dict:
+    return {
+        "page_id": f"document_section:{path}#{slug}",
+        "page_type": "document_section",
+        "target_path": path,
+        "section_id": f"{path}#{slug}",
+    }
+
+
+def _code(path: str) -> dict:
+    return {"page_id": f"file_page:{path}", "page_type": "file_page", "target_path": path}
+
+
+def test_get_answer_top_cut_takes_one_section_per_document_and_two_at_most():
+    from repowise.server.mcp_server.tool_answer.answer import _spread_document_sections
+
+    hits = [
+        _section("docs/manual.md", "a"),
+        _section("docs/manual.md", "b"),
+        _section("docs/other.md", "a"),
+        _section("docs/third.md", "a"),
+        _code("src/a.py"),
+        _code("src/b.py"),
+        _code("src/c.py"),
+    ]
+    spread = _spread_document_sections(hits)
+    assert [h["page_id"] for h in spread[:5]] == [
+        "document_section:docs/manual.md#a",
+        "document_section:docs/other.md#a",
+        "file_page:src/a.py",
+        "file_page:src/b.py",
+        "file_page:src/c.py",
+    ]
+    # Nothing is dropped: the deferred sections stay in the pool for candidates.
+    assert len(spread) == len(hits)
+
+
+def test_fallback_targets_name_the_section_file():
+    from repowise.server.mcp_server.tool_answer.answer import _fallback_targets
+
+    hits = [_section("docs/start/OFFLINE.md", "zero-egress"), _section("docs/start/OFFLINE.md", "x")]
+    assert _fallback_targets(hits) == ["docs/start/OFFLINE.md"]
+
+
+def test_bare_file_name_resolves_when_several_sections_share_the_file():
+    hits = [_section("docs/start/OFFLINE.md", "a"), _section("docs/start/OFFLINE.md", "b")]
+    res = answer_files("See OFFLINE.md for the air-gapped setup.", hits, hits, [], None)
+    assert res.named is True
+    assert res.citations == ["docs/start/OFFLINE.md"]
+
+
+def test_sections_never_rank_above_the_first_three_code_results():
+    from repowise.server.mcp_server.tool_search.ranking import _cap_and_order_document_hits
+
+    output = [
+        _section("docs/a.md", "x"),
+        _code("src/one.py"),
+        _section("docs/b.md", "x"),
+        _code("src/two.py"),
+        _code("src/three.py"),
+        _section("docs/c.md", "x"),
+        _code("src/four.py"),
+        _code("src/five.py"),
+    ]
+    window, ranked = _cap_and_order_document_hits(output, None, 5)
+    # The top three code results lead; sections then keep their own rank,
+    # capped at two in the window, and the third stays in the ranked pool.
+    assert [h["page_id"] for h in window[:5]] == [
+        "file_page:src/one.py",
+        "file_page:src/two.py",
+        "file_page:src/three.py",
+        "document_section:docs/a.md#x",
+        "document_section:docs/b.md#x",
+    ]
+    assert "document_section:docs/c.md#x" not in [h["page_id"] for h in window]
+    assert "document_section:docs/c.md#x" in [h["page_id"] for h in ranked]
