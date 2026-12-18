@@ -8,6 +8,7 @@ on the regenerate endpoint, and the D3 wiring on the incremental sync path.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -293,9 +294,7 @@ def _fake_rehydrated(template_ids: list[str]) -> RehydratedRepo:
         )
         for pid in template_ids
     ]
-    deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], repo_wide_ids=[]
-    )
+    deps = build_page_dependencies(module_groups=[], scc_groups=[], repo_wide_ids=[])
     return RehydratedRepo(
         graph_builder=MagicMock(),
         git_meta_map={},
@@ -318,16 +317,40 @@ async def _seed_generate_job(session_factory, repo_path: Path, config: dict) -> 
 
 
 @pytest.mark.asyncio
-async def test_generate_job_runs_scoped_engine(session_factory, tmp_path) -> None:
+@pytest.mark.parametrize("mode", ["generate", "single_page"])
+@pytest.mark.parametrize("has_baseline", [True, False])
+async def test_generate_job_runs_scoped_engine(
+    session_factory, tmp_path, mode, has_baseline
+) -> None:
     """A generate job resolves the scope and drives the shared core engine."""
     from repowise.server.job_executor import execute_job
+    from repowise.server.scheduler import _inspect_repository
 
-    (tmp_path / ".git").mkdir()
-    job_id = await _seed_generate_job(
-        session_factory,
-        tmp_path,
-        {"mode": "generate", "selection": {"kind": "unwritten"}, "cascade": "none"},
-    )
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Indexed revision")
+    baseline = git("rev-parse", "HEAD") if has_baseline else None
+    state_path = tmp_path / ".repowise" / "state.json"
+    state_path.parent.mkdir()
+    state = {"last_sync_commit": baseline} if has_baseline else {}
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / "new.py").write_text("def added_later(): pass\n", encoding="utf-8")
+    git("add", "new.py")
+    git("commit", "-q", "-m", "Add a file after indexing")
+    head = git("rev-parse", "HEAD")
+
+    config = {"mode": mode, "cascade": "none"}
+    if mode == "single_page":
+        config["page_id"] = "module_page:a"
+    else:
+        config["selection"] = {"kind": "unwritten"}
+    job_id = await _seed_generate_job(session_factory, tmp_path, config)
     app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
 
     # generate writes the concept layer, so the resolved plan is model-written
@@ -361,13 +384,16 @@ async def test_generate_job_runs_scoped_engine(session_factory, tmp_path) -> Non
 
     execute_mock.assert_awaited_once()
     plan = execute_mock.await_args.kwargs["plan"]
-    assert plan.generate_ids == set(template_ids)
+    assert plan.generate_ids == ({"module_page:a"} if mode == "single_page" else set(template_ids))
 
     async with get_session(session_factory) as session:
         job = await crud.get_generation_job(session, job_id)
         assert job.status == "completed"
         cfg = json.loads(job.config_json)
         assert cfg["pages_generated"] == 1
+
+    assert _inspect_repository(str(tmp_path)) == (baseline, head)
+    assert "total_pages" in json.loads(state_path.read_text(encoding="utf-8"))
 
 
 def test_resolve_generate_scope_ranked_uses_build_ranked_seed() -> None:

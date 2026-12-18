@@ -190,6 +190,7 @@ def _stamp_store_format(state: dict, repo_path: Path) -> None:
     except Exception:
         logger.debug("store_version_stamp_failed", repo_path=str(repo_path), exc_info=True)
 
+
 def _persist_generate_job_state(
     repo_path: Path,
     *,
@@ -197,11 +198,8 @@ def _persist_generate_job_state(
     remaining_templates: int,
     pages_generated: int,
 ) -> None:
-    """Persist a scoped generation's Git baseline and page metadata."""
-    head = _read_head_sha(repo_path)
+    """Refresh page metadata while preserving the code index's sync baseline."""
     state = _load_state(repo_path)
-    if head:
-        state["last_sync_commit"] = head
     state["total_pages"] = total_pages
     if remaining_templates == 0 and pages_generated and resolve_docs_mode(state) != "llm":
         state.update(docs_mode_state_fields("llm"))
