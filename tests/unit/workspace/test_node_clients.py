@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.matching import match_contracts
 
@@ -352,6 +354,56 @@ class TestRequestSuperagentNeedleAndHttp:
             ("request", "GET", "/carts/{param}/items", ""),
             ("request", "POST", "/orders", ""),
         }
+
+    _OF = "module.exports = {{ {} }};\n".format
+    _E = "api: process.env.BILLING"
+    _ENV, _NESTED, _LOCAL = _OF(_E), _OF("a: { " + _E + " }"), _OF("api: 'http://localhost:9'")
+
+    @pytest.mark.parametrize(
+        ("files", "member", "token"),
+        [
+            ({"cfg.js": _ENV}, "api", "BILLING"),
+            ({"cfg.js": _OF("api: process.env['BILLING']")}, "api", "BILLING"),
+            ({"cfg.js": _NESTED}, "a.api", "BILLING"),
+            ({"cfg.js": _OF(_E + " // prod\n")}, "api", "BILLING"),
+            ({"cfg.js": _OF(_E + ", // see ...\n")}, "api", "BILLING"),
+            ({"cfg.js": _OF(_E + ", a: { ...x }")}, "api", "BILLING"),
+            ({"cfg.js": _OF("...base, " + _E)}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "// process.env.X = 1; exports.api = 2\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV, "prod.js": _ENV}, "api", "BILLING"),
+            ({"cfg/index.js": _ENV, "prod.js": _LOCAL}, "api", "BILLING"),
+            # Each form below may give the member another value: the token stays its name.
+            ({"cfg.js": _OF(_E + " || '/x'")}, "api", "api"),
+            ({"cfg.js": _ENV + "process.env.BILLING = '/x';"}, "api", "api"),
+            ({"cfg.js": _ENV + "const s = module.exports;\ns.api = '/x';"}, "api", "api"),
+            ({"cfg.js": "if (dev) {\n" + _ENV + "// don't\n}\n"}, "api", "api"),
+            ({"cfg.js": "if (dev)\n  " + _ENV}, "api", "api"),
+            ({"cfg.js": "x = `" + _ENV + "`;\n"}, "api", "api"),
+            ({"cfg.js": _OF(_E + ", api")}, "api", "api"),
+            ({"cfg.js": _OF("api: '/x', " + _E)}, "api", "api"),
+            ({"cfg.js": _OF("a: { " + _E + " }, a: { b: '/y' }")}, "a.api", "api"),
+            ({"cfg.js": _OF("a: 1, a: { " + _E + " }, a: 2")}, "a.api", "api"),
+            ({"cfg.js": _OF(_E + " /* a */ || '/x' /* b */")}, "api", "api"),
+            ({"cfg.js": _ENV + "module['exports'].api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": "if (\n  dev\n)\n" + _ENV}, "api", "api"),
+            ({"cfg.js": "dev && (" + _ENV.rstrip(";\n") + ");\n"}, "api", "api"),
+            ({"cfg.js": _NESTED, "prod.js": _OF("a: '{'")}, "a.api", "api"),
+            ({"cfg.js": _ENV, "cfg/index.js": _ENV, "None/x.js": _ENV}, "api", "api"),
+            ({"cfg.js": _ENV, "prod.js": _OF("api: LOCAL")}, "api", "api"),
+            ({"cfg/index.js": _ENV, "cfg/prod.js": _LOCAL}, "api", "api"),
+            ({"cfg.js": _ENV, "prod.js": _OF("...dev")}, "api", "api"),
+            ({"cfg.js": _NESTED, "prod.js": _OF("a: '/x'")}, "a.api", "api"),
+        ],
+    )
+    def test_a_member_read_from_the_environment_gives_its_variable(
+        self, tmp_path: Path, files: dict[str, str], member: str, token: str
+    ) -> None:
+        billing = (
+            "const axios = require('axios'), cfg = require('./cfg');\n"
+            f"const http = axios.create({{ baseURL: cfg.{member} }});\nhttp.post('/charges');\n"
+        )
+        repo = _write(tmp_path, {**files, "billing.js": billing})
+        assert _calls(repo) == {("axios", "POST", "/charges", token)}
 
     def test_superagent_and_needle(self, tmp_path: Path) -> None:
         text = (
