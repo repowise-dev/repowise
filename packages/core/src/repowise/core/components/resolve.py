@@ -95,29 +95,20 @@ def derive_from_build_units(
     unit go to :data:`OUTSIDE_UNITS`.
     """
     files = [p for p in file_paths if not p.startswith(".")]
-    named: dict[str, str] = {}
-    for name, root in units:
-        named.setdefault((root or "").replace("\\", "/").strip("/"), name)
-    declared = list(named)
-    for root in type_folder_roots(files):
-        if not any(_contains(unit_root, root) for unit_root in declared):
-            named.setdefault(root, root.rpartition("/")[2] or repo_name)
-    code = _code_suffixes()
-    code_files = [p for p in files if p.lower().endswith(code)]
-    held = sum(1 for p in code_files if any(_contains(r, p) for r in named))
-    if not named or held * 2 < len(code_files):
+    named = _unit_roots(units, files, repo_name)
+    if not _holds_most_code(named, files):
         return []
     comps = [
         Component(
             name=name,
-            title=named[root] or None,
+            title=named[root] if _unit_slug(named[root]) else None,
             paths=(),
             source="build-unit",
             root=root or REPO_ROOT,
         )
         for root, name in _unit_names(named, repo_name).items()
     ]
-    if "" not in named and any(not any(_contains(r, p) for r in named) for p in files):
+    if "" not in named and any(not _held(named, p) for p in files):
         comps.append(
             Component(
                 name=OUTSIDE_UNITS,
@@ -127,6 +118,32 @@ def derive_from_build_units(
             )
         )
     return comps
+
+
+def _unit_roots(
+    units: Iterable[tuple[str, str]], files: list[str], repo_name: str
+) -> dict[str, str]:
+    """Each unit root (``""`` for the repo root) to its unit's name, type-folder units added."""
+    named: dict[str, str] = {}
+    for name, root in units:
+        named.setdefault((root or "").replace("\\", "/").strip("/"), name)
+    declared = list(named)
+    for root in type_folder_roots(files):
+        if not any(_contains(unit_root, root) for unit_root in declared):
+            named.setdefault(root, root.rpartition("/")[2] or repo_name)
+    return named
+
+
+def _holds_most_code(named: dict[str, str], files: list[str]) -> bool:
+    """Whether the unit roots in *named* hold at least half of the code files in *files*."""
+    code = _code_suffixes()
+    code_files = [p for p in files if p.lower().endswith(code)]
+    held = sum(1 for p in code_files if _held(named, p))
+    return bool(named) and held * 2 >= len(code_files)
+
+
+def _held(roots: Iterable[str], path: str) -> bool:
+    return any(_contains(r, path) for r in roots)
 
 
 def _contains(root: str, path: str) -> bool:
