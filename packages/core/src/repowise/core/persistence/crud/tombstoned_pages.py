@@ -34,7 +34,10 @@ SEARCH_ONLY_PAGE_TYPE = "document_section"
 
 #: The pages the wiki holds, for a raw-SQL reader: every page but a tombstone,
 #: which stays in ``wiki_pages`` only for stale-path tracking, and a section row.
-LIVE_PAGE_SQL = f"freshness_status != 'tombstone' AND page_type != '{SEARCH_ONLY_PAGE_TYPE}'"
+#: Sections are matched by their id prefix, which every store version carries.
+LIVE_PAGE_SQL = (
+    f"freshness_status != 'tombstone' AND id NOT LIKE '{SEARCH_ONLY_PAGE_TYPE}:%'"
+)
 
 
 def live_page() -> Any:
