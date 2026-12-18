@@ -333,8 +333,10 @@ def heading_key(raw: str) -> str:
     """
     text = raw.strip().lower()
     m = _BRACKETED_RE.search(text)
-    if m and not _LATIN_RE.search(text[: m.start()] + text[m.end() :]):
-        text = m.group(1)
+    if m:
+        outside = text[: m.start()] + text[m.end() :]
+        # "背景（Context）" reads as the bracket; "Status (Accepted)" as "status".
+        text = outside if _LATIN_RE.search(outside) else m.group(1)
     text = _HEADING_TAIL_RE.sub("", _HEADING_LEAD_RE.sub("", text)) or text
     return _HEADING_SYNONYMS.get(text, text)
 
@@ -458,11 +460,12 @@ def _take_lead_line(
 def _continues(line: str, current: str | None) -> bool:
     """Whether *line* runs on from the field (or skipped label) *current*.
 
-    A field runs on over any non-bullet line; a label only over indented ones.
+    A field runs on over any non-bullet line; a status or a label only over
+    indented ones, so a decision written straight after ``Status:`` stays prose.
     """
     if current is None or not line.strip():
         return False
-    if current:
+    if current and current != "status":
         return not line.lstrip().startswith(("-", "*", "+"))
     return line[:1].isspace()
 

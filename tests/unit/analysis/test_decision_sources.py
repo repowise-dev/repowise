@@ -549,3 +549,13 @@ def test_page_names_and_annotated_link_lists():
         "- [ADR 1](1.md) explains why we adopted Redis.\n"
         "- [ADR 2](2.md) explains why we kept Postgres.\n"
     )
+
+
+def test_prose_straight_after_a_status_line_stays_the_decision():
+    from repowise.core.analysis.decisions.adr import heading_key, lead_block
+
+    fields, prose = lead_block("# T\n\nStatus: Accepted\nWe use a queue for every job we run.\n")
+
+    assert fields == {"status": "Accepted"}
+    assert prose == "We use a queue for every job we run."
+    assert heading_key("Status (Accepted)") == "status"
