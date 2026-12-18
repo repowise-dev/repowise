@@ -167,6 +167,16 @@ class _Harness:
         self.fail(self.sessions[-1], "delete")
 
 
+def _assert_vectors_deleted_before_commit(h):
+    """Every attempt that reached its commit deleted its vectors first."""
+    for d, prefix in [("generation", "swept"), ("prune", "tombstone")]:
+        for attempt in range(1, h.calls[d] + 1):
+            if ("commit", d, attempt) in h.events:
+                assert h.events.index(("delete", (f"{prefix}-{attempt}",))) < h.events.index(
+                    ("commit", d, attempt)
+                )
+
+
 @pytest.mark.parametrize(
     "index_done,domain",
     [
@@ -207,12 +217,7 @@ async def test_only_failed_domain_replays(monkeypatch, tmp_path, index_done, dom
     h.publish.assert_awaited_once_with(f"repo-{h.calls['repository']}", tmp_path)
     # Successful outputs are consumed only after every domain committed and closed.
     assert h.events[-2:] == [("close", "job", h.calls["job"]), ("done", "persist")]
-    for d, prefix in [("generation", "swept"), ("prune", "tombstone")]:
-        for attempt in range(1, h.calls[d] + 1):
-            if ("commit", d, attempt) in h.events:
-                assert h.events.index(("delete", (f"{prefix}-{attempt}",))) < h.events.index(
-                    ("commit", d, attempt)
-                )
+    _assert_vectors_deleted_before_commit(h)
     if stage == "commit" and domain in ("generation", "prune"):
         assert h.store.delete_many.await_count == 3
     h.engine.dispose.assert_awaited_once()

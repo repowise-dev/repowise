@@ -511,23 +511,7 @@ async def persist_result(
         job.started_at = now
         job.finished_at = now
 
-    async def _persist() -> str:
-        nonlocal persisted_repo_id, debt_fts, decision_vector_ids
-        fts = None
-        if result.generated_pages:
-            fts = FullTextSearch(engine)
-            await fts.ensure_index()
-
-        persisted_repo_id = await _persist_domain(sf, "repository", _repository, timings)
-        if index_done:
-            decision_vector_ids = await _persist_domain(sf, "analysis", _analysis, timings)
-        swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
-        tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
-        swept_page_ids = [*swept_page_ids, *tombstoned]
-        await _persist_domain(sf, "job", _job, timings)
-
-        # FTS shares SQLite's file: delete/index only after the writer sessions
-        # have closed, otherwise its connection would contend with their locks.
+    async def _full_text(fts: Any, swept_page_ids: list[str]) -> None:
         with timed(timings, "persist.fts"):
             # What this run retired plus whatever an earlier run (or an
             # earlier attempt of this one) could not finish deleting. Recorded
@@ -546,6 +530,25 @@ async def persist_result(
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
             await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
+
+    async def _persist() -> str:
+        nonlocal persisted_repo_id, decision_vector_ids
+        fts = None
+        if result.generated_pages:
+            fts = FullTextSearch(engine)
+            await fts.ensure_index()
+
+        persisted_repo_id = await _persist_domain(sf, "repository", _repository, timings)
+        if index_done:
+            decision_vector_ids = await _persist_domain(sf, "analysis", _analysis, timings)
+        swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
+        tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
+        swept_page_ids = [*swept_page_ids, *tombstoned]
+        await _persist_domain(sf, "job", _job, timings)
+
+        # FTS shares SQLite's file: delete/index only after the writer sessions
+        # have closed, otherwise its connection would contend with their locks.
+        await _full_text(fts, swept_page_ids)
 
         # No background drain, per #6129: an init that has returned must leave
         # wiki.db alone, since callers archive or cache the index at once and a
