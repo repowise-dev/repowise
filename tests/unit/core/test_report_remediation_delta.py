@@ -626,3 +626,23 @@ async def test_index_references_match_an_unresolved_import_to_the_deleted_module
     assert referenced("app", "lib/os.py") == []  # a one-segment name is too loose to match
     assert referenced("other", "src/main/java/dev/jbang/catalog/Alias.java") == []
     await engine.dispose()
+
+
+def test_kpi_moves_print_on_each_metrics_own_scale() -> None:
+    from repowise.core.report.remediation.render import render_markdown
+
+    baseline, current = _doc(), _doc()
+    lending = current["portfolio"][0]
+    lending["at_risk_share"] = 0.2619
+    lending["health"]["hotspot"] = 5.25
+    lending["critical_risks"]["reached_advisories"] = None
+    current["delta"] = compute_delta(baseline, current, file_state=_analysed)
+    text = render_markdown(current)
+    before = baseline["portfolio"][0]
+    assert f"| lending | code at risk | {before['at_risk_share'] * 100:.0f}% | 26% |" in text
+    assert "| lending | hotspot health |" in text and "| 5.2 of 10 |" in text
+    moves = text.split("**Since baseline**")[1].split("**Roadmap**")[0]
+    assert "0.2619" not in moves and "n/a" not in moves
+    assert "Not checked in one of the two runs, so not compared: lending reached advisories." in (
+        text
+    )

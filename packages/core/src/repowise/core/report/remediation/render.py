@@ -485,26 +485,61 @@ def _burn_down(doc: _Doc, delta: Mapping[str, Any]) -> list[str]:
     ]
 
 
+#: Each delta KPI's name and scale: ``of10`` health, ``share`` a fraction as a
+#: percentage, ``pct`` already a percentage, ``count`` a number.
+_KPI_SCALES: dict[str, tuple[str, str]] = {
+    "health_avg": ("average health", "of10"),
+    "health_hotspot": ("hotspot health", "of10"),
+    "at_risk_share": ("code at risk", "share"),
+    "live_secrets": ("live secrets", "count"),
+    "reached_advisories": ("reached advisories", "count"),
+    "test_reach_measured_pct": ("line coverage, measured", "pct"),
+    "test_reach_inferred_share": ("test reach, inferred", "share"),
+    "bus_factor_1_critical": ("critical components one person holds", "count"),
+    "dead_lines_high_tier": ("dead-code lines to investigate, high tier", "count"),
+}
+
+
+def _kpi_value(kpi: str, value: Any) -> str:
+    scale = _KPI_SCALES.get(kpi, (kpi, "count"))[1]
+    if scale == "share":
+        return _pct(value)
+    if scale == "of10":
+        return f"{value:.1f} of 10"
+    return f"{value:g}%" if scale == "pct" else _num(value)
+
+
 def _kpi_moves(delta: Mapping[str, Any]) -> list[str]:
-    rows = [k for k in delta.get("kpis") or () if k.get("before") != k.get("after")]
+    """KPIs that moved; one read in only one run is listed once, never as a move to n/a."""
+    moved = [k for k in delta.get("kpis") or () if k.get("before") != k.get("after")]
+    rows = [k for k in moved if k.get("before") is not None and k.get("after") is not None]
+    once = [k for k in moved if k not in rows]
     shown = rows[:MAX_PACKAGES]
-    if not shown:
-        return []
+
+    def name(k: Mapping[str, Any]) -> str:
+        kpi = str(k.get("kpi", ""))
+        return _KPI_SCALES.get(kpi, (kpi.replace("_", " "), ""))[0]
+
     table = (
         [
             k.get("repo"),
-            str(k.get("kpi", "")).replace("_", " "),
-            _num(k.get("before")),
-            _num(k.get("after")),
+            name(k),
+            _kpi_value(k["kpi"], k["before"]),
+            _kpi_value(k["kpi"], k["after"]),
             "yes" if k.get("comparable") else "no",
         ]
         for k in shown
     )
-    return [
-        "",
-        *_table(["Repository", "KPI", "Before", "After", "Comparable"], table),
-        *_more(len(rows), len(shown), "KPI move"),
-    ]
+    out = (
+        ["", *_table(["Repository", "KPI", "Before", "After", "Comparable"], table)]
+        if shown
+        else []
+    )
+    out += _more(len(rows), len(shown), "KPI move")
+    if once:
+        listed = ", ".join(f"{k.get('repo')} {name(k)}" for k in once)
+        out += ["", _line(f"Not checked in one of the two runs, so not compared: {listed}.")]
+    return out
 
 
 def _executive(doc: _Doc) -> list[str]:
