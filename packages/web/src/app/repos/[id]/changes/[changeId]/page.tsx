@@ -15,6 +15,7 @@ import { getChange } from "@/lib/api/changes";
 import { ChangeHealthLede, ChangeGotWorse } from "@/components/changes/change-health";
 import { ChangeChecks } from "@/components/changes/change-checks";
 import { ChangeOutcomes } from "@/components/changes/change-outcomes";
+import { ChangeStructure } from "@/components/changes/change-structure";
 import { ChangePromptAction } from "@/components/changes/change-prompt-action";
 
 interface Props {
@@ -62,8 +63,8 @@ async function MetaLine({ change }: { change: ChangeRecord }) {
 }
 
 /**
- * The evidence checklist and outcomes, streamed: the first read of a change
- * builds them. When the change made nothing worse, a review of the rows
+ * The change's shape, evidence checklist and outcomes, streamed: the first
+ * read of a change builds them. When the change made nothing worse, a review of the rows
  * needing a look is the page's one action.
  */
 async function ChangeEvidence({ repoId, change }: { repoId: string; change: ChangeRecord }) {
@@ -94,6 +95,7 @@ async function ChangeEvidence({ repoId, change }: { repoId: string; change: Chan
     ) : undefined;
   return (
     <>
+      {view.structure && <ChangeStructure item={view.structure} components={view.components} repoId={repoId} />}
       <ChangeChecks
         exceptions={view.exceptions}
         passed={view.passed}
