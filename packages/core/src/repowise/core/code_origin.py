@@ -38,6 +38,7 @@ from .copied_code import (
     comment_text,
     in_copied_package,
     in_readme_copy,
+    licenses_itself,
     read_head,
     squash,
 )
@@ -843,6 +844,9 @@ _LICENSE_RE = re.compile(
     r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b",
     re.IGNORECASE,
 )
+# In a preserved banner, a link to a license file (``.../blob/master/LICENSE.md``)
+# is the license line. Elsewhere a version and a link are too loose a pair.
+_LICENSE_LINK_RE = re.compile(r"https?://\S*/licen[cs]e(?:\.(?:md|txt))?(?![\w./-])", re.I)
 # What says the header names a project and its release, rather than an owner:
 # a preserved banner, a license tag, or "<name> v1.2" / "<name>.js 0.10.5".
 _BANNER_RE = re.compile(r"/\*!|@license|@preserve|\b[A-Za-z][\w.\-]*\s+v?\d+\.\d+(?:\.\d+)?\b")
@@ -853,6 +857,9 @@ _LICENSE_VERSION_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://\S+")
+# A comment a minifier keeps: ``/*!`` or one that opens with ``@preserve``
+# (Leaflet's ``/* @preserve``).
+_PRESERVED_OPENER_RE = re.compile(r"/\*(!|\*?\s*@preserve(?![\w-]))")
 # A single-header library copied into the source tree (``src/json.hpp``), or
 # a browser library dropped in the root ``scripts/`` folder. Outside asset
 # directories the header rule runs only on these, only when the project is
@@ -945,7 +952,7 @@ def _homepage_names(stem: str, comments: str) -> bool:
 def _comment_lines(header: str) -> list[str]:
     lines: list[str] = []
     in_block = False
-    for raw in header.splitlines()[:_HEADER_LINES]:
+    for raw in header.lstrip("\ufeff").splitlines()[:_HEADER_LINES]:
         line = raw.strip()
         # A block comment's body lines need no leading ``*`` (json.hpp 3.10).
         text = line if in_block else _comment_text(line, False)
@@ -969,9 +976,9 @@ def _third_party_header(
     versioned or preserved banner, both in comments, and the banner must not
     name *project* when the caller knows it. A repository's own
     ``Copyright (c) 2024 Acme`` header has no release banner, so it stays.
-    With *names_file*, the banner must be preserved (``/*!``) or a URL to the
+    With *names_file*, the banner must be preserved (``/*!``, ``/* @preserve``) or a URL to the
     file's own home page, and the comments must name the file's stem. With
-    *allow_homepage*, a preserved banner (``/*!``) or a home page URL naming
+    *allow_homepage*, a preserved banner (``/*!``, ``/* @preserve``) or a home page URL naming
     the file's stem satisfies the check without falling back to loose
     ``_BANNER_RE`` version strings.
     """
@@ -979,24 +986,37 @@ def _third_party_header(
     stem = squash(PurePosixPath(name).stem)
     if names_file and (len(stem) < _MIN_SELF_NAME or stem not in squash(comments)):
         return False
-    if not comments or not _LICENSE_RE.search(comments):
+    preserved = _preserved(header, comments)
+    if not _licensed(comments, preserved):
         return False
-    if not _has_banner(header, comments, stem, names_file, allow_homepage=allow_homepage):
+    if not _has_banner(preserved, comments, stem, names_file, allow_homepage=allow_homepage):
         return False
     return not (project and squash(project) in squash(comments))
 
 
+def _licensed(comments: str, preserved: bool) -> bool:
+    return bool(_LICENSE_RE.search(comments)) or (
+        preserved and bool(_LICENSE_LINK_RE.search(comments))
+    )
+
+
+def _preserved(header: str, comments: str) -> bool:
+    """Whether the head opens with a comment a minifier keeps. The comment
+    prefix is stripped from *comments*, so the opener is read from the raw head."""
+    opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
+    # ``@preserve`` keeps any comment, so it names a library only with a release.
+    return bool(opener) and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
+
+
 def _has_banner(
-    header: str,
+    preserved: bool,
     comments: str,
     stem: str,
     names_file: bool,
     *,
     allow_homepage: bool = False,
 ) -> bool:
-    # The comment prefix is stripped from *comments*, so a preserved ``/*!``
-    # opener is read from the raw head.
-    if header.lstrip().startswith("/*!"):
+    if preserved:
         return True
     if names_file:
         # "protocol v1.2" in a first-party header is not a release banner.
@@ -1772,6 +1792,7 @@ def _is_vendored(
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
+        or _single_file_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
@@ -1801,6 +1822,19 @@ def _copied_library(name: str, dirs: list[str], header: str, project: str | None
         names_file=scope == "library",
         allow_homepage=scope == "resource",
     )
+
+
+def _single_file_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
+    """A file whose license notice names the file itself as the copyright holder.
+    A module named for its own folder or for the repository (``PlayniteSdk.cs`` in
+    Playnite) is the repository's."""
+    stem = squash(PurePosixPath(name).stem)
+    if not (header and project) or len(stem) < _MIN_SELF_NAME:
+        return False
+    own = squash(project)
+    if stem in own or own in stem or stem in {squash(d) for d in dirs}:
+        return False
+    return licenses_itself(stem, header)
 
 
 def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:
