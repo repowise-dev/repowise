@@ -119,7 +119,7 @@ def test_every_kind_is_present_in_order_and_round_trips():
     evidence = build_change_evidence(_bundle(["src/a.py"]), change_id="pr-1", revspec="abc")
     assert [i.kind for i in evidence.items] == list(KINDS)
     data = evidence.to_dict()
-    assert data["schema_version"] == EVIDENCE_SCHEMA_VERSION == 2
+    assert data["schema_version"] == EVIDENCE_SCHEMA_VERSION == 1
     assert set(data) >= {"schema_version", "change_id", "revspec", "generated_at", "items"}
     assert set(data["items"][0]) == {
         "kind",

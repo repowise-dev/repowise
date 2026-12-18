@@ -1106,7 +1106,15 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
-        return st.api_rows(st.api_impact(api), api), None
+        # A file read on one side only is compared on neither: say so, so no
+        # row there never reads as no break there.
+        missed = (
+            f"{len(api.unparsed)} production file(s) could not be parsed on both sides: "
+            + ", ".join(api.unparsed[:5])
+            if api.unparsed
+            else None
+        )
+        return st.api_rows(st.api_impact(api), api), missed
     return None, api.reason if isinstance(api, Unavailable) else "not compared"
 
 

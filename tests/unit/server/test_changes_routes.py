@@ -166,7 +166,7 @@ async def test_detail_carries_evidence_only_when_asked_and_keeps_it(
     assert plain["evidence"] is None and plain["evidence_building"] is False and seen == []
     record = (await client.get(base, params={"evidence": "true"})).json()
     evidence = record["evidence"]
-    assert evidence["schema_version"] == 2 and evidence["change_id"] == "pr-1"
+    assert evidence["schema_version"] == 1 and evidence["change_id"] == "pr-1"
     assert evidence["items"][0] == {
         "kind": "health_delta",
         "label": "Health delta",

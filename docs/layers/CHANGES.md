@@ -137,7 +137,7 @@ The first item of every checklist (`structure`) says what the change did to the
 code's shape, with no model involved:
 
 - Files it added, removed or renamed.
-- Dependencies it declared or dropped. Each touched dependency manifest
+- Dependencies it declared or dropped, per manifest. Each touched dependency manifest
   (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, `Cargo.toml` and the
   rest the index reads) is parsed at both sides of the change.
 - New links between components: import edges in the indexed graph through a
@@ -152,8 +152,9 @@ code's shape, with no model involved:
   change it has in the index.
 
 Only a public API change makes the item ask for attention; the rest describes.
-When the API could not be compared (no index, or more than 200 production code
-files), the item reads unknown and says why. The `contracts` item compares the same parses, so `contract_break` rules in a
+When the API could not be compared (no index, more than 200 production code
+files, or a file that parses on one side only), the item reads unknown and says
+why. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files

@@ -52,6 +52,8 @@ class ApiInputs:
     public: frozenset[str] = frozenset()
     #: The change's production paths (head side, base side for a deleted file).
     production: tuple[str, ...] = ()
+    #: Production files parsed on one side only, so compared on neither.
+    unparsed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,8 +97,8 @@ def touched_manifests(manifest: Iterable[Any]) -> list[Any]:
     return [e for e in manifest if is_manifest_path(e.head_path or e.base_path or e.path)]
 
 
-def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str], dict[str, Any]]:
-    """``{(ecosystem, name): record}`` the indexing parsers read from *blobs*."""
+def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """``{(ecosystem, name, manifest): record}`` the indexing parsers read from *blobs*."""
     from repowise.core.ingestion.external_systems import extract_external_systems
 
     if not blobs:
@@ -110,8 +112,10 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str], dict[str, Any
             target.write_bytes(raw)
             paths.append(target)
         records = extract_external_systems(root, paths)
+    # Keyed by manifest too: in a monorepo each package's manifest is its own
+    # declaration, and a dependency one package gains is new there.
     return {
-        (r.ecosystem, r.package or r.name): {
+        (r.ecosystem, r.package or r.name, r.declared_in): {
             "name": r.package or r.name,
             "ecosystem": r.ecosystem,
             "manifest": r.declared_in,
@@ -233,8 +237,10 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
     return {"links": [{"source": s, "target": t, "edge_type": "calls"} for s, t in found]}
 
 
-def _parsed_sides(source: Any, pair: Any, production: Sequence[str]) -> tuple[list, list]:
-    """``(base, head)`` parses of *production*; blocking (git reads and parsing)."""
+def _parsed_sides(
+    source: Any, pair: Any, production: Sequence[str]
+) -> tuple[list, list, list[str]]:
+    """``(base, head, unparsed)`` for *production*; blocking (git reads and parsing)."""
     wanted = set(production)
     heads = [c.head_path for c in pair.changes if c.head_path in wanted]
     bases = [c.base_path for c in pair.changes if c.base_path and c.path in wanted]
@@ -249,10 +255,12 @@ def _parsed_sides(source: Any, pair: Any, production: Sequence[str]) -> tuple[li
     # was rejected, would read every symbol as removed (or none as changed):
     # such a file is compared on neither side. A deleted file has no head side.
     base_ok, head_ok = {pf.file_info.path for pf in base}, {pf.file_info.path for pf in head}
-    lost = (set(head_raw) - head_ok) | {p for p in set(base_raw) - base_ok if p in head_raw}
+    both = set(head_raw) & set(base_raw)
+    lost = (both - head_ok) | (both - base_ok)
     return (
         [pf for pf in base if pf.file_info.path not in lost],
         [pf for pf in head if pf.file_info.path not in lost],
+        sorted(lost),
     )
 
 
@@ -269,10 +277,17 @@ async def api_inputs(
     production = [p for p in production if language_for(p) is not None]
     if len(production) > MAX_PARSED_FILES:
         return f"{len(production)} production code files changed, over the {MAX_PARSED_FILES}-file ceiling"
-    base_parsed, head_parsed = await asyncio.to_thread(_parsed_sides, source, pair, production)
+    base_parsed, head_parsed, unparsed = await asyncio.to_thread(
+        _parsed_sides, source, pair, production
+    )
     graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
-        graph, base_parsed, head_parsed, public_ids(base_parsed), tuple(production)
+        graph,
+        base_parsed,
+        head_parsed,
+        public_ids(base_parsed),
+        tuple(production),
+        tuple(unparsed),
     )
 
 

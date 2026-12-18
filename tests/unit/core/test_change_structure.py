@@ -223,3 +223,30 @@ def test_a_move_pairs_on_the_qualified_name_not_the_bare_one():
     assert [(r["symbol_id"], r["change"], r["callers"]) for r in rows] == [
         ("a.py::Client::connect", "removed", None)
     ]
+
+
+def test_a_dependency_another_manifest_already_declares_is_still_new_where_added():
+    from types import SimpleNamespace
+
+    base = {"a/requirements.txt": b"requests\n", "b/requirements.txt": b"flask\n"}
+    head = {"a/requirements.txt": b"requests\n", "b/requirements.txt": b"flask\nrequests\n"}
+
+    class _Source:
+        def read(self, sha, paths):
+            side = base if sha == "base" else head
+            return {p: side[p] for p in paths if p in side}
+
+    entries = [SimpleNamespace(base_path=p, head_path=p, path=p) for p in sorted(base)]
+    rows = st.dependency_rows(_Source(), "base", "head", entries)
+    assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
+        ("added", "requests", "b/requirements.txt")
+    ]
+
+
+def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
+    facts = st.StructureFacts(
+        dependencies=[], links=[], api=[], api_reason="1 production file(s) could not be parsed"
+    )
+    item = _structure(EvidenceInputs(structure=facts)).to_dict()
+    assert item["status"] == "unknown"
+    assert {"kind": "note", "fact": "api", "reason": "1 production file(s) could not be parsed"} in item["details"]

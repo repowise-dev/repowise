@@ -56,10 +56,10 @@ if TYPE_CHECKING:
     from repowise.core.analysis.change_review import ChangeReviewBundle
     from repowise.core.changes.structure import StructureFacts
 
-#: Bumped when a field is renamed or removed or changes meaning; adding one does not.
-#: 2: ``structure`` added and ``contracts`` compares signatures for a stored
-#: change, so a checklist kept before reads as not kept and is built again.
-EVIDENCE_SCHEMA_VERSION = 2
+#: Bumped when a field is renamed or removed or changes meaning; adding one does
+#: not. A checklist kept before ``structure`` was added has no such item until a
+#: refresh; every reader takes a missing kind as not gathered.
+EVIDENCE_SCHEMA_VERSION = 1
 
 Status = Literal["ok", "attention", "unknown"]
 Basis = Literal["measured", "inferred", "declared", "unresolved"]
@@ -288,8 +288,8 @@ def _structure(inputs: EvidenceInputs) -> EvidenceItem:
         kind,
         label,
         # Only what may break for someone asks for a look; the rest describes.
-        # Public API not compared leaves the item partly known.
-        "attention" if facts.api else ("unknown" if facts.api is None else "ok"),
+        # Public API not compared, wholly or for some files, leaves it partly known.
+        "attention" if facts.api else ("unknown" if facts.api_reason else "ok"),
         "measured",
         _structure_value(facts),
         details + _structure_notes(facts),
