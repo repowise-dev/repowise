@@ -381,7 +381,8 @@ def sizeof_arrays(fn_node: Node) -> list[tuple[int, str]]:
     ``sizeof(buf)``), as ``(line, name)``. Passed to a helper the array decays
     to a pointer, where the same ``sizeof`` gives the pointer's size.
 
-    Ceiling: ``sizeof`` only, not a macro over it (``ARRAY_SIZE(buf)``)."""
+    Ceiling: ``sizeof`` only, not a macro over it (``ARRAY_SIZE(buf)``), and
+    an array declared with ``[]``, not through a typedef (``Buffer buf``)."""
     arrays: set[str] = set()
     sites: list[tuple[int, str]] = []
     stack = [fn_node]
@@ -418,5 +419,5 @@ def _sizeof_name(node: Node) -> str | None:
     """The plain name ``sizeof name`` / ``sizeof(name)`` measures, else None."""
     value = node.child_by_field_name("value")
     while value is not None and value.type == "parenthesized_expression":
-        value = value.named_children[0] if value.named_children else None
+        value = next((c for c in value.named_children if c.type != "comment"), None)
     return node_text(value) if value is not None and value.type == "identifier" else None

@@ -524,6 +524,7 @@ def _scan_for(lmap: LanguageNodeMap, receiver: Receiver | None, fn_node: Node) -
         | lmap.break_kinds
         | lmap.continue_kinds
         | lmap.goto_kinds
+        | (lmap.label_kinds if lmap.goto_kinds else frozenset())
         | lmap.yield_kinds,
         scopes=lmap.function_kinds | lmap.lambda_kinds,
         exit_macros=_exit_macros(lmap),

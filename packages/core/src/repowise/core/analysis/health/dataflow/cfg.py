@@ -228,8 +228,9 @@ def _narrowest(best: dict[int, tuple[int, int, int]], st: Statement, bid: int, k
 class _LoopCtx:
     """Jump targets for ``break`` / ``continue`` within the enclosing loop."""
 
-    continue_target: BasicBlock  # loop header (the back-edge destination)
+    continue_target: BasicBlock | None  # loop header; None for a labelled non-loop
     break_target: BasicBlock  # the block past the loop
+    labels: tuple[bytes, ...] = ()  # ``outer: for ...``: what ``break outer`` names
 
 
 class _CFGBuilder:
@@ -248,6 +249,10 @@ class _CFGBuilder:
         self.blocks: list[BasicBlock] = []
         self._next_id = 0
         self._loops: list[_LoopCtx] = []
+        # ``goto``: the block each label starts, and each goto's block, label
+        # and the block after it (its fall-through when no label matches).
+        self._label_blocks: dict[bytes, BasicBlock] = {}
+        self._gotos: list[tuple[BasicBlock, bytes | None, BasicBlock]] = []
         self.exit_block: BasicBlock | None = None
         self._raise_edges: set[tuple[int, int]] = set()
         # Handlers of each ``try`` whose body is being built, innermost last,
@@ -372,6 +377,8 @@ class _CFGBuilder:
         out = self._process_seq(self._body_stmts(body), first)
         if out is not None:
             self._edge(out, self.exit_block)
+        for src, label, after in self._gotos:
+            self._edge(src, self._label_blocks.get(label, after) if label else after)
         return CFG(
             blocks=self.blocks,
             entry_id=entry.id,
@@ -395,17 +402,21 @@ class _CFGBuilder:
             # control flow in a carrier node; classify the real statement.
             if st.type in self.lmap.statement_wrapper_kinds and st.named_child_count:
                 st = st.named_children[-1]
-            st = unlabelled(st, self.lmap)
             if cur is None:
                 # Statements after a terminator: dead code with no predecessor.
                 # Captured in an ``unreachable`` block so the statement is not
                 # silently dropped, but it is reachable from nothing.
                 cur = self._new("unreachable")
-            t = st.type
-            if t in self.lmap.if_kinds:
+            inner, labels, cur = self._enter_labels(st, cur)
+            if inner is None:
+                continue
+            st, t = inner, inner.type
+            if labels and t not in self.lmap.loop_kinds:
+                cur = self._build_labelled(st, cur, labels)
+            elif t in self.lmap.if_kinds:
                 cur = self._build_if(st, cur)
             elif t in self.lmap.loop_kinds:
-                cur = self._build_loop(st, cur)
+                cur = self._build_loop(st, cur, labels)
             elif t in self.lmap.try_kinds:
                 cur = self._build_try(st, cur)
             elif t in self.lmap.with_kinds:
@@ -416,14 +427,20 @@ class _CFGBuilder:
                 cur = None
             elif t in self.lmap.break_kinds:
                 self._record_stmt(cur, st)
-                if self._loops:
-                    self._edge(cur, self._loops[-1].break_target)
+                if (loop := self._jump_loop(st)) is not None:
+                    self._edge(cur, loop.break_target)
                 cur = None
             elif t in self.lmap.continue_kinds:
                 self._record_stmt(cur, st)
-                if self._loops:
-                    self._edge(cur, self._loops[-1].continue_target)
+                loop = self._jump_loop(st)
+                if loop is not None and loop.continue_target is not None:
+                    self._edge(cur, loop.continue_target)
                 cur = None
+            elif t in self.lmap.goto_kinds:
+                self._record_stmt(cur, st)
+                after = self._new()
+                self._gotos.append((cur, _first_name(st), after))
+                cur = after
             else:
                 self._record_stmt(cur, st)
         return cur
@@ -611,7 +628,50 @@ class _CFGBuilder:
         if else_out is not None:
             self._edge(else_out, join)
 
-    def _build_loop(self, loop_node: Node, cur: BasicBlock) -> BasicBlock:
+    def _jump_loop(self, jump: Node) -> _LoopCtx | None:
+        """What a ``break`` / ``continue`` leaves: the statement its label
+        names (``break outer``), else the innermost loop."""
+        named = _first_name(jump)
+        for ctx in reversed(self._loops):
+            if named is not None and named in ctx.labels:
+                return ctx
+        return next((c for c in reversed(self._loops) if c.continue_target is not None), None)
+
+    def _enter_labels(
+        self, st: Node, cur: BasicBlock
+    ) -> tuple[Node | None, tuple[bytes, ...], BasicBlock]:
+        """Step inside labelled statements (``outer: for ...``, C ``done:
+        ...``): the statement they label (None for a bare label), its labels,
+        and the block it runs in. Where ``goto`` exists, a label starts a
+        block its gotos jump to."""
+        labels: list[bytes] = []
+        inner: Node | None = st
+        while inner is not None and inner.type in self.lmap.label_kinds:
+            labels.append(_first_name(inner) or b"")
+            inner = inner.named_children[-1] if inner.named_child_count > 1 else None
+        if labels and self.lmap.goto_kinds:
+            target = self._new()
+            self._edge(cur, target)
+            cur = target
+            self._label_blocks.update(dict.fromkeys(labels, target))
+        return inner, tuple(labels), cur
+
+    def _build_labelled(
+        self, st: Node, cur: BasicBlock, labels: tuple[bytes, ...]
+    ) -> BasicBlock:
+        """A labelled statement that is not a loop (``blk: if (...) { ...
+        break blk; }``): a ``break`` naming it lands past it."""
+        after = self._new("join")
+        self._loops.append(_LoopCtx(None, after, labels))
+        out = self._process_seq([st], cur)
+        self._loops.pop()
+        if out is not None:
+            self._edge(out, after)
+        return after
+
+    def _build_loop(
+        self, loop_node: Node, cur: BasicBlock, labels: tuple[bytes, ...] = ()
+    ) -> BasicBlock:
         header = self._new("loop_header")
         self._record_head(header, loop_node)
         self._edge(cur, header)
@@ -620,7 +680,7 @@ class _CFGBuilder:
         body_entry = self._new()
         self._edge(header, body_entry)  # enter the loop body
 
-        self._loops.append(_LoopCtx(continue_target=header, break_target=after))
+        self._loops.append(_LoopCtx(header, after, labels))
         body_out = self._process_seq(
             self._body_stmts(loop_node.child_by_field_name("body")), body_entry
         )
@@ -780,11 +840,17 @@ class _CFGBuilder:
 
 
 def unlabelled(node: Node, lmap: LanguageNodeMap) -> Node:
-    """The statement a labelled statement (``outer: for ...``) labels, which
-    is what the flow graph and a staged cut classify; *node* otherwise."""
+    """The statement a labelled statement labels (``outer: for ...``), which
+    is what a staged cut classifies; *node* otherwise."""
     while node.type in lmap.label_kinds and node.named_child_count > 1:
         node = node.named_children[-1]
     return node
+
+
+def _first_name(node: Node) -> bytes | None:
+    """The label a ``break`` / ``continue`` / ``goto`` names, or a labelled
+    statement carries: its first named child (``break outer``)."""
+    return node.named_children[0].text if node.named_child_count else None
 
 
 def _try_region(

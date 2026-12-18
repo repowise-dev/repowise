@@ -871,7 +871,8 @@ def _type_parameters(
     text = "\n".join(rows[extraction.start_line - top : extraction.end_line - top + 1])
     # The helper repeats the host's ``throws`` clause, which may name one (``throws E``).
     text += " ".join(["", *(s.type or "" for s in slots), _throws_clause(fn_node, language) or ""])
-    used = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
+    # A Java identifier may hold ``$``, which ``\b`` does not count as a word character.
+    used = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, names)) + r")(?![\w$])")
     return decl.text.decode() if used.search(text) else None
 
 

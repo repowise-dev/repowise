@@ -2106,3 +2106,72 @@ def test_a_c_span_taking_sizeof_of_a_local_array_it_would_pass_is_refused():
         span = p.plan["span"]
         assert not ("buf" in p.plan["params"] and any(span["start"] <= s <= span["end"] for s in sized))
     assert ARRAY_DECAYS in finding.details.get(STAGE_REFUSED_DETAIL, [])
+
+
+def _loose_spans(language: str, ext: str, src: str):
+    """Every span, whatever its size: these cases are about flow, not worth."""
+    with pytest.MonkeyPatch.context() as mp:
+        from repowise.core.analysis.health.dataflow import slice as slicer
+
+        mp.setattr(slicer, "_MAX_BODY_SHARE", float("inf"))
+        mp.setattr(slicer, "_MIN_SLICE_NLOC", 1)
+        return _spans_of(language, ext, src)
+
+
+def test_a_break_naming_a_labelled_block_lands_past_it():
+    # ``break blk`` skips ``x = 0``, so the value the span writes can reach
+    # ``log(x)``: the helper must return it.
+    src = """
+        function m(items: number[], flag: boolean): number {
+            let x = 0;
+            blk: if (flag) {
+                const v = items[0];
+                if (v > 2) {
+                    x = v;
+                } else {
+                    x = -v;
+                }
+                log(v);
+                if (x > 10) { break blk; }
+                x = 0;
+            }
+            log(x);
+            return x;
+        }
+        """
+    spans = _loose_spans("typescript", "ts", src)
+    assert spans
+    assert all(x.returns == ("x",) for x in spans if x.end_line == 10)
+
+
+def test_a_goto_past_an_overwrite_keeps_the_value_live():
+    # ``goto done`` skips ``x = 0``, so the loop's ``x`` can reach ``return x``.
+    src = """
+        int m(int *xs, int n, int cancel) {
+            int x = 0;
+            for (int i = 0; i < n; i++) {
+                if (xs[i] > 2) { x += xs[i]; }
+                else { x -= xs[i]; }
+                if (xs[i] == 4) { x *= 2; }
+            }
+            if (cancel) {
+                goto done;
+            }
+            x = 0;
+        done:
+            return x;
+        }
+        """
+    spans = [x for x in _loose_spans("c", "c", src) if x.end_line == 8]
+    assert spans
+    assert all(x.returns == ("x",) for x in spans)
+
+
+def test_sizeof_through_a_comment_still_reads_the_array():
+    from repowise.core.analysis.health.dataflow.dialects.cpp import sizeof_arrays
+
+    if _get_language("cpp") is None:
+        pytest.skip("tree-sitter language pack missing for cpp")
+    src = b"void f(char *p) { char buf[8]; int a = sizeof(/* all */ buf) + sizeof(p); }"
+    res = analyze_file("m.cpp", "cpp", src, flagged_only=False)
+    assert [name for _, name in sizeof_arrays(res.functions[0].fn_node)] == ["buf"]
