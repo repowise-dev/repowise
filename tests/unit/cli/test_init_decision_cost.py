@@ -178,6 +178,7 @@ def test_workspace_init_records_each_repos_decision_mining(tmp_path, monkeypatch
         include_submodules=False,
         run_mode="standard",
         index_only=False,
+        dry_run=False,
     )
     index = workspace._index_repo(SimpleNamespace(path=tmp_path, alias="r"), ctx, _Provider())
 

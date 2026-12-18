@@ -4,6 +4,7 @@ import React from "react";
 import { SWRConfig } from "swr";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lowestHealthStat, lowestRepoHealth } from "@repowise-dev/ui/workspace/workspace-overview";
 import { sessionMomentTaken } from "@/lib/release-moment";
 
 const mocks = vi.hoisted(() => ({
@@ -53,7 +54,7 @@ const FACTS: WorkspaceWelcomeFacts = {
   fileCount: 2911,
   contractLinks: 18,
   topCoChange: { a: "web-checkout", b: "payments-api", sessions: 41 },
-  lowest: { name: "ledger-worker", score: 5.2 },
+  lowest: { name: "ledger-worker", value: "5.2" },
   notIndexed: ["notifications-svc"],
   members: ["payments-api", "web-checkout", "ledger-worker"],
 };
@@ -120,6 +121,25 @@ describe("WorkspaceWelcomeDialog", () => {
       screen.getByText(/show me how payments-api, web-checkout and ledger-worker depend on each other/),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "Finish in Setup" }).getAttribute("href")).toBe("/workspace/setup");
+  });
+
+  it("prints the lowest member's health as the overview ribbon does", () => {
+    // 7.87 rounds to 7.9 but floors to 7.8; the card and the ribbon read one figure.
+    const low = lowestRepoHealth([
+      { name: "ledger-worker", health: 7.87 },
+      { name: "payments-api", health: 8.4 },
+    ]);
+    const ribbon = lowestHealthStat(low, { label: "", sub: () => "", none: "" });
+    wrap(
+      <WorkspaceWelcomeDialog
+        open
+        onOpenChange={vi.fn()}
+        facts={{ ...FACTS, lowest: low && { name: low.name, value: low.mark.value } }}
+      />,
+    );
+    expect(ribbon.value).toBe("7.8");
+    expect(screen.getByText(ribbon.value)).toBeTruthy();
+    expect(screen.queryByText("7.9")).toBeNull();
   });
 
   it("checks for the first call on any member while step 2 waits", async () => {

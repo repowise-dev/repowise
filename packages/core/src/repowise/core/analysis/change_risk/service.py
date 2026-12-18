@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ...owned_paths import OWNED_PATTERNS
-from ..git_cli import generated_worktree_paths
 from ..risk_semantics import change_risk_authority, change_risk_scales
 from .baseline import (
     BaselineSample,
@@ -22,11 +21,11 @@ from .features import (
     GIT_TIMEOUT_SECONDS,
     ChangeFeatures,
     _git,
+    dirty_worktree,
     extract_commit_features,
     extract_range_features,
     extract_worktree_features,
     split_revspec,
-    working_tree_is_dirty,
 )
 from .fix_history import (
     FixHistoryUnavailableError,
@@ -36,9 +35,7 @@ from .fix_history import (
     hot_files,
 )
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, score_change
-from .normalize import RiskNormalizer, review_priority_classification
-
-_MIN_BASELINE = 8
+from .normalize import MIN_RANK_SAMPLE, RiskNormalizer, review_priority_classification
 
 
 @dataclass(frozen=True)
@@ -96,8 +93,27 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
     score, commits and ranges included, so a tracked, hand-edited Kiro steering
     file or workspace config is not scored either. Only those present are
     listed, so a repo that never ran repowise reports no exclusions it did not
-    ask for.
+    ask for. The indexed commit rows read the same list, so a stored score and
+    ``repowise risk <sha>`` count the same files.
     """
+    root = _git_root(repo_path)
+    if root is None:
+        return ()
+    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return _riskignore_lines(root) + owned
+
+
+def user_riskignore_patterns(repo_path: str) -> tuple[str, ...]:
+    """The repository's own ``.riskignore`` patterns, without repowise's paths.
+
+    What the index fingerprints: a change to these re-scores the stored commit
+    rows, while repowise's own paths are a fixed rule, not the user's setting.
+    """
+    root = _git_root(repo_path)
+    return _riskignore_lines(root) if root is not None else ()
+
+
+def _git_root(repo_path: str) -> Path | None:
     proc = subprocess.run(
         ["git", "-C", repo_path, "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -106,20 +122,17 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
         stdin=subprocess.DEVNULL,
         timeout=GIT_TIMEOUT_SECONDS,
     )
-    if proc.returncode != 0:
-        return ()
-    root = Path(proc.stdout.strip())
-    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return Path(proc.stdout.strip()) if proc.returncode == 0 else None
+
+
+def _riskignore_lines(root: Path) -> tuple[str, ...]:
     ignore_file = root / ".riskignore"
     if not ignore_file.is_file():
-        return owned
-    return (
-        tuple(
-            line
-            for line in ignore_file.read_text(encoding="utf-8").splitlines()
-            if line and not line.startswith("#")
-        )
-        + owned
+        return ()
+    return tuple(
+        line
+        for line in ignore_file.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
     )
 
 
@@ -155,6 +168,17 @@ def history_ref(repo_path: str, revspec: str | None, *, working_tree: bool = Fal
         base, _, head = parts
         return range_anchor(repo_path, base, head)
     return f"{target}^"
+
+
+def scored_revspec(result: ChangeRiskResult, revspec: str | None) -> str | None:
+    """The revspec naming the change *result* scored, ``None`` for the working tree.
+
+    With no *revspec* the score decides the subject: uncommitted work when the
+    tree is dirty in a path it counts, else ``HEAD``. Every other read of the
+    same change (health, changed lines, evidence) takes this value, so no block
+    reads the working tree while the score read ``HEAD``.
+    """
+    return None if result.working_tree else (revspec or "HEAD")
 
 
 def normalize_extensions(extensions: tuple[str, ...]) -> tuple[str, ...]:
@@ -230,10 +254,11 @@ def score_live_change(
     target = revspec or "HEAD"
     uncommitted = None
     generated: tuple[str, ...] = ()
-    if revspec is None and working_tree_is_dirty(repo_path):
+    dirty = dirty_worktree(repo_path) if revspec is None else None
+    if dirty is not None:
+        generated = dirty
         # A managed file (CLAUDE.md, .mcp.json) whose edit is only repowise's
         # block or entry is repowise's output too, while the user's edits count.
-        generated = generated_worktree_paths(repo_path)
         worktree_ignores = from_riskignore + generated
         uncommitted = extract_worktree_features(
             repo_path,
@@ -402,7 +427,7 @@ def assess_change(
     fix_pressure: Mapping[str, float] | None = None,
     baseline_scores: Sequence[float] = (),
     baseline_fix_densities: Sequence[float] = (),
-    min_baseline: int = _MIN_BASELINE,
+    min_baseline: int = MIN_RANK_SAMPLE,
     working_tree: bool = False,
     riskignore_excludes: tuple[str, ...] = (),
     request_excludes: tuple[str, ...] = (),
@@ -430,15 +455,11 @@ def assess_change(
     pressure = dict(fix_pressure or {})
     density = change_fix_density(pressure, features.file_churn)
 
-    percentile: float | None = None
-    priority: str | None = None
-    if len(baseline_scores) >= min_baseline:
-        normalizer = RiskNormalizer.from_scores(list(baseline_scores))
-        # Author experience is a property of the author, not of the change, so
-        # it is excluded from the score this change is *ranked* by.
-        rank_score = score_change(replace(features, exp=None)).score
-        percentile = normalizer.percentile(rank_score)
-        priority = normalizer.priority(rank_score)
+    # Author experience is a property of the author, not of the change, so
+    # it is excluded from the score this change is *ranked* by.
+    percentile, priority = RiskNormalizer.from_scores(list(baseline_scores)).rank(
+        score_change(replace(features, exp=None)).score, min_sample=min_baseline
+    )
 
     return ChangeRiskResult(
         features=features,
@@ -504,6 +525,8 @@ def change_risk_payload(result: ChangeRiskResult, *, scales: bool = False) -> di
             "ns": features.ns,
             "entropy": round(features.entropy, 4),
             "exp": features.exp,
+            # Lines la/ld leave out, by kind (docs, test, generated, ...).
+            "lines_set_aside": dict(features.lines_set_aside),
         },
         "drivers": [
             {

@@ -38,6 +38,7 @@ not just *bigger*.
 - `"refactoring"` — deterministic, ranked refactoring suggestions (by impact/effort).
 - `"coverage"` — surface coverage data when it's been ingested.
 - `"trend"` — recent health snapshots + declining / predicted-decline signal.
+- `"errors"`: stored production error groups (Sentry, OpenTelemetry), most users first, with the function each was raised in or why none is named; with `"suspects"`, the changes to read for each. No targets needed.
 
 `include` adds blocks; `only=[...]` subtracts them.
 {{end}}

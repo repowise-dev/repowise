@@ -154,8 +154,16 @@ def test_a_run_all_selection_says_why_and_an_unscored_change_says_why() -> None:
     text = render_change_markdown(
         _response(review=_review(run_all=True, reasons=reasons, tests_to_run=[], total=0, summary="Run everything."))
     )
-    assert "Run the whole suite:\n- reason 0" in text
+    assert "Run all tests. Why:\n- reason 0" in text
     assert "And 3 more reasons." in text
+    counted = render_change_markdown(
+        _response(
+            review=_review(
+                run_all=True, reasons=reasons, tests_to_run=["tests/a.py"], total=40, tests_to_run_kind="test_file"
+            )
+        )
+    )
+    assert "Run all tests, starting with 40 test files. Why:" in counted
     assert "- Tests to run: the whole suite" in text
     assert "## Score and tests" in text and text.index("## Score and tests") < text.index("## Look at first")
 
@@ -236,3 +244,15 @@ async def test_route_serves_markdown_for_a_listed_change(client, tmp_path) -> No
     assert "## Health check\n\n**Health:" in checked.text
 
     assert (await client.get(url, params={"change_id": "branch:gone"})).status_code == 404
+
+
+def test_the_look_first_reason_counts_the_marked_files_one_import_away() -> None:
+    signals = [
+        {"path": "src/core.py", "is_hotspot": True, "health_score": 9.0, "module": "src", "indexed": True},
+        {"path": "src/api.py", "is_hotspot": True, "health_score": 6.1, "module": "src", "indexed": True},
+    ]
+    text = render_change_markdown(_response(affected_signals=signals, test_gaps=[]))
+    assert (
+        "**Look first.** 1 changed file changes often or has poor health, "
+        "and 1 file one import away does too." in text
+    )

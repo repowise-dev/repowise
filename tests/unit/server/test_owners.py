@@ -85,6 +85,38 @@ async def test_list_owners(client: AsyncClient, app) -> None:
 
 
 @pytest.mark.asyncio
+async def test_dead_lines_count_what_the_dead_code_page_counts(client: AsyncClient, app) -> None:
+    """Open production findings only, so a person's dead lines add up to the page's."""
+    from repowise.core.persistence.models import DeadCodeFinding
+
+    repo = await create_test_repo(client)
+    await _seed(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        for path, lines, status in (
+            ("src/main.py", 10, "open"),
+            ("src/utils.py", 5, "acknowledged"),
+            ("tests/test_main.py", 7, "open"),
+        ):
+            session.add(
+                DeadCodeFinding(
+                    repository_id=repo["id"],
+                    kind="unreachable_file",
+                    file_path=path,
+                    confidence=0.9,
+                    lines=lines,
+                    primary_owner="Alice",
+                    status=status,
+                )
+            )
+
+    owners = (await client.get(f"/api/repos/{repo['id']}/owners")).json()["items"]
+    alice = next(i for i in owners if i["name"] == "Alice")
+    summary = (await client.get(f"/api/repos/{repo['id']}/dead-code/summary")).json()
+    assert alice["dead_code_lines_owned"] == summary["total_lines"] == 10
+    assert alice["dead_code_files_owned"] == 1
+
+
+@pytest.mark.asyncio
 async def test_get_owner_profile(client: AsyncClient, app) -> None:
     repo = await create_test_repo(client)
     await _seed(app.state.session_factory, repo["id"])

@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.symbol_identity import base_symbol_id
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 
@@ -19,11 +20,13 @@ from repowise.server.mcp_server._symbol_lookup import (
     parse_symbol_id,
     resolve_symbol_rows,
     symbol_id_variants,
+    symbol_rank_key,
 )
 
 # Rows read when matching a name across files. A scan that fills it is not
 # exhaustive, so its single survivor is never taken as the only match.
 _NAME_SCAN_CAP = 20
+_CLASS_LIKE_KINDS = frozenset({"class", "struct", "enum", "record"})
 
 
 # The symbol-id grammar, separator normalisation and lookup ladder are shared
@@ -40,8 +43,8 @@ _resolve_symbol = resolve_symbol_rows
 
 async def _symbols_named(
     session, repo_id: str, symbol_id: str, exclude_spec
-) -> tuple[list[str], bool]:
-    """Non-excluded ids of symbols carrying the name in *symbol_id*.
+) -> tuple[list[tuple[str, str, str]], bool]:
+    """Non-excluded (id, path, kind) rows carrying the name in *symbol_id*.
 
     The second value says whether the scan saw every row with that name, so a
     caller can tell "exactly one" from "one survivor of a capped scan".
@@ -53,14 +56,55 @@ async def _symbols_named(
         return [], True
     bare = _bare_name(name) if qualified else name
     res = await session.execute(
-        select(WikiSymbol.symbol_id, WikiSymbol.file_path)
+        select(
+            WikiSymbol.symbol_id,
+            WikiSymbol.file_path,
+            WikiSymbol.name,
+            WikiSymbol.qualified_name,
+            WikiSymbol.kind,
+            WikiSymbol.language,
+        )
         .where(WikiSymbol.repository_id == repo_id, WikiSymbol.name == bare)
         .order_by(WikiSymbol.symbol_id)
         .limit(_NAME_SCAN_CAP)
     )
     rows = res.all()
-    ids = [sid for sid, fpath in rows if sid and not _pkg.is_excluded(fpath, exclude_spec)]
-    return list(dict.fromkeys(ids)), len(rows) < _NAME_SCAN_CAP
+    # Best first, so the suggestions an agent retries lead with production code.
+    ranked = sorted(
+        rows,
+        key=lambda r: symbol_rank_key(
+            name,
+            name=r.name,
+            qualified_name=r.qualified_name,
+            kind=r.kind,
+            path=r.file_path,
+            language=r.language,
+        ),
+    )
+    symbols: dict[str, tuple[str, str, str]] = {}
+    for r in ranked:
+        if r.symbol_id and not _pkg.is_excluded(r.file_path, exclude_spec):
+            symbols.setdefault(r.symbol_id, (r.symbol_id, r.file_path, r.kind))
+    return list(symbols.values()), len(rows) < _NAME_SCAN_CAP
+
+
+def _class_with_only_named_constructors(
+    symbols: list[tuple[str, str, str]], name: str
+) -> str | None:
+    """Return a class id when all other exact-name hits are its constructors."""
+    classes = [symbol for symbol in symbols if symbol[2] in _CLASS_LIKE_KINDS]
+    if len(classes) != 1:
+        return None
+
+    class_id = classes[0][0]
+    constructor_id = f"{class_id}::{name}"
+    members = [symbol for symbol in symbols if symbol[0] != class_id]
+    if members and all(
+        kind == "method" and base_symbol_id(symbol_id) == constructor_id
+        for symbol_id, _, kind in members
+    ):
+        return class_id
+    return None
 
 
 async def _symbol_suggestions(session, repo_id: str, symbol_id: str, exclude_spec) -> list[str]:
@@ -71,19 +115,28 @@ async def _symbol_suggestions(session, repo_id: str, symbol_id: str, exclude_spe
     the agent can pass straight back to get_symbol — a bare "not found" would
     otherwise send it to get_context or a whole-file Read.
     """
-    ids, _ = await _symbols_named(session, repo_id, symbol_id, exclude_spec)
-    return ids[:5]
+    symbols, _ = await _symbols_named(session, repo_id, symbol_id, exclude_spec)
+    return [symbol_id for symbol_id, _, _ in symbols[:5]]
 
 
 async def _rows_in_scope(
     ctx: Any, repository: Any, symbol_id: str, rows: list[Any], exclude_spec: Any
 ) -> list[Any]:
-    """*rows* outside the exclusion spec; a bare name one symbol carries resolves to it."""
+    """Filter excluded rows and resolve an unambiguous bare-name match."""
     rows = [r for r in rows if not _pkg.is_excluded(r.file_path, exclude_spec)]
     if not rows and "::" not in symbol_id:
-        # A bare name one symbol carries is that symbol; several stay suggestions.
+        # A capped scan is not exhaustive; several hits resolve only when they
+        # are one class and its own same-named constructor overloads.
         async with get_session(ctx.session_factory) as session:
-            named, complete = await _symbols_named(session, repository.id, symbol_id, exclude_spec)
-            if complete and len(named) == 1:
-                rows = await _resolve_symbol(session, repository.id, named[0])
+            symbols, complete = await _symbols_named(
+                session, repository.id, symbol_id, exclude_spec
+            )
+            resolved_id = None
+            if complete:
+                if len(symbols) == 1:
+                    resolved_id = symbols[0][0]
+                elif len(symbols) > 1:
+                    resolved_id = _class_with_only_named_constructors(symbols, symbol_id)
+            if resolved_id:
+                rows = await _resolve_symbol(session, repository.id, resolved_id)
     return rows

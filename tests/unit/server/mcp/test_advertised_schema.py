@@ -95,6 +95,12 @@ async def test_suspects_names_its_symptom_input():
     assert "suspects (pass symptom=)" in props["include"]["description"]
 
 
+@pytest.mark.asyncio
+async def test_get_context_advertises_rename_to():
+    props = (await _listed())["get_context"].inputSchema["properties"]
+    assert "rename_to" in props
+
+
 def test_lift_args_moves_entries_and_keeps_later_sections():
     props = {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "integer"}}
     doc = (

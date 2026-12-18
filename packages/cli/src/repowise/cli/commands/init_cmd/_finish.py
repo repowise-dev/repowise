@@ -9,7 +9,11 @@ from typing import Any
 
 import structlog
 
-from repowise.cli.commands._index_outcome import record_index_outcome, refresh_read_snapshots
+from repowise.cli.commands._index_outcome import (
+    record_index_outcome,
+    refresh_read_snapshots,
+    refresh_repo_contracts,
+)
 from repowise.cli.editor_setup import (
     is_editor_setup_disabled,
     register_editor_clients,
@@ -369,6 +373,12 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    else:
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -433,6 +443,8 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
+    # Opt-in; off, it reads one setting and writes nothing.
+    refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True
@@ -537,6 +549,19 @@ def _keep_out_of_git(run: InitRun) -> None:
         console.print(f"  [dim]Kept out of git (.git/info/exclude): {', '.join(added)}[/dim]")
 
 
+def _record_setup_answer(repo_path: Path) -> None:
+    """Store the first setup answer in ``.repowise/setup.json``. Best-effort.
+
+    An agent's first MCP call marks that answer called and offering
+    (``setup_state.record_agent_call``) with no index read, so its next
+    session is offered the pass even when the first one ended at once. With
+    no answer stored there is nothing to mark until a full read runs.
+    """
+    from repowise.cli.commands.next_cmd import load_view
+
+    load_view(repo_path)
+
+
 def complete_setup(run: InitRun) -> None:
     """State, read views and editor files, hook offers, then the completion panel."""
     opts = run.opts
@@ -549,6 +574,7 @@ def complete_setup(run: InitRun) -> None:
         first_look = _write_first_look(run, steps)
     _keep_out_of_git(run)
     _record_init_outcome(run)
+    _record_setup_answer(repo_path)
 
     offer_hook_install(
         console,
@@ -596,7 +622,11 @@ def complete_setup(run: InitRun) -> None:
     run.next_steps = completion.steps
     run.stood_out = completion.stood_out
     run.first_prompt = completion.first_prompt or None
+    run.onboarding = completion.onboarding
     run.first_look = first_look
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    warn_truncated_embed_pages()
 
 
 def _gaps(run: InitRun) -> list[str]:
@@ -611,6 +641,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
+        from_code=run.effective_index_only,
     )
 
 

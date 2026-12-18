@@ -25,6 +25,7 @@ const SEGMENT_LABELS: Record<string, string> = {
   health: "Code Health",
   costs: "Usage & Savings",
   risk: "Risk",
+  production: "Production",
   security: "Security",
   settings: "Settings",
   setup: "Setup",
@@ -69,6 +70,7 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
   health: "health",
   costs: "costs",
   risk: "risk",
+  production: "production",
   security: "security",
   settings: "settings",
   setup: "setup",
@@ -76,6 +78,14 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
   zoom: "zoom",
   files: "files",
 };
+
+export function getRepoBreadcrumbSegmentMessageKey(
+  segments: readonly string[],
+  index: number,
+): string | undefined {
+  if (index === 1 && segments[0] === "decisions") return "decision";
+  return SEGMENT_MESSAGE_KEYS[segments[index]];
+}
 
 export function getRepoBreadcrumbSegmentLabel(segment: string): string {
   if (SEGMENT_LABELS[segment]) return SEGMENT_LABELS[segment];

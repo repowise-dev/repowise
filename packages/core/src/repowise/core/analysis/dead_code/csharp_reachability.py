@@ -50,6 +50,7 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
 from .constants import never_flag_match
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
@@ -63,7 +64,7 @@ _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum",
 #: A string literal (kept, so a ``//`` in a URL is not a comment) or a comment.
 #: Verbatim and raw strings are not lexed; a quote inside one can leave a later
 #: comment on the same line unblanked, which only costs a finding.
-_STRING_OR_COMMENT = re.compile(rb'("(?:\\.|[^"\\\n])*")|/\*.*?\*/|//[^\n]*', re.DOTALL)
+_STRING_OR_COMMENT = re.compile(STRING_OR_COMMENT_PATTERN.encode(), re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
 _ATTRIBUTE = b"Attribute"

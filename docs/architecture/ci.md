@@ -9,9 +9,9 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 | Job | Pull request | Push to `main` and nightly |
 |-----|--------------|----------------------------|
 | Python 3.12 tests (shard 1/3, shard 2/3, shard 3/3) | when Python-relevant files change | yes |
-| Python 3.11 tests, Python 3.13 tests | no | yes |
+| Python 3.11 tests, Python 3.13 tests (shard 1/2, shard 2/2 each) | no | yes |
 | Python tests (summary) | always | always |
-| tree-sitter floor, Windows smoke test, Python lint (ruff), Documentation drift | when Python-relevant files change | yes |
+| tree-sitter floor, Footprint, Windows smoke test, Python lint (ruff), Documentation drift | when Python-relevant files change | yes |
 | Web UI lint + type check | when web files change | yes |
 | VS Code extension test | when VS Code files change | yes |
 | Repowise gates | always | no |
@@ -36,6 +36,8 @@ version.
 ## Shards
 
 On a pull request, the Python 3.12 unit tests run in three shards with coverage.
+Pushes and the nightly run add Python 3.11 and 3.13 in two shards each, without
+coverage or test reports.
 `--shard K/N` (defined in `tests/conftest.py`) keeps whole test files together,
 so `--dist loadfile` still holds. Files listed in `tests/shard_weights.json` are
 packed by their recorded seconds, heaviest first, into the lightest shard; any
@@ -66,8 +68,7 @@ nightly run ignore it and run everything.
   `packages/api-client/`. Python tests read docs, the web and ui TypeScript
   contracts, plugins and `.github` files, so those count as Python-relevant.
 - **Web**: `packages/web`, `packages/ui`, `packages/types`,
-  `packages/api-client`, `packages/claude-mod`, `plugins/claude-code` and
-  `scripts/check-shared-imports.mjs`.
+  `packages/api-client` and `scripts/check-shared-imports.mjs`.
 - **VS Code**: `packages/vscode`, `packages/ui`, `packages/types` and
   `packages/api-client`.
 - **Shared**: `.github/workflows/ci.yml`, `package.json`, `package-lock.json`
@@ -87,9 +88,13 @@ skipping any.
   the per-test map it restored. It then waits for the three Python 3.12
   shards (not 3.11 or 3.13), combines their `.coverage` data, adds the
   per-test coverage map with `repowise coverage add` and saves
-  `repowise-index-<sha>-full`. When a shard did not pass there is no full
-  save, since a map missing a shard's tests would leave them out of every
-  selection. It keeps the entries of the three newest commits, drops an early
+  `repowise-index-<sha>-full`, also published as the run's
+  `repowise-index-full` artifact (zstd tar, kept 3 days). A shard with a
+  failing test still ran every test and counts; when a shard was cancelled,
+  wrote no report or coverage, or its report names a crashed worker or a
+  collection error, there is
+  no full save, since a map missing a shard's tests would leave them out of
+  every selection. It keeps the cache entries of the three newest commits, drops an early
   entry once its full one exists, and keeps an early entry with no full one
   while its job may still save it. It sets
   `REPOWISE_COMMIT_HEALTH_BACKGROUND=0`: a detached commit-health drain still
@@ -98,11 +103,18 @@ skipping any.
   (`--cov-context=test`, on the C tracer, since sysmon drops contexts). Pull
   requests and the nightly run keep sysmon without contexts, so their wall
   time does not change.
-- `Test selection (recorded only)` restores the base's full index, else its
-  early one, else the newest older one, and runs
+- `Test selection (recorded only)` starts once the tests have run. It waits up
+  to 25 minutes for the base's `repowise-index-full` artifact, stopping early
+  once the base's index job has ended, and uses it. Otherwise it restores the
+  base's cached index (its early one), else the full artifact of the nearest
+  first-parent ancestor of the base (up to 10 back), else the newest cached
+  index. It then runs
   `repowise impacted-tests <base>...HEAD --format json --runner pytest --prioritize`.
-  The record's `index_cache` says which: `full`, `early`, `older` or `none`
-  (record version 2).
+  The record's `index_cache` says which: `full`, `early`, `ancestor`, `older`
+  or `none`, and `map_commit` / `map_at_base` name the commit the per-test map
+  was measured at and whether it is the base (record version 3).
+  `scripts/impacted_tests_shadow_report.py` counts the runs whose map was at
+  the base.
 - `Test selection compared (recorded only)` reads the shards' JUnit reports
   and writes its job summary: selected test files out of those that ran, the
   test time the selection would have saved, every failing test the selection
@@ -123,6 +135,7 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
 |-----|---------|
 | Python tests | `uv run pytest tests/providers/ tests/unit/ -n auto --dist loadfile` |
 | tree-sitter floor | `uv pip install "tree-sitter==0.25.0"`, then `uv run --no-sync pytest tests/unit/ingestion/parser/test_query_compilation.py` |
+| Footprint | Install the default package (no extras) into a fresh venv, then run `scripts/check_footprint.py` with that venv's Python; the script's docstring has the commands |
 | Windows smoke test | `repowise init` and `repowise status` in a Windows shell with `PYTHONIOENCODING` and `PYTHONUTF8` unset |
 | Python lint (ruff) | `uv run ruff check .` |
 | Documentation drift | `uv run repowise doc-drift --check --baseline .github/doc-drift-baseline.json` |
@@ -142,5 +155,124 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
   downloads from scratch once.
 - Ruff runs as the standalone binary at the version `uv.lock` pins, with no
   project install. Run the same version locally with `uv run ruff check .`.
-- The Apex and COBOL grammars, which download on first use, are staged once per
-  job with retries and cached on `uv.lock`.
+- The Footprint job installs the default package, no extras, into a fresh
+  venv pinned to `uv.lock`, and fails when the install size or distribution
+  count passes its budget in `ci/footprint_budget.json`, or when the CLI, the
+  MCP server, `serve` or a Claude Code hook loads a module its entry forbids
+  (scipy, numpy and the LLM SDKs among them). A budget rises only
+  by editing that file in the pull request that needs it.
+- The test install builds `repowise-grammars` from source, with no libraries,
+  so the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use.
+  They are staged once per job with retries and cached on `uv.lock`.
+
+## Test selection rules
+
+This section is for contributors to `repowise impacted-tests`. The user guide is
+[Selecting the tests a change needs](../start/CI.md#selecting-the-tests-a-change-needs),
+and the numbered full-run list in the `repowise.core.analysis.test_selection`
+module docstring is the source of truth.
+
+**Further full-run causes.** A file new in the change that no changed file
+names and no existing code sits beside. A route through a test helper no test
+imports, unless every known test is selected anyway. Any Python test helper
+while a conftest or pytest config loads by name a plugin that may be a module
+of the repository (`pytest_plugins`, `-p name`). An installed plugin or a
+pytest builtin such as `pytester` does not count. A deleted file no known test
+used. A query or data file no code names. A manifest named by over 200
+non-test files outside its scope.
+
+**Naming rules.**
+
+- Tests naming a manifest from outside its scope run too. A path with a
+  directory names only the files it can mean, while a bare name,
+  `../package.json` or a built path names every file of that name.
+- A namer under a fixture tree (`tests/fixtures/<name>/`) stands for test code
+  naming that tree or the fixtures directory. When none does, or code outside
+  the test trees names the tree's path, everything runs.
+- Wiring counts as a use. A JS/TS file under `setupFiles`,
+  `setupFilesAfterEnv`, `globalSetup` or `globalTeardown` in a `vitest.*`,
+  `jest.*`, `vite.*`, `playwright.*` config or `package.json` stands for that
+  package's tests. A helper a test names by relative path stands for that test.
+- A `conftest.py` links only files pytest collects (`python_files`).
+- Importing `pkg.a.b` counts as importing `pkg/__init__.py` and
+  `pkg/a/__init__.py` (basis `package-init`).
+- Code naming a doc, template or data file counts only outside comments and
+  docstrings. Markdown, reST or AsciiDoc in no package, and a top-level
+  directory without code, need no tests.
+
+**Tests that always run** are recorded once per test at index time, so
+selection opens no test file. A test reading files counts when it lists and
+reads files under a source directory (the working directory, a module's
+location, or its own location climbed out of the test directory), never
+fixtures, sibling data or temp directories. `@SpringBootTest` inherited from a
+base class or a meta-annotation is not detected. An index built before this
+check runs everything until `repowise update` checks its tests.
+
+**Test discovery.** A Python module named like a test outside every test
+directory is not a test when the nearest pytest config's `testpaths` or
+`python_files` excludes it. In a JavaScript or TypeScript `src` tree, `tests/`
+is not a test directory, so a file there is a test only when named `.test.` or
+`.spec.` or held by a test directory such as `__tests__/`.
+
+**Conftest changes.** A change reaching a `conftest.py` only through imports
+selects tests asking for a fixture that uses it (directly, via other fixtures,
+`usefixtures` or `getfixturevalue`), plus one test under the conftest as an
+import check. Every test under it runs when an autouse fixture, a `pytest_*`
+hook or module-level code uses the change, or the conftest imports it only for
+side effects (`selected.broadcast`). Everything runs when a fixture request is
+unreadable (computed name, mark in a variable, a name in a string,
+`exec`/`eval`/`compile`, config `usefixtures`), or the conftest loads a plugin
+that may be a repository module.
+
+- `monkeypatch.setattr(mod.Cls, "name", ...)` in an autouse fixture and a bare
+  cache reset (`clear_*cache*()`, `reset_*cache*()`, `invalidate_*cache*()`,
+  no arguments, result unused) are left to the import check. Ceiling: the name
+  is trusted.
+- `request.getfixturevalue(name)` is read when `name` is a parameter one
+  `parametrize` supplies from a literal list, or a module constant bound once.
+- Reading an imported module's literal constant, or calling its function that
+  imports only standard modules that cannot load code by name, reaches only a
+  change in that module. A re-export passes this to the defining module.
+  Ceiling: such a function reading or running repo files by path is judged by
+  its imports only, and an import-time-only change is caught by the import
+  check alone.
+
+**An index older than the change's base** is used as is. Files changed in
+between whose imports or module-name strings moved are re-read (outside Python
+and JavaScript/TypeScript, any non-whitespace change). A Python or JS/TS file
+adds the tests reaching it only when its gained imports or strings reach a
+changed file in the index, or it reached one before. The walk stops at test
+files. Any other language, a file that no longer parses, one that gained a
+dynamic-load marker or package-listing loop, one naming a file added since, a
+test file or helper, and a production `__init__.py` always add their tests. CI
+config and test data add none. Everything runs when that commit is not in the
+clone, over 1,000 files changed in between, or one is a lockfile, manifest,
+build or test config, or `.repowise/config.yaml`.
+
+## Gate output details
+
+- Each finding in the action's summary comment and the GitLab note carries a
+  hidden `repowise-fingerprint:v1` marker with its line-free id, which is how a
+  later run counts what a push resolved.
+- The action's `verdict` counts a gate that exits `0` without leaving a result
+  (an older Repowise) as `warn`.
+- The GitLab template writes `[]` as the Code Quality report when gate output
+  does not parse. `repowise-code-quality` covers doc drift only, since security
+  judges a change and the default branch has none.
+- A `--report` argument is tried whole as a path first
+  (`artifacts/shard=1/*.info` stays one), then split on the last `=`.
+- Branch coverage merges per line by most branches taken and seen, so the share
+  is a lower bound. The small-change tolerance counts changed lines, not
+  branches.
+- Risky files without an index, or new files, use the top quartile of
+  recency-weighted bug-fix weight among files with bug-fix history, and the
+  report names the basis when rows differ.
+- Path-scoped gates: the summary lists failing gates first, and GitHub gets an
+  `::error::` per failing gate and a `::notice::` per informational gate below
+  threshold. Changed files the report does not measure count apart as
+  `unmeasured_file_count`. Editor, REST and agent views match the CI result
+  when stored coverage was measured at the change's head and the config is
+  valid, otherwise gates read `no_data` with invalid entries in
+  `scope.config_errors`.
+- A base report's files whose lines do not line up are left out with a count,
+  and neither side may map under half its files.

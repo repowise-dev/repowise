@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.components.resolve import repo_wide_when_flat
 from repowise.core.inventory.components import component_inventory
 from repowise.core.inventory.cyclonedx import cyclonedx_bom, purl
@@ -73,10 +75,11 @@ async def test_import_name_alone_is_inferred_and_ecosystem_scoped(session, tmp_p
     assert "No manifest declares" in yaml["note"]
     assert yaml_npm["sites"] == []  # a Python file's import is not an npm package
     # Declared under its distribution name (in two spellings), imported as
-    # ``yaml``: no link, said so.
+    # ``yaml``: the stored node is unlinked, so the distribution's import name
+    # finds it as inferred.
     assert [d["package_key"] for d in pyyaml["declared"]] == ["pypi:PyYAML", "pypi:pyyaml"]
-    assert pyyaml["sites"] == []
-    assert "import name may differ" in pyyaml["note"]
+    assert [(s["path"], s["mapping"]) for s in pyyaml["sites"]] == [("src/jobs/worker.py", "inferred")]
+    assert "note" not in pyyaml
 
 
 def test_parse_query():
@@ -237,3 +240,45 @@ async def test_a_resolved_dynamic_load_reaches_a_file(session, tmp_path):  # noq
     doc = await package_usage(session, REPO, tmp_path, "requests")
     worker = _by_path(doc)["src/jobs/worker.py"]
     assert worker["reachability"] == {"state": "reachable", "basis": "import_graph"}
+
+
+def test_an_undeclared_distribution_finds_the_module_it_is_imported_under():
+    from repowise.core.inventory.usage import UsageIndex
+
+    index = UsageIndex(nodes={"external:PIL": None, "external:PIL.Image": None, "external:Crypto": None})
+    assert index.match("pillow", "pypi")[1] == {"external:PIL": "inferred", "external:PIL.Image": "inferred"}
+    assert index.match("Pillow")[1] == {"external:PIL": "inferred", "external:PIL.Image": "inferred"}
+    assert index.match("pillow", "npm")[1] == {}
+
+
+def test_an_unscoped_query_takes_only_curated_import_names():
+    from repowise.core.inventory.usage import UsageIndex
+
+    index = UsageIndex(nodes={"external:date_fns": None, "external:typing_extensions": None})
+    assert index.match("date-fns")[1] == {}
+    assert index.match("typing-extensions", "pypi")[1] == {"external:typing_extensions": "inferred"}
+
+
+@pytest.mark.parametrize(
+    ("language", "module", "line"),
+    [
+        ("java", "org.springframework.web.client.RestTemplate", 4),
+        ("java", "org.apache.logging.log4j.Logger", 5),  # imported by wildcard
+        ("java", "org.junit.Test", None),  # ``org`` alone names no package
+        ("python", "google.cloud.storage", 6),
+        ("rust", "serde::Serialize", 7),  # the first import of the crate
+    ],
+)
+def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
+    from repowise.core.inventory.usage import FileFacts, _enrich
+
+    (tmp_path / "A").write_text(
+        "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
+        "import org.springframework.web.client.RestTemplate;\n"
+        "import org.apache.logging.log4j.*;\nfrom google import cloud\n"
+        "use serde::{Deserialize};\nuse serde::Serialize;\n",
+        encoding="utf-8",
+    )
+    facts = FileFacts(repo_root=tmp_path, language={"A": language})
+    site = {"path": "A", "modules": [{"name": module, "mapping": "declared"}], "mapping": "declared"}
+    assert _enrich(site, "some-artifact", facts).get("line") == line

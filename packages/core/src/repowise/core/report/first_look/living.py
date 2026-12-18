@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
 from .rank import order_items, section_key, top_items
@@ -135,9 +136,25 @@ def _kept_sections(
     out = {}
     for block in report.sections:
         ids = {i.id for i in block.items}
-        if was.get(block.key) and ids <= same and ids == old.get(block.key):
-            out[block.key] = was[block.key]
+        # An intro that only describes its section is not kept, so the template's
+        # conclusion replaces it.
+        intro = was.get(block.key)
+        if intro and not describes_section(intro) and ids <= same and ids == old.get(block.key):
+            out[block.key] = intro
     return out
+
+
+def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
+    """The repo-level facts a summary or headline may state.
+
+    Item fingerprints do not cover these, so a model's summary written at index
+    time is kept only while the health score, its band and the headline facts
+    are what it was written from; otherwise the template states the live ones.
+    The raw score, not the printed one: a summary written before the model was
+    kept off the score may have rounded it.
+    """
+    health = report.repo.get("health") or {}
+    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
 
 
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:
@@ -153,23 +170,32 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
         k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
-    if set(before) == {i.id for i in report.items()} == same:
+    unchanged = set(before) == {i.id for i in report.items()} == same
+    if unchanged and _repo_facts(baseline) == _repo_facts(report):
         prose.update({k: was[k] for k in ("summary", "headline") if was.get(k)})
     prose["writer"] = was["writer"]
     return prose
 
 
 async def _current(
-    session: Any, repository_id: str, root: Path | None, store_missing: bool, app_url: str | None
+    session: Any,
+    repository_id: str,
+    root: Path | None,
+    store_missing: bool,
+    app_url: str | None,
+    unavailable: Mapping[str, str] | None,
 ) -> tuple[FirstLookReport, FirstLookReport | None, bool]:
     """The report at the index now, the stored one, and whether this call stored it."""
     from .write import build_report, write_first_look
 
     baseline = await load_baseline(session, repository_id, root)
     if baseline is None and store_missing:
-        current = await write_first_look(session, repository_id, root, app_url=app_url)
+        current = await write_first_look(
+            session, repository_id, root, app_url=app_url, unavailable=unavailable
+        )
         return current, current, True
-    return await build_report(session, repository_id, root), baseline, False
+    report = await build_report(session, repository_id, root, unavailable=unavailable)
+    return report, baseline, False
 
 
 def _finish(
@@ -195,22 +221,30 @@ async def build_living(
     *,
     store_missing: bool = False,
     app_url: str | None = None,
+    unavailable: Mapping[str, str] | None = None,
 ) -> LivingReport:
     """The report at the index now, against the stored one, with every item's status.
 
     With *store_missing* and no stored report, the report collected now is
     stored first (as ``init`` writes it, *app_url* in its rendered files) and
-    is its own baseline.
+    is its own baseline. *unavailable* maps a section key to why this store
+    holds no inputs for it (:func:`.collect.collect_first_look`): the section
+    is listed as unavailable instead of collected, and a baseline's items in
+    it are left out (neither carried nor resolved).
     """
     root = Path(repo_root) if repo_root is not None else None
-    current, baseline, wrote = await _current(session, repository_id, root, store_missing, app_url)
+    current, baseline, wrote = await _current(
+        session, repository_id, root, store_missing, app_url, unavailable
+    )
     if baseline is None:
         statuses = await item_statuses(session, repository_id, current.items())
         report = _finish(current, None, [], statuses)
         return LivingReport(report=report, statuses=statuses)
     found = compare(baseline, current.items(), unknown=current.unavailable)
     now_ids = {i.id for i in current.items()}
-    dropped = [i for i in baseline.items() if i.id not in now_ids]
+    # A section the host never stored has no items now; its baseline items are left out.
+    skipped = unavailable or {}
+    dropped = [i for i in baseline.items() if i.id not in now_ids and i.section not in skipped]
     # A section the index cannot read now keeps the baseline's items as they were.
     statuses = await item_statuses(
         session,

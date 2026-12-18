@@ -224,9 +224,7 @@ def _client_patterns(bare: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern
         r"(?:[^\n=]*?\bor\s+)?(?:await\s+)?" + ctor,
         re.MULTILINE,
     )
-    with_ = re.compile(
-        r"\bwith\s+(?:await\s+)?" + ctor + r"[^\n]*?\bas\s+(?P<var>[A-Za-z_]\w*)"
-    )
+    with_ = re.compile(r"\bwith\s+(?:await\s+)?" + ctor + r"[^\n]*?\bas\s+(?P<var>[A-Za-z_]\w*)")
     return assign, with_
 
 

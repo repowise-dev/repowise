@@ -78,6 +78,65 @@ def test_import_joins_an_osv_file(repo):
     assert "from a syft file" in text.output
 
 
+def test_vulns_needs_an_imported_document(repo):
+    result = CliRunner().invoke(cli, ["packages", "vulns", "--path", str(repo)])
+    assert result.exit_code == 2
+    assert "packages import" in result.output
+
+
+def test_vulns_lists_tiers_and_gates(repo):
+    _invoke(["packages", "import", str(FIXTURES / "osv-scanner.json"), "--path", str(repo)])
+    # No call-site table in this index: nothing is proven called, so the gate passes.
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    tiers = {(a["package"], a["tier"]) for a in data["advisories"]}
+    assert tiers == {("requests", "imported"), ("jinja2", "unknown")}
+    assert data["failed"] is False
+
+    gated = CliRunner().invoke(cli, ["packages", "vulns", "--path", str(repo), "--fail-on", "imported"])
+    assert gated.exit_code == 1
+    assert "GHSA-9wx4-h78v-vm56" in gated.output
+
+    called = _invoke(
+        ["packages", "vulns", "--path", str(repo), "--tier", "package_called", "--format", "json"]
+    )
+    assert json.loads(called.output)["advisories"] == []
+    # --tier narrows the listing only: the gate still sees the imported advisory.
+    hidden = CliRunner().invoke(
+        cli,
+        ["packages", "vulns", "--path", str(repo), "--tier", "package_called", "--fail-on", "imported"],
+    )
+    assert hidden.exit_code == 1
+
+    sarif = _invoke(["packages", "vulns", "--path", str(repo), "--format", "sarif"])
+    log = json.loads(sarif.output)
+    assert log["version"] == "2.1.0"
+    assert [r["ruleId"] for r in log["runs"][0]["results"]] == ["advisory/imported"]
+    assert log["runs"][0]["results"][0]["level"] == "note"
+
+
+def test_check_answers_from_the_stored_document(repo):
+    unknown = _invoke(["packages", "check", "pypi:requests@2.31.0", "--path", str(repo)])
+    assert unknown.exit_code == 0, unknown.output
+    assert "unknown_no_source" in unknown.output
+
+    _invoke(["packages", "import", str(FIXTURES / "osv.json"), "--path", str(repo)])
+    hit = CliRunner().invoke(
+        cli, ["packages", "check", "pypi:requests@2.31.0", "--path", str(repo), "--format", "json"]
+    )
+    assert hit.exit_code == 1
+    doc = json.loads(hit.output)
+    assert doc["verdict"] == "has_advisories"
+    assert doc["advisories"][0]["fix"] == "2.32.0"
+    assert doc["files"] == 4
+    assert doc["declared"][0]["declared_in"] == "pyproject.toml"
+
+    ok = _invoke(["packages", "check", "requests@2.32.0", "--path", str(repo)])
+    assert ok.exit_code == 0
+    assert "ok" in ok.output
+
+
 def test_import_rejects_an_unknown_file(repo, tmp_path):
     bad = tmp_path / "x.json"
     bad.write_text('{"hello": 1}', encoding="utf-8")
@@ -104,3 +163,64 @@ def test_report_inventory(repo):
     md = _invoke(["report", "inventory", str(repo), "--no-workspace"])
     assert md.exit_code == 0, md.output
     assert md.output.startswith("# Inventory: ")
+
+
+def _cyclonedx(tmp_path, **doc) -> Path:
+    path = tmp_path / "bom.cdx.json"
+    component = {"bom-ref": "r", "name": "requests", "version": "2.31.0", "purl": "pkg:pypi/requests@2.31.0"}
+    path.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [component], **doc}), "utf-8")
+    return path
+
+
+@pytest.mark.parametrize("kind", ["syft", "spdx", "cyclonedx"])
+def test_a_package_list_is_reported_as_not_checked(repo, tmp_path, kind):
+    path = (
+        _cyclonedx(tmp_path, vulnerabilities=[])
+        if kind == "cyclonedx"
+        else FIXTURES / f"{kind}.json"
+    )
+    imported = _invoke(["packages", "import", str(path), "--path", str(repo)])
+    assert "no package was checked" in " ".join(imported.output.split())
+
+    for fmt in ("text", "json", "sarif"):
+        result = _invoke(["packages", "vulns", "--path", str(repo), "--format", fmt])
+        assert result.exit_code == 2, result.output
+        assert f"The imported {kind} document lists packages and no vulnerabilities" in result.output
+        assert "applies to the versions" not in result.output
+
+    check = _invoke(["packages", "check", "pypi:requests@2.31.0", "--path", str(repo)])
+    assert "unknown_no_source" in check.output
+
+
+def test_cyclonedx_vulnerabilities_reach_vulns(repo, tmp_path):
+    path = _cyclonedx(tmp_path, vulnerabilities=[{"id": "CVE-2024-35195", "affects": [{"ref": "r"}]}])
+    _invoke(["packages", "import", str(path), "--path", str(repo)])
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    assert [a["id"] for a in json.loads(result.output)["advisories"]] == ["CVE-2024-35195"]
+    check = _invoke(["packages", "check", "pypi:requests@2.31.0", "--path", str(repo)])
+    assert check.exit_code == 1
+
+    # --tier hides a weaker advisory; the text says so instead of reading as clean.
+    narrowed = _invoke(["packages", "vulns", "--path", str(repo), "--tier", "package_called"])
+    assert "1 at a weaker one" in narrowed.output
+
+
+def test_a_document_clearing_every_vulnerability_reads_as_checked(repo, tmp_path):
+    vuln = {"id": "CVE-1", "analysis": {"state": "not_affected"}, "affects": [{"ref": "r"}]}
+    path = _cyclonedx(tmp_path, vulnerabilities=[vuln])
+    imported = _invoke(["packages", "import", str(path), "--path", str(repo)])
+    assert "1 advisory match(es) left out: the document marks them" in imported.output
+    result = _invoke(["packages", "vulns", "--path", str(repo)])
+    assert result.exit_code == 0, result.output
+    assert "No advisory in the imported document applies" in result.output
+
+
+@pytest.mark.parametrize("affects", [[{"ref": "gone"}], []])
+def test_a_vulnerability_naming_no_component_is_listed_by_vulns(repo, tmp_path, affects):
+    path = _cyclonedx(tmp_path, vulnerabilities=[{"id": "CVE-1", "affects": affects}])
+    _invoke(["packages", "import", str(path), "--path", str(repo)])
+    result = _invoke(["packages", "vulns", "--path", str(repo), "--format", "json"])
+    (row,) = json.loads(result.output)["advisories"]
+    assert (row["id"], row["tier"]) == ("CVE-1", "unknown")
+    gated = _invoke(["packages", "vulns", "--path", str(repo), "--fail-on", "imported"])
+    assert gated.exit_code == 1 and "CVE-1" in gated.output

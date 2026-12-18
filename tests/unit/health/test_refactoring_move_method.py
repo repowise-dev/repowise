@@ -399,6 +399,30 @@ def test_method_calling_an_inherited_member_or_in_a_trait_impl_does_not_move():
     assert _detect_java(_java_envy_graph(), classes=[cls]) == []
 
 
+def test_a_constructor_never_moves():
+    from repowise.core.analysis.health.complexity import (
+        ClassComplexity,
+        CohesionGroup,
+        FunctionComplexity,
+    )
+
+    ctor = FunctionComplexity(
+        name="envious", start_line=2, end_line=9, ccn=1, max_nesting=0, cognitive=0, nloc=7,
+        is_constructor=True,
+    )
+    cls = ClassComplexity(
+        name="C",
+        start_line=1,
+        end_line=40,
+        method_count=1,
+        total_nloc=30,
+        methods=[ctor],
+        lcom4=1,
+        components=[CohesionGroup(methods=["envious"], fields=[])],
+    )
+    assert _detect_java(_java_envy_graph(), classes=[cls]) == []
+
+
 _JAVA_SERVICE = b"""
 @Service
 public class C {

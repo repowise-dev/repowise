@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from ...ingestion.git_indexer import git_history_stale
+from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from ...pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
@@ -314,6 +314,8 @@ async def _incremental_repo_update(
         )
 
     # A full walk is stamped only when its rows reached the store.
+    from ...pipeline.incremental.graph import persisted_paths
+
     failed_steps: list[str] = []
     await persist_incremental_index(
         repo_path,
@@ -321,7 +323,9 @@ async def _incremental_repo_update(
         git_meta_map,
         dead_code_report,
         partial_health_report,
-        [fd.path for fd in file_diffs],
+        persisted_paths(file_diffs, graph_builder),
+        # The pass always runs here, so no report means it raised.
+        dead_code_failed=dead_code_report is None,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.
@@ -822,7 +826,10 @@ async def _try_incremental_update(
             include_working_tree=include_working_tree,
             force_full_git=git_history_stale(state),
             products_sink=products_sink,
-            rescore_health=rescore_health,
+            # A history re-walk moves every file's git rows; re-score them all,
+            # as ``update_cmd.persistence.full_rescore_due`` does.
+            rescore_health=rescore_health
+            or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
             rescan_security=rescan_security,
         )
     except PruneHoldError as exc:

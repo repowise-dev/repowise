@@ -29,13 +29,16 @@ def _log_path(repo_root: str | Path) -> Path:
 def record_call(repo_root: str | Path | None, tool: str, ms: int) -> bool:
     """Append one call to the log; ``False`` when skipped or the write failed.
 
-    Skipped when the repo has no ``.repowise/`` directory. ``cold`` is true for
-    the first call of *tool* in this process. Never raises.
+    Skipped when the repo has no ``.repowise/`` index (the user config dir in
+    home is none). ``cold`` is true for the first call of *tool* in this
+    process. Never raises.
     """
     if not repo_root:
         return False
+    from repowise.core.repo_config import has_repo_index
+
     path = _log_path(repo_root)
-    if not path.parent.is_dir():
+    if not has_repo_index(repo_root):
         return False
     try:
         with _lock:

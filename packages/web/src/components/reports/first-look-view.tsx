@@ -12,7 +12,7 @@ import type { FirstLookLivingItem, FirstLookMark, FirstLookRouteKey } from "@rep
 import { FirstLookReport, type FirstLookPromptTarget } from "@repowise-dev/ui/report/first-look";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
+import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { ApiClientError } from "@/lib/api/client";
 import {
@@ -84,11 +84,15 @@ export function FirstLookView({ repoId }: { repoId: string }) {
 
   if (isLoading) {
     return (
-      <div className="mx-auto max-w-[900px] space-y-3 px-4 pt-9">
+      <SkeletonRegion
+        className="mx-auto max-w-[900px] space-y-3 px-4 pt-9"
+        label={t("loading")}
+        showLabel
+      >
         <Skeleton className="h-9 w-1/2" />
         <Skeleton className="h-4 w-1/3" />
         <Skeleton className="h-20 w-full" />
-      </div>
+      </SkeletonRegion>
     );
   }
   if (error instanceof ApiClientError && error.status === 404) {

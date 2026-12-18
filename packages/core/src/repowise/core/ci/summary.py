@@ -180,6 +180,41 @@ def fingerprints_in(body: str) -> frozenset[str]:
     return frozenset(_FINGERPRINT_RE.findall(body or ""))
 
 
+# A hidden marker, and the same marker as a Markdown link reference definition.
+# Only at the end of a line, where render_comment puts them: a finding's own
+# text that happens to hold marker-like characters stays as written.
+_HTML_MARKER = re.compile(r"[ \t]*<!-- ([A-Za-z0-9_.:/-]+) -->$")
+_REFERENCE_MARKER = re.compile(r"^\[//\]: # \(([A-Za-z0-9_.:/-]+)\)$", re.MULTILINE)
+
+
+def with_reference_markers(body: str) -> str:
+    """*body* (from :func:`render_comment`) for a host that shows HTML comments as text.
+
+    Azure DevOps renders only some raw HTML, and other hosts escape it. A link
+    reference definition (``[//]: # (marker)``) is hidden by every CommonMark
+    renderer, so the comment marker becomes the first line and each finding's
+    marker moves to a block of them after a blank line at the end.
+    :func:`from_reference_markers` turns the text back.
+    """
+    markers: list[str] = []
+
+    def take(match: re.Match[str]) -> str:
+        markers.append(match.group(1))
+        return ""
+
+    lines = [_HTML_MARKER.sub(take, line) for line in body.rstrip("\n").split("\n")]
+    if not markers:
+        return body
+    first, *rest = (f"[//]: # ({m})" for m in markers)
+    tail = ["", *rest] if rest else []
+    return "\n".join([first, *lines[1:], *tail]) + "\n"
+
+
+def from_reference_markers(body: str) -> str:
+    """Undo :func:`with_reference_markers`: each reference marker back as a hidden one."""
+    return _REFERENCE_MARKER.sub(r"<!-- \1 -->", body or "")
+
+
 def render_comment(
     gates: Sequence[GateSummary], *, previous: str | None = None, key: str = ""
 ) -> str:

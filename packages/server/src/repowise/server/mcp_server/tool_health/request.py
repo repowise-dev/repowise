@@ -71,6 +71,9 @@ _KNOWN_INCLUDES = frozenset(
         "recipe",
         # Points each fix would recover, per worst file and for the repo.
         "what_if",
+        # Stored production error groups; with ``suspects``, changes to read per group.
+        "errors",
+        "suspects",
     }
 )
 

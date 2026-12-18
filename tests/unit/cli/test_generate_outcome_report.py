@@ -129,3 +129,34 @@ def test_clean_run_prints_no_leftover_lines() -> None:
     assert "Cost: $0.000 (0 tokens)." in out
     assert "Every concept page is now written." in out
     assert "stale" not in out
+
+
+def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch, tmp_path) -> None:
+    import click
+    import pytest
+
+    failed = {STUB_FALLBACK_ERROR: "not signed in"}
+    all_failed = _outcome(
+        generated_pages=[_page(f"module_page:m{i}", **failed) for i in range(3)],
+        swept_page_ids=[],
+    )
+    monkeypatch.setattr(command, "resolve_repo_path", lambda p: tmp_path)
+    monkeypatch.setattr(command, "load_dotenv", lambda p: None)
+    monkeypatch.setattr(command, "load_state", lambda p: {"last_sync_commit": "abc"})
+    monkeypatch.setattr(command, "load_config", lambda p: {})
+    monkeypatch.setattr(command, "has_documentation", lambda p: None)
+    monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: None)
+    monkeypatch.setattr(command, "_generation_config", lambda *a: None)
+    monkeypatch.setattr(command, "_announce_embedder", lambda *a: (None, False))
+    monkeypatch.setattr(command, "_write_state", lambda *a, **k: None)
+    monkeypatch.setattr(command, "run_scoped_generation", lambda *a, **k: None)
+    results = iter([True, all_failed])
+    monkeypatch.setattr(command, "run_async", lambda coro: next(results))
+    rec = Console(record=True, width=300)
+    monkeypatch.setattr(command, "console", rec)
+
+    with pytest.raises(click.exceptions.Exit) as exc:
+        command.run_generate(str(tmp_path), unwritten=True, yes=True)
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == "all_pages_failed"
+    assert "No page was written: every planned page failed." in rec.export_text()

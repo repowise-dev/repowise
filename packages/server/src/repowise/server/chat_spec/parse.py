@@ -325,19 +325,21 @@ def _parse_sort(options: Mapping[str, Any]) -> tuple[str, str] | None:
     return name, order
 
 
-def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
-    """A spec from chart options, checked for shape and repaired where the intent is plain."""
-    notes: list[str] = []
+def _resolve_x_parts(options: Mapping[str, Any]) -> tuple[str | None, tuple[str, ...]]:
     raw_x = options.get("x")
+    if not isinstance(raw_x, list):
+        return _name(options, "x"), ()
+    x_parts = _names(options, "x", _MAX_X_PARTS)
+    if len(x_parts) == 1:
+        return x_parts[0], ()
+    return _composite_key(x_parts), x_parts
+
+
+def _resolve_axes(
+    options: Mapping[str, Any],
+) -> tuple[str, str | None, tuple[str, ...], tuple[str, ...]]:
+    x, x_parts = _resolve_x_parts(options)
     group_by = _name(options, "group_by")
-    x_parts: tuple[str, ...] = ()
-    if isinstance(raw_x, list):
-        x_parts = _names(options, "x", _MAX_X_PARTS)
-        x = _composite_key(x_parts) if len(x_parts) > 1 else x_parts[0]
-        if len(x_parts) == 1:
-            x_parts = ()
-    else:
-        x = _name(options, "x")
     if x and group_by and x != group_by:
         raise SpecError("x and group_by name the same axis; pass one of them")
     x = x or group_by
@@ -345,6 +347,15 @@ def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
         raise SpecError("pass x: the field the chart runs along (a category or a date)")
 
     y = _names(options, "y", VIEW_LIMITS["chart_series"])
+    return x, group_by, x_parts, y
+
+
+def _resolve_aggregate(
+    options: Mapping[str, Any],
+    y: tuple[str, ...],
+    group_by: str | None,
+    notes: list[str],
+) -> tuple[str | None, tuple[str, ...]]:
     aggregate = _parse_aggregate(options, notes)
     if aggregate == "count" and y:
         notes.append(f"aggregate count counts rows, so y {list(y)} was dropped")
@@ -356,7 +367,15 @@ def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
         notes.append("group_by combines rows, so y is summed")
     if aggregate not in (None, "count") and not y:
         raise SpecError(f"aggregate {aggregate} needs y, the numeric field to {aggregate}")
+    return aggregate, y
 
+
+def _resolve_series(
+    options: Mapping[str, Any],
+    x: str,
+    y: tuple[str, ...],
+    notes: list[str],
+) -> str | None:
     series = _name(options, "series")
     if series and len(y) > 1:
         raise SpecError("with series, y takes one field, which series splits by value")
@@ -365,31 +384,45 @@ def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
         series = None
     if x in y:
         raise SpecError("x cannot also be a y field")
+    return series
 
+
+def _resolve_filters(options: Mapping[str, Any]) -> tuple[Filter, ...]:
     raw_filters = options.get("filter") or []
     if isinstance(raw_filters, Mapping):
         raw_filters = [raw_filters]
     if not isinstance(raw_filters, list) or len(raw_filters) > _MAX_FILTERS:
         raise SpecError(f"filter must be a list of at most {_MAX_FILTERS} {{field, op, value}}")
-    filters = tuple(_filter(raw, i) for i, raw in enumerate(raw_filters))
+    return tuple(_filter(raw, i) for i, raw in enumerate(raw_filters))
 
-    kind = _parse_kind(options, notes)
+
+def _parse_other(options: Mapping[str, Any], notes: list[str]) -> bool:
     other = options.get("other", False)
     flag = _flag(other)
     if flag is None:
         raise SpecError("other must be true or false")
     if flag is not other:
         notes.append(f"other {other!r} read as {str(flag).lower()}")
-    other = flag
+    return flag
 
-    top = options.get("top")
-    if top is not None:
-        whole = _whole_number(top)
-        if whole is None or whole < 1:
-            raise SpecError(f"top must be a whole number from 1 to {VIEW_LIMITS['chart_points']}")
-        if whole != top:
-            notes.append(f"top {top!r} read as {whole}")
-        top = whole
+
+def _parse_top_value(raw_top: Any, notes: list[str]) -> int | None:
+    if raw_top is None:
+        return None
+    whole = _whole_number(raw_top)
+    if whole is None or whole < 1:
+        raise SpecError(f"top must be a whole number from 1 to {VIEW_LIMITS['chart_points']}")
+    if whole != raw_top:
+        notes.append(f"top {raw_top!r} read as {whole}")
+    return whole
+
+
+def _clamp_top_limit(
+    top: int | None,
+    other: bool,
+    kind: str,
+    notes: list[str],
+) -> int | None:
     most = VIEW_LIMITS["chart_points"] - (1 if other else 0)
     if top is not None and top > most and kind != "table":
         notes.append(f"top {top} is past the {most} points a chart holds, so it shows {most}")
@@ -397,13 +430,54 @@ def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
     if other and top is None:
         top = _DONUT_KEEP if kind == "donut" else _DEFAULT_TOP
         notes.append(f"other needs top, so the largest {top} are kept and the rest go to Other")
-    if other and aggregate not in _ADDITIVE:
-        if aggregate is None:
-            aggregate = "sum"
-            notes.append("other adds up the rows past top, so y is summed")
-        else:
-            other = False
-            notes.append(f"other adds up the rest, and an {aggregate} does not add up, so no Other")
+    return top
+
+
+def _parse_top(
+    options: Mapping[str, Any],
+    other: bool,
+    kind: str,
+    notes: list[str],
+) -> int | None:
+    top = _parse_top_value(options.get("top"), notes)
+    return _clamp_top_limit(top, other, kind, notes)
+
+
+def _reconcile_other_aggregate(
+    other: bool,
+    aggregate: str | None,
+    notes: list[str],
+) -> tuple[bool, str | None]:
+    if not other or aggregate in _ADDITIVE:
+        return other, aggregate
+    if aggregate is None:
+        notes.append("other adds up the rows past top, so y is summed")
+        return True, "sum"
+    notes.append(f"other adds up the rest, and an {aggregate} does not add up, so no Other")
+    return False, aggregate
+
+
+def _resolve_top_and_other(
+    options: Mapping[str, Any],
+    kind: str,
+    aggregate: str | None,
+    notes: list[str],
+) -> tuple[int | None, bool, str | None]:
+    other = _parse_other(options, notes)
+    top = _parse_top(options, other, kind, notes)
+    other, aggregate = _reconcile_other_aggregate(other, aggregate, notes)
+    return top, other, aggregate
+
+
+def parse_spec(options: Mapping[str, Any]) -> ChartSpec:
+    """A spec from chart options, checked for shape and repaired where the intent is plain."""
+    notes: list[str] = []
+    x, group_by, x_parts, y = _resolve_axes(options)
+    aggregate, y = _resolve_aggregate(options, y, group_by, notes)
+    series = _resolve_series(options, x, y, notes)
+    filters = _resolve_filters(options)
+    kind = _parse_kind(options, notes)
+    top, other, aggregate = _resolve_top_and_other(options, kind, aggregate, notes)
 
     unweighted = isinstance(options.get("weight"), str) and options["weight"].lower() == "none"
     unweighted = unweighted or options.get("weight") is False

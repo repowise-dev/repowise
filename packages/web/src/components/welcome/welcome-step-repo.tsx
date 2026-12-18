@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { seriesColor } from "@repowise-dev/ui/shared/series";
-import type { HealthBand } from "@repowise-dev/types/health";
+import { formatScore, type HealthBand } from "@repowise-dev/types/health";
 import { reviewHref } from "@/lib/changes";
 import type { WelcomeLens } from "@/lib/welcome-moment";
 import {
@@ -98,7 +98,7 @@ function useLensText(repoId: string): (lens: WelcomeLens) => CardText {
       case "health":
         return {
           label: t("health.label"),
-          value: lens.score.toFixed(1),
+          value: formatScore(lens.score),
           unit: lens.band && (
             <span className="inline-flex items-center gap-1.5">
               <span aria-hidden className="size-1.5 rounded-full" style={{ background: BAND_DOT[lens.band] }} />
@@ -107,7 +107,7 @@ function useLensText(repoId: string): (lens: WelcomeLens) => CardText {
           ),
           caption:
             lens.worstPath && lens.worstScore != null
-              ? t.rich("health.caption", { path: lens.worstPath, score: lens.worstScore.toFixed(1), mono })
+              ? t.rich("health.caption", { path: lens.worstPath, score: formatScore(lens.worstScore), mono })
               : t("health.captionNone"),
           href: `${base}/code-health`,
           open: t("health.open"),

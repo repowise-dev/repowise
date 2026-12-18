@@ -221,3 +221,34 @@ async def test_scope_prune_removes_only_unreviewed_decisions(async_session):
     assert {row.title for row in await list_decisions(async_session, repo.id)} == {
         "Accepted history"
     }
+
+
+async def test_a_purged_record_hands_its_vector_id_to_the_run(async_session):
+    """The run drops the ``decision:`` vector of every record a purge deleted."""
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+
+    repo = await insert_repo(async_session)
+    await bulk_upsert_decisions(
+        async_session, repo.id, [_decision("Legacy comment", source="code_comment")]
+    )
+    purged = (await _only_row(async_session, repo.id)).id
+
+    await purge_proposed_decisions_by_source(async_session, repo.id, "code_comment")
+
+    assert await take_deleted_decision_vector_ids(async_session) == {f"decision:{purged}"}
+    # Consumed: a second read hands nothing over twice.
+    assert await take_deleted_decision_vector_ids(async_session) == set()
+
+
+async def test_a_purged_record_written_again_keeps_its_vector(async_session):
+    """A purge followed by a re-mine under the same id is not a deletion."""
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+
+    repo = await insert_repo(async_session)
+    mined = [_decision("Mined from history", source="git_archaeology")]
+    await bulk_upsert_decisions(async_session, repo.id, mined)
+
+    await purge_proposed_decisions_by_source(async_session, repo.id, "git_archaeology")
+    await bulk_upsert_decisions(async_session, repo.id, mined)
+
+    assert await take_deleted_decision_vector_ids(async_session) == set()

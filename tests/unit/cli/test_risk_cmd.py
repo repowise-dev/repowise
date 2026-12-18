@@ -159,6 +159,10 @@ def test_gate_passes_at_or_below_the_percentile_and_fails_above(tmp_path: Path) 
 
     failed = _gate(repo, "HEAD", "--fail-above-percentile", "0", "--format", "json")
     assert failed.exit_code == 1, failed.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(failed.exception, IntendedExit) and failed.exception.status == "check_failed"
     assert json.loads(failed.stdout)["gate"]["status"] == "fail"
 
 
@@ -321,6 +325,15 @@ def test_target_mode_refuses_ci_formats_and_the_gate(tmp_path: Path) -> None:
     assert "gates a change" in gate.output
 
 
+def test_digits_naming_no_changelist_or_commit_are_refused(tmp_path: Path) -> None:
+    repo = _ranked_repo(tmp_path)
+    machine = _gate(repo, "7777777", "--format", "json")
+    assert machine.exit_code == 2, machine.output
+    payload = json.loads(machine.stdout)
+    assert payload["error"] == "change_unreadable"
+    assert "changelist 7777777" in machine.stdout
+
+
 def test_an_unknown_ref_reports_gits_message_not_the_exception(tmp_path: Path) -> None:
     repo = _ranked_repo(tmp_path)
 
@@ -358,3 +371,26 @@ def test_fix_counts_print_their_window() -> None:
     out = cap.get()
     assert "4 bug fix(es) in 6 months, last 2 day(s) ago" in out
     assert "Fixes (6 months)" in out
+
+
+def test_risk_two_dot_range_scores_the_branch_once_main_moved(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q", "-b", "main"], repo)
+    _commit(repo, {"app.py": "def run():\n    return 1\n"}, "init")
+    _git(["switch", "-qc", "feat"], repo)
+    _commit(repo, {"feature.py": "def feature():\n    return 2\n"}, "add feature")
+    _git(["switch", "-q", "main"], repo)
+    _commit(repo, {"app.py": "def run():\n    return 1\n\ndef stop():\n    return 0\n"}, "m1")
+    _commit(repo, {"billing.py": "def charge():\n    return 3\n"}, "m2")
+
+    result = CliRunner().invoke(
+        risk_command,
+        ["main..feat", "--path", str(repo), "--baseline", "0", "--format", "json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    # The note goes to stderr, which this click's runner mixes into the output.
+    note, _, body = result.output.partition("{")
+    assert "main..feat was read as main...feat" in " ".join(note.split())
+    assert json.loads("{" + body)["features"]["nf"] == 1

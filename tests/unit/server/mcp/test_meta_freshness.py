@@ -139,7 +139,9 @@ def test_no_targets_with_zero_changed_files_does_not_warn(tmp_path, monkeypatch)
     _prime(tmp_path, frozenset())
     out = _meta.freshness_from_repo(_repo(tmp_path), targets=None)
     assert "stale_warning" not in out
-    assert out.get("index_behind") is True
+    # The index holds what HEAD holds, so it is not behind either: counting it
+    # would report lag no update can clear.
+    assert out.get("index_behind") is False
     assert out.get("live_head") == _LIVE[:12]
 
 
@@ -187,7 +189,7 @@ def test_empty_commit_over_real_git_is_not_stale(tmp_path):
     repo = types.SimpleNamespace(updated_at=None, local_path=str(tmp_path), head_commit=indexed)
     out = _meta.freshness_from_repo(repo, targets=None)
     assert "stale_warning" not in out
-    assert out.get("index_behind") is True
+    assert out.get("index_behind") is False
 
 
 def test_git_diff_failure_names_no_served_file(tmp_path, monkeypatch):

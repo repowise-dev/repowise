@@ -119,9 +119,9 @@ def planned_global_entry(
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
-    # A kept entry only ever gets its command refreshed: its args (extra flags
-    # such as --tools) are the user's.
-    refreshed = {**stored, "command": command}
+    # A kept entry only ever gets its command and description refreshed: its
+    # args (extra flags such as --tools) are the user's.
+    refreshed = {**stored, "command": command, "description": fresh["description"]}
     current = _entry_repo_target(stored)
     if current is None:
         # Ours with no path follows the launch dir already; a hand-shaped
@@ -233,9 +233,14 @@ def claude_code_plugin_installed(repo_path: Path | None = None) -> bool:
 
     It ships its own path-less ``repowise`` MCP server. With *repo_path*, a
     plugin installed for another project does not count.
+    ``REPOWISE_CLAUDE_PLUGIN_INSTALLED`` declares a plugin the manifest does
+    not list, such as one the Claude desktop app loads from the account.
     """
     from repowise.cli.agent_targets.targets.claude_code import _plugin_installs
 
+    declared = os.environ.get("REPOWISE_CLAUDE_PLUGIN_INSTALLED", "").strip().lower()
+    if declared not in ("", "0", "false", "no"):
+        return True
     return bool(_plugin_installs(repo_path))
 
 
@@ -407,6 +412,7 @@ _LEGACY_AUGMENT_MATCHERS = (
 # is excluded on purpose: the block usually survives compaction in the summary,
 # and re-emitting it there would double it up.
 _SESSION_START_MATCHER = "startup|resume|clear"
+_SUBAGENT_START_MATCHER = ".*"
 
 #: Hook commands run through a shell, so absence of the console script is a
 #: ``command not found`` on *every* matched tool call — non-blocking, but
@@ -462,6 +468,15 @@ _CAPTURE_HOOK_COMMAND = (
     'printf "%s" "$input" | repowise-augment; fi;; esac'
 )
 
+#: The Stop entry: the opt-in ask, after real work, to record a decision
+#: (``decisions.stop_prompt``). Installed with the other hooks and silent until
+#: a repository turns the switch on; ``--decision-stop`` routes it past the
+#: augment package, so a stop in a repository without the switch pays one
+#: config read. No matcher: Stop has no tool to match.
+_STOP_HOOK_COMMAND = (
+    "if command -v repowise-augment >/dev/null 2>&1; then exec repowise-augment --decision-stop; fi"
+)
+
 _AUGMENT = "repowise-augment"
 _REWRITE = "repowise-rewrite"
 
@@ -479,6 +494,11 @@ def _capture_hook_command() -> str:
 
 def _rewrite_hook_command() -> str:
     return hook_shell_command(_REWRITE)
+
+
+def _stop_hook_command() -> str:
+    """:data:`_STOP_HOOK_COMMAND`, pinned to the running install when it can be."""
+    return hook_shell_command(_AUGMENT, "exec {} --decision-stop")
 
 
 #: The gate releases before :data:`_CAPTURE_GATE` wrote: ``git commit`` alone.
@@ -506,8 +526,8 @@ _BARE_COMMANDS = ("repowise augment", _AUGMENT, _REWRITE)
 def _current_command(cmd: str) -> str | None:
     """The command this release writes in place of *cmd*, or None if *cmd* is not ours.
 
-    Only the plain augment, capture and rewrite commands qualify: the coverage
-    and health-gate commands carry a flag and are written elsewhere.
+    Only the plain augment, capture, rewrite and Stop commands qualify: the
+    coverage and health-gate commands carry a flag and are written elsewhere.
     """
     if cmd in ("repowise augment", _AUGMENT) or cmd.endswith(f"exec {_AUGMENT}; fi"):
         return None if " --" in cmd else _augment_hook_command()
@@ -515,6 +535,8 @@ def _current_command(cmd: str) -> str | None:
         return _rewrite_hook_command()
     if cmd.endswith(f"| {_AUGMENT}; fi;; esac"):
         return _capture_hook_command()
+    if cmd.endswith(f"exec {_AUGMENT} --decision-stop; fi"):
+        return _stop_hook_command()
     return None
 
 
@@ -562,7 +584,14 @@ def _refresh_hook_commands(hooks: dict, *, repin: bool) -> bool:
 #: Where :func:`claude_code_hook_commands` says a user-level hook lives. Only
 #: these commands carry a pinned path that ``repowise agents refresh`` rewrites.
 CLAUDE_SETTINGS_LABEL = "~/.claude/settings.json"
-_PLUGIN_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure")
+_PLUGIN_EVENTS = (
+    "SessionStart",
+    "SubagentStart",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+)
 
 
 def claude_code_hook_commands(repo_path: Path | None = None) -> list[tuple[str, str]]:
@@ -787,6 +816,10 @@ def _session_start_entry() -> dict:
     }
 
 
+def _subagent_start_entry() -> dict:
+    return {**_session_start_entry(), "matcher": _SUBAGENT_START_MATCHER}
+
+
 def _backfill_event(hooks: dict, event: str, entry_factory) -> bool:
     """Add this event's augment entry if the install predates it.
 
@@ -802,6 +835,15 @@ def _backfill_event(hooks: dict, event: str, entry_factory) -> bool:
         existing.append(entry_factory())
         return True
     return False
+
+
+def _stop_entry() -> dict:
+    return {"hooks": [{"type": "command", "command": _stop_hook_command(), "timeout": 10}]}
+
+
+def _plugin_ships_stop_hook() -> bool:
+    """Whether an enabled repowise plugin already carries the Stop entry."""
+    return any(_has_repowise_hook(entries) for _, entries in _plugin_hook_entries("Stop"))
 
 
 def _failure_entry() -> dict:
@@ -993,8 +1035,10 @@ def install_claude_code_hooks() -> Path | None:
     Read-intelligence notices, and a shell entry asks for a decision after a
     commit and checks freshness after a commit, pull, merge, rebase or
     cherry-pick; SessionStart injects the live index-freshness
-    context block; PostToolUseFailure carries the wrong-path rescue. Existing
-    user hooks are preserved.
+    context block; SubagentStart gives each subagent the steer;
+    PostToolUseFailure carries the wrong-path rescue; Stop
+    carries the opt-in decision ask, silent unless a repository turns on
+    ``decisions.stop_prompt``. Existing user hooks are preserved.
     """
     settings_path = _claude_code_settings_path()
 
@@ -1035,12 +1079,16 @@ def install_claude_code_hooks() -> Path | None:
             post_hooks.append(post_hook_entry)
 
         # SessionStart: live index-freshness context at session start.
+        # SubagentStart: deferred steer context for subagents.
         # PostToolUseFailure: the wrong-path rescue.
-        # Both go through the same helper as the self-heal, which leaves a
+        # All three go through the same helper as the self-heal, which leaves a
         # hand-written non-list value alone instead of iterating it into an
         # AttributeError the OSError handler below would not catch.
         _backfill_event(hooks, "SessionStart", _session_start_entry)
+        _backfill_event(hooks, "SubagentStart", _subagent_start_entry)
         _backfill_event(hooks, "PostToolUseFailure", _failure_entry)
+        if not _plugin_ships_stop_hook():
+            _backfill_event(hooks, "Stop", _stop_entry)
         # The capture prompt ships on, so its shell entry is part of the
         # install, unless the plugin already runs the same one.
         _sync_capture_entry(post_hooks, not _plugin_ships_capture_hook())
@@ -1195,7 +1243,6 @@ def uninstall_claude_code_distill_allow_rules() -> bool:
     return _write_settings(settings_path, existing)
 
 
-
 def _migrate_legacy_rewrite_matcher(hook_list: list) -> bool:
     """Widen legacy rewrite-hook matchers in place (``Bash`` → current)."""
     changed = False
@@ -1249,9 +1296,9 @@ def uninstall_claude_code_augment_hooks() -> bool:
     The sibling of :func:`uninstall_claude_code_rewrite_hook`, and deliberately
     a separate function: the rewrite hook is one opt-in entry under one event,
     while the augment hooks are installed across ``SessionStart``,
-    ``PostToolUse`` and ``PostToolUseFailure``. Sweeping every event with the
-    same predicate is what keeps a future fourth event from being missed here
-    while ``install_claude_code_hooks`` grows one.
+    ``SubagentStart``, ``PostToolUse``, ``PostToolUseFailure`` and ``Stop``.
+    Sweeping every event with the same predicate is what keeps a future event
+    from being missed here while ``install_claude_code_hooks`` grows one.
 
     Prunes as it goes, in the same order the file nests: our command out of an
     entry, an entry we emptied out of its event, an event we emptied out of
@@ -1301,7 +1348,9 @@ def uninstall_claude_code_mcp_entry() -> bool:
     from repowise.cli.agent_targets.types import FileAction
 
     try:
-        action = remove_json_object_member(_claude_code_user_config_path(), "mcpServers", "repowise")
+        action = remove_json_object_member(
+            _claude_code_user_config_path(), "mcpServers", "repowise"
+        )
     except (OSError, click.ClickException):
         return False
     return action is FileAction.REMOVED
@@ -1590,9 +1639,7 @@ def _strip_hooks(hook_list: list, predicate) -> bool:
 
 def _has_repowise_hook(hook_list: list) -> bool:
     """Check if a repowise hook is already registered, current or legacy."""
-    return any(
-        any(_is_repowise_hook(hook) for hook in _hooks_of(entry)) for entry in hook_list
-    )
+    return any(any(_is_repowise_hook(hook) for hook in _hooks_of(entry)) for entry in hook_list)
 
 
 def _is_repowise_hook(hook: dict) -> bool:
@@ -1669,7 +1716,11 @@ def migrate_claude_code_hooks() -> bool:
     if isinstance(post, list) and _has_repowise_hook(post):
         if _backfill_event(hooks, "SessionStart", _session_start_entry):
             changed = True
+        if _backfill_event(hooks, "SubagentStart", _subagent_start_entry):
+            changed = True
         if _backfill_event(hooks, "PostToolUseFailure", _failure_entry):
+            changed = True
+        if not _plugin_ships_stop_hook() and _backfill_event(hooks, "Stop", _stop_entry):
             changed = True
         # The capture prompt ships on: add its shell entry, or refresh one an
         # older release wrote, unless the plugin already runs it.

@@ -18,19 +18,21 @@ import {
   GLOBAL_NAV,
   WORKSPACE_NAV,
   repoNavGroups,
-  isNavItemActive,
+  isSidebarItemActive,
   type NavItem,
 } from "./nav-items";
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
 import { Separator } from "@repowise-dev/ui/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@repowise-dev/ui/ui/tooltip";
 import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
+import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
 import { VersionFooter } from "./version-footer";
 import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
+import { useSidebarCollapsed } from "./use-sidebar-collapsed";
 import {
   SetupProgressMark,
   SetupRingBadge,
@@ -79,7 +81,9 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, toggleCollapsed] = useSidebarCollapsed();
+  // Read here, not only in the Setup row: its page decides which row is marked.
+  const setup = useSetupEntry(repos, derivedActiveRepoId);
 
   // Workspace group: collapsed unless the user is on a workspace route, so
   // the (more used) per-repo navigation leads. Tracks route changes in both
@@ -129,12 +133,13 @@ export function Sidebar({
           </span>
         )}
         <button
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={toggleCollapsed}
           className={cn(
             "shrink-0 rounded-md p-2.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors",
             !isIconOnly && "ml-auto",
           )}
           aria-label={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
+          title={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
           aria-expanded={!isIconOnly}
           aria-controls="sidebar-nav"
         >
@@ -156,17 +161,12 @@ export function Sidebar({
               <SidebarNavItem
                 key={item.href}
                 item={item}
-                isActive={isNavItemActive(item, pathname)}
+                isActive={isSidebarItemActive(item, pathname, setup.href)}
                 size="sm"
                 iconOnly={isIconOnly}
               />
             ))}
-            <SidebarSetupItem
-              repos={repos}
-              activeRepoId={derivedActiveRepoId}
-              pathname={pathname}
-              iconOnly={isIconOnly}
-            />
+            <SidebarSetupItem setup={setup} pathname={pathname} iconOnly={isIconOnly} />
             <SidebarSearchButton iconOnly={isIconOnly} />
           </nav>
 
@@ -281,20 +281,21 @@ export function Sidebar({
                         key={repo.id}
                         href={indexHref}
                         className={cn(ROW, ROW_L1, "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)]")}
-                        title={
+                        title={`${repo.workspace_alias ?? repo.name}\n${
                           isMissing
                             ? ts("titleDirectoryMissing")
                             : isSynthetic
                               ? ts("titleNotIndexedSynthetic")
                               : ts("titleNotIndexedRepo")
-                        }
+                        }`}
                       >
                         <RowGlyph>
                           <Circle className="h-2 w-2 stroke-current" />
                         </RowGlyph>
-                        <span className="min-w-0 flex-1 truncate text-left">
-                          {repo.workspace_alias ?? repo.name}
-                        </span>
+                        <MiddleTruncate
+                          text={repo.workspace_alias ?? repo.name}
+                          className="flex-1 text-left"
+                        />
                         <span className="shrink-0 rounded-full bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]">
                           {isMissing ? ts("pillMissing") : ts("pillIndex")}
                         </span>
@@ -327,7 +328,7 @@ export function Sidebar({
                                 <SidebarNavItem
                                   key={item.href}
                                   item={item}
-                                  isActive={isNavItemActive(item, pathname)}
+                                  isActive={isSidebarItemActive(item, pathname, setup.href)}
                                   iconOnly
                                 />
                               ))}
@@ -358,8 +359,9 @@ export function Sidebar({
                         onClick={() => toggleRepo(repo.id)}
                         aria-expanded={isExpanded}
                         aria-controls={`sidebar-repo-${repo.id}`}
-                        // The name still truncates at ~24 characters, so the
-                        // title carries the rest.
+                        // A long name is cut in the middle so the suffix that
+                        // tells similar repos apart stays visible; the title
+                        // carries the whole name.
                         title={repo.name}
                         className={cn(ROW, ROW_L1, isActive ? NAV_ROW_ACTIVE : NAV_ROW_IDLE)}
                       >
@@ -373,9 +375,7 @@ export function Sidebar({
                             )}
                           />
                         </RowGlyph>
-                        <span className="min-w-0 flex-1 truncate text-left">
-                          {repo.name}
-                        </span>
+                        <MiddleTruncate text={repo.name} className="flex-1 text-left" />
                         {/* Narrower than the leading slot on purpose: this is
                             a disclosure affordance, not a peer of the icon
                             column, and every px here is a px off the name. */}
@@ -391,8 +391,12 @@ export function Sidebar({
                             groups={navGroups}
                             pathname={pathname}
                             idPrefix={`sidebar-repo-${repo.id}`}
-                            renderItem={(item, active) => (
-                              <SidebarNavItem item={item} isActive={active} size="sm" />
+                            renderItem={(item) => (
+                              <SidebarNavItem
+                                item={item}
+                                isActive={isSidebarItemActive(item, pathname, setup.href)}
+                                size="sm"
+                              />
                             )}
                           />
                         </div>
@@ -531,17 +535,14 @@ function RowGlyph({ children }: { children: React.ReactNode }) {
  * indexed repo active, and carries that repo's progress.
  */
 function SidebarSetupItem({
-  repos,
-  activeRepoId,
+  setup: { href, progress },
   pathname,
   iconOnly,
 }: {
-  repos: RepoResponse[];
-  activeRepoId: string | undefined;
+  setup: ReturnType<typeof useSetupEntry>;
   pathname: string;
   iconOnly: boolean;
 }) {
-  const { href, progress } = useSetupEntry(repos, activeRepoId);
   const text = useSetupProgressText(progress);
   return (
     <SidebarNavItem

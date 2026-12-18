@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.tsconfig_resolver import TsconfigResolver
 
 # ---------------------------------------------------------------------------
@@ -560,6 +562,55 @@ class TestMtsCtsAliasResolution:
         assert result == "src/pkg/index.mts"
 
 
+class TestAliasWithEmittedExtension:
+    """An alias written with the emitted extension names the source: ``@/x.js`` is ``x.ts``."""
+
+    @pytest.mark.parametrize(
+        ("files", "specifier", "expected"),
+        [
+            ({"src/store.ts"}, "@/store.js", "src/store.ts"),
+            ({"src/panel.tsx"}, "@/panel.js", "src/panel.tsx"),
+            ({"src/module.mts"}, "@/module.mjs", "src/module.mts"),
+            ({"src/both.js", "src/both.ts"}, "@/both.js", "src/both.js"),
+            ({"src/util.tsx"}, "@/util.mjs", None),
+            ({"src/util.mts"}, "@/util.js", None),
+            ({"src/panel.ts"}, "@/panel.jsx", "src/panel.ts"),
+            ({"src/icons/close.tsx"}, "@/icons/close.svg", None),
+        ],
+        ids=[
+            "js-to-ts",
+            "js-to-tsx",
+            "mjs-to-mts",
+            "written-js-wins",
+            "mjs-not-tsx",
+            "js-not-mts",
+            "jsx-to-ts",
+            "svg-not-tsx",
+        ],
+    )
+    def test_resolves_source_of_emitted_extension(
+        self, tmp_path: Path, files: set[str], specifier: str, expected: str | None
+    ) -> None:
+        resolver = _make_resolver(
+            tmp_path,
+            configs={
+                "tsconfig.json": {
+                    "compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/*"]}}
+                }
+            },
+            path_set=files,
+        )
+        assert resolver.resolve(specifier, _importer(tmp_path, "src/app.ts")) == expected
+
+    def test_package_name_with_dot_is_no_source_file(self, tmp_path: Path) -> None:
+        resolver = _make_resolver(
+            tmp_path,
+            configs={"tsconfig.json": {"compilerOptions": {"baseUrl": "src"}}},
+            path_set={"src/socket.ts"},
+        )
+        assert resolver.resolve("socket.io-client", _importer(tmp_path, "src/app.ts")) is None
+
+
 # ---------------------------------------------------------------------------
 # Commented tsconfig.json (JSONC) support
 # ---------------------------------------------------------------------------
@@ -758,3 +809,73 @@ class TestProjectReferences:
         assert (
             resolver.resolve("lib/util", _importer(tmp_path, "scripts/build.ts")) == "lib/util.ts"
         )
+
+    def test_shared_project_references_memoize_reads_and_preserve_precedence(
+        self, tmp_path: Path
+    ) -> None:
+        """Diamond DAG project references must stay linear in distinct configs."""
+
+        class _CountingResolver(TsconfigResolver):
+            def __init__(self, repo_path: Path, path_set: set[str]) -> None:
+                self.reads = 0
+                super().__init__(repo_path=repo_path, path_set=path_set)
+
+            def _read_config(self, config_path: Path) -> dict | None:
+                self.reads += 1
+                return super()._read_config(config_path)
+
+        configs: dict[str, dict] = {
+            "tsconfig.json": {
+                "files": [],
+                "references": [{"path": "./a0.json"}, {"path": "./b0.json"}],
+            }
+        }
+        levels = 8
+        for i in range(levels):
+            targets = [f"a{i + 1}", f"b{i + 1}"] if i + 1 < levels else ["first", "second"]
+            refs = [{"path": f"./{t}.json"} for t in targets]
+            configs[f"a{i}.json"] = {"files": [], "references": refs}
+            configs[f"b{i}.json"] = {"files": [], "references": refs}
+        for name in ("first", "second"):
+            configs[f"{name}.json"] = {
+                "files": ["src/main.ts"],
+                "compilerOptions": {"baseUrl": ".", "paths": {"@target": [f"src/{name}"]}},
+            }
+
+        for rel_path, data in configs.items():
+            _write_json(tmp_path / rel_path, data)
+
+        resolver = _CountingResolver(
+            repo_path=tmp_path,
+            path_set={"src/main.ts", "src/first.ts", "src/second.ts"},
+        )
+        owners = resolver._config_projects[(tmp_path / "tsconfig.json").resolve()]
+        assert len(owners) == 2
+        assert resolver.resolve("@target", _importer(tmp_path, "src/main.ts")) == "src/first.ts"
+        # 19 distinct configs -> linear reads instead of 2^8 exponential expansion.
+        assert resolver.reads <= len(configs) * 3
+
+    def test_cyclic_project_references_preserve_cycle_handling(self, tmp_path: Path) -> None:
+        """Mutual project references must terminate and keep resolving distinct owners."""
+        resolver = _make_resolver(
+            tmp_path,
+            configs={
+                "tsconfig.json": {
+                    "files": [],
+                    "references": [{"path": "./pkg_a.json"}, {"path": "./pkg_b.json"}],
+                },
+                "pkg_a.json": {
+                    "files": ["a/index.ts"],
+                    "compilerOptions": {"paths": {"@alias": ["./a/target.ts"]}},
+                    "references": [{"path": "./pkg_b.json"}],
+                },
+                "pkg_b.json": {
+                    "files": ["b/index.ts"],
+                    "compilerOptions": {"paths": {"@alias": ["./b/target.ts"]}},
+                    "references": [{"path": "./pkg_a.json"}],
+                },
+            },
+            path_set={"a/index.ts", "a/target.ts", "b/index.ts", "b/target.ts"},
+        )
+        assert resolver.resolve("@alias", _importer(tmp_path, "a/index.ts")) == "a/target.ts"
+        assert resolver.resolve("@alias", _importer(tmp_path, "b/index.ts")) == "b/target.ts"

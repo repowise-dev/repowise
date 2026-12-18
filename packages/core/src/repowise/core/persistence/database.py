@@ -34,7 +34,10 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
 
-from . import read_snapshots  # noqa: F401  (a write to a view's input drops the stored view)
+from . import (
+    finding_status,
+    read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
+)
 from .models import Base
 
 log = structlog.get_logger(__name__)
@@ -162,6 +165,8 @@ def _make_pragma_listener(busy_timeout_ms: int):
 __all__ = [
     "AsyncEngine",
     "AsyncSession",
+    "ReadOnlyStoreError",
+    "SchemaBehindError",
     "async_sessionmaker",
     "create_engine",
     "create_session_factory",
@@ -170,6 +175,8 @@ __all__ = [
     "get_repo_db_path",
     "get_session",
     "init_db",
+    "is_read_only",
+    "read_only_url",
     "refresh_planner_stats",
     "resolve_db_url",
     "schema_behind",
@@ -179,7 +186,10 @@ DB_FILENAME = "wiki.db"
 REPOWISE_DIRNAME = ".repowise"
 #: Index summary beside the DB: last synced commit, config fingerprint, versions.
 STATE_FILENAME = "state.json"
-#: Repo-local vector store directory.
+#: Repo-local vector store directory (see ``vector_store.numpy_store``).
+VECTORS_DIRNAME = "vectors"
+#: Where repowise before 0.63 kept its LanceDB store. Never read: an index with
+#: only this store is told to run ``repowise reindex``, and doctor removes it.
 LANCEDB_DIRNAME = "lancedb"
 #: Sealed copies of the MCP server's per-index caches, one file per repo and cache.
 MCP_CACHE_DIRNAME = "mcp_cache"
@@ -266,6 +276,43 @@ def has_db_store(repo_path: str | Path | None = None) -> bool:
     if repo_path is None:
         return False
     return (Path(repo_path) / ".repowise" / "wiki.db").is_file()
+
+
+class SchemaBehindError(RuntimeError):
+    """A store an older repowise wrote, opened where it cannot be reconciled.
+
+    :func:`init_db` back-fills such a store in place; a read-only open cannot,
+    and every answer read from it would be missing what it lacks.
+    """
+
+    code = "schema_behind"
+
+
+class ReadOnlyStoreError(RuntimeError):
+    """``FullTextSearch.ensure_index`` was called on a store opened read-only.
+
+    ``init_db`` keeps its own contract there: a store already on the current
+    schema opens without a write, anything else fails on the write itself.
+    """
+
+    code = "read_only_store"
+
+
+def read_only_url(db_path: str | Path) -> str:
+    """The URL that opens the SQLite store at *db_path* read-only and immutable.
+
+    ``mode=ro`` makes every write raise "attempt to write a readonly
+    database". ``immutable=1`` tells SQLite the file cannot change while it is
+    open, so it takes no locks and never reads a ``-wal`` file: a store in WAL
+    mode must be checkpointed before it is served this way (see
+    :func:`repowise.core.workspace.registry.publishable`).
+    """
+    return f"sqlite+aiosqlite:///{Path(db_path).resolve().as_uri()}?mode=ro&immutable=1&uri=true"
+
+
+def is_read_only(engine: AsyncEngine) -> bool:
+    """Whether *engine* was opened read-only (``mode=ro``), as by :func:`read_only_url`."""
+    return engine.dialect.name == "sqlite" and engine.url.query.get("mode") == "ro"
 
 
 def _postgres_positive_int(env_name: str, default: int) -> int:
@@ -386,6 +433,9 @@ def create_engine(
         # listen on the sync engine that backs the AsyncEngine.
         timeout = busy_timeout_ms if busy_timeout_ms is not None else _SQLITE_BUSY_TIMEOUT_MS
         event.listen(engine.sync_engine, "connect", _make_pragma_listener(timeout))
+        # A host's finding statuses (``finding_status.status_overlay``), laid
+        # over each connection checked out inside the overlay's block.
+        event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
     return engine
 
 

@@ -3,10 +3,14 @@
 import { useState } from "react";
 import useSWR from "swr";
 import type {
+  BenchmarkRun,
+  ErrorsResponse,
   EvidenceRunSummary,
   EvidenceRunsResponse,
   MeasuredResponse,
   MeasuredRun,
+  RouteRun,
+  StatementRun,
   SuiteCostResponse,
 } from "@repowise-dev/types/runtime-evidence";
 
@@ -77,6 +81,23 @@ export function useEvidenceTests(adapter: PerformanceViewAdapter, enabled: boole
   );
 }
 
+/** Error groups one read lists: the server's default page. */
+export const ERROR_GROUPS_READ = 50;
+
+/**
+ * Each production error workload's newest run and its groups, most users
+ * first. Read on its own: error runs are stored apart from profiles, so a
+ * repository may hold them with no other runtime evidence.
+ */
+export function useErrorGroups(adapter: PerformanceViewAdapter) {
+  const load = adapter.getErrorGroups;
+  return useSWR<ErrorsResponse>(
+    load ? `evidence-errors:${adapter.cacheKey}` : null,
+    () => load!({ limit: ERROR_GROUPS_READ }),
+    QUIET,
+  );
+}
+
 export interface RuntimeEvidenceView {
   overview: MeasuredResponse | undefined;
   /** Runs in a workload class that may lead, newest first. */
@@ -88,12 +109,28 @@ export interface RuntimeEvidenceView {
   testRun: MeasuredRun | null;
   /** Ranked functions in that run, when it is the only one; else 0. */
   testsTotal: number;
+  /** Each workload's newest benchmark run, listed apart: a benchmark never ranks. */
+  benchmarkRuns: BenchmarkRun[];
+  /**
+   * Each production statement workload's newest window that names a function,
+   * listed apart: statement rows never lead or reorder the queue.
+   */
+  statementRuns: StatementRun[];
+  /** The same for production route windows: the handlers that served them. */
+  routeRuns: RouteRun[];
   /** Every stored run, newest first, once read; empty when the read failed. */
   runs: EvidenceRunSummary[] | undefined;
   /** The commit the index is at, as the runs route names it. */
   referenceCommit: string | null;
   /** Stored test timings: the slowest tests and the test time per file. */
   tests: TestsView | null;
+  /**
+   * Stored production error groups; null until read, when none is stored, or
+   * when the read failed, so a page without error runs renders as before.
+   */
+  errors: ErrorsResponse | null;
+  /** The errors read answered that no error run is stored: not loading, not failed. */
+  noErrorRuns: boolean;
 }
 
 export interface TestsView {
@@ -109,10 +146,10 @@ export interface TestsView {
 }
 
 /**
- * Which workload the tab opens on: real work before a benchmark of a piece
- * of it, newest first within a class (the server's order).
+ * Which workload the tab opens on: production before a load test before an
+ * entry point, newest first within a class (the server's order).
  */
-const OPENS_ON = ["production", "load_test", "entry_point", "benchmark"];
+const OPENS_ON = ["production", "load_test", "entry_point"];
 const opensOn = (runs: MeasuredRun[]) =>
   [...runs].sort(
     (a, b) => OPENS_ON.indexOf(a.workload_class) - OPENS_ON.indexOf(b.workload_class),
@@ -121,6 +158,7 @@ const opensOn = (runs: MeasuredRun[]) =>
 /** The tab's runtime evidence: what was read and which workload is picked. */
 export function useRuntimeEvidenceView(adapter: PerformanceViewAdapter): RuntimeEvidenceView {
   const { data: overview } = useMeasuredOverview(adapter);
+  const { data: errors } = useErrorGroups(adapter);
   const [picked, setPicked] = useState<string | null>(null);
   const leads = overview?.measured?.runs ?? [];
   const tests = overview?.measured_in_tests;
@@ -147,12 +185,15 @@ export function useRuntimeEvidenceView(adapter: PerformanceViewAdapter): Runtime
     pick: setPicked,
     testRun: tests?.runs[0] ?? null,
     testsTotal: tests && tests.runs.length === 1 ? tests.total : 0,
+    benchmarkRuns: overview?.benchmarks?.runs ?? [],
+    statementRuns: overview?.statements?.runs ?? [],
+    routeRuns: overview?.routes?.runs ?? [],
     // A failed read, or a host that cannot list runs, is no runs, so the
     // notices fall back to the status alone.
     runs: runs?.runs ?? (runsError || !adapter.listEvidenceRuns ? [] : undefined),
     referenceCommit: runs?.reference_commit ?? null,
     tests:
-      suite?.status === "measured" && (suite.slow_tests.length > 0 || (suite.file_costs?.files.length ?? 0) > 0)
+      suite?.status === "measured" && suite.slow_tests.length > 0
         ? {
             suite,
             limit: testsLimit,
@@ -161,5 +202,7 @@ export function useRuntimeEvidenceView(adapter: PerformanceViewAdapter): Runtime
             failed: Boolean(suiteError),
           }
         : null,
+    errors: errors?.status === "stored" ? errors : null,
+    noErrorRuns: errors?.status === "no_error_runs",
   };
 }

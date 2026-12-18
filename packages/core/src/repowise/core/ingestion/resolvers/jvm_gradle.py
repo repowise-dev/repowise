@@ -51,6 +51,9 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 # Double-quoted items of a ``srcDirs(...)`` list.
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
+_PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
+# A line comment, not the ``//`` of a repository's URL.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
     r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
 )
@@ -71,10 +74,17 @@ _ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*([^)]+)\s*\)")
 _PLUGINS_BLOCK_RE = re.compile(r"plugins\s*\{([^}]+)\}", re.DOTALL)
 _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
-    r"^\s*(application|java-library|maven-publish|java)\s*$", re.MULTILINE
+    r"^\s*(application|java-library|maven-publish|java|war|ear)\s*$", re.MULTILINE
 )
 _GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# One plugin entry ending in ``apply false``, with its optional ``version``.
+_APPLY_FALSE_RE = re.compile(
+    r"""(?:\bid\s*\(?\s*["'][^"']+["']\s*\)?|\balias\s*\([^)]*\)|`[^`]+`)"""
+    r"""(?:\s*version\s*\(?\s*["'][^"']*["']\s*\)?)?\s*apply\s*\(?\s*false\s*\)?"""
+)
+# ``pluginManager.apply("x")`` / ``plugins.apply("x")``.
+_PLUGIN_MANAGER_APPLY_RE = re.compile(r"""\b(?:pluginManager|plugins)\s*\.\s*apply\s*\(\s*["']([^"']+)["']\s*\)""")
 _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 _ROOT_PROJECT_NAME_RE = re.compile(r'rootProject\s*\.\s*name\s*=\s*"([^"]+)"')
 # A quoted fully-qualified class name: lowercase package segments, then a
@@ -194,6 +204,21 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
 def included_builds(settings_text: str) -> list[str]:
     """The directories a settings script composes in with ``includeBuild``, as written."""
     return [match.group(2) for match in _INCLUDE_BUILD_RE.finditer(settings_text)]
+
+
+def plugin_builds(settings_text: str) -> list[str]:
+    """The :func:`included_builds` a settings script composes in only for their
+    Gradle plugins: those inside ``pluginManagement { }``."""
+    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    opening = _PLUGIN_MANAGEMENT_RE.search(text)
+    if opening is None:
+        return []
+    depth = 1
+    for brace in re.finditer(r"[{}]", text[opening.end() :]):
+        depth += 1 if brace.group() == "{" else -1
+        if depth == 0:
+            return included_builds(text[opening.end() :][: brace.start()])
+    return []
 
 
 def _module_dir(repo_path: Path, module_name: str, overrides: dict[str, str]) -> Path:
@@ -593,7 +618,7 @@ def _source_roots_for_module(module_dir: Path) -> list[str]:
 
 def detect_gradle_plugins(module_dir: Path) -> frozenset[str]:
     """Extract plugin IDs from build.gradle(.kts)."""
-    plugins: list[str] = []
+    plugins: set[str] = set()
     for build_name in ("build.gradle.kts", "build.gradle"):
         build = module_dir / build_name
         if not build.is_file():
@@ -602,25 +627,39 @@ def detect_gradle_plugins(module_dir: Path) -> frozenset[str]:
             text = build.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             continue
-        clean_text = _GRADLE_BLOCK_COMMENT_RE.sub(
-            lambda m: "\n" * m.group(0).count("\n"), text
-        )
-        clean_text = _GRADLE_LINE_COMMENT_RE.sub("", clean_text)
-        for pat in (_PLUGIN_ID_RE, _PLUGIN_ID_GROOVY_RE, _APPLY_PLUGIN_RE, _APPLY_PLUGIN_KTS_RE):
-            for m in pat.finditer(clean_text):
-                plugins.append(m.group(1))
-        for m in _ALIAS_PLUGIN_RE.finditer(clean_text):
-            raw_alias = m.group(1).strip()
-            if "plugins." in raw_alias:
-                plugin_sub = raw_alias.split("plugins.", 1)[1].strip()
-                plugins.append(plugin_sub)
-                plugins.append(plugin_sub.replace(".", "-"))
-        for blk in _PLUGINS_BLOCK_RE.finditer(clean_text):
-            block_content = blk.group(1)
-            for m in _KTS_BACKTICK_PLUGIN_RE.finditer(block_content):
-                plugins.append(m.group(1))
-            for m in _KTS_BARE_CORE_PLUGIN_RE.finditer(block_content):
-                plugins.append(m.group(1))
+        plugins |= plugins_in_script(text)
+    return frozenset(plugins)
+
+
+def strip_gradle_comments(text: str) -> str:
+    """*text* without ``/* */`` and ``//`` comments, keeping its line numbers.
+
+    The same syntax as Java, Kotlin and Groovy sources, so a plugin class reads the same way.
+    """
+    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+
+
+def plugins_in_script(text: str) -> frozenset[str]:
+    """The plugin IDs a Gradle script (Groovy or Kotlin DSL) applies."""
+    plugins: list[str] = []
+    # ``id("x") apply false`` puts a plugin on the classpath without applying it.
+    clean_text = _APPLY_FALSE_RE.sub("", strip_gradle_comments(text))
+    for pat in (_PLUGIN_ID_RE, _PLUGIN_ID_GROOVY_RE, _APPLY_PLUGIN_RE, _APPLY_PLUGIN_KTS_RE, _PLUGIN_MANAGER_APPLY_RE):
+        for m in pat.finditer(clean_text):
+            plugins.append(m.group(1))
+    for m in _ALIAS_PLUGIN_RE.finditer(clean_text):
+        raw_alias = m.group(1).strip()
+        if "plugins." in raw_alias:
+            plugin_sub = raw_alias.split("plugins.", 1)[1].strip()
+            plugins.append(plugin_sub)
+            plugins.append(plugin_sub.replace(".", "-"))
+    for blk in _PLUGINS_BLOCK_RE.finditer(clean_text):
+        block_content = blk.group(1)
+        for m in _KTS_BACKTICK_PLUGIN_RE.finditer(block_content):
+            plugins.append(m.group(1))
+        for m in _KTS_BARE_CORE_PLUGIN_RE.finditer(block_content):
+            plugins.append(m.group(1))
     return frozenset(plugins)
 
 

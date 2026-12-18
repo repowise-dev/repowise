@@ -15,7 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  FIRST_LOOK_SECTION_CAP,
+  firstLookSectionCap,
   type FirstLookLivingItem,
   type FirstLookMark,
   type FirstLookRouteKey,
@@ -56,6 +56,7 @@ const SECTION_ROUTE: Partial<Record<string, FirstLookRouteKey>> = {
   health: "health_file",
   dead_code: "dead_code",
   docs: "docs_drift",
+  decisions: "decision",
   ownership: "ownership",
 };
 
@@ -143,7 +144,7 @@ export function ItemRow({ item, h }: { item: FirstLookLivingItem; h: SectionHand
     <li
       id={item.id}
       data-status={item.status}
-      className="group relative grid scroll-mt-20 grid-cols-[14px_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-b border-[var(--color-border-default)] py-3 last:border-b-0"
+      className="group relative grid scroll-mt-20 grid-cols-[14px_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-b border-[var(--color-border-default)] py-3 last:border-b-0 [break-inside:avoid]"
     >
       <span
         aria-hidden
@@ -264,7 +265,7 @@ function FunctionTable({
           {items.map((item) => {
             const symbol = item.locations[0]?.symbol ?? (item.title_facts.symbol as string | undefined);
             return (
-              <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20">
+              <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20 [break-inside:avoid]">
                 <PathCell item={item} h={h} label={<code className="font-mono">{symbol ?? item.rule}</code>} />
                 {columns.map(([fact]) => (
                   <td key={fact} className={cn(TD, NUM)}>
@@ -305,7 +306,7 @@ function CountTable({
         ) : null}
         <tbody>
           {items.map((item) => (
-            <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20">
+            <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20 [break-inside:avoid]">
               <PathCell item={item} h={h} />
               <td className={cn(TD, NUM)}>{num(fact(item))}</td>
             </tr>
@@ -320,16 +321,27 @@ function Intro({ text }: { text: string | undefined }) {
   return text ? <p className="mb-1 mt-2.5 max-w-[70ch] text-[var(--color-text-secondary)]">{inline(text)}</p> : null;
 }
 
-function MoreLink({ n, href, h }: { n: number; href: string | null; h: SectionHandlers }) {
-  if (n <= 0 || !href) return null;
+/**
+ * "N more in the app", a control print drops; print says how much of the
+ * section it shows instead, so a table never reads as complete when it is not.
+ */
+function MoreLink({ n, shown, href, h }: { n: number; shown: number; href: string | null; h: SectionHandlers }) {
+  if (n <= 0) return null;
   return (
-    <h.Link
-      href={href}
-      className={cn(CONTROL, "mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline")}
-    >
-      {h.copy.moreInApp(formatNumber(n))}
-      <ArrowUpRight aria-hidden className="size-4" />
-    </h.Link>
+    <>
+      {href ? (
+        <h.Link
+          href={href}
+          className={cn(CONTROL, "mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline")}
+        >
+          {h.copy.moreInApp(formatNumber(n))}
+          <ArrowUpRight aria-hidden className="size-4" />
+        </h.Link>
+      ) : null}
+      <p className="m-0 mt-2.5 hidden text-xs text-[var(--color-text-secondary)] print:block">
+        {h.copy.showingOf(formatNumber(shown), formatNumber(shown + n))}
+      </p>
+    </>
   );
 }
 
@@ -351,6 +363,37 @@ function Coverage({ section, copy }: { section: LivingSection; copy: FirstLookCo
         </div>
       ))}
     </div>
+  );
+}
+
+/** A section as its intro and a list of rows, capped (:func:`firstLookSectionCap`). */
+function ItemList({
+  section,
+  resolved,
+  intro,
+  h,
+  href,
+}: {
+  section: LivingSection;
+  resolved: FirstLookLivingItem[];
+  intro: string | undefined;
+  h: SectionHandlers;
+  href: string | null;
+}) {
+  const items = section.items;
+  const cap = firstLookSectionCap(section.key);
+  return (
+    <>
+      <Intro text={intro} />
+      {items.length + resolved.length ? (
+        <ul className="m-0 list-none p-0">
+          {[...items.slice(0, cap), ...resolved].map((item) => (
+            <ItemRow key={item.id} item={item} h={h} />
+          ))}
+        </ul>
+      ) : null}
+      <MoreLink n={items.length - cap} shown={Math.min(items.length, cap)} href={href} h={h} />
+    </>
   );
 }
 
@@ -390,7 +433,12 @@ function SectionBody({
               ))}
             </ul>
           )}
-          <MoreLink n={items.length - TABLE_ROWS.functions} href={href} h={h} />
+          <MoreLink
+            n={items.length - TABLE_ROWS.functions}
+            shown={Math.min(items.length, TABLE_ROWS.functions)}
+            href={href}
+            h={h}
+          />
         </>
       );
     }
@@ -410,6 +458,7 @@ function SectionBody({
           </div>
           <MoreLink
             n={items.length - Math.min(files.length, cap) - Math.min(exports.length, cap)}
+            shown={Math.min(files.length, cap) + Math.min(exports.length, cap)}
             href={href}
             h={h}
           />
@@ -428,30 +477,23 @@ function SectionBody({
               head={[h.copy.table.document, h.copy.table.broken]}
             />
           ) : null}
-          <MoreLink n={items.length - TABLE_ROWS.documents} href={href} h={h} />
+          <MoreLink
+            n={items.length - TABLE_ROWS.documents}
+            shown={Math.min(items.length, TABLE_ROWS.documents)}
+            href={href}
+            h={h}
+          />
         </>
       );
     case "coverage":
       return (
         <>
           <Coverage section={section} copy={h.copy} />
-          <Intro text={intro} />
+          <ItemList section={section} resolved={resolved} intro={intro} h={h} href={href} />
         </>
       );
     default:
-      return (
-        <>
-          <Intro text={intro} />
-          {items.length + resolved.length ? (
-            <ul className="m-0 list-none p-0">
-              {shown(items, FIRST_LOOK_SECTION_CAP).map((item) => (
-                <ItemRow key={item.id} item={item} h={h} />
-              ))}
-            </ul>
-          ) : null}
-          <MoreLink n={items.length - FIRST_LOOK_SECTION_CAP} href={href} h={h} />
-        </>
-      );
+      return <ItemList section={section} resolved={resolved} intro={intro} h={h} href={href} />;
   }
 }
 
@@ -461,7 +503,7 @@ function headerCount(section: LivingSection, copy: FirstLookCopy): string | null
   if (section.key === "performance" && typeof total === "number" && total > section.items.length) {
     return copy.countOf(formatNumber(section.items.length), formatNumber(total));
   }
-  return stripValue(section);
+  return stripValue(section, copy.countOf);
 }
 
 /** One section: icon, title and count, its "Fix with agent", then its body. */
@@ -485,7 +527,8 @@ export function ReportSection({
   const heading = `fl-${section.key}`;
   return (
     <section id={section.key} aria-labelledby={heading} data-section={section.key} className="mt-11 scroll-mt-[70px]">
-      <div className="flex items-center gap-2.5 border-b border-[var(--color-border-default)] pb-2.5">
+      {/* Printed, a heading never ends a page apart from its body. */}
+      <div className="flex items-center gap-2.5 border-b border-[var(--color-border-default)] pb-2.5 [break-after:avoid]">
         <span
           aria-hidden
           className={cn(

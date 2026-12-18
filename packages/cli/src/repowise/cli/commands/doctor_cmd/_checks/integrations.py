@@ -1,12 +1,16 @@
-"""Checks 11-13: distill, Claude Code MCP registration and launch, agents."""
+"""Checks 11-13: distill, Claude Code MCP registration and launch, agents and their calls."""
 
 from __future__ import annotations
 
 import functools as _functools
 from pathlib import Path as _DoctorPath
+from typing import TYPE_CHECKING
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext
+
+if TYPE_CHECKING:
+    from repowise.cli.agent_targets.types import AgentTarget, ServerMap
 
 
 def integration_checks(ctx: CheckContext) -> list[DoctorCheck]:
@@ -28,7 +32,42 @@ def integration_checks(ctx: CheckContext) -> list[DoctorCheck]:
     firing_row = _hooks_firing_row(ctx.repo_path)
     if firing_row is not None:
         checks.append(firing_row)
+    checks.append(_agent_calls_check(ctx.repo_path))
     return checks
+
+
+def _agent_calls_check(repo_path: _DoctorPath) -> DoctorCheck:
+    """Whether an agent has called this index (``setup.agent_fact``): a warning until one has.
+
+    Configured but not called means the agent has not loaded the tools yet:
+    restart it and ask it one question. Neither fails the run.
+    """
+    from repowise.cli.commands.next_cmd import _connected_agents
+    from repowise.core.analysis.actions.setup import (
+        SetupFacts,
+        agent_fact,
+        agent_usage,
+        onboarding_step,
+    )
+
+    name, check_id = "Agent calls", "agent-calls"
+    try:
+        usage = agent_usage(repo_path)
+        calls = usage["agent_calls"]
+        configured = () if calls else _connected_agents(repo_path)
+    except Exception as exc:
+        return _check(name, True, f"Could not check: {exc}", check_id=check_id, warn=True)
+    facts = SetupFacts(
+        agent_calls=calls, first_call_at=usage["first_call_at"], configured_agents=configured
+    )
+    data = agent_fact(facts)
+    if calls:
+        first = f", the first on {data['first_call_at'][:10]}" if data["first_call_at"] else ""
+        return _check(name, True, f"{calls} calls{first}", check_id=check_id, data=data)
+    step = onboarding_step(None, 0, connected=configured)
+    return _check(
+        name, True, step.impact, check_id=check_id, warn=True, fix=step.command or None, data=data
+    )
 
 
 def _agent_target_checks(
@@ -97,18 +136,29 @@ def _agent_target_checks(
         # The surface rides on the host's own row: one line per host, with the
         # same facts under stable keys in the JSON.
         data = {"host": target.id, **surface} if surface is not None else None
-        if report.status.value in ("ok", "not-installed"):
+        unlaunchable, launch_fix = _unlaunchable_entries(target, repo_path, report.issues)
+        if report.status.value in ("ok", "not-installed") and not unlaunchable:
             detail = with_surface(report.issues[0] if report.issues else "wired up", surface)
             checks.append(_check(name, True, detail, check_id=check_id, data=data))
+            continue
+        if report.status.value in ("ok", "not-installed"):
+            # An entry the host cannot launch is a warning: the agent still
+            # starts, without repowise.
+            detail = with_surface(" ".join([*report.issues, *unlaunchable]), surface)
+            if launch_fix:
+                detail += f" (run: {launch_fix})"
+            checks.append(
+                _check(name, True, detail, check_id=check_id, warn=True, fix=launch_fix, data=data)
+            )
             continue
         # Only conditions the repair pass can actually resolve drive it. A
         # plugin the CLI cannot rewrite, or a fix that is a different command,
         # would otherwise buy a global config write that changes nothing and
         # then report advice for a condition the user does not have.
         needs_refresh = needs_refresh or report.repairable
-        detail = with_surface("; ".join(report.issues), surface)
-        if report.fix_command:
-            detail += f" (run: {report.fix_command})"
+        detail = with_surface("; ".join([*report.issues, *unlaunchable]), surface)
+        for fix in dict.fromkeys(f for f in (report.fix_command, launch_fix) if f):
+            detail += f" (run: {fix})"
         # Stale is a warn and broken a fail; only broken changes the exit code.
         checks.append(
             _check(
@@ -117,11 +167,112 @@ def _agent_target_checks(
                 detail,
                 check_id=check_id,
                 warn=True,
-                fix=report.fix_command or None,
+                fix=report.fix_command or launch_fix,
                 data=data,
             )
         )
     return checks, needs_refresh
+
+
+def _unlaunchable_entries(
+    target: AgentTarget, repo_path: _DoctorPath | None, issues: tuple[str, ...]
+) -> tuple[list[str], str | None]:
+    """``(notes, fix)``: each repowise server entry of *target* whose command cannot run here.
+
+    The host starts the server by running the entry's ``command``. A bare
+    ``repowise`` that is not on PATH, or a pinned path that is gone, means the
+    agent starts without repowise and no config file says so. This is the cheap
+    half of a launch: a bare name resolves through ``shutil.which`` on doctor's
+    own PATH, an absolute path must exist, and nothing is started. A relative
+    path or one holding a host variable (``${workspaceFolder}``) resolves
+    against what only the host knows, so it is not judged. Neither is an entry
+    the host skips (disabled, or remote). An entry the target's own report
+    already names is left to that report, so one problem is said once.
+
+    *fix* is one runnable command when there is one (``agents refresh``
+    repoints a missing path in a repo file), else None and the advice is in
+    the note.
+    """
+    import shutil
+
+    from repowise.cli.agent_targets.formats.server_entry import local_servers
+
+    try:
+        maps = target.server_maps(repo_path)
+    except Exception:  # contracted never to raise; a doctor row must not crash on it
+        return [], None
+    notes: list[str] = []
+    fixes: list[str] = []
+    for server_map in maps:
+        path = str(server_map.config_path)
+        for server in local_servers(server_map.servers):
+            command = _judged_command(server_map.servers[server])
+            if command is None or shutil.which(command):
+                continue
+            if any(path in issue and f"`{command}`" in issue for issue in issues):
+                continue
+            note, fix = _unlaunchable_note(target, server_map, server, command, repo_path)
+            notes.append(note)
+            fixes += [fix] if fix else []
+    return notes, (fixes[0] if fixes else None)
+
+
+def _unlaunchable_note(
+    target: AgentTarget,
+    server_map: ServerMap,
+    server: str,
+    command: str,
+    repo_path: _DoctorPath | None,
+) -> tuple[str, str | None]:
+    """``(note, fix)`` for one entry whose *command* cannot be found or run."""
+    from repowise.cli.update_check import path_fix
+
+    path = str(server_map.config_path)
+    prefix = server_map.name_prefix
+    source = f"the {prefix}{server} server ({path})" if prefix else path
+    where = f"{source} launches `{command}`"
+    if not _is_pinned(command):
+        name = command.lower().removesuffix(".exe")
+        # A wrapper (`uvx`, `npx`) is the user's own: only repowise's PATH fix is ours.
+        fix = path_fix() if name == "repowise" else f"install `{command}` or put it on PATH"
+        return f"{where}, which is not on PATH, so the server cannot start. To fix, {fix}.", None
+    note = f"{where}, which is missing or cannot run, so the server cannot start."
+    # Refresh repoints a repo file's entry. A user file repowise does not
+    # rewrite (or a plugin's) is a hand edit.
+    in_repo = repo_path is not None and _DoctorPath(path).is_relative_to(repo_path)
+    if in_repo and not prefix:
+        return note, "repowise agents refresh"
+    return f"{note} To fix, point it at an installed repowise.", None
+
+
+def _is_pinned(command: str) -> bool:
+    """Whether *command* is an absolute path, on this OS or the other one."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    return PurePosixPath(command).is_absolute() or PureWindowsPath(command).is_absolute()
+
+
+def _judged_command(entry: dict) -> str | None:
+    """The command *entry* launches, or None when doctor cannot judge it.
+
+    None for an entry the host skips (disabled, or remote) and for a command
+    that resolves against what only the host knows: a relative path (its
+    ``cwd``) or a host variable (``${workspaceFolder}``).
+    """
+    from repowise.cli.agent_targets.formats.server_entry import remote_url
+
+    if entry.get("enabled") is False or entry.get("disabled") is True:
+        return None
+    if remote_url(entry) is not None:
+        return None
+    command = entry.get("command")
+    if isinstance(command, list):  # OpenCode: one list, command first
+        command = command[0] if command else None
+    if not isinstance(command, str) or not command or "$" in command:
+        return None
+    if ("/" in command or "\\" in command) and not _is_pinned(command):
+        return None
+    return command
 
 
 def _registered_mcp_entry() -> dict | None:
@@ -395,11 +546,20 @@ def _distill_config_row(repo_path: _DoctorPath) -> tuple[DoctorCheck, object]:
         from repowise.core.repo_config import load_repo_config
 
         distill_cfg = load_repo_config(repo_path).get("distill")
-        from repowise.core.distill.config import validate_distill_config
+        from repowise.core.distill.config import repo_allow_keys, validate_distill_config
 
         problems = validate_distill_config(distill_cfg)
         if problems:
             row = _check("Distill config", False, "; ".join(problems), check_id="distill-config")
+            return row, distill_cfg
+        ignored = repo_allow_keys(distill_cfg)
+        if ignored:
+            detail = (
+                f"{', '.join(ignored)}: allow is ignored in a repo config, which "
+                "arrives with every clone. To run those rewrites without a prompt, "
+                "allow the commands in Claude Code (for example Bash(pytest:*))"
+            )
+            row = _check("Distill config", True, detail, check_id="distill-config", warn=True)
             return row, distill_cfg
         detail = "valid" if distill_cfg else "defaults (no block)"
         return _check("Distill config", True, detail, check_id="distill-config"), distill_cfg
@@ -439,15 +599,9 @@ def _store_bytes_in_use(db_path: _DoctorPath) -> int:
     reuse rather than shrinking it, so the file size stays at its high-water
     mark. Measuring the file would report a pruned store as over cap forever.
     """
-    import sqlite3
+    from .context import sqlite_page_counts
 
-    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
-        pages = conn.execute("PRAGMA page_count").fetchone()[0]
-        free = conn.execute("PRAGMA freelist_count").fetchone()[0]
-    finally:
-        conn.close()
+    page_size, pages, free = sqlite_page_counts(db_path)
     return (pages - free) * page_size
 
 
@@ -498,11 +652,11 @@ def _distill_off_path_note() -> str:
     if shutil.which("repowise") is not None:
         return ""
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     note = "; repowise is not on PATH, so no command is rewritten"
-    pinned = resolve_repowise_command()
-    if pinned != "repowise":
-        note += f". Add {_DoctorPath(pinned).parent.as_posix()} to PATH"
+    if resolve_repowise_command() != "repowise":
+        note += f". To fix, {path_fix()}"
     return note
 
 
@@ -531,7 +685,17 @@ def _installed_rewrite_detail(installed_names: list[str], distill_cfg: object) -
     if opted_out:
         return f"installed: {', '.join(installed_names)} (this repo opted out)", False
     off_path = _distill_off_path_note()
-    return f"installed: {', '.join(installed_names)}{off_path}", bool(off_path)
+    note = off_path or f"; {_REWRITE_APPROVAL_NOTE}"
+    return f"installed: {', '.join(installed_names)}{note}", bool(off_path)
+
+
+#: Who approves a rewritten command, which changed in 0.64.
+_REWRITE_APPROVAL_NOTE = (
+    "rewrites follow your Claude Code rules: a denied or asked command runs "
+    "unrewritten, an allowed one runs distilled without a prompt, and the rest "
+    "ask. Allow a test or build command in Claude Code (for example "
+    "Bash(pytest:*)) to keep it distilled without a prompt"
+)
 
 
 def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:
@@ -675,7 +839,7 @@ def _recent_claude_sessions(repo_path: _DoctorPath) -> list[tuple[str, float, fl
     the first timestamp in the file, since an mtime only says when it was
     last written; a transcript without one is skipped, so a session that may
     predate the install never counts against the hooks. ``agent-*`` files are
-    subagent transcripts, which no SessionStart hook sees.
+    subagent transcripts, which get SubagentStart instead of SessionStart.
     """
     import os
 

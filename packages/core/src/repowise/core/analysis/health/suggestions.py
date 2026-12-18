@@ -187,15 +187,15 @@ _TEMPLATES: dict[str, str] = {
     ),
     "stale_governance": (
         "Files governed by this file's architectural decision have changed "
-        "since the decision was recorded. Review it, and if it no longer "
-        "holds, update or supersede it via `repowise decision edit` so the "
-        "rationale reflects the current implementation."
+        "since the decision was recorded. Review it: if it still holds, "
+        "`repowise decision reaffirm <id>`; if not, record the current "
+        "rationale with `repowise decision add` and retire the old one with "
+        "`repowise decision deprecate <id> --superseded-by <new-id>`."
     ),
     "contradictory_decision": (
         "Two active decisions make contradictory claims that affect this "
-        "file. Resolve the conflict by superseding one with the other "
-        "(`repowise decision supersede`) or by adding a 'relates_to' edge "
-        "with a clarifying rationale."
+        "file. Resolve the conflict by retiring one in favour of the other: "
+        "`repowise decision deprecate <id> --superseded-by <other-id>`."
     ),
     # Test quality, advisory.
     "assertion_free_test": (
