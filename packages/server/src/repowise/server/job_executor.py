@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from repowise.core.cancellation import (
     CancellationToken,
@@ -457,12 +458,22 @@ async def _cancel_committed_claim(
     if job is None:
         return
     try:
-        async with get_session(session_factory) as session:
-            await cancel_job_if_status(
-                session, job.id, expected_status="running", reason="Worker cancelled"
-            )
+        try:
+            await _record_claim_cancellation(session_factory, job.id)
+        except DBAPIError as exc:
+            if not isinstance(exc, OperationalError) and not exc.connection_invalidated:
+                raise
+            logger.warning("job_claim_cancellation_retry", job_id=job.id)
+            await _record_claim_cancellation(session_factory, job.id)
     except Exception:
         logger.exception("job_claim_cancellation_not_recorded", job_id=job.id)
+
+
+async def _record_claim_cancellation(session_factory: Any, job_id: str) -> None:
+    async with get_session(session_factory) as session:
+        await cancel_job_if_status(
+            session, job_id, expected_status="running", reason="Worker cancelled"
+        )
 
 
 async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_factory: Any) -> None:

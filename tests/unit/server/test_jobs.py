@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import DEFAULT, AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -238,9 +239,12 @@ async def test_duplicate_dispatch_leaves_the_running_workers_token(client, app, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_via_api", [False, True])
+@pytest.mark.parametrize(
+    ("cancel_via_api", "failed_write"),
+    [(False, False), (True, False), (False, True)],
+)
 async def test_worker_cancelled_while_claim_returns_records_terminal_status(
-    client, app, tmp_path, cancel_via_api
+    client, app, tmp_path, cancel_via_api, failed_write
 ):
     job_id = await _create_pending_job(client, app, tmp_path)
     committed = asyncio.Event()
@@ -254,8 +258,15 @@ async def test_worker_cancelled_while_claim_returns_records_terminal_status(
         await release.wait()
 
     run = AsyncMock()
+    record = AsyncMock(wraps=crud.cancel_job_if_status)
+    if failed_write:
+        record.side_effect = [
+            OperationalError("UPDATE", {}, OSError("Connection dropped")),
+            DEFAULT,
+        ]
     with (
         patch("repowise.server.job_executor.get_session", pause_after_commit),
+        patch("repowise.server.job_executor.cancel_job_if_status", record),
         patch("repowise.server.job_executor._run_job_under_update_lock", run),
     ):
         worker = asyncio.create_task(execute_job(job_id, app.state))
@@ -277,6 +288,7 @@ async def test_worker_cancelled_while_claim_returns_records_terminal_status(
     assert response.json()["error_message"] == (
         "Cancelled by user" if cancel_via_api else "Worker cancelled"
     )
+    assert record.await_count == (2 if failed_write else 1)
     run.assert_not_awaited()
 
 
