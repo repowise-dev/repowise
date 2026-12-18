@@ -526,9 +526,15 @@ async def sync_document_sections_sql(
 ) -> tuple[list[SectionRow], list[str]]:
     """Synchronize document sections into `wiki_pages`.
 
+    Every parsed document is checked, not only *changed_paths*: the stored
+    fingerprint decides, so an index written before sections existed and an
+    extractor version bump both resync unchanged files. *changed_paths* is
+    accepted for the incremental caller and does not narrow the check.
+
     Returns (new_pages, obsolete_page_ids) so callers can update FTS and vector stores
     outside the SQL transaction.
     """
+    del changed_paths
     root = Path(repo_path)
     file_map = _resolve_file_map(parsed_files)
     sources = source_map or {}
@@ -539,39 +545,39 @@ async def sync_document_sections_sql(
     obsolete_ids: list[str] = await _tombstone_deleted_files(
         session, root, candidate_paths, existing_by_path, file_map
     )
-
     for rel_path in sorted(candidate_paths):
-        if not (root / rel_path).is_file():
-            continue
-
-        old_pages = existing_by_path.get(rel_path, [])
-        item = _read_bytes_and_fp(root, rel_path, file_map, sources)
-        if item is None:
-            continue
-        raw_bytes, fp = item
-        if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
-            await _delete_section_rows(session, [op.id for op in old_pages])
-            obsolete_ids.extend(op.id for op in old_pages)
-            continue
-
-        # If sections already exist and their stored source_hash matches fp and they are fresh,
-        # they are already up to date.
-        if old_pages and all(p.source_hash == fp and p.freshness_status == "fresh" for p in old_pages):
-            continue
-
-        # If changed_paths is provided, unchanged files that already have sections with matching hash
-        # were skipped above. If they have no sections (e.g. existing repo before this PR) or their
-        # hash differs (extractor version bump or edit), they must be synced.
-        if changed_paths is not None and rel_path not in changed_paths and old_pages and all(p.source_hash == fp for p in old_pages):
-            continue
-
-        created, removed = await _sync_file_sections(
-            session, root, rel_path, raw_bytes, fp, old_pages, repo_id
+        created, removed = await _sync_candidate(
+            session,
+            root,
+            rel_path,
+            existing_by_path.get(rel_path, []),
+            _read_bytes_and_fp(root, rel_path, file_map, sources),
+            repo_id,
         )
         new_pages.extend(created)
         obsolete_ids.extend(removed)
-
     return new_pages, obsolete_ids
+
+
+async def _sync_candidate(
+    session: AsyncSession,
+    root: Path,
+    rel_path: str,
+    old_pages: list[ExistingSection],
+    item: tuple[bytes, str] | None,
+    repo_id: str,
+) -> tuple[list[SectionRow], list[str]]:
+    """Resync one document when its fingerprint moved; drop it when nobody wrote it."""
+    if item is None or not (root / rel_path).is_file():
+        return [], []
+    raw_bytes, fp = item
+    if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
+        stale = [op.id for op in old_pages]
+        await _delete_section_rows(session, stale)
+        return [], stale
+    if old_pages and all(p.source_hash == fp and p.freshness_status == "fresh" for p in old_pages):
+        return [], []
+    return await _sync_file_sections(session, root, rel_path, raw_bytes, fp, old_pages, repo_id)
 
 
 def section_fts_rows(pages: Sequence[SectionRow]) -> list[tuple[str, str, str, str | None, str | None, str]]:
