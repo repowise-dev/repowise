@@ -289,6 +289,48 @@ async def test_deletions_below_the_batch_floor_are_listed_and_counted(async_sess
     assert section.facts["batch_action_id"] is None
 
 
+async def test_empty_and_excellent_files_are_not_do_these_first(async_session) -> None:
+    """The report's head is work someone can finish: neither a 10/10 refactor
+    nor a file with no code to delete. Unknown line counts still get listed."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "e" * 40
+    async_session.add_all(
+        [
+            HealthFileMetric(repository_id=rid, file_path=path, code_origin="production",
+                             score=score, nloc=nloc, is_test=False)
+            for path, score, nloc in (
+                ("src/perfect.py", 10.0, 100),  # Excellent: nothing to improve.
+                ("src/empty.py", 1.0, 0),       # At risk, but no code to refactor.
+                # The issue's repro: an empty `__init__.py` scored 10.0, caught by both filters.
+                ("src/pkg/__init__.py", 10.0, 0),
+                ("src/low.py", 2.0, 30),        # Genuine low-score work: stays.
+                ("src/fair.py", 6.0, 50),       # Stays too.
+            )
+        ]
+    )
+    async_session.add_all(
+        [
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file", file_path=path,
+                            lines=lines, confidence=0.9, safe_to_delete=False)
+            for path, lines in (
+                ("src/empty_unreachable.py", 0),     # Nothing to delete.
+                ("src/known_unreachable.py", 40),    # Stays.
+                ("src/unknown_unreachable.py", None),  # Unknown lines: stays.
+            )
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    sections = _by_section(report)
+
+    assert {i.locations[0].path for i in sections["health"]} == {"src/low.py", "src/fair.py"}
+    assert {
+        i.locations[0].path for i in sections["dead_code"] if i.rule == "unreachable_file"
+    } == {"src/known_unreachable.py", "src/unknown_unreachable.py"}
+    assert "src/empty_unreachable.py" not in str(report.to_json())
+
+
 async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:
     """A C# interface method called in a loop elsewhere: the item points at the
     call in the caller's file and function, never the caller's line in the

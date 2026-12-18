@@ -125,6 +125,9 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
         path = f.file_path
         if (
             (f.confidence or 0) < UNREACHABLE_MIN_CONFIDENCE
+            # A finding with no lines names nothing to delete; unknown lines
+            # (``None``) stay listed. ``repowise dead-code`` still shows both.
+            or f.lines == 0
             or not is_served("dead_code", f.kind, path, excluded)
             or not ctx.is_production(path)
         ):
