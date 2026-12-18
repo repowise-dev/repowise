@@ -564,6 +564,10 @@ _ZERO_TIMEOUT_WAIT = [
     ("while (done.Wait(0)) { await Task.Delay(1); }", "Wait(0) drain loop"),
     ("while (done.Wait(0)) { await Task.Delay(1); } if (c) { done.Wait(0); }", "Wait(0) twice"),
     ("done.Wait(TimeSpan.Zero);", "Wait(TimeSpan.Zero)"),
+    ("done.Wait(System.TimeSpan.Zero);", "Wait(System.TimeSpan.Zero)"),
+    ("done.Wait(0x0);", "Wait(0x0)"),
+    ("done.Wait(0_0);", "Wait(0_0)"),
+    ("done.Wait(0L);", "Wait(0L)"),
 ]
 
 

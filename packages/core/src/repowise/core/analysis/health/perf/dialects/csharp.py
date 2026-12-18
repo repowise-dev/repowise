@@ -364,9 +364,10 @@ class CSharpPerfDialect(IterableSources):
             return False
         arg = args[0]
         if arg.type == "integer_literal":
-            return _text(arg).replace("_", "") == "0"
+            return _int_literal_value(_text(arg)) == 0
         if arg.type == "member_access_expression":
-            return _text(arg) == "TimeSpan.Zero"
+            # ``TimeSpan.Zero``, and the same value written fully qualified.
+            return _text(arg).split(".")[-2:] == ["TimeSpan", "Zero"]
         return False
 
     def task_already_complete(self, node: Node) -> bool:
@@ -567,6 +568,15 @@ def _member_name(node: Node | None) -> str:
 
 def _member_object(node: Node | None) -> Node | None:
     return node.child_by_field_name("expression") if node is not None else None
+
+
+def _int_literal_value(text: str) -> int | None:
+    """The integer a C# literal spells, in any radix and with or without a suffix."""
+    raw = text.replace("_", "").rstrip("uUlL")
+    try:
+        return int(raw, 0)
+    except ValueError:
+        return None
 
 
 def _plain_name(node: Node | None) -> str:
