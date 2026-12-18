@@ -59,7 +59,8 @@ def running_from_worktree() -> bool:
     one. Submodules also carry a ``.git`` file and are treated the same way.
     """
     try:
-        here = Path(sys.executable).resolve().parent
+        # The folder, not the interpreter: a POSIX venv's python links out of it.
+        here = Path(sys.executable).parent.resolve()
     except OSError:
         return False
     return any((d / ".git").is_file() for d in (here, *here.parents))

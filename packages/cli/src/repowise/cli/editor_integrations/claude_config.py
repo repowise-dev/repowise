@@ -117,12 +117,13 @@ def planned_global_entry(
     """
     target = _resolve_mcp_target(repo_path)
     command = resolve_repowise_command()
+    kept = stored.get("command") if stored and not retarget else None
+    if isinstance(kept, str) and not _pinned_command_missing(stored) and running_from_worktree():
+        # A command that still launches never moves to a worktree's install.
+        command = kept
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
-    if running_from_worktree() and not _pinned_command_missing(stored):
-        # A command that still launches never moves to a worktree's install.
-        command = stored.get("command", command)
     # A kept entry only ever gets its command and description refreshed: its
     # args (extra flags such as --tools) are the user's.
     refreshed = {**stored, "command": command, "description": fresh["description"]}
