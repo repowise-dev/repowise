@@ -179,6 +179,37 @@ def test_history_orders_within_a_tier_but_never_lifts_a_small_function() -> None
     ]
 
 
+def test_later_items_rank_by_problem_size_not_by_file_gain() -> None:
+    """Among later items the larger problem ranks first, though a short
+    function in a small file recovers more of its file's health. A size the
+    shape makes inherent (a flat run of checks) counts none."""
+    metrics = [
+        {"file_path": "src/small.py", "nloc": 40, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/big.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/form.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/gate.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+    ]
+    findings = [
+        _finding("src/small.py", "short", {"ccn": 14, "nloc": 30, "max_nesting": 3}, 3.0),
+        _finding("src/big.py", "longer", {"ccn": 30, "nloc": 140, "max_nesting": 4}, 0.4),
+        _finding("src/form.py", "checks", {"ccn": 90, "nloc": 420, "max_nesting": 2,
+                                            "cognitive": 92}, 0.4),
+        # One condition in a large function: the fix is the condition alone.
+        _finding("src/gate.py", "guard", {"ccn": 70, "nloc": 300, "max_nesting": 5,
+                                           "operator_count": 6}, 2.5,
+                 marker="complex_conditional"),
+    ]
+    items = build_fix_first(metrics=metrics, findings=findings).items
+    assert {i.tier for i in items} == {"later"}
+    assert items[0].target.symbol == "longer"
+    value = {i.target.symbol: _value_within_later(i) for i in items}
+    assert value == {"longer": 1, "short": 0, "checks": 0, "guard": 0}
+
+
+def _value_within_later(item) -> int:
+    return int(next(f.value for f in item.why_ranked if f.factor == "value within later"))
+
+
 def test_a_cloned_dispatcher_stays_listed_but_waits() -> None:
     """A dispatcher with a duplicate inside is no longer excluded, so it is a
     candidate; the shape rule keeps it out of the top tier."""
@@ -191,6 +222,8 @@ def test_a_cloned_dispatcher_stays_listed_but_waits() -> None:
     (item,) = build_fix_first(metrics=metrics, findings=findings, plans=plans).items
     assert item.tier == "later"
     assert ("tier", LOW_PRIORITY_LABEL["dispatch"]) in [(f.factor, f.value) for f in item.why_ranked]
+    # Its size is inherent, so the duplicate inside lifts it no more than a clean one.
+    assert _value_within_later(item) == 0
 
 
 def test_findings_are_tiered_per_function_and_history_waits() -> None:
