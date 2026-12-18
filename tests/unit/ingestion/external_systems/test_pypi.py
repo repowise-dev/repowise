@@ -204,3 +204,61 @@ dependencies = [
     assert records[("mylib", "pyproject.toml")] is None
     assert records[("plainpkg", "pyproject.toml")] is None
     assert records[("django", "requirements.txt")] == "==4.2.1"
+
+
+def test_requirements_line_continuations(tmp_path):
+    _write(
+        tmp_path,
+        "requirements.txt",
+        "requests==2.31.0 \\\n"
+        "    --hash=sha256:abc \\\n"
+        "    --hash=sha256:def\n"
+        "idna==3.7\\\n"
+        "    --hash=sha256:ghi\n"
+        "rich >=13, \\   \n"
+        "    <15\n"
+        "urllib3==2.0\\",
+    )
+    _write(
+        tmp_path,
+        "requirements-options.txt",
+        "requests \\\n    --no-binary :all:\n",
+    )
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        ("requests", "requirements.txt"): "==2.31.0",
+        ("idna", "requirements.txt"): "==3.7",
+        ("rich", "requirements.txt"): ">=13,<15",
+        ("urllib3", "requirements.txt"): "==2.0",
+        ("requests", "requirements-options.txt"): None,
+    }
+
+
+def test_requirements_continuations_follow_pip_comment_and_line_rules(tmp_path):
+    # pip never continues a comment line, a comment line ends a continuation, continuation
+    # depends on each physical line, and continued -r includes are not packages.
+    (tmp_path / "requirements.txt").write_bytes(
+        b"# Generated from C:\\work\\project\\\n"
+        b"requests==2.31.0\n"
+        b"django==4.2 \\\n"
+        b"    # pinned by ops \\\n"
+        b"flask==3.0.0\n"
+        b"urllib3==2.0\\\\\n"
+        b"\n"
+        b"idna==3.7\n"
+        b"-r \\\n"
+        b"    other.txt\n"
+        b"rich==13.0 \\\r\n"
+        b"    --hash=sha256:abc\r\n"
+    )
+
+    records = {r.name: r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        "requests": "==2.31.0",
+        "django": "==4.2",
+        "flask": "==3.0.0",
+        "urllib3": "==2.0",
+        "idna": "==3.7",
+        "rich": "==13.0",
+    }
