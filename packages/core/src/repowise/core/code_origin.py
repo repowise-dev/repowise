@@ -38,6 +38,7 @@ from .copied_code import (
     comment_text,
     in_copied_package,
     in_readme_copy,
+    licenses_itself,
     read_head,
     squash,
 )
@@ -839,8 +840,10 @@ _ASSET_DIR_TOKENS = (
     | _STATIC_RESOURCE_DIRS
 )
 _HEADER_LINES = 20
+# A link to a license file (``.../blob/master/LICENSE.md``) is a license line too.
 _LICENSE_RE = re.compile(
-    r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b",
+    r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b"
+    r"|https?://\S*/licen[cs]e(?:\.(?:md|txt))?\b",
     re.IGNORECASE,
 )
 # What says the header names a project and its release, rather than an owner:
@@ -853,6 +856,9 @@ _LICENSE_VERSION_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://\S+")
+# A comment a minifier keeps: ``/*!`` or one that opens with ``@preserve``
+# (Leaflet's ``/* @preserve``).
+_PRESERVED_OPENER_RE = re.compile(r"/\*(?:!|\*?\s*@preserve\b)")
 # A single-header library copied into the source tree (``src/json.hpp``), or
 # a browser library dropped in the root ``scripts/`` folder. Outside asset
 # directories the header rule runs only on these, only when the project is
@@ -994,9 +1000,9 @@ def _has_banner(
     *,
     allow_homepage: bool = False,
 ) -> bool:
-    # The comment prefix is stripped from *comments*, so a preserved ``/*!``
-    # opener is read from the raw head.
-    if header.lstrip().startswith("/*!"):
+    # The comment prefix is stripped from *comments*, so a preserved opener is
+    # read from the raw head.
+    if _PRESERVED_OPENER_RE.match(header.lstrip()):
         return True
     if names_file:
         # "protocol v1.2" in a first-party header is not a release banner.
@@ -1772,6 +1778,7 @@ def _is_vendored(
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
+        or _single_file_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
         or bool(header and _named_license_beside(normalized, header, repo_root))
@@ -1801,6 +1808,17 @@ def _copied_library(name: str, dirs: list[str], header: str, project: str | None
         names_file=scope == "library",
         allow_homepage=scope == "resource",
     )
+
+
+def _single_file_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
+    """A file whose license notice names the file itself as the copyright holder.
+    A module named for its own folder or for the repository is the repository's."""
+    stem = squash(PurePosixPath(name).stem)
+    if not (header and project) or len(stem) < _MIN_SELF_NAME:
+        return False
+    if stem in squash(project) or stem in {squash(d) for d in dirs}:
+        return False
+    return licenses_itself(stem, header)
 
 
 def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:

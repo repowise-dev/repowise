@@ -2201,3 +2201,45 @@ def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
     assert _origin_in(root, f"openapi-docs/{source}") == "production"
     # Pages but not named for docs: the module ships.
     assert _origin_in(root, f"core/{source}") == "production"
+
+
+def test_a_preserve_banner_under_resources_is_vendored() -> None:
+    leaflet = (
+        "/* @preserve\n"
+        " * Leaflet 1.6.0+Detached: bd88f73, a JS library for interactive maps. http://leafletjs.com\n"
+        " * (c) 2010-2019 Vladimir Agafonkin, (c) 2010-2011 CloudMade\n"
+        " */\n\n(function (global, factory) {})\n"
+    )
+    path = "src/main/webapp/resources/leaflet/leaflet-src.js"
+    assert code_origin(path, leaflet, project="cargotracker") == "vendored"
+    own = "/* Copyright (c) 2024 Example. Cargo map widget. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", own) == "production"
+    mention = "/* Mapping helpers, see @preserve notes below. (c) Example */\nvar a = 1\n"
+    assert code_origin("src/main/webapp/resources/js/map.js", mention) == "production"
+
+
+def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
+    select2 = "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    path = "src/pretix/static/select2/i18n/ar.js"
+    assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
+    own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
+    assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
+    assert code_origin(path, unlicensed + "!function(){}();", project="pretix") == "production"
+
+
+def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
+    notice = f"/*    MIT License\n    Copyright (c) 2017 TGASharpLib\n\n{_MIT_TEXT}\n*/\n"
+    path = "source/Playnite/Common/TGASharpLib.cs"
+    assert code_origin(path, notice + "using System;", project="playnite") == "vendored"
+    # The project unknown, a file named for its folder or the repository, a holder
+    # that is not the file, or no license text: the repository's own.
+    assert code_origin(path, notice + "using System;") == "production"
+    named = notice.replace("TGASharpLib", "Playnite")
+    assert code_origin("source/Playnite/Playnite.cs", named, project="playnite") == "production"
+    folder = notice.replace("TGASharpLib", "Parser")
+    assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
+    person = notice.replace("TGASharpLib", "Jane Doe")
+    assert code_origin(path, person + "using System;", project="playnite") == "production"
+    bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
+    assert code_origin(path, bare, project="playnite") == "production"
