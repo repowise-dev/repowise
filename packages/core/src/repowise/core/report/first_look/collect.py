@@ -95,7 +95,7 @@ async def _repo(ctx: FirstLookContext) -> tuple[dict[str, Any], Any]:
     band = headline_band(score, share)
     return (
         {
-            "name": ctx.repository,
+            "name": repo.name if repo else (ctx.repo_root.name if ctx.repo_root else ""),
             "branch": repo.default_branch if repo else None,
             "files": int(files or 0),
             "health": {

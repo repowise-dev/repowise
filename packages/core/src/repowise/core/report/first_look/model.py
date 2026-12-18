@@ -129,7 +129,9 @@ def scoped_item_id(unscoped: str, repository: str) -> str:
     """*unscoped* (an :func:`item_id`) as the id the report shows for *repository*.
 
     ``fl_`` + 12 hex of ``<repository identity>:<unscoped>``, so two
-    repositories never share an id (the bus-factor item is one in each). The
+    repositories never share an id (the bus-factor item is one in each).
+    *repository* is :func:`.context.repository_scope`: the remote's key, else
+    the repository's name. The
     unscoped id is what reports before schema 2 showed: a person may still
     pass one, and answers kept under one still hold
     (:func:`.marks.find_item`, :func:`.marks.item_statuses`).
@@ -494,7 +496,7 @@ class FirstLookReport:
     @classmethod
     def from_json(cls, data: Mapping[str, Any], repository: str | None = None) -> FirstLookReport:
         """The document *data*. A schema 1 one has its item ids scoped to
-        *repository*, the index's name for it now, else to the name it holds."""
+        *repository* (:func:`.context.repository_scope`), else to the name it holds."""
         version = int(data.get("schema_version") or 0)
         if version > SCHEMA_VERSION:
             raise ValueError(

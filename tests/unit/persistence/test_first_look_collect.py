@@ -24,6 +24,7 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.first_look.collect import collect_first_look
+from repowise.core.report.first_look.context import repository_scope
 from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped_item_id
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
@@ -140,7 +141,8 @@ async def test_every_section_reads_the_rows_next_reads(async_session) -> None:
     (secret,) = sections["security"]
     assert [loc.path for loc in secret.locations] == ["scripts/tool.py", "src/settings.py"]
     # Scoped to the repository, so another repo's credentials item has another id.
-    assert secret.id == scoped_item_id(item_id("security", "credentials", ""), report.repo["name"])
+    scope = await repository_scope(async_session, rid, None)
+    assert secret.id == scoped_item_id(item_id("security", "credentials", ""), scope)
     assert secret.rules == ("hardcoded_password",)
     assert secret.title_facts["files"] == 2
     assert secret.severity == "plan"
@@ -259,7 +261,8 @@ async def test_the_stored_report_round_trips_and_goes_stale(async_session) -> No
     (await async_session.get(Repository, rid)).head_commit = "d" * 40
     await async_session.commit()
     found = await staleness(async_session, rid, report)
-    credentials = scoped_item_id(item_id("security", "credentials", ""), report.repo["name"])
+    scope = await repository_scope(async_session, rid, None)
+    credentials = scoped_item_id(item_id("security", "credentials", ""), scope)
     # The credentials group keeps its id with one file fewer: changed, not fixed.
     assert found.fixed == () and found.new == ()
     assert found.changed == (credentials,)

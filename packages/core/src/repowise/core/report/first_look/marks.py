@@ -312,9 +312,9 @@ async def _adopt_unscoped(
 
     from repowise.core.persistence.models import ActionState
 
-    from .context import repository_name
+    from .context import repository_scope
 
-    name = await repository_name(session, repository_id, repo_root)
+    name = await repository_scope(session, repository_id, repo_root)
     mine = ActionState.repository_id == repository_id
     keys = (await session.execute(select(ActionState.action_id).where(mine))).scalars()
     old = [
@@ -506,7 +506,7 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
         RefactoringSuggestion,
     )
 
-    from .context import repository_name
+    from .context import repository_scope
 
     refs: dict[str, set[str]] = {}
     for item in items:
@@ -537,7 +537,7 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
     return _Stored(
         actions=_scoped_answers(
             await get_action_states(session, repo_id),
-            await repository_name(session, repo_id, None),
+            await repository_scope(session, repo_id, None),
         ),
         dead_code=dead,
         health=await _grouped(

@@ -281,12 +281,12 @@ async def _unscoped_snooze(session, rid: str, item: Item) -> str:
 async def test_ids_are_scoped_to_the_repository_and_an_unscoped_answer_holds(
     async_session,
 ) -> None:
-    from repowise.core.persistence.models import Repository
+    from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.model import scoped_item_id
 
     rid, report = await _report(async_session)
     cycle = _one(report, "hygiene", "import_cycle")
-    name = (await async_session.get(Repository, rid)).name
+    name = await repository_scope(async_session, rid, None)
     old = await _unscoped_snooze(async_session, rid, cycle)
     assert cycle.id == scoped_item_id(old, name) != old
     # The answer kept under the unscoped id reads as the item's.
@@ -460,3 +460,27 @@ async def test_a_schema_1_report_reads_with_scoped_ids(async_session) -> None:
     # The index's name now wins over the one an older document holds.
     renamed = FirstLookReport.from_json(doc, "renamed")
     assert renamed.items()[0].id == scoped_item_id(next(iter(old.values())), "renamed")
+
+
+async def test_the_scope_is_the_remote_else_the_name() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.first_look.context import repository_scope
+
+    class _Session:
+        def __init__(self, repo):
+            self.repo = repo
+
+        async def get(self, _model, _id):
+            return self.repo
+
+    def repo(url: str, name: str = "backend") -> _Session:
+        return _Session(SimpleNamespace(url=url, name=name))
+
+    # Two checkouts named alike are two scopes; a clone URL and a web URL are one.
+    a = await repository_scope(repo("https://github.com/acme/backend.git"), "r", None)
+    b = await repository_scope(repo("git@github.com:other/backend.git"), "r", None)
+    assert a == "github.com/acme/backend" and b == "github.com/other/backend"
+    moved = await repository_scope(repo("https://github.com/Acme/backend", "renamed"), "r", None)
+    assert moved == a
+    assert await repository_scope(repo(""), "r", None) == "backend"
