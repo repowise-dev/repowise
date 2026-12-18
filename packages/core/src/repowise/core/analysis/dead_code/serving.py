@@ -588,6 +588,34 @@ def tier_of(confidence: float) -> str:
     return "low"
 
 
+def top_files(findings: Iterable[Any], limit: int) -> list[dict[str, Any]]:
+    """The *limit* files holding the strongest candidates, best first.
+
+    Each is ``{"file_path", "confidence", "tier", "unreachable", "findings",
+    "lines"}``: the file's highest finding confidence and its tier, whether
+    the whole file is unreachable, how many findings it holds, and its lines:
+    the unreachable file's own count, else its findings' known counts summed
+    (a symbol inside an unreachable file adds nothing). Files rank by
+    confidence, then lines, then path.
+    """
+    by_file: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        path = str(field(f, "file_path"))
+        row = by_file.setdefault(
+            path,
+            {"file_path": path, "confidence": 0.0, "unreachable": False, "findings": 0, "lines": 0},
+        )
+        row["confidence"] = max(row["confidence"], float(field(f, "confidence") or 0.0))
+        row["findings"] += 1
+        if field(f, "kind") == "unreachable_file":
+            row["unreachable"] = True
+            row["lines"] = field(f, "lines") or 0
+        elif not row["unreachable"]:
+            row["lines"] += field(f, "lines") or 0
+    ranked = sorted(by_file.values(), key=lambda r: (-r["confidence"], -r["lines"], r["file_path"]))
+    return [{**r, "tier": tier_of(r["confidence"])} for r in ranked[:limit]]
+
+
 def build_tiers(
     findings: list[dict],
     limit: int,

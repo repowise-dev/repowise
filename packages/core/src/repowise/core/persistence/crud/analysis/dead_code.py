@@ -23,6 +23,7 @@ from repowise.core.analysis.dead_code.serving import (
     serve_findings,
     split_production,
     tier_of,
+    top_files,
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
@@ -462,10 +463,14 @@ async def get_dead_code_summary(
     include_unverified: bool = False,
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
+    top: int = 0,
 ) -> dict:
     """Return aggregate dead code statistics over the findings a surface shows:
     production code only, with the rest counted by origin in
     ``outside_production``.
+
+    With *top*, ``top_files`` lists that many files holding the strongest
+    candidates (:func:`~repowise.core.analysis.dead_code.serving.top_files`).
 
     ``gated`` counts the open findings a language gate held back, by language.
     ``judged_languages`` lists the production languages the passes judge and
@@ -504,7 +509,9 @@ async def get_dead_code_summary(
     deletable_lines = sum(f.lines or 0 for f in deletable)
     judged, not_judged = judged_split(await production_languages(session, repository_id))
 
+    extra = {"top_files": top_files(findings, top)} if top else {}
     return {
+        **extra,
         "total_findings": len(findings),
         "confidence_summary": summary,
         "deletable_lines": deletable_lines,

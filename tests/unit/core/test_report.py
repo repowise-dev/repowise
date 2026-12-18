@@ -243,6 +243,49 @@ async def test_dead_code_tiers_and_gated_findings(ctx, monkeypatch):
     assert "safe" not in json.dumps(items).lower()
 
 
+async def test_dead_code_headline_says_candidates_and_names_the_top_files(ctx):
+    items = await _section("dead-code", ctx)
+    head = items["dead-code"]
+    assert "candidate(s) to confirm before removal" in head["reason"]
+    assert "finding(s)" not in head["reason"]
+    top = head["data"]["top_files"]
+    assert top and {"file_path", "confidence", "tier", "unreachable", "findings", "lines"} <= set(top[0])
+    assert head["details"][0].startswith(f"strongest candidates, {len(top)} file(s)")
+    assert head["details"][1].startswith(f"{top[0]['file_path']}: {top[0]['tier']} confidence (")
+
+
+def test_top_files_rank_by_confidence_and_count_an_unreachable_file_once():
+    from types import SimpleNamespace as F
+
+    from repowise.core.analysis.dead_code.serving import top_files
+
+    findings = [
+        F(file_path="a.py", kind="unused_export", confidence=0.6, lines=10),
+        F(file_path="a.py", kind="unused_export", confidence=0.5, lines=5),
+        F(file_path="b.py", kind="unreachable_file", confidence=0.9, lines=40),
+        F(file_path="b.py", kind="unused_export", confidence=0.9, lines=12),
+        F(file_path="c.py", kind="unused_export", confidence=0.6, lines=30),
+    ]
+    top = top_files(findings, 2)
+    assert [t["file_path"] for t in top] == ["b.py", "c.py"]
+    assert top[0] == {
+        "file_path": "b.py",
+        "confidence": 0.9,
+        "tier": "high",
+        "unreachable": True,
+        "findings": 2,
+        "lines": 40,
+    }
+    assert top_files(findings, 5)[2] == {
+        "file_path": "a.py",
+        "confidence": 0.6,
+        "tier": "medium",
+        "unreachable": False,
+        "findings": 2,
+        "lines": 15,
+    }
+
+
 async def test_dead_code_not_run_is_inconclusive(ctx):
     from sqlalchemy import delete
 

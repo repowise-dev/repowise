@@ -2,7 +2,9 @@
 
 Counts come from the stored summary every dead-code surface serves, with the
 workspace's cross-repo cut when the context carries one; the stored
-``safe_to_delete`` flag is never read. Production code in a language no pass
+``safe_to_delete`` flag is never read. Findings are candidates for a person
+to confirm, not a removal list, so the headline says so and names the files
+holding the strongest ones (:data:`TOP_FILES`). Production code in a language no pass
 judges is named as unresolved, and a repository whose production code is all
 in such languages gets no count at all: a zero there would read as a pass.
 """
@@ -14,6 +16,8 @@ from typing import Any
 from repowise.core.report.model import ReportContext, Section, check, report_sections
 
 _METHOD = "static reachability findings, open status, tiered by confidence"
+#: Files the headline names, strongest candidates first.
+TOP_FILES = 10
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
@@ -31,7 +35,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             )
         ]
     summary = await get_dead_code_summary(
-        ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
+        ctx.session, ctx.repository_id, top=TOP_FILES, **(ctx.cross_repo or {})
     )
     # Only with no finding: a pass the coverage sentence does not name (single-file
     # components) can still have found something.
@@ -42,16 +46,21 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         check(
             "dead-code",
             reason=(
-                f"{summary['total_findings']} open finding(s), {summary['total_lines']} line(s) "
-                "where counted"
+                f"{summary['total_findings']} dead-code candidate(s) to confirm before removal, "
+                f"{summary['total_lines']} line(s) where counted"
             ),
             details=[
+                *_top_file_details(summary),
                 *(f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())),
                 *_coverage_details(summary),
             ],
             method=_METHOD,
             basis="inferred",
-            data={"by_kind": summary["by_kind"], "lines": summary["total_lines"]},
+            data={
+                "by_kind": summary["by_kind"],
+                "lines": summary["total_lines"],
+                "top_files": summary["top_files"],
+            },
         )
     ]
     if summary["not_judged"]:
@@ -60,7 +69,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         out.append(
             check(
                 f"dead-code:{tier}",
-                reason=f"{tiers[tier]} finding(s) at {tier} confidence",
+                reason=f"{tiers[tier]} candidate(s) at {tier} confidence",
                 details=[TIER_DESCRIPTIONS[tier]],
                 method=_METHOD,
                 basis="inferred",
@@ -78,6 +87,25 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             )
         )
     return out
+
+
+def _top_file_details(summary: dict[str, Any]) -> list[str]:
+    """One line per file holding the strongest candidates, with its confidence."""
+    top = summary["top_files"]
+    lines = [
+        f"{t['file_path']}: {t['tier']} confidence ({t['confidence']:.2f}), {_what(t)}, "
+        f"{t['lines']} line(s)"
+        for t in top
+    ]
+    if top:
+        lines.insert(0, f"strongest candidates, {len(top)} file(s) by confidence:")
+    return lines
+
+
+def _what(top: dict[str, Any]) -> str:
+    if top["unreachable"]:
+        return "unreachable file"
+    return f"{top['findings']} unused symbol(s)"
 
 
 def _coverage_details(summary: dict[str, Any]) -> list[str]:
