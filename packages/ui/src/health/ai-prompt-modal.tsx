@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "../settings/settings-copy";
+
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ClipboardCopy, Copy, MessageCircleQuestion } from "lucide-react";
 import type { ChatContext } from "@repowise-dev/types/chat";
@@ -160,6 +162,7 @@ function AskPromptInChat({
   context: ChatContext | undefined;
   onAsked: (() => void) | undefined;
 }) {
+  const copy = useSettingsCopy();
   const { request, askEnabled } = useChatHandoff();
   if (!context || !askEnabled) return null;
   return (
@@ -172,7 +175,7 @@ function AskPromptInChat({
       disabled={!prompt}
       className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--color-border-default)] px-3 py-1.5 text-xs font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-border-hover)] hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-50 motion-reduce:transition-none"
     >
-      <MessageCircleQuestion className="h-3.5 w-3.5" aria-hidden /> Ask in chat
+      <MessageCircleQuestion className="h-3.5 w-3.5" aria-hidden /> {copy("general.askChat", "Ask in chat")}
     </button>
   );
 }
@@ -199,6 +202,7 @@ export function AiPromptBlock({
   /** Called after the prompt is handed to chat, e.g. to close the host. */
   onAsked?: () => void;
 }) {
+  const text = useSettingsCopy();
   const [flavor, setFlavorState] = useState<AiPromptFlavor>(loadStoredFlavor);
   const [copied, setCopied] = useState(false);
 
@@ -239,17 +243,17 @@ export function AiPromptBlock({
       <div className="min-w-0 divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
         <div className={`min-w-0 space-y-2 py-4 ${bleed}`}>
           <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)]">
-            Target agent
+            {text("general.target", "Target agent")}
           </p>
           <div className="max-w-full overflow-x-auto">
             <ViewToggle
               value={flavor}
-              options={FLAVORS.map((f) => ({ value: f.value, label: f.label }))}
+              options={FLAVORS.map((f) => ({ value: f.value, label: f.value === "generic" ? text("general.generic", f.label) : f.label }))}
               onChange={setFlavor}
             />
           </div>
           <p className="text-xs leading-snug text-[var(--color-text-tertiary)]">
-            {FLAVORS.find((f) => f.value === flavor)?.hint}
+            {text(`flavors.${flavor}`, FLAVORS.find((f) => f.value === flavor)?.hint ?? "")}
           </p>
         </div>
 
@@ -262,8 +266,9 @@ export function AiPromptBlock({
         <span className="min-w-0 tabular-nums">
           {load && !prompt ? null : (
             <>
-              {formatNumber(prompt.length)} chars, approx{" "}
-              {formatNumber(Math.round(prompt.length / 4))} tokens
+              {text("general.size", `${formatNumber(prompt.length)} chars, approx ${formatNumber(Math.round(prompt.length / 4))} tokens`, {
+                chars: formatNumber(prompt.length), tokens: formatNumber(Math.round(prompt.length / 4)),
+              })}
             </>
           )}
         </span>
@@ -282,11 +287,11 @@ export function AiPromptBlock({
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5" /> Copied
+                <Check className="h-3.5 w-3.5" /> {text("general.copied", "Copied")}
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5" /> Copy prompt
+                <Copy className="h-3.5 w-3.5" /> {text("general.copyPrompt", "Copy prompt")}
               </>
             )}
           </button>

@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
+
 import { useEffect, useState } from "react";
 import { Check, X } from "lucide-react";
 import { SettingsRow } from "@repowise-dev/ui/settings";
@@ -18,6 +20,7 @@ import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
  *  person confirms. The CLI owns the decision and every message; this only
  *  holds the request state and the confirmation. */
 function usePublish(repoId: string) {
+  const copy = useSettingsCopy();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [result, setResult] = useState<PublishResult | null>(null);
@@ -41,9 +44,9 @@ function usePublish(repoId: string) {
     <ConfirmDialog
       open={confirming}
       onOpenChange={setConfirming}
-      title="Publish to repowise.dev?"
-      description="repowise.dev will index this repo from its GitHub remote. Only what's pushed to GitHub is used; nothing on this machine is uploaded."
-      confirmLabel="Publish"
+      title={copy("general.confirm", "Publish to repowise.dev?")}
+      description={copy("general.confirmHint", "repowise.dev will index this repo from its GitHub remote. Only what's pushed to GitHub is used; nothing on this machine is uploaded.")}
+      confirmLabel={copy("general.publish", "Publish")}
       onConfirm={run}
     />
   );
@@ -84,18 +87,22 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
 
 /** Signing in is a browser OAuth flow the CLI starts, so this is the command
  *  to copy, not a button that would only pretend to sign in. */
-const SIGN_IN_FIRST = (
+function SignInFirst() {
+  const copy = useSettingsCopy();
+  return (
   <div>
-    <p className="text-sm font-medium text-[var(--color-text-primary)]">Sign in to publish</p>
+    <p className="text-sm font-medium text-[var(--color-text-primary)]">{copy("general.signIn", "Sign in to publish")}</p>
     <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-      Run this in a terminal where the repowise server runs. It opens a browser to sign in.
+      {copy("general.login", "Run this in a terminal where the repowise server runs. It opens a browser to sign in.")}
     </p>
     <CommandLine command="repowise login" />
   </div>
-);
+  );
+}
 
 /** The "Publish to repowise.dev" button with its result, for a repo page. */
 export function PublishPanel({ repoId }: { repoId: string }) {
+  const copy = useSettingsCopy();
   const { identity } = useHostedIdentity();
   const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
   // A server without the endpoint answers nothing; no button beats a broken one.
@@ -106,17 +113,16 @@ export function PublishPanel({ repoId }: { repoId: string }) {
       {identity.signed_in ? (
         <div>
           <Button size="sm" onClick={ask} disabled={busy}>
-            {busy ? "Publishing…" : "Publish to repowise.dev"}
+            {busy ? copy("general.publishing", "Publishing…") : copy("general.publishTitle", "Publish to repowise.dev")}
           </Button>
         </div>
       ) : (
-        SIGN_IN_FIRST
+        <SignInFirst />
       )}
       <PublishOutcome result={result} error={error} />
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {/* True on every plan: the panel doesn't know which one this account has. */}
-        Only what&apos;s pushed to GitHub is published. On a free account, public repos are
-        free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.
+        {copy("general.plan", "Only what's pushed to GitHub is published. On a free account, public repos are free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.")}
       </p>
       {confirmDialog}
     </div>

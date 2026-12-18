@@ -37,6 +37,7 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 const SHORT_LABEL: Record<Locale, string> = {
   en: "EN",
   "zh-CN": "中文",
+  ko: "한국어",
 };
 
 export interface LanguageSwitcherProps {

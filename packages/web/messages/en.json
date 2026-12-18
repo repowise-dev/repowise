@@ -1608,7 +1608,9 @@
         "mcp": "MCP",
         "plugins": "Plugins",
         "providers": "Model providers",
-        "server": "Server"
+        "server": "Server",
+        "report": "Reports",
+        "performance": "Performance"
       }
     },
     "plugins": {
@@ -1672,6 +1674,1220 @@
       "guide": "Read the plugin guide",
       "buildStart": "Start one with",
       "hostedIntegrations": "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams."
+    },
+    "copy": {
+      "fields": {
+        "telemetry_enabled": {
+          "label": "Telemetry enabled",
+          "description": "Send anonymous usage counts. DO_NOT_TRACK, REPOWISE_TELEMETRY_DISABLED and REPOWISE_OFFLINE turn it off whatever this says."
+        },
+        "hints_enabled": {
+          "label": "Hints enabled",
+          "description": "Show occasional repowise.dev tips in the CLI and web UI."
+        },
+        "REPOWISE_OFFLINE": {
+          "label": "Offline",
+          "description": "Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync."
+        },
+        "REPOWISE_TELEMETRY_DISABLED": {
+          "label": "Telemetry disabled",
+          "description": "Turn off anonymous usage telemetry. Upgrade notices still show."
+        },
+        "REPOWISE_TELEMETRY_DEBUG": {
+          "label": "Telemetry debug",
+          "description": "Print the telemetry payload instead of sending it."
+        },
+        "REPOWISE_CLIENT": {
+          "label": "Client",
+          "description": "Names the tool that launched repowise in telemetry; the VS Code extension sets vscode_ext."
+        },
+        "REPOWISE_TELEMETRY_IN_TESTS": {
+          "label": "Telemetry in tests",
+          "description": "Let telemetry send while running under pytest."
+        },
+        "REPOWISE_NO_HINTS": {
+          "label": "No hints",
+          "description": "Hide repowise.dev tips in the CLI and web UI."
+        },
+        "REPOWISE_NO_SAVE_KEY": {
+          "label": "No save key",
+          "description": "Do not copy an API key into the repo's .repowise/.env. For CI and shared machines."
+        },
+        "REPOWISE_CHANGELOG": {
+          "label": "Changelog",
+          "description": "A changelog file for the what's-new check to read instead of the bundled one."
+        },
+        "attribution__enabled": {
+          "label": "Enabled",
+          "description": "Read public AI-authorship markers: bot authors, commit trailers and footers, git-ai notes, Agent Trace files. The same key in ~/.repowise/config.yaml can turn it off for every repo."
+        },
+        "attribution__capture": {
+          "label": "Capture",
+          "description": "Record listed agents' edits as they write them: local keeps line hashes in .repowise/attribution/, notes also writes git-ai notes on refs/notes/ai. The lower of this and the same key in ~/.repowise/config.yaml applies, so both must turn it on; DO_NOT_TRACK turns it off."
+        },
+        "attribution__agents": {
+          "label": "Agents",
+          "description": "Agent target ids whose edits are recorded, such as claude-code or codex. Only agents named both here and in ~/.repowise/config.yaml are recorded."
+        },
+        "agent_provenance__service_emails": {
+          "label": "Agent provenance › Service emails",
+          "description": "Your bots' commit emails, each mapped to (agent, tier), so their commits count as that agent's."
+        },
+        "agent_provenance__footer_patterns": {
+          "label": "Agent provenance › Footer patterns",
+          "description": "Commit-message footer regexes that mark an agent's commit, as (pattern, agent)."
+        },
+        "agent_provenance__coauthor_patterns": {
+          "label": "Agent provenance › Coauthor patterns",
+          "description": "Co-author trailer regexes that mark an agent's commit, as (pattern, agent)."
+        },
+        "decisions__mode": {
+          "label": "Mode",
+          "description": "The one switch for decisions: full (capture and show), read_only (show what exists, capture nothing) or off."
+        },
+        "decisions__preset": {
+          "label": "Preset",
+          "description": "A named set of capture sources to start from. Unset reads as default."
+        },
+        "decisions__enabled": {
+          "label": "Enabled",
+          "description": "Master switch for automatic capture. Stored decisions and manual entry work either way."
+        },
+        "decisions__llm": {
+          "label": "LLM",
+          "description": "Allow a model call while capturing decisions. Off keeps capture local."
+        },
+        "decisions__agent_acceptance": {
+          "label": "Agent acceptance",
+          "description": "Let a coding agent accept a decision, signed as the agent's.",
+          "note": "Unset: depends on decisions.mode: off under off, read_only; on under full."
+        },
+        "decisions__capture_prompt": {
+          "label": "Capture prompt",
+          "description": "Ask the agent to record a decision when a commit states a choice.",
+          "note": "Unset: depends on decisions.mode: off under off, read_only; on under full."
+        },
+        "decisions__require_approval": {
+          "label": "Require approval",
+          "description": "Make every new decision wait for a person before it applies."
+        },
+        "decisions__sync": {
+          "label": "Sync",
+          "description": "Send this repo's decisions to and from its copy on repowise.dev on update."
+        },
+        "decisions__session_start": {
+          "label": "Session start",
+          "description": "Open each agent session with the decisions relevant to its work."
+        },
+        "decisions__upkeep_prompt": {
+          "label": "Upkeep prompt",
+          "description": "After a commit, ask the agent to settle the decisions it touched."
+        },
+        "decisions__stop_prompt": {
+          "label": "Stop prompt",
+          "description": "Ask an agent that stops after real work without recording a decision to record one or say there is none, committed or not; again after more work, up to three times a session."
+        },
+        "decisions__update_mining": {
+          "label": "Update mining",
+          "description": "Let repowise update call a model to find decisions in new commits and PRs.",
+          "note": "Unset: off, unless the decisions block names a preset or lists sources, which keeps an older setup mining."
+        },
+        "decisions__discovery__max_sessions": {
+          "label": "Discovery › Max sessions",
+          "description": "Most sessions read in one discovery pass."
+        },
+        "decisions__discovery__max_input_tokens": {
+          "label": "Discovery › Max input tokens",
+          "description": "Most input tokens one discovery pass may send."
+        },
+        "decisions__harnesses": {
+          "label": "Harnesses",
+          "description": "Which coding agents' local session transcripts may be read."
+        },
+        "decisions__sources__inline_marker__enabled": {
+          "label": "Sources › Inline marker › Enabled",
+          "description": "Capture from inline markers. WHY:/DECISION:/TRADEOFF: comment markers in source files. A preset may change the default."
+        },
+        "decisions__sources__inline_marker__llm": {
+          "label": "Sources › Inline marker › LLM",
+          "description": "Allow a model call when capturing from inline markers."
+        },
+        "decisions__sources__git_archaeology__enabled": {
+          "label": "Sources › Git archaeology › Enabled",
+          "description": "Capture from git archaeology. Commit messages carrying one of the decision verbs. A preset may change the default."
+        },
+        "decisions__sources__git_archaeology__llm": {
+          "label": "Sources › Git archaeology › LLM",
+          "description": "Allow a model call when capturing from git archaeology."
+        },
+        "decisions__sources__adr__enabled": {
+          "label": "Sources › ADR › Enabled",
+          "description": "Capture from ADR files. Nygard and MADR architecture decision records. A preset may change the default."
+        },
+        "decisions__sources__adr__llm": {
+          "label": "Sources › ADR › LLM",
+          "description": "Allow a model call when capturing from ADR files."
+        },
+        "decisions__sources__pr__enabled": {
+          "label": "Sources › PR › Enabled",
+          "description": "Capture from pull request bodies. Squash-merge and PR bodies that read as a description. A preset may change the default."
+        },
+        "decisions__sources__pr__llm": {
+          "label": "Sources › PR › LLM",
+          "description": "Allow a model call when capturing from pull request bodies."
+        },
+        "decisions__sources__comment__enabled": {
+          "label": "Sources › Comment › Enabled",
+          "description": "Capture from comment archaeology. Rationale prose in comments on high-centrality files. A preset may change the default."
+        },
+        "decisions__sources__comment__llm": {
+          "label": "Sources › Comment › LLM",
+          "description": "Allow a model call when capturing from comment archaeology."
+        },
+        "decisions__sources__session__enabled": {
+          "label": "Sources › Session › Enabled",
+          "description": "Capture from agent sessions. Durable choices mined from local coding-agent transcripts. A preset may change the default."
+        },
+        "decisions__sources__session__llm": {
+          "label": "Sources › Session › LLM",
+          "description": "Allow a model call when capturing from agent sessions."
+        },
+        "decisions__sources__session_discovery__enabled": {
+          "label": "Sources › Session discovery › Enabled",
+          "description": "Capture from session discovery. One broad model pass over new transcript prose each update. A preset may change the default."
+        },
+        "decisions__sources__session_discovery__llm": {
+          "label": "Sources › Session discovery › LLM",
+          "description": "Allow a model call when capturing from session discovery."
+        },
+        "decisions__sources__conventions__enabled": {
+          "label": "Sources › Conventions › Enabled",
+          "description": "Capture from conventions. Import patterns the graph proves: a wrapper most files reach a library through. A preset may change the default."
+        },
+        "decisions__session_mining": {
+          "label": "Session mining",
+          "description": "Older spelling of sources.session.enabled; still read."
+        },
+        "distill__enabled": {
+          "label": "Enabled",
+          "description": "Master switch for distill in this repo."
+        },
+        "distill__commands__enabled": {
+          "label": "Commands › Enabled",
+          "description": "Let the agent hook rewrite noisy shell commands through repowise distill."
+        },
+        "distill__commands__permission": {
+          "label": "Commands › Permission",
+          "description": "How a rewrite is approved: unset follows your Claude Code rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this file arrives with every clone."
+        },
+        "distill__commands__families": {
+          "label": "Commands › Families",
+          "description": "Per output family: allow, ask, off or deny."
+        },
+        "distill__commands__disabled_filters": {
+          "label": "Commands › Disabled filters",
+          "description": "Filters never applied, by name (for example logs)."
+        },
+        "distill__omission_store__ttl_days": {
+          "label": "Omission store › TTL days",
+          "description": "Days a dropped piece of output stays recoverable."
+        },
+        "distill__omission_store__max_mb": {
+          "label": "Omission store › Max MB",
+          "description": "Size cap of the store of dropped output; oldest goes first."
+        },
+        "editor_setup": {
+          "label": "Editor setup",
+          "description": "Let update keep agent and editor files current. init --no-editor-setup writes false, which leaves them alone."
+        },
+        "editor_files__claude_md": {
+          "label": "Editor files › Claude MD",
+          "description": "Write .claude/CLAUDE.md."
+        },
+        "editor_files__agents_md": {
+          "label": "Editor files › Agents MD",
+          "description": "Write AGENTS.md."
+        },
+        "editor_files__cursor_rules": {
+          "label": "Editor files › Cursor rules",
+          "description": "Write the Cursor rules file."
+        },
+        "editor_files__kiro_steering": {
+          "label": "Editor files › Kiro steering",
+          "description": "Write the Kiro steering file."
+        },
+        "editor_files__vscode_mcp": {
+          "label": "Editor files › VS Code MCP",
+          "description": "Write the VS Code MCP entry."
+        },
+        "editor_files__sections": {
+          "label": "Editor files › Sections",
+          "description": "Sections of the generated agent block. +name or -name adjusts the default; plain names replace it. Extra: architecture, key_modules, entry_points, hotspots, health, code_health, fix_first, commands, how_to_work_full, tools."
+        },
+        "REPOWISE_SKIP_EDITOR_SETUP": {
+          "label": "Skip editor setup",
+          "description": "Do not register repowise in editors' and agents' global config."
+        },
+        "REPOWISE_CLAUDE_PLUGIN_INSTALLED": {
+          "label": "Claude plugin installed",
+          "description": "Treat the Claude Code plugin as installed when repowise cannot see it."
+        },
+        "events__enabled": {
+          "label": "Enabled",
+          "description": "Snapshot components each index run and record what changed."
+        },
+        "events__retention_days": {
+          "label": "Retention days",
+          "description": "Days runs and their events are kept."
+        },
+        "events__compact_after_days": {
+          "label": "Compact after days",
+          "description": "Days after which only one run a week is kept."
+        },
+        "events__kinds__ownership_shift": {
+          "label": "Kinds › Ownership shift",
+          "description": "Record when a file's main owner changes."
+        },
+        "events__kinds__owner_inactive": {
+          "label": "Kinds › Owner inactive",
+          "description": "Record when a file's owner goes quiet."
+        },
+        "events__kinds__bus_factor_drop": {
+          "label": "Kinds › Bus factor drop",
+          "description": "Record when fewer people know a component."
+        },
+        "events__kinds__new_hotspot": {
+          "label": "Kinds › New hotspot",
+          "description": "Record when a file becomes a hotspot."
+        },
+        "events__kinds__contract_added": {
+          "label": "Kinds › Contract added",
+          "description": "Record when a new API contract appears."
+        },
+        "events__kinds__contract_broken": {
+          "label": "Kinds › Contract broken",
+          "description": "Record when an API contract breaks."
+        },
+        "events__kinds__decision_stale": {
+          "label": "Kinds › Decision stale",
+          "description": "Record when a decision goes stale."
+        },
+        "events__kinds__dead_code_growth": {
+          "label": "Kinds › Dead code growth",
+          "description": "Record when dead code grows."
+        },
+        "events__kinds__test_reach_drop": {
+          "label": "Kinds › Test reach drop",
+          "description": "Record when test reach drops."
+        },
+        "events__sinks": {
+          "label": "Sinks",
+          "description": "Where events go: jsonl, stdout or a plugin sink. Empty writes jsonl."
+        },
+        "evidence__max_file_mb": {
+          "label": "Max file MB",
+          "description": "Largest evidence file read, in MB; a bigger one is refused before it is read. jfr print text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times."
+        },
+        "evidence__max_symbols_per_run": {
+          "label": "Max symbols per run",
+          "description": "Most functions stored from one profile, costliest self time (waits excluded) first; the rest are counted."
+        },
+        "evidence__max_rows_per_run": {
+          "label": "Max rows per run",
+          "description": "Most benchmark, test or query rows stored from one run; the rest are counted."
+        },
+        "evidence__history_runs": {
+          "label": "History runs",
+          "description": "Runs kept per workload and environment for each evidence kind; oldest go first."
+        },
+        "evidence__max_runs": {
+          "label": "Max runs",
+          "description": "Runs kept per evidence kind across all workloads; oldest go first, but each workload and environment always keeps its newest run, so the kind can exceed this by up to the number of workloads."
+        },
+        "evidence__errors__max_workloads": {
+          "label": "Errors › Max workloads",
+          "description": "Most production error workloads (a Sentry project or an OpenTelemetry service, per environment) stored. A run of one more is not stored. Every workload keeps its newest run, so this bounds the error store."
+        },
+        "evidence__rank_top_n": {
+          "label": "Rank top n",
+          "description": "A measured function is ranked when it is among this many production functions with the most self time in its run (built-ins and libraries it calls included, waits excluded)."
+        },
+        "evidence__rank_min_samples": {
+          "label": "Rank min samples",
+          "description": "Fewest self samples on a function for it to be ranked; below this the run has not enough samples in repo code. Runs that count no samples rank by their order alone."
+        },
+        "evidence__lead_min_share": {
+          "label": "Lead min share",
+          "description": "Self share of the run's time a ranked function needs to count as a measured cost from one run."
+        },
+        "evidence__lead_min_lower_bound": {
+          "label": "Lead min lower bound",
+          "description": "Lower bound of the 95% interval on that share a lead candidate needs from one run."
+        },
+        "evidence__lead_min_runs": {
+          "label": "Lead min runs",
+          "description": "Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. Only each workload's deciding run counts: its newest run that ranks any function, or the run before when that one had uncommitted changes or was capped and does not hold the function."
+        },
+        "provider": {
+          "label": "Provider",
+          "description": "Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others).",
+          "note": "Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present."
+        },
+        "model": {
+          "label": "Model",
+          "description": "The model id to use with the provider.",
+          "note": "Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model."
+        },
+        "reasoning": {
+          "label": "Reasoning",
+          "description": "How much the model thinks before writing."
+        },
+        "max_tokens": {
+          "label": "Max tokens",
+          "description": "Most output tokens for one generated page."
+        },
+        "context_window": {
+          "label": "Context window",
+          "description": "Tokens (prompt plus answer) the model runs with; page material shrinks to fit. Unset: no limit for hosted models, 16384 for a local server (Ollama reports its own num_ctx)."
+        },
+        "generation_context__token_budget": {
+          "label": "Generation context › Token budget",
+          "description": "Most tokens of pinned source files added to a page as evidence."
+        },
+        "generation_context__files": {
+          "label": "Generation context › Files",
+          "description": "Repo files to show the writer as evidence, by page."
+        },
+        "wiki_style": {
+          "label": "Documentation style",
+          "description": "How the wiki reads: comprehensive, caveman, reference, tutorial, or a custom style under .repowise/styles/."
+        },
+        "language": {
+          "label": "Language",
+          "description": "Language the docs are written in."
+        },
+        "max_file_pages": {
+          "label": "Max file pages",
+          "description": "Most per-file pages to write; 0 means every file. Unset lets the repo size decide."
+        },
+        "folder_coverage": {
+          "label": "Folder coverage",
+          "description": "Least share of files per folder that get their own page, as \"glob=0.5\"."
+        },
+        "enable_onboarding": {
+          "label": "Enable onboarding",
+          "description": "Write the onboarding pages."
+        },
+        "embedder": {
+          "label": "Embedder",
+          "description": "Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none.",
+          "note": "Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock."
+        },
+        "embedding_model": {
+          "label": "Embedding model",
+          "description": "The embedding model id. Unset uses the embedder's default."
+        },
+        "REPOWISE_DOC_MODEL": {
+          "label": "Doc model",
+          "description": "A different model just for get_answer write-ups."
+        },
+        "REPOWISE_EMBEDDING_DIMS": {
+          "label": "Embedding dimensions",
+          "description": "Force the embedding vector width."
+        },
+        "REPOWISE_EMBEDDING_DECLARED_DIMS": {
+          "label": "Embedding declared dimensions",
+          "description": "Vector width an OpenAI-compatible server really returns, when it differs from the width requested."
+        },
+        "REPOWISE_EMBEDDING_TIMEOUT": {
+          "label": "Embedding timeout",
+          "description": "Seconds one embedding request may take. Unset uses the embedder's own."
+        },
+        "REPOWISE_EMBED_DOC_PREFIX": {
+          "label": "Embed doc prefix",
+          "description": "Text put before each document before embedding (e.g. \"passage: \")."
+        },
+        "REPOWISE_EMBED_QUERY_PREFIX": {
+          "label": "Embed query prefix",
+          "description": "Text put before each search query before embedding (e.g. \"query: \")."
+        },
+        "REPOWISE_NO_COST_TRACKING": {
+          "label": "No cost tracking",
+          "description": "Do not save model cost records to the database."
+        },
+        "coverage__auto_discover": {
+          "label": "Coverage › Auto discover",
+          "description": "Look for coverage reports in the usual places."
+        },
+        "coverage__artifacts": {
+          "label": "Coverage › Artifacts",
+          "description": "Where to look for coverage reports instead of the usual places."
+        },
+        "coverage__paths": {
+          "label": "Coverage › Paths",
+          "description": "Report paths or globs from the repo root, read without discovery. An entry may be (path, path_prefix)."
+        },
+        "coverage__ignore": {
+          "label": "Coverage › Ignore",
+          "description": "Files coverage leaves out."
+        },
+        "coverage__format": {
+          "label": "Coverage › Format",
+          "description": "Force a report format instead of detecting it."
+        },
+        "coverage__strip_prefix": {
+          "label": "Coverage › Strip prefix",
+          "description": "Path prefix to strip from report paths."
+        },
+        "coverage__path_prefix": {
+          "label": "Coverage › Path prefix",
+          "description": "Path prefix to add to report paths."
+        },
+        "coverage__reingest_on_update": {
+          "label": "Coverage › Reingest on update",
+          "description": "Re-read reports on every update. Unset re-reads only newer reports."
+        },
+        "coverage__fail_under": {
+          "label": "Coverage › Fail under",
+          "description": "The coverage gate fails below this percent."
+        },
+        "coverage__fail_under_risky": {
+          "label": "Coverage › Fail under risky",
+          "description": "The coverage gate fails when risky files are below this percent."
+        },
+        "coverage__max_drop": {
+          "label": "Coverage › Max drop",
+          "description": "The coverage gate fails when coverage falls from the base by more than this many points."
+        },
+        "coverage__fail_under_branches": {
+          "label": "Coverage › Fail under branches",
+          "description": "The coverage gate fails below this branch percent."
+        },
+        "coverage__min_coverable_lines": {
+          "label": "Coverage › Min coverable lines",
+          "description": "Changes with fewer coverable lines than this pass the gate."
+        },
+        "coverage__gates": {
+          "label": "Coverage › Gates",
+          "description": "Coverage gates scoped to paths."
+        },
+        "refactoring__detectors__disabled": {
+          "label": "Refactoring › Detectors › Disabled",
+          "description": "Refactoring detectors to silence, such as extract_class or split_file."
+        },
+        "refactoring__min_confidence": {
+          "label": "Refactoring › Min confidence",
+          "description": "Least confidence a refactoring plan needs to show."
+        },
+        "refactoring__llm__enabled": {
+          "label": "Refactoring › LLM › Enabled",
+          "description": "Let a model write refactoring code when asked; indexing never calls it."
+        },
+        "assertions__extra_names": {
+          "label": "Assertions › Extra names",
+          "description": "Your own assertion helpers, by exact name, counted as assertions."
+        },
+        "tests__full_run_on": {
+          "label": "Tests › Full run on",
+          "description": "Gitignore patterns whose change makes impacted-tests select every test."
+        },
+        "tests__always_run": {
+          "label": "Tests › Always run",
+          "description": "Tests added to every impacted-tests selection, as written."
+        },
+        "security__patterns": {
+          "label": "Security › Patterns",
+          "description": "Your own secret shapes for security check, each (name, regex, severity)."
+        },
+        "security__ignore_kinds": {
+          "label": "Security › Ignore kinds",
+          "description": "Built-in finding kinds that security check lists as suppressed and never fails on."
+        },
+        "changes__outcome_fix_days": {
+          "label": "Changes › Outcome fix days",
+          "description": "Days after a change in which fix commits to its files are counted."
+        },
+        "REPOWISE_COMMIT_HEALTH_BACKGROUND": {
+          "label": "Commit health background",
+          "description": "Finish the commit health scan in the background after update; 0 keeps it inline."
+        },
+        "REPOWISE_COMMIT_HEALTH_BUDGET_SECONDS": {
+          "label": "Commit health budget seconds",
+          "description": "Time limit for one commit health scan."
+        },
+        "REPOWISE_COMMIT_HEALTH_COMMITS": {
+          "label": "Commit health commits",
+          "description": "How many recent commits get a health scan."
+        },
+        "REPOWISE_COMMIT_HEALTH_MAX_FILES": {
+          "label": "Commit health max files",
+          "description": "Skip the health scan of a commit touching more files than this; 0 means no cap."
+        },
+        "REPOWISE_FULL_RESCORE_INTERVAL_DAYS": {
+          "label": "Full rescore interval days",
+          "description": "Days between full health rescores on update."
+        },
+        "REPOWISE_GATE_SUMMARY_DIR": {
+          "label": "Gate summary dir",
+          "description": "Folder where each CI gate leaves its result row. The GitHub Action and the GitLab template set it."
+        },
+        "REPOWISE_GITLAB_TOKEN": {
+          "label": "Gitlab token",
+          "description": "GitLab access token (api scope) that posts the CI summary as a merge-request note."
+        },
+        "hooks__read_skeleton": {
+          "label": "Read skeleton",
+          "description": "Serve a whole-file Read of a large indexed file as its outline."
+        },
+        "hooks__read_reread": {
+          "label": "Read reread",
+          "description": "Serve an unchanged repeat Read as a short notice."
+        },
+        "hooks__search_digest": {
+          "label": "Search digest",
+          "description": "Serve a search that floods many files as a digest."
+        },
+        "hooks__coverage_reingest": {
+          "label": "Coverage reingest",
+          "description": "Re-read coverage reports after an agent's full test run."
+        },
+        "hooks__measure": {
+          "label": "Measure",
+          "description": "On update, check locally whether agents acted on each hook firing."
+        },
+        "hooks__health_gate": {
+          "label": "Health gate",
+          "description": "Block an agent's commit or push that fails repowise health check."
+        },
+        "hooks__read_skeleton_mode": {
+          "label": "Read skeleton mode",
+          "description": "What a served outline keeps: smart, or plus to keep all code outside function bodies."
+        },
+        "REPOWISE_HOOK_UPDATED_OUTPUT": {
+          "label": "Hook updated output",
+          "description": "Force whether the Claude Code hook may replace a tool's output; unset decides from the client version."
+        },
+        "exclude_patterns": {
+          "label": "Exclude patterns",
+          "description": "Extra paths to skip, as gitignore patterns."
+        },
+        "commit_limit": {
+          "label": "Commit limit",
+          "description": "How many of the newest commits are analysed."
+        },
+        "follow_renames": {
+          "label": "Follow renames",
+          "description": "Follow files across renames in git history."
+        },
+        "commit_graph": {
+          "label": "Commit graph",
+          "description": "Keep a changed-path commit graph in the repo's .git (objects/info/commit-graphs), so blame and file history read less of a long history. Off leaves .git untouched."
+        },
+        "sql_dialect": {
+          "label": "SQL dialect",
+          "description": "SQL dialect for parsing .sql files (a sqlglot name such as postgres)."
+        },
+        "compile_commands": {
+          "label": "Compile commands",
+          "description": "Where compile_commands.json is, for C and C++ include paths: the file or its folder, relative to the repo root or absolute. Unset: the repo root, then build/."
+        },
+        "forges__hosts": {
+          "label": "Forges › Hosts",
+          "description": "Which forge a self-hosted git host is: host to github, gitlab, azure, bitbucket or generic."
+        },
+        "REPOWISE_FORGE_HOSTS": {
+          "label": "Forge hosts",
+          "description": "Comma-separated host=forge pairs, added to forges.hosts."
+        },
+        "REPOWISE_PARSE_WORKERS": {
+          "label": "Parse workers",
+          "description": "Parallel parse workers for init and update. Unset sizes to the machine."
+        },
+        "REPOWISE_PARSE_TIMEOUT_S": {
+          "label": "Parse timeout (seconds)",
+          "description": "Seconds one file may take to parse; 0 turns the limit off."
+        },
+        "REPOWISE_PARSE_WORKER_MEMORY_MB": {
+          "label": "Parse worker memory MB",
+          "description": "Memory cap per parse worker; 0 turns it off."
+        },
+        "REPOWISE_GIT_WORKERS": {
+          "label": "Git workers",
+          "description": "Parallel git processes while indexing history. Unset sizes to the machine."
+        },
+        "REPOWISE_GIT_INDEX_TIMEOUT_S": {
+          "label": "Git index timeout (seconds)",
+          "description": "Seconds one file's git history lookup may take."
+        },
+        "REPOWISE_GIT_SCOPE": {
+          "label": "Git scope",
+          "description": "Set to repo to index the whole repository's history when indexing one module."
+        },
+        "REPOWISE_GIT_WINDOW_ANCHOR": {
+          "label": "Git window anchor",
+          "description": "Set to now to measure git windows (recent churn, prior defects, blame age) from today instead of from the indexed commit's date."
+        },
+        "REPOWISE_GRAMMAR_DIR": {
+          "label": "Grammar dir",
+          "description": "Folder of pre-downloaded language grammars, for offline machines."
+        },
+        "REPOWISE_WORKTREE_FALLBACK": {
+          "label": "Worktree fallback",
+          "description": "Let a git worktree read its main checkout's index; 0 turns it off."
+        },
+        "REPOWISE_INCREMENTAL_GRAPH": {
+          "label": "Incremental graph",
+          "description": "Patch the code graph on update instead of rebuilding it; 0 forces a rebuild."
+        },
+        "REPOWISE_INDEX_INFORMATION_FLOOR": {
+          "label": "Index information floor",
+          "description": "Least characters of real prose a wiki page needs to be found by semantic search. Shorter pages stay readable, just not in that search. 0 is off."
+        },
+        "REPOWISE_STRICT_GRAPH": {
+          "label": "Strict graph",
+          "description": "Re-raise a file's resolution error in graph build instead of skipping that file."
+        },
+        "REPOWISE_KG_CURATION": {
+          "label": "Kg curation",
+          "description": "Tidy the knowledge-graph layers; 0 shows the raw export."
+        },
+        "REPOWISE_WORKSPACE_CEILING": {
+          "label": "Workspace ceiling",
+          "description": "Folder above which the workspace search stops walking."
+        },
+        "REPOWISE_CACHE_HMAC_KEY": {
+          "label": "Cache hmac key",
+          "description": "Fixed hex key that signs the local cache, for CI."
+        },
+        "REPOWISE_CACHE_KEY_PATH": {
+          "label": "Cache key path",
+          "description": "Where the machine's cache signing key lives."
+        },
+        "contracts__in_repo": {
+          "label": "Contracts › In repo",
+          "description": "Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services."
+        },
+        "mcp__tools": {
+          "label": "Tools",
+          "description": "Which MCP tools are offered, for every client: a profile (core, lean, standard, all), optionally followed by +name or -name; +name or -name alone to adjust each client's default; or plain names as the exact list. Unset: Claude Code gets standard, clients that load every schema up front get core."
+        },
+        "mcp__always_load": {
+          "label": "Always load",
+          "description": "Claude Code only: load the four read tools (get_answer, get_context, search_codebase, get_symbol) from the first turn instead of through tool search, for about 2.5k more tokens a turn."
+        },
+        "REPOWISE_ANSWER_TIMEOUT_S": {
+          "label": "Answer timeout (seconds)",
+          "description": "Seconds get_answer may spend writing one answer. Unset uses the provider's own."
+        },
+        "REPOWISE_EMBED_TIMEOUT_S": {
+          "label": "Embed timeout (seconds)",
+          "description": "Seconds a get_answer question may wait to be embedded."
+        },
+        "REPOWISE_VECTOR_SEARCH_TIMEOUT_S": {
+          "label": "Vector search timeout (seconds)",
+          "description": "Seconds one semantic search may take."
+        },
+        "REPOWISE_WORKSPACE_CONCURRENCY": {
+          "label": "Workspace concurrency",
+          "description": "How many repos one workspace query asks at once, never more than the server keeps open."
+        },
+        "REPOWISE_WORKSPACE_REPO_TIMEOUT_S": {
+          "label": "Workspace repo timeout (seconds)",
+          "description": "Seconds each repo gets in a workspace query."
+        },
+        "REPOWISE_MCP_NO_WATCHDOG": {
+          "label": "MCP no watchdog",
+          "description": "Keep the MCP server running when the app that started it exits."
+        },
+        "REPOWISE_ANSWER_AGREEMENT_CONFIDENCE": {
+          "label": "Answer agreement confidence",
+          "description": "Raise confidence when text and semantic search agree."
+        },
+        "REPOWISE_ANSWER_ALWAYS_SYNTHESIZE": {
+          "label": "Answer always synthesize",
+          "description": "Always write an answer, lowering confidence when unsure."
+        },
+        "REPOWISE_ANSWER_CLAIM_SUPPORT_GATE": {
+          "label": "Answer claim support gate",
+          "description": "Hold back high confidence unless the key symbol's source was shown."
+        },
+        "REPOWISE_ANSWER_EARN_HIGH_GROUNDING": {
+          "label": "Answer earn high grounding",
+          "description": "Let the named symbol's source earn a high-confidence answer."
+        },
+        "REPOWISE_ANSWER_EARN_HIGH_ON_WEAK_RETRIEVAL": {
+          "label": "Answer earn high on weak retrieval",
+          "description": "Let a weakly found answer earn high confidence."
+        },
+        "REPOWISE_ANSWER_SYMBOL_AGREEMENT": {
+          "label": "Answer symbol agreement",
+          "description": "Without embeddings, let text and symbol search agree to raise confidence."
+        },
+        "REPOWISE_ANSWER_UNION_MECHANISM_DEFER": {
+          "label": "Answer union mechanism defer",
+          "description": "Keep the exact-symbol path off how-does-it-work questions."
+        },
+        "REPOWISE_ANSWER_DISABLE_CACHE": {
+          "label": "Answer disable cache",
+          "description": "Skip the saved-answer cache."
+        },
+        "REPOWISE_ANSWER_LEAN_HIGH": {
+          "label": "Answer lean high",
+          "description": "Drop re-read evidence from high-confidence answers."
+        },
+        "REPOWISE_SYNTHESIS_MAX_TOKENS": {
+          "label": "Synthesis max tokens",
+          "description": "Most tokens in one get_answer write-up."
+        },
+        "REPOWISE_SEMANTIC_GRACE_S": {
+          "label": "Semantic grace (seconds)",
+          "description": "Seconds search waits for semantic results after the others finish."
+        },
+        "REPOWISE_FTS_DF_CEILING": {
+          "label": "Fts df ceiling",
+          "description": "Drop search terms found in more than this share of pages."
+        },
+        "REPOWISE_MCP_DEBUG_META": {
+          "label": "MCP debug meta",
+          "description": "Add timings to every MCP reply."
+        },
+        "REPOWISE_MCP_PRETTY_JSON": {
+          "label": "MCP pretty json",
+          "description": "Indent MCP replies."
+        },
+        "REPOWISE_MCP_INDEX_SCOPE": {
+          "label": "MCP index scope",
+          "description": "Set to full for the older, larger index-scope block in replies."
+        },
+        "wiki__page_versions_keep": {
+          "label": "Documentation › Page versions keep",
+          "description": "Earlier versions kept per wiki page; older ones are deleted when the page is rewritten."
+        },
+        "refactoring__enabled": {
+          "label": "Refactoring › Enabled",
+          "description": "Work out refactoring plans in the health pass."
+        },
+        "health__duplication__enabled": {
+          "label": "Health › Duplication › Enabled",
+          "description": "Find duplicated code, which DRY violation findings, copied test assertion blocks and Extract Helper plans are built from. Off skips it in init and update and deletes its cache files under .repowise/."
+        },
+        "performance__warm_caches": {
+          "label": "Warm caches",
+          "description": "Build the MCP server's search caches right after an agent connects, so the first question is fast. Off leaves them to the first question that needs them."
+        },
+        "REPOWISE_PLUGIN_FORGE_TOKEN": {
+          "label": "Plugin forge token",
+          "description": "GitHub or GitLab token that can read this repository's pull or merge requests and issues. Setting it turns on the built-in forge issue source."
+        },
+        "REPOWISE_PLUGIN_FORGE_API_URL": {
+          "label": "Plugin forge API URL",
+          "description": "API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. The token goes there, so it is read from the process environment only, never from the repository's config or .repowise/.env."
+        },
+        "plugins__forge__bug_labels": {
+          "label": "Forge › Bug labels",
+          "description": "Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type."
+        },
+        "<provider>__base_url": {
+          "label": "'<'provider> › Base URL",
+          "description": "Custom http(s) endpoint for a provider (openai.base_url and the like), such as a proxy or a local server."
+        },
+        "REPOWISE_CLAUDE_CLI_CONCURRENCY": {
+          "label": "Claude CLI concurrency",
+          "description": "How many Claude Code CLI calls run at once."
+        },
+        "REPOWISE_CODEX_CLI_CONCURRENCY": {
+          "label": "Codex CLI concurrency",
+          "description": "How many Codex CLI calls run at once."
+        },
+        "REPOWISE_COPILOT_CLI_CONCURRENCY": {
+          "label": "Copilot CLI concurrency",
+          "description": "How many Copilot CLI calls run at once."
+        },
+        "REPOWISE_OPENCODE_CONCURRENCY": {
+          "label": "Opencode concurrency",
+          "description": "How many OpenCode CLI calls run at once."
+        },
+        "REPOWISE_OLLAMA_NUM_CTX": {
+          "label": "Ollama number context",
+          "description": "Context window for Ollama. Unset uses the model's own."
+        },
+        "REPOWISE_CONFIG_DIR": {
+          "label": "Config dir",
+          "description": "Folder holding the saved global provider choice (provider_config.json)."
+        },
+        "REPOWISE_PRICING_WARM": {
+          "label": "Pricing warm",
+          "description": "Refresh the model price list in the background; 0 turns it off."
+        },
+        "REPOWISE_ALLOW_PRIVATE_BASE_URL": {
+          "label": "Allow private base URL",
+          "description": "Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may)."
+        },
+        "report__first_look__enabled": {
+          "label": "First look › Enabled",
+          "description": "Write the repo report after the first index; the template version costs nothing."
+        },
+        "report__first_look__llm": {
+          "label": "First look › LLM",
+          "description": "Let one model call write the report's prose when a provider is configured and prose is on."
+        },
+        "report__first_look__model": {
+          "label": "First look › Model",
+          "description": "Model for that call; empty uses the provider's cheap model, else its default."
+        },
+        "managed_checkout": {
+          "label": "Managed checkout",
+          "description": "This checkout is a clone the server owns: before each server sync it fetches the tracked branch and fast-forwards to it. Leave off for a working tree you edit."
+        },
+        "REPOWISE_API_KEY": {
+          "label": "API key",
+          "description": "Shared secret that protects the API and the MCP HTTP server; needed for requests from other machines."
+        },
+        "REPOWISE_HOST": {
+          "label": "Host",
+          "description": "Address the servers listen on. 0.0.0.0 without an API key prints a warning."
+        },
+        "REPOWISE_PORT": {
+          "label": "Port",
+          "description": "Port for the API server."
+        },
+        "REPOWISE_API_URL": {
+          "label": "API URL",
+          "description": "Where the web UI finds the API. repowise serve sets it."
+        },
+        "REPOWISE_UI_PORT": {
+          "label": "UI port",
+          "description": "Port the web UI runs on, so a keyless API accepts browser writes from it. repowise serve sets it."
+        },
+        "REPOWISE_NO_OPEN": {
+          "label": "No open",
+          "description": "Do not open a browser when repowise serve starts."
+        },
+        "REPOWISE_DB_URL": {
+          "label": "Database URL",
+          "description": "Database to use instead of the repo's SQLite file, for example Postgres."
+        },
+        "REPOWISE_DATABASE_URL": {
+          "label": "Database URL",
+          "description": "Older name for REPOWISE_DB_URL, read when that is unset."
+        },
+        "REPOWISE_POSTGRES_KEEPALIVE": {
+          "label": "Postgres keepalive",
+          "description": "Send server-side TCP keepalive settings and a command timeout on asyncpg connections. Leave off behind a pooler that rejects startup parameters."
+        },
+        "REPOWISE_POSTGRES_KEEPALIVES_IDLE": {
+          "label": "Postgres keepalives idle",
+          "description": "Seconds idle before the server's first keepalive probe, when REPOWISE_POSTGRES_KEEPALIVE is on."
+        },
+        "REPOWISE_POSTGRES_KEEPALIVES_INTERVAL": {
+          "label": "Postgres keepalives interval",
+          "description": "Seconds between keepalive probes, when REPOWISE_POSTGRES_KEEPALIVE is on."
+        },
+        "REPOWISE_POSTGRES_KEEPALIVES_COUNT": {
+          "label": "Postgres keepalives count",
+          "description": "Unanswered keepalive probes before the server drops the connection, when REPOWISE_POSTGRES_KEEPALIVE is on."
+        },
+        "REPOWISE_POSTGRES_COMMAND_TIMEOUT": {
+          "label": "Postgres command timeout",
+          "description": "Seconds one database command may run, when REPOWISE_POSTGRES_KEEPALIVE is on."
+        },
+        "REPOWISE_CORS_ORIGINS": {
+          "label": "CORS origins",
+          "description": "Comma-separated web origins allowed to call the API from a browser. Unset allows any origin without credentials once an API key is set; a keyless server answers only its own UI and the origins listed here."
+        },
+        "REPOWISE_CORS_ALLOW_CREDENTIALS": {
+          "label": "CORS allow credentials",
+          "description": "Older setting; only logs that any-origin with credentials is refused."
+        },
+        "REPOWISE_PUBLIC_URL": {
+          "label": "Public URL",
+          "description": "Public https address of the MCP server behind a proxy."
+        },
+        "REPOWISE_TOKENS_FILE": {
+          "label": "Tokens file",
+          "description": "File of scoped access tokens for the server."
+        },
+        "REPOWISE_GITHUB_WEBHOOK_SECRET": {
+          "label": "Github webhook secret",
+          "description": "Secret that verifies GitHub webhooks."
+        },
+        "REPOWISE_GITLAB_WEBHOOK_TOKEN": {
+          "label": "Gitlab webhook token",
+          "description": "Token that verifies GitLab webhooks."
+        },
+        "REPOWISE_GITEA_WEBHOOK_SECRET": {
+          "label": "Gitea webhook secret",
+          "description": "Secret that verifies Gitea webhooks."
+        },
+        "REPOWISE_PLUGINS": {
+          "label": "Plugins",
+          "description": "Comma-separated extra plugin modules to load (module or module:attr)."
+        },
+        "REPOWISE_SEAM_<NAME>": {
+          "label": "Seam '<'name>",
+          "description": "Pick which registered plugin implements an extension point (REPOWISE_SEAM_AUTHENTICATOR and the like)."
+        }
+      },
+      "choices": {
+        "off": "off",
+        "local": "local",
+        "notes": "notes",
+        "read_only": "read only",
+        "full": "full",
+        "default": "default",
+        "local_only": "local only",
+        "balanced": "balanced",
+        "ask": "ask",
+        "allow": "allow",
+        "auto": "auto",
+        "none": "none",
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "smart": "smart",
+        "plus": "plus"
+      },
+      "tools": {
+        "get_answer": "Answer a how, where, or why question in one evidence-grounded call.",
+        "get_context": "Triage card for files, modules or symbols: relationships, not source bytes.",
+        "get_symbol": "Follow-up read of one symbol whose id another response already gave you.",
+        "search_codebase": "Find code by concept, symbol, or path: hybrid codebase search.",
+        "get_risk": "What history says about touching these files — bug fixes, churn, owners.",
+        "get_change_risk": "Review a commit, ``base..head`` range, or uncommitted work.",
+        "get_why": "Why this code is shaped this way: decision records and evidence commits.",
+        "get_overview": "Orientation for an unfamiliar repo: packages, entry points, riskiest files, top actions.",
+        "get_health": "Code-health scores and findings from stored analysis.",
+        "get_dead_code": "Unused exports, unreachable files, zombie packages — tiered by confidence.",
+        "list_repos": "List repos available through this MCP server.",
+        "get_architecture": "Workspace architecture metrics — coupling, core, and a 1-10 score.",
+        "get_blast_radius": "Cross-repo blast radius — which downstream services are structurally reachable.",
+        "get_dependency_path": "Find how two files/modules are connected in the dependency graph.",
+        "get_execution_flows": "Show how the codebase executes: top entry points and their call traces.",
+        "set_finding_status": "Record a durable disposition on one refactoring plan.",
+        "generate_refactoring_code": "Generate refactored code + a unified diff for one refactoring plan.",
+        "get_conformance": "Architecture conformance — dependency-rule violations + cycles."
+      },
+      "plugins": {
+        "postgres": "Each function shows the database time it costs in production, and a query run once per item in a loop is named as N+1.",
+        "sentry": "Each production error names the function it was raised in, the route it broke and the tests that cover it.",
+        "opentelemetry": "Each production error your services report names the function it was raised in and the route it broke.",
+        "linear": "A commit tied to a Linear bug counts as a fix in prior defects, change risk and health, even when its message never says fix.",
+        "forge": "A commit linked to a bug or incident issue counts as a fix in prior defects, change risk and health."
+      },
+      "general": {
+        "name": "Repository name",
+        "branch": "Default branch",
+        "branchHint": "The branch that gets indexed.",
+        "path": "Local path",
+        "pathHint": "Fixed once the repository is registered.",
+        "remote": "Remote URL",
+        "exclude": "Excluded paths",
+        "excludeHint": "Gitignore-style patterns, relative to the repo root, that indexing and generation skip. .gitignore and .repowiseIgnore always apply.",
+        "style": "Documentation style",
+        "styleHint": "The voice and density of generated pages. Changing it offers to regenerate the docs.",
+        "empty": "Nothing extra is skipped yet. Add a pattern to keep vendored, built or generated files out of the index and the docs.",
+        "remove": "Remove {pattern}",
+        "newPattern": "New excluded pattern",
+        "example": "e.g. vendor/, src/generated/**",
+        "add": "Add",
+        "common": "Common:",
+        "addPattern": "Add {pattern}",
+        "saving": "Saving…",
+        "save": "Save changes",
+        "disabled": "Editing repository settings is not yet available on this surface.",
+        "saved": "Saved",
+        "failed": "Could not save",
+        "copy": "Copy {name}",
+        "copied": "Copied",
+        "value": "value",
+        "searchModel": "Search or type a model id",
+        "useModel": "Use “{id}”",
+        "loadingModels": "Loading models",
+        "noModels": "No listed model matches.",
+        "unavailable": "Could not load tools",
+        "copyCommand": "Copy command",
+        "copyButton": "Copy",
+        "defaultTag": "default",
+        "see": "See how",
+        "dismiss": "Dismiss this repowise.dev tip",
+        "mcp": "Use this repo from Claude.ai or ChatGPT too.",
+        "publishFree": "Publish it free:",
+        "signIn": "Sign in to publish",
+        "login": "Run this in a terminal where the repowise server runs. It opens a browser to sign in.",
+        "plan": "Only what's pushed to GitHub is published. On a free account, public repos are free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.",
+        "confirm": "Publish to repowise.dev?",
+        "confirmHint": "repowise.dev will index this repo from its GitHub remote. Only what's pushed to GitHub is used; nothing on this machine is uploaded.",
+        "publish": "Publish",
+        "publishing": "Publishing…",
+        "publishTitle": "Publish to repowise.dev",
+        "refactor": "Use your configured model to name helpers and draft code",
+        "noModel": "No model configured.",
+        "setup": "Set one up",
+        "review": ", the same model as chat. Drafts are shown for review and never applied.",
+        "loading": "Loading settings…",
+        "localOnly": "Code generation is only available when the repository is served from a local checkout.",
+        "loadError": "Could not load code-generation settings.",
+        "forge": "GitHub or GitLab issues",
+        "noRemote": "This repository has no origin or upstream remote, so there is no GitHub or GitLab project to read issues from.",
+        "agentCalls": "Agent calls",
+        "noCalls": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "grammar": "{language} grammar",
+        "missingGrammar": "Not downloaded; {count} files would index without symbols. Re-run 'repowise init' with network access, or stage a cache with 'repowise grammars fetch '<'dir>' and set REPOWISE_GRAMMAR_DIR to it.",
+        "ok": "Healthy",
+        "warning": "Warning",
+        "critical": "Critical",
+        "pages": "No page vectors for {count} wiki pages; run a sync to embed pages.",
+        "decisions": "No decision vectors for {count} decision records; run a sync to embed decisions.",
+        "pageDrift": "Page drift {pct}% ({count} pages vs {vectors} page vectors).",
+        "decisionDrift": "Decision drift {pct}% ({count} decisions vs {vectors} decision vectors).",
+        "synced": "All populations in sync.",
+        "local": "Local",
+        "cli": "Local CLI",
+        "detected": "{name} in {file}",
+        "ask": "Ask Repowise",
+        "hide": "Hide Ask Repowise",
+        "hideHint": "Hide Ask Repowise. Bring it back in Settings.",
+        "captureFull": "Full (all sources)",
+        "noProviders": "No providers available.",
+        "target": "Target agent",
+        "generic": "Generic",
+        "askChat": "Ask in chat",
+        "copyPrompt": "Copy prompt",
+        "size": "{chars} characters, about {tokens} tokens",
+        "healthError": "Failed to fetch health",
+        "customPreset": "Custom preset"
+      },
+      "styles": {
+        "comprehensive": {
+          "label": "Comprehensive",
+          "description": "Full, narrative documentation for humans and AI (default)."
+        },
+        "caveman": {
+          "label": "Caveman",
+          "description": "Token-condensed, AI-first pages in terse fragments, about 70% smaller."
+        },
+        "reference": {
+          "label": "Reference",
+          "description": "Signature-dense and exhaustive like an API manual, with little narrative."
+        },
+        "tutorial": {
+          "label": "Tutorial",
+          "description": "Guided, beginner-friendly walkthroughs that teach the codebase."
+        }
+      },
+      "sources": {
+        "inline_marker": {
+          "label": "Inline markers",
+          "description": "WHY:/DECISION:/TRADEOFF: comment markers in source files."
+        },
+        "git_archaeology": {
+          "label": "Git archaeology",
+          "description": "Commit messages carrying one of the decision verbs."
+        },
+        "adr": {
+          "label": "ADR files",
+          "description": "Nygard and MADR architecture decision records."
+        },
+        "pr": {
+          "label": "Pull request bodies",
+          "description": "Squash-merge and PR bodies that read as a description."
+        },
+        "comment": {
+          "label": "Comment archaeology",
+          "description": "Rationale prose in comments on high-centrality files."
+        },
+        "session": {
+          "label": "Agent sessions",
+          "description": "Durable choices mined from local coding-agent transcripts."
+        },
+        "session_discovery": {
+          "label": "Session discovery",
+          "description": "One broad model pass over new transcript prose each update."
+        },
+        "conventions": {
+          "label": "Conventions",
+          "description": "Import patterns the graph proves: a wrapper most files reach a library through."
+        },
+        "cli": {
+          "label": "Manual entry",
+          "description": "Decisions you recorded yourself. Always available."
+        },
+        "agent": {
+          "label": "Agent entry",
+          "description": "Decisions a coding agent recorded with `repowise decision add --agent`."
+        }
+      },
+      "decision": {
+        "loadError": "Couldn't load capture settings",
+        "policyError": "An error occurred while reading the decision policy.",
+        "missing": "No capture policy is available for this repository.",
+        "off": "Capture is switched off.",
+        "change": "Change it from the checkout with",
+        "conflict": "The policy changed somewhere else while this page was open, so the write was refused rather than applied on top of it. Reload to see the current state.",
+        "legacy": "Still reading {keys} from an older config. Saving anything here replaces them.",
+        "capture": "Capture decisions",
+        "captureHint": "Mine decisions from this repository during indexing and updates.",
+        "calls": "Allow model calls",
+        "callsOn": "Lets the sources that have a model stage use it. Their prose is sent to the configured provider.",
+        "callsOff": "No provider is configured, so the sources that have a model stage run their deterministic half only.",
+        "accept": "Let agents put decisions in force",
+        "acceptHint": "On by default: what an agent puts in force is recorded as the agent's, with the session that signed. Off, an agent's records stay background until a person puts them in force.",
+        "preset": "Preset",
+        "presetHint": "A named set of sources. Changing one source afterwards leaves the preset reading custom, which is a description of where you are and not a preset you can pick.",
+        "sources": "Sources",
+        "sourcesHint": "Each source's effective state and why it reads that way. A source with a model stage sends the prose it reads to the configured provider only while both its own switch and the master model switch are on.",
+        "budget": "Broad discovery budget",
+        "budgetHint": "The ceiling on the one broad model pass each update. It is one call, not one per session, and these are its bounds.",
+        "sessions": "Sessions per update",
+        "tokens": "Input tokens",
+        "changeWith": "Change them with",
+        "manual": "Always available. Recording a decision yourself is not a capture pass.",
+        "noModel": "This source has no model stage.",
+        "modelOff": "Model calls are switched off.",
+        "sourceOff": "This source is switched off.",
+        "human": "human",
+        "toggle": "Capture",
+        "model": "Model",
+        "always_on": "always on",
+        "disabled": "disabled",
+        "deterministic_only": "deterministic only",
+        "skipped_no_provider": "skipped no provider",
+        "enabled": "enabled",
+        "always": "{source} is always available.",
+        "without": "Runs without a model.",
+        "with": "Runs with model structuring.",
+        "provider": "No LLM provider is configured.",
+        "deterministic": "The deterministic stage still runs.",
+        "noStage": "This source has no deterministic stage.",
+        "extraction": "Decision LLM extraction is off.",
+        "structure": "Model structuring is off for this source.",
+        "repoOff": "Decisions are off for this repository.",
+        "readOnly": "Decisions are read-only for this repository.",
+        "captureOff": "Decision capture is off for this repository."
+      },
+      "weekend": {
+        "sat-sun": "Saturday & Sunday",
+        "fri-sat": "Friday & Saturday",
+        "thu-fri": "Thursday & Friday",
+        "fri": "Friday only",
+        "sun": "Sunday only"
+      },
+      "presets": {
+        "default": "The deterministic sources, without transcripts or a broad model pass.",
+        "off": "Capture nothing. Decisions you record by hand still work.",
+        "local_only": "Only what this checkout can see, with no model call at all.",
+        "balanced": "The deterministic sources plus transcripts and one broad pass over new sessions.",
+        "full": "Every source, model stages included."
+      },
+      "flavors": {
+        "generic": "Any agent: Copilot, Codex, ChatGPT, custom.",
+        "claude-code": "Tuned for Claude Code.",
+        "claude-code-mcp": "Steers the agent to repowise’s MCP tools (get_context / get_risk / get_why) instead of re-grepping.",
+        "cursor": "Uses @file context and Cursor editing conventions."
+      }
     }
   },
   "repos": {

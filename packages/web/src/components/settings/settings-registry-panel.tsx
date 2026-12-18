@@ -1,7 +1,9 @@
 "use client";
 
+import { useMemo } from "react";
+import { useLocale, useTranslations } from "next-intl";
 import useSWR from "swr";
-import { useTranslations } from "next-intl";
+
 import {
   SettingsRegistryPage,
   type RegistryLink,
@@ -65,6 +67,17 @@ function useSettingsRegistryLabels(areas: string[]): Partial<SettingsRegistryLab
   };
 }
 
+function choiceLabel(
+  key: string,
+  choice: string,
+  languages: Intl.DisplayNames,
+  copy: { (key: string): string; has(key: string): boolean },
+) {
+  if (key === "language") return languages.of(choice) ?? choice;
+  if (key === "decisions.preset" && choice === "full") return copy("general.captureFull");
+  return copy.has(`choices.${choice}`) ? copy(`choices.${choice}`) : choice;
+}
+
 /** Every setting for one repository, fetched and written through the settings API.
  *  `initialQuery` starts the search there, for a link to one setting. */
 export function SettingsRegistryPanel({
@@ -83,6 +96,30 @@ export function SettingsRegistryPanel({
     getSettings(repoId, { includeInternal: true }),
   );
   const labels = useSettingsRegistryLabels(data?.areas.map((a) => a.area) ?? []);
+  const locale = useLocale();
+  const copy = useTranslations("settings.copy");
+  const areas = useMemo(() => {
+    if (!data || locale !== "ko") return data?.areas;
+    const languages = new Intl.DisplayNames(locale, { type: "language" });
+    return data.areas.map((area) => ({
+      ...area,
+      settings: area.settings.map((setting) => {
+        const prefix = `fields.${setting.key.replaceAll(".", "__")}`;
+        if (!copy.has(`${prefix}.label`)) return setting;
+        return {
+          ...setting,
+          label: copy(`${prefix}.label`),
+          description: copy(`${prefix}.description`),
+          ...(setting.default_note && copy.has(`${prefix}.note`) ? { default_note: copy(`${prefix}.note`) } : {}),
+          ...(setting.choices?.length ? {
+            choiceLabels: Object.fromEntries(
+              setting.choices.map((choice) => [choice, choiceLabel(setting.key, choice, languages, copy)]),
+            ),
+          } : {}),
+        };
+      }),
+    }));
+  }, [data, locale, copy]);
 
   if (error) {
     return (
@@ -94,7 +131,7 @@ export function SettingsRegistryPanel({
       </div>
     );
   }
-  if (isLoading || !data) {
+  if (isLoading || !data || !areas) {
     return <p className="text-sm text-[var(--color-text-tertiary)]">{t("loading")}</p>;
   }
 
@@ -109,7 +146,7 @@ export function SettingsRegistryPanel({
 
   return (
     <SettingsRegistryPage
-      areas={data.areas}
+      areas={areas}
       suggestions={data.suggestions ?? []}
       repoName={repoName}
       onSet={(key, value) => setSetting(repoId, key, value)}

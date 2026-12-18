@@ -102,7 +102,7 @@ export function McpToolsSection({ repoId }: { repoId: string }) {
         server.current = { surface: s, seq: writeSeq.current };
         show(s);
       })
-      .catch((e) => setLoadError(toFriendlyMessage(e, "Could not load tools")))
+      .catch((e) => setLoadError(toFriendlyMessage(e, t("copy.general.unavailable"))))
       .finally(() => setLoading(false));
     // Without it the page still edits the tool list; the switch is left out.
     // A write still in flight for the previous repository no longer counts as newest.
@@ -122,7 +122,7 @@ export function McpToolsSection({ repoId }: { repoId: string }) {
     return () => {
       live = false;
     };
-  }, [repoId]);
+  }, [repoId, t]);
 
   async function writeAlwaysLoad(on: boolean) {
     const base = alwaysServer.current;
@@ -137,7 +137,7 @@ export function McpToolsSection({ repoId }: { repoId: string }) {
           alwaysServer.current = { ...base, ...(change.after as Partial<RegistrySetting>) };
         }
       },
-      (e) => toFriendlyMessage(e, "Could not save"),
+      (e) => toFriendlyMessage(e, t("copy.general.failed")),
     );
     // Only the newest write decides; a failure goes back to what the server has.
     if (outcome !== "stale" && mine === alwaysSeq.current) setAlwaysLoad(alwaysServer.current);
@@ -156,7 +156,7 @@ export function McpToolsSection({ repoId }: { repoId: string }) {
         const updated = await updateMcpTools({ repo_id: repoId, tools });
         if (mine > server.current.seq) server.current = { surface: updated, seq: mine };
       },
-      (e) => toFriendlyMessage(e, "Could not save"),
+      (e) => toFriendlyMessage(e, t("copy.general.failed")),
     );
     const accepted = server.current.surface;
     // A failure puts every control back where the server still has it.

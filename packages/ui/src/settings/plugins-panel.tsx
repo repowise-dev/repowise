@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "./settings-copy";
+
 /**
  * The plugins of one repository, as `repowise plugins --format json` prints
  * them. First the catalog cards (suggested, then the rest, then connected),
@@ -158,6 +160,8 @@ function SourceItem({
   onSync: ((source: string) => void) | undefined;
   labels: PluginsPanelLabels;
 }) {
+  const copy = useSettingsCopy();
+  const noRemote = source.source === "forge" && source.next_command === "git remote add origin <url>";
   return (
     <SettingsRow
       label={<span className="font-mono">{source.source}</span>}
@@ -192,7 +196,7 @@ function SourceItem({
           <>
             <StateMark tone="neutral">{labels.notConfigured}</StateMark>
             {source.message && (
-              <p className="text-xs text-[var(--color-text-secondary)]">{source.message}</p>
+              <p className="text-xs text-[var(--color-text-secondary)]">{noRemote ? copy("general.noRemote", source.message) : source.message}</p>
             )}
             <CommandLine command={source.next_command} />
             {/* What it stored stays in the index, so its last sync stays here too. */}
