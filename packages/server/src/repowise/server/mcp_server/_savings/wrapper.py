@@ -79,6 +79,7 @@ MCP_TOOL_CALL_FIELDS = frozenset(
         "index_mode",
         "provider_kind",
         "grade_reason",
+        "synthesis_failure",
         "empty_result",
         "include",
         *(f"{stage}_ms" for stage in interaction.STAGES),
@@ -212,6 +213,8 @@ def _call_facts(tool: str, result: Any) -> dict[str, Any]:
             facts["provider_kind"] = live.provider_kind
         if live.grade_reason:
             facts["grade_reason"] = live.grade_reason
+        if live.synthesis_failure:
+            facts["synthesis_failure"] = live.synthesis_failure
         for stage, ms in live.stage_ms.items():
             facts[f"{stage}_ms"] = ms
     if not isinstance(result, dict):

@@ -320,7 +320,8 @@ query, results, paths, or repo/symbol names**:
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
-| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence. Not sent on a cached reply |
+| `properties.grade_reason` | `dominant` / `not_dominant` / `weak_retrieval` | What set a `get_answer` confidence, a code from the table below. Not sent on a cached reply |
+| `properties.synthesis_failure` | `timeout` / `key_rejected` / `rate_limited` / `error` / `empty` | Why `get_answer`'s model call gave no answer: the time budget ran out, the provider refused the key, it was rate limited, it failed in another way, or it returned no text. Sent only with `grade_reason` `synthesis_failed` |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
 | `properties.response_tokens` | `2744` | The same size as the budget's token estimate |
@@ -331,6 +332,43 @@ query, results, paths, or repo/symbol names**:
 | `properties.provider_kind` | `none` / `subscription_cli` / `local` / `api_key` / `mock` / `other` | How the model that synthesised the answer runs (an agent CLI login, a local model, a hosted API key); never the provider or model name |
 | `properties.empty_result` | `true` / `false` | Whether the call found nothing; sent only by `search_codebase`, `get_context`, `get_answer` and `get_why`, and not on an `error` call |
 | `properties.<stage>_ms` | `retrieve_ms`: `310` | Time spent in one stage of the call. The stages are `retrieve` and `synthesize` (`get_answer`), and `score`, `health_delta`, `impacted_tests`, `patch_coverage`, `prior_fixes`, `measured`, `cross_repo`, `in_repo_contracts` and `branch_overlap` (`get_change_risk`) |
+
+`grade_reason` codes. A synthesised answer starts at `dominant`, `earned`,
+`under_floor` or `not_dominant`. When a later check lowers the grade, that
+check names the reason. A reply written without a model names why it graded as
+it did.
+
+| Code | Meaning |
+|---|---|
+| `dominant` | One retrieved page clearly led, so the answer graded high. |
+| `earned` | The answer graded high by another route, such as the served body of the code the question names. |
+| `under_floor` | One page led, but under the score high needs, so the answer graded medium. |
+| `not_dominant` | No page led, so the answer graded medium. |
+| `off_topic` | The question asks about something the repository does not hold. |
+| `hedge` | The answer hedged. |
+| `hedge_unserved` | The answer admitted a gap that is the question itself. |
+| `absent_name` | The question names code that does not exist here. |
+| `cut_off` | The answer was cut off before it finished. |
+| `admitted_gap` | The answer says part of what was asked is not in its evidence. |
+| `identifier` | The question names symbols that no top hit holds. |
+| `split_name` | A name the question uses is defined in several files and was answered as one. |
+| `clause` | The answer leaves out a later clause of a compound question. |
+| `value` | A number the answer gives is not in the retrieved material. |
+| `citation` | The answer cites no page that served a symbol. |
+| `named_file` | The answer cites files but not the top hit. |
+| `claim` | The answer names a mechanism that retrieval never showed. |
+| `exclusivity` | The answer says "the only" or "entirely" about a body that was cut. |
+| `withheld` | The answer relies on a symbol whose body was withheld. |
+| `lookup` | A lookup of one name whose own body was cut. |
+| `coverage` | The top hit leaves out more of the question than it covers. |
+| `agreement_floor` | Only the retrievers agreeing vouched for the answer, on a modest top score. |
+| `non_dominant_ceiling` | No page led and nothing else earned high. |
+| `synthesis_failed` | The model call gave no answer (see `synthesis_failure`). |
+| `graph_answered` | With no model, the answer leads with graph edges. |
+| `lead_off_top` | With no model, the answer leads with a file outside the top hits. |
+| `retrieval` | With no model, the grade follows retrieval quality. |
+| `named_body` | With no model, the answer leads with the served body of the code the question names. |
+| `weak_retrieval` | With no model, retrieval was weak. |
 
 Example `command_run` payload:
 
@@ -369,10 +407,12 @@ or anything shown on the page**:
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
 
-### `update_notice_shown` - once per newer release shown
+### `update_notice_shown` - each time a newer release is named
 
-Sent when the MCP server names a newer release to the agent, the Claude Code
-SessionStart hook shows it to you, or the web UI shows its upgrade banner. The CLI reports the same thing as
+Sent when the MCP server names a newer release to the agent (once per server
+process for each newer release, so a client that restarts its server sends it
+again), the Claude Code SessionStart hook shows it to you, or the web UI shows
+its upgrade banner. The CLI reports the same thing as
 `update_notice_shown` on `command_run`.
 
 | Field | Example | Purpose |

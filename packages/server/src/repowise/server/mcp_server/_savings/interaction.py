@@ -73,6 +73,8 @@ class Interaction:
     #: call graded the answer (not on a cache hit or an answer built before
     #: synthesis).
     grade_reason: str | None = None
+    #: Why get_answer's model call gave no answer, from :data:`SYNTHESIS_FAILURES`.
+    synthesis_failure: str | None = None
     #: Files this call served in place of a Read, with one Read's tokens each,
     #: noted where the counterfactual already sized them. Capped like the
     #: ledger's per-event list (``MAX_AVOIDED_FILES``); first size per path wins.
@@ -246,6 +248,18 @@ GRADE_REASONS = frozenset(
         "retrieval",
     }
 )
+
+
+#: Why a synthesis call gave no answer: our deadline cancelled it, the provider
+#: refused the key, rate limited it, raised anything else, or returned no text.
+SYNTHESIS_FAILURES = frozenset({"timeout", "key_rejected", "rate_limited", "error", "empty"})
+
+
+def note_synthesis_failure(kind: str) -> None:
+    """Record why the call in flight's synthesis gave no answer. Never raises."""
+    live = _CURRENT.get()
+    if live is not None and kind in SYNTHESIS_FAILURES:
+        live.synthesis_failure = kind
 
 
 def note_grade_reason(reason: str | None) -> None:

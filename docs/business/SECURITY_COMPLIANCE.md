@@ -94,8 +94,9 @@ is documented field by field in
 
 **What is collected:** seven event types, `command_run` (once per CLI
 command), `mcp_tool_call` (once per MCP tool call), `view_opened` (once per
-local web UI view), `update_notice_shown` (once per newer release named by
-the MCP server or the web banner, carrying only where it was shown), and three
+local web UI view), `update_notice_shown` (each time a newer release is named
+by the MCP server, once per server process, or the web banner, carrying only
+where it was shown), and three
 setup events, `plugin_added`, `source_synced` and `provider_configured`, each
 carrying only fixed labels (a first-party plugin, source or provider name, else
 `other`, and how the step ended). Each carries an anonymous envelope (`anon_id`,

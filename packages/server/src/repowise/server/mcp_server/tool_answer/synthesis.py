@@ -27,7 +27,11 @@ from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, resolve_reasoning
 from repowise.core.repo_config import load_repo_config
 from repowise.server.mcp_server import _state
-from repowise.server.mcp_server._savings.interaction import note_provider_kind, timed_stage
+from repowise.server.mcp_server._savings.interaction import (
+    note_provider_kind,
+    note_synthesis_failure,
+    timed_stage,
+)
 from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_MAX_TOKENS,
     _SYNTHESIS_MAX_TOKENS_ENV,
@@ -623,6 +627,7 @@ async def synthesize(
         text = _text_of(response)
         if text:
             return Synthesis(text, None, getattr(response, "stop_reason", None))
+        note_synthesis_failure("empty")
         return Synthesis("", _empty_completion_note(provider, response, max_tokens))
 
     _log.warning(
@@ -633,4 +638,14 @@ async def synthesize(
         timed_out,
         failure,
     )
+    note_synthesis_failure(_failure_kind(failure, timed_out))
     return Synthesis("", _synthesis_failure_note(failure, provider, timeout_s, timed_out))
+
+
+def _failure_kind(exc: BaseException, timed_out: bool) -> str:
+    """The fixed label telemetry files a failed synthesis call under."""
+    if timed_out:
+        return "timeout"
+    if _key_rejected(exc):
+        return "key_rejected"
+    return "rate_limited" if isinstance(exc, RateLimitError) else "error"
