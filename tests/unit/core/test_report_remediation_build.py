@@ -233,7 +233,9 @@ def test_markdown_follows_the_document_order() -> None:
     at = [text.index(h) for h in order]
     assert at == sorted(at)
     assert "WP-05 · Reduce complexity in loans (lending) · Phase 2" in text
-    assert "Owners are counted, never named." in text
+    assert (
+        text.count("owners are counted, never ranked or named") == 2
+    )  # cover and method, once each
 
 
 def test_markdown_caps_long_unit_lists_and_says_how_many_were_left_out() -> None:
@@ -777,3 +779,29 @@ def test_a_closed_dependency_says_so() -> None:
     first = pkg["depends_on"][0]["package"]
     next(p for p in doc["packages"] if p["id"] == first)["units"] = []
     assert ", closed)" in render_markdown(doc)
+
+
+def test_one_scale_per_metric_and_no_repository_suffix_in_a_single_repo_document() -> None:
+    doc = _fixture()
+    doc["repos"] = doc["repos"][:1]
+    doc["portfolio"] = doc["portfolio"][:1]
+    repo = doc["repos"][0]["alias"]
+    check = {"basis": "inferred", "method": "m", "details": [], "data": {}}
+    doc["sections"] = [
+        {
+            "title": "Test reach",
+            "summary": "s",
+            "repo": repo,
+            "checks": [
+                {**check, "name": "test-reach", "score": 3.4, "reason": "34 of 100 reached"},
+                {**check, "name": "line-coverage", "score": -1, "reason": "no report"},
+            ],
+        }
+    ]
+    text = render_markdown(doc)
+    assert "### Test reach\n" in text and f"Test reach ({repo})" not in text
+    assert "|  | inferred | 34%: 34 of 100 reached |" in text
+    assert "| ? | inferred | no report |" in text
+    assert "**Terms.** Health is a file score from 1 to 10" in text
+    assert "Hotspot health below 7 of 10" in text
+    assert "never fewer than 13 (one a week)" in text

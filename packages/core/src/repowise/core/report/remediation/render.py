@@ -542,6 +542,17 @@ def _kpi_moves(delta: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: Said once, where the terms are first used.
+_TERMS = (
+    "**Terms.** Health is a file score from 1 to 10, where 10 is best. Hotspots are the "
+    "files changed most often, and hotspot health is their health weighted by size. "
+    "NLOC counts lines of code without blank lines or comments. CCN (cyclomatic complexity) "
+    "counts the paths through a function. Bus factor is the fewest people who together "
+    "own over half of a component's files. Test reach and line coverage are percentages "
+    "of production files and lines."
+)
+
+
 def _executive(doc: _Doc) -> list[str]:
     return [
         "",
@@ -549,6 +560,8 @@ def _executive(doc: _Doc) -> list[str]:
         "",
         *_kpis(doc),
         *_size_note(doc),
+        "",
+        _TERMS,
         "",
         f"**What we found.** {_finding(doc)}",
         *_first_engagement(doc),
@@ -603,7 +616,7 @@ def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
         " / ".join(_num(health.get(k)) for k in ("avg", "hotspot", "worst")),
         _pct(row.get("at_risk_share")),
         _row_risks(risks),
-        _num(risks.get("at_risk_hotspots_fixed")),
+        _num(risks.get("at_risk_hotspots_fixed")).replace("n/a", "not checked"),
         _reach_text(row.get("test_reach")),
         _num(row.get("bus_factor_1_critical")),
         f"{_num(activity.get('commits'))} / {_num(activity.get('authors'))}",
@@ -635,13 +648,18 @@ def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
 
     from repowise.core.report.remediation.portfolio import HEALTH_LINE
 
-    return _table(
-        ["", f"Health below {HEALTH_LINE:g}", f"Health {HEALTH_LINE:g} or above"],
-        [
-            ["Active", f"Invest: {names('invest')}", f"Maintain: {names('maintain')}"],
-            ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
-        ],
-    )
+    line = f"{HEALTH_LINE:g} of 10"
+    return [
+        *_table(
+            ["", f"Hotspot health below {line}", f"Hotspot health {line} or above"],
+            [
+                ["Active", f"Invest: {names('invest')}", f"Maintain: {names('maintain')}"],
+                ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
+            ],
+        ),
+        "",
+        "A repository with no scored hotspot is placed by its average health.",
+    ]
 
 
 def _unplaced(rows: list[Mapping[str, Any]]) -> list[str]:
@@ -688,7 +706,7 @@ def _portfolio(doc: _Doc) -> list[str]:
     head = [
         "Repository",
         "NLOC",
-        "Health (avg / hotspots / worst)",
+        "Health of 10 (avg / hotspots / worst)",
         "At risk",
         "Critical risks",
         "At-risk hotspots",
@@ -922,13 +940,28 @@ def _packages(doc: _Doc) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+#: Checks whose 0-10 score is a percentage everywhere else in the document.
+_PERCENT_CHECKS = ("test-reach", "line-coverage")
+
+
+def _one_scale(section: Mapping[str, Any], one_repo: bool) -> dict[str, Any]:
+    """The section as this document prints it: reach and coverage as a percentage
+    (never a score of 10), and no repository suffix in a single-repo document."""
+    checks = []
+    for c in section["checks"]:
+        if c["name"].split(":")[0] in _PERCENT_CHECKS and c.get("score") not in (None, -1):
+            c = {**c, "score": None, "reason": f"{c['score'] * 10:.0f}%: {c['reason']}"}
+        checks.append(c)
+    return {**section, "checks": checks, **({"repo": None} if one_repo else {})}
+
+
 def _per_repo(doc: _Doc) -> list[str]:
     sections = doc.d.get("sections") or []
     out = ["", "## Per repository"]
     if not sections:
         return [*out, "", "This document carries no per-repository section."]
     for section in sections:
-        out += section_markdown(section, level=3)
+        out += section_markdown(_one_scale(section, doc.repositories == 1), level=3)
     return out
 
 
@@ -1037,8 +1070,30 @@ def _method(doc: _Doc) -> list[str]:
         "- measured: counted from the code, its history or an ingested report.",
         "- inferred: derived from the code graph or a pattern, sized only where the finding "
         "precision table clears it.",
+        *_dispositions_method(),
         "",
-        f"{_line(doc.d.get('notice') or '')} {_OWNERS_NOTE}",
+        _line(doc.d.get("notice") or _OWNERS_NOTE),
+    ]
+
+
+def _dispositions_method() -> list[str]:
+    from repowise.core.report.remediation.portfolio import (
+        ACTIVE_FLOOR,
+        AT_RISK_REVIEW,
+        HEALTH_LINE,
+    )
+
+    return [
+        "",
+        "### Dispositions",
+        "",
+        "A repository is active when its commits in the last 90 indexed days reach the estate "
+        f"median, and never fewer than {ACTIVE_FLOOR} (one a week). Its health is hotspot "
+        f"health, or average health with no scored hotspot, and below {HEALTH_LINE:g} of 10 "
+        "is low. Active and low is invest, active and healthy maintain, quiet and low contain, "
+        "quiet and healthy leave. A repository with nothing in its backlog is never invest. A "
+        f"leave with {AT_RISK_REVIEW * 100:.0f}% or more of its scored code at risk asks for a "
+        "review of its business criticality.",
     ]
 
 
