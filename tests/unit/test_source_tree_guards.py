@@ -1312,6 +1312,10 @@ _ALLOWED: dict[str, frozenset[str]] = {
     ),
     # SDK module names whose error base classes chat matches.
     "server/src/repowise/server/chat_errors.py": frozenset({"anthropic", "openai", "ollama"}),
+    # Installed packages' import names a failed import may report as missing.
+    "cli/src/repowise/cli/platform/telemetry/__init__.py": frozenset(
+        {"anthropic", "litellm", "openai"}
+    ),
     # Behaviour only the OpenAI adapter has: the custom-gateway row and base-url
     # prompt, and its reasoning budget. Ollama's readiness is a TCP probe.
     "cli/src/repowise/cli/_helpers/providers.py": frozenset({"openai"}),
