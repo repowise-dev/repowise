@@ -297,7 +297,10 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
+of TCC: it assigns every field it is handed, so a class built by constructor
+injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
+the same reason). It stays with the class and never joins an extracted group. **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
@@ -501,6 +504,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- A .NET project folder is a test project when a word after its first dot is a test
+  suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
+  `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
+  (`Quartz.Benchmark.Competitors/`) is tooling, as a `benchmarks/` folder is. Words match
+  whole, so a shipped `Foo.Testing/` library stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
