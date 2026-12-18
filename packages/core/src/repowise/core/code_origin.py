@@ -464,7 +464,6 @@ def _licenses_extracted(name: str, header: str) -> bool:
 # only with a project of its own below it (:func:`_in_vendored_project`).
 _VENDORED_DIR_TOKENS = frozenset(
     {
-        "vendor",
         "third_party",
         "thirdparty",
         "third-party",
@@ -504,10 +503,27 @@ _DEPS_LANGUAGES = ("c", "cpp")
 _NATIVE_VENDORED_ROOT = "extern"
 _NATIVE_VENDORED_DIR = "bundled"
 _MINIFIED_SUFFIXES = (".min.js", ".min.css", ".min.mjs")
+# ``vendor/`` is the copy-in folder Go modules, Composer, Bundler and Cargo
+# write, always in lower case, so that spelling counts at any depth. Another
+# spelling (``Vendor/``) is often a domain folder in C# and Java: a
+# marketplace's ASP.NET ``Views/Vendor/Create.cshtml`` serves its own vendor
+# pages. It counts only with a library folder between it and the file, as in an
+# Xcode project's ``Vendor/AFNetworking/``. Ceiling: a first-party
+# ``Vendor/<feature>/`` folder reads as vendored, and a single file copied
+# straight into ``Vendor/`` reads as production.
+_VENDOR_DIR = "vendor"
 
 
-def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
-    if any(d in _VENDORED_DIR_TOKENS for d in dirs):
+def _in_vendor_dir(normalized: str) -> bool:
+    segments = normalized.split("/")[:-1]
+    return any(
+        s == _VENDOR_DIR or (s.lower() == _VENDOR_DIR and i < len(segments) - 1)
+        for i, s in enumerate(segments)
+    )
+
+
+def _is_vendored_path(normalized: str, lowered_name: str, dirs: list[str]) -> bool:
+    if _in_vendor_dir(normalized) or any(d in _VENDORED_DIR_TOKENS for d in dirs):
         return True
     if dirs and (dirs[0] in _VENDORED_ROOT_TOKENS or dirs[0] == _VENDORED_CLONE_ROOT):
         return True
@@ -1529,7 +1545,7 @@ def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | No
     return (generated is None and _is_generated_path(name, dirs)) or (
         vendored is None
         and (
-            _is_vendored_path(name.lower(), dirs)
+            _is_vendored_path(normalized, name.lower(), dirs)
             or _in_versioned_library(name, dirs)
             or _on_native_library_shelf(normalized, name.lower())
             or _in_licensed_library(normalized, name, dirs, repo_root)
@@ -1768,7 +1784,7 @@ def _is_vendored(
 ) -> bool:
     """Whether the path, the head or the checkout shows a copied library."""
     return (
-        _is_vendored_path(name.lower(), dirs)
+        _is_vendored_path(normalized, name.lower(), dirs)
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)

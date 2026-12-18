@@ -214,6 +214,23 @@ def _finish(
     return dataclasses.replace(report, stamp=stamp, prose=_prose(report, baseline))
 
 
+async def _left_production(session: Any, repository_id: str, items: list[Item]) -> set[str]:
+    """Ids of *items* the baseline listed for a production file the index now
+    reads as another origin (a copied library, a test). The sections list only
+    production code, so such an item is left out, neither carried nor resolved."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.code_origin import origins_of
+
+    from .context import PRODUCTION
+
+    listed = [i for i in items if i.origin == PRODUCTION and i.locations]
+    if not listed:
+        return set()
+    paths = list({i.locations[0].path for i in listed})
+    origins = origins_of(paths, await stored_origins(session, repository_id, paths))
+    return {i.id for i in listed if origins[i.locations[0].path] != PRODUCTION}
+
+
 async def build_living(
     session: Any,
     repository_id: str,
@@ -245,6 +262,8 @@ async def build_living(
     # A section the host never stored has no items now; its baseline items are left out.
     skipped = unavailable or {}
     dropped = [i for i in baseline.items() if i.id not in now_ids and i.section not in skipped]
+    left = await _left_production(session, repository_id, dropped)
+    dropped = [i for i in dropped if i.id not in left]
     # A section the index cannot read now keeps the baseline's items as they were.
     statuses = await item_statuses(
         session,

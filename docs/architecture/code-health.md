@@ -535,6 +535,11 @@ decided with the performance queue's in `analysis/health/queue/`:
   (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
+- A lower-case `vendor/` folder is vendored at any depth, the spelling Go, Composer,
+  Bundler and Cargo write. A `Vendor/` folder in another case counts only with a library
+  folder below it (`Vendor/AFNetworking/`), so an ASP.NET `Views/Vendor/Create.cshtml`
+  for a shop's own vendor pages stays production.
+- Test includes tsd's `test-d/` type-test folder at any depth.
 - Vendored also includes a folder whose README says it is a copy ("This is a copy of",
   "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
   carry someone else's copyright notices and license. "Someone else" is read
