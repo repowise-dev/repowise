@@ -840,12 +840,13 @@ _ASSET_DIR_TOKENS = (
     | _STATIC_RESOURCE_DIRS
 )
 _HEADER_LINES = 20
-# A link to a license file (``.../blob/master/LICENSE.md``) is a license line too.
 _LICENSE_RE = re.compile(
-    r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b"
-    r"|https?://\S*/licen[cs]e(?:\.(?:md|txt))?(?![\w./-])",
+    r"copyright|\(c\)|©|@license|licen[cs]ed\s+(?:under|as)|released\s+under|\bMIT\b",
     re.IGNORECASE,
 )
+# In a preserved banner, a link to a license file (``.../blob/master/LICENSE.md``)
+# is the license line. Elsewhere a version and a link are too loose a pair.
+_LICENSE_LINK_RE = re.compile(r"https?://\S*/licen[cs]e(?:\.(?:md|txt))?(?![\w./-])", re.I)
 # What says the header names a project and its release, rather than an owner:
 # a preserved banner, a license tag, or "<name> v1.2" / "<name>.js 0.10.5".
 _BANNER_RE = re.compile(r"/\*!|@license|@preserve|\b[A-Za-z][\w.\-]*\s+v?\d+\.\d+(?:\.\d+)?\b")
@@ -985,26 +986,32 @@ def _third_party_header(
     stem = squash(PurePosixPath(name).stem)
     if names_file and (len(stem) < _MIN_SELF_NAME or stem not in squash(comments)):
         return False
-    if not comments or not _LICENSE_RE.search(comments):
+    preserved = _preserved(header, comments)
+    licensed = _LICENSE_RE.search(comments) or (preserved and _LICENSE_LINK_RE.search(comments))
+    if not comments or not licensed:
         return False
-    if not _has_banner(header, comments, stem, names_file, allow_homepage=allow_homepage):
+    if not _has_banner(preserved, comments, stem, names_file, allow_homepage=allow_homepage):
         return False
     return not (project and squash(project) in squash(comments))
 
 
+def _preserved(header: str, comments: str) -> bool:
+    """Whether the head opens with a comment a minifier keeps. The comment
+    prefix is stripped from *comments*, so the opener is read from the raw head."""
+    opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
+    # ``@preserve`` keeps any comment, so it names a library only with a release.
+    return bool(opener) and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
+
+
 def _has_banner(
-    header: str,
+    preserved: bool,
     comments: str,
     stem: str,
     names_file: bool,
     *,
     allow_homepage: bool = False,
 ) -> bool:
-    # The comment prefix is stripped from *comments*, so a preserved opener is
-    # read from the raw head.
-    opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
-    # ``@preserve`` keeps any comment, so it names a library only with a release.
-    if opener and (opener.group(1) == "!" or _RELEASE_RE.search(comments)):
+    if preserved:
         return True
     if names_file:
         # "protocol v1.2" in a first-party header is not a release banner.

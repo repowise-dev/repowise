@@ -2229,6 +2229,8 @@ def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
     assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
     own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
     assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    linked = "/* Billing v2.1 | https://github.com/acme/billing/blob/main/LICENSE */\n"
+    assert code_origin("static/js/billing.js", linked, project="shop") == "production"
     page = "/*! Billing 2.0.1 | see https://example.org/license-check */\n"
     assert code_origin("static/js/billing.js", page, project="shop") == "production"
     unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
