@@ -42,6 +42,7 @@ from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from typing import Any
 
+from repowise.core.analysis.health.effort import EFFORT_WEIGHT
 from repowise.core.report.index_coverage import (
     coverage_caveat,
     coverage_for,
@@ -584,11 +585,16 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     )
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
-        row = pkg["repo"] if by == "repo" else package_place(pkg, units)
-        cell = cells.setdefault(row, {}).setdefault(
-            pkg["theme"], {"value": 0, "level": "low", "packages": 0}
+        places = (
+            {pkg["repo"]: (1.0, pkg.get("units") or [])}
+            if by == "repo"
+            else _places(pkg, units, hours)
         )
-        _add(cell, pkg, hours, units)
+        for row, (share, members) in places.items():
+            cell = cells.setdefault(row, {}).setdefault(
+                pkg["theme"], {"value": 0, "level": "low", "packages": 0}
+            )
+            _add(cell, pkg, hours, units, share=share, members=members)
     columns = [t for t in THEMES if any(t in r for r in cells.values())]
     return {
         "by": by,
@@ -599,21 +605,56 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unit_weight(unit: Mapping[str, Any], hours: bool) -> float:
+    if hours:
+        return float(((unit.get("effort") or {}).get("hours") or (0, 0, 0))[1])
+    return float(EFFORT_WEIGHT.get((unit.get("size") or {}).get("bucket"), 0))
+
+
+def _places(
+    pkg: Mapping[str, Any], units: Mapping[str, Any], hours: bool
+) -> dict[str, tuple[float, list[str]]]:
+    """Each component a package's units sit in, with its share of the package's effort.
+
+    A package of one component is one row. A package folded over several (small
+    fixes, a repo's knowledge) is split by its units' own weights, so each
+    component's row carries its part and the rows still add up to the package.
+    """
+    members = [u for u in pkg.get("units") or () if u in units]
+    by_row: dict[str, list[str]] = {}
+    for uid in members:
+        row = pkg.get("component") or units[uid].get("component") or OUTSIDE_COMPONENTS
+        by_row.setdefault(str(row), []).append(uid)
+    if len(by_row) <= 1:
+        return {package_place(pkg, units): (1.0, members)}
+    weights = {r: sum(_unit_weight(units[u], hours) for u in ids) for r, ids in by_row.items()}
+    total = sum(weights.values())
+    if not total:
+        return {FOLDED_COMPONENTS: (1.0, members)}
+    return {r: (weights[r] / total, by_row[r]) for r in by_row}
+
+
 def _add(
-    cell: dict[str, Any], pkg: Mapping[str, Any], hours: bool, units: Mapping[str, Any]
+    cell: dict[str, Any],
+    pkg: Mapping[str, Any],
+    hours: bool,
+    units: Mapping[str, Any],
+    *,
+    share: float = 1.0,
+    members: Iterable[str] = (),
 ) -> None:
-    """Add one package's effort and its units' worst risk level to *cell*."""
-    levels = [unit_risk_level(units[u]) for u in pkg.get("units", ()) if u in units]
+    """Add *share* of one package's effort, and its *members*' worst risk level, to *cell*."""
+    levels = [unit_risk_level(units[u]) for u in members if u in units]
     cell["level"] = _worst([cell["level"], *levels])
     effort = pkg.get("effort") or {}
     cell["packages"] += 1
     if not hours:
-        cell["value"] += int(effort.get("size_points") or 0)
+        cell["value"] = round(cell["value"] + share * int(effort.get("size_points") or 0), 1)
         return
     lo, point, hi = effort.get("hours") or (0, 0, 0)
-    cell["value"] = round(cell["value"] + point, 1)
+    cell["value"] = round(cell["value"] + share * point, 1)
     low, high = cell.get("range", (0, 0))
-    cell["range"] = [round(low + lo, 1), round(high + hi, 1)]
+    cell["range"] = [round(low + share * lo, 1), round(high + share * hi, 1)]
 
 
 __all__ = [

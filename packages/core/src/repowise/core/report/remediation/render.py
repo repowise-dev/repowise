@@ -436,15 +436,13 @@ def _first_engagement(doc: _Doc) -> list[str]:
         else f"phases 0 and 1 hold no work, so the top of phase {first[0]['phase']} by risk "
         "and change frequency"
     )
-    names = ", ".join(f"{doc.label(p['id'])} {_title(doc, p)}" for p in first[:3])
+    names = ", ".join(f"{doc.label(p['id'])} {_line(_title(doc, p))}" for p in first[:3])
     more = f" and {len(first) - 3} more" if len(first) > 3 else ""
     return [
         "",
-        _line(
-            f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
-            f"({names}{more}), {doc.effort(first)}. A re-run against this document "
-            "(`--baseline`) then shows each of their units closed or still open."
-        ),
+        f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
+        f"({names}{more}), {doc.effort(first)}. A re-run against this document "
+        "(`--baseline`) then shows each of their units closed or still open.",
     ]
 
 

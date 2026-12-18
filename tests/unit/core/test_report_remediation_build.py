@@ -712,7 +712,7 @@ def test_no_repository_read_means_no_risk_was_checked() -> None:
     assert "| not checked | not checked | not checked |" in text
 
 
-def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
+def test_a_folded_package_splits_across_its_components_in_the_heat_map() -> None:
     doc = _fixture()
     doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
     doc["packages"][0]["component"] = None
@@ -722,8 +722,8 @@ def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
     for n, uid in enumerate(ids):
         next(u for u in doc["units"] if u["id"] == uid)["component"] = f"c{n}"
     text = render_markdown(doc)
-    assert "| small fixes across components |" in text
-    assert "outside any component" not in text and "(root)" not in text
+    assert "| c0 |" in text and f"| c{len(ids) - 1} |" in text
+    assert "code outside any component" not in text and "(root)" not in text
 
 
 def test_tests_that_were_not_counted_do_not_read_as_none() -> None:

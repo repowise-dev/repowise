@@ -172,7 +172,7 @@ def _title(group: Group) -> str:
         return f"{verb}: {_plural(len(components), 'component')} ({group.repo}){part}"
     if group.small:
         return f"{verb}: small fixes ({group.repo}){part}"
-    where = f" in {group.component}" if group.component else ""
+    where = f" in {group.component}" if group.component else " outside any component"
     return f"{verb}{where} ({group.repo}){part}"
 
 
