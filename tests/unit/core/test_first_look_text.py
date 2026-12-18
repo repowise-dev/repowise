@@ -401,6 +401,6 @@ def test_bus_factor_wording_says_what_the_figure_measures() -> None:
     report = _report([owner], {"ownership": {"components": 4}})
     intro = template_prose(report)["sections"]["ownership"]
     # Bus factor 1: one primary owner holds over half the owned files, not all of them.
-    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half")
+    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half the owned")
     assert "rests on one person" not in intro and "rest on one person" not in intro
     assert item_text(owner).startswith("In 1 of 4 components, one person is the primary owner")

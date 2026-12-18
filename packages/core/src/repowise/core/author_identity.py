@@ -308,9 +308,9 @@ def build_identity_resolver(
     - **E4** a noreply login ``L`` joins every real email whose display name is
       ``L`` (case-insensitive), when ``L`` has 4+ characters, is not a system
       account, and names at most 3 real emails;
-    - **E5** a name with no usable email (none, or a machine-local one such as
-      ``*.local``, ``localhost``, ``(none)``, no public TLD) joins the single
-      real email of the same 2+ word name.
+    - **E5** a name seen with a machine-local email (``*.local``,
+      ``localhost``, ``(none)``, no public TLD) joins the single real email of
+      the same 2+ word name. A name with no email at all takes no edge.
 
     Guardrails, since a false merge is worse than a split: the same display
     name alone never joins two real emails; a node whose names point E3/E5 at
@@ -329,12 +329,17 @@ def build_identity_resolver(
     agent_votes: dict[str, Counter[str]] = defaultdict(Counter)
     identity_cache: dict[tuple[str | None, str | None], tuple[IdentityKind, str | None]] = {}
     logins: dict[str, str] = {}
+    # Name nodes seen with a machine-local email: they keep E5, which a name
+    # with no email at all never had.
+    local_names: set[str] = set()
     for raw_name, raw_email in pairs:
         name = clean_git_text(raw_name)
         email = clean_git_text(raw_email)
         node = _node(name, email)
         if not node:
             continue
+        if node.startswith("name:") and email and email.strip():
+            local_names.add(node)
         names[node][_clean_name(name) or node] += 1
         if (name, email) not in identity_cache:
             identity_cache[(name, email)] = _identity(name, email)
@@ -354,6 +359,8 @@ def build_identity_resolver(
     bots = set(auto_kinds)
 
     def kind(node: str) -> str:
+        if node in local_names:
+            return "local"
         if node.startswith("name:"):
             return "name"
         if node in logins:
@@ -365,20 +372,20 @@ def build_identity_resolver(
     for node, counter in names.items():
         if kinds[node] == "real" and node not in bots:
             for n in counter:
-                real_by_name[n.lower()].add(node)
+                real_by_name[n.casefold()].add(node)
 
     soft: list[tuple[str, str]] = []
     for node, counter in names.items():
-        if node in bots or kinds[node] not in ("noreply", "local", "name"):
+        if node in bots or kinds[node] not in ("noreply", "local"):
             continue
-        # E3 (noreply) and E5 (no usable email): the one real email of that
+        # E3 (noreply) and E5 (machine-local): the one real email of that
         # name. A one-word name ("Kirill", "Samuel") is shared by too many
         # people to vouch for anyone; a handle-like one is E4's job.
         by_name: set[str] = set()
         for n in counter:
             if len(n.split()) < 2:
                 continue
-            reals = real_by_name.get(n.lower(), set())
+            reals = real_by_name.get(n.casefold(), set())
             if len(reals) == 1:
                 by_name |= reals
         # A shared alias seen under two people's names would bridge them both.

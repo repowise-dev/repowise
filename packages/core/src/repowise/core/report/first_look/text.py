@@ -261,7 +261,7 @@ def _bus_factor(item: Item) -> str:
     return (
         f"In {_num(f.get('bus_factor_1'))} of "
         f"{plural(int(f.get('components') or 0), 'component')}, one person is the primary "
-        "owner of over half the files. Pair a second reviewer on them."
+        "owner of over half the owned files. Pair a second reviewer on them."
     )
 
 
@@ -458,11 +458,11 @@ def _ownership_intro(block: SectionBlock) -> str:
     if not single:
         return (
             f"In none of {plural(n, 'component')} is one person the primary owner of over "
-            "half the files. Owners are counted, never named."
+            "half the owned files. Owners are counted, never named."
         )
     return (
         f"In {_num(single)} of {plural(n, 'component')}, one person is the primary owner of "
-        "over half the files: a standing risk to plan around, not a task to finish. Owners "
+        "over half the owned files: a standing risk to plan around, not a task to finish. Owners "
         "are counted, never named."
     )
 
