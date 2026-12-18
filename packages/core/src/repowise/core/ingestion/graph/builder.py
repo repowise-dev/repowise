@@ -451,6 +451,7 @@ class GraphBuilder(
                 language=sym.language,
                 parent_name=sym.parent_name,
                 signature=sym.signature,
+                extension_receiver=sym.extension_receiver,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
                 explicit_interface=sym.explicit_interface,

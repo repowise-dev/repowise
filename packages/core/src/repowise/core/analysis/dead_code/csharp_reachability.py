@@ -404,7 +404,13 @@ def _defined_symbols(graph: Any, path: str) -> Iterable[dict]:
 
 
 def _is_extension_method(data: dict) -> bool:
-    return data.get("kind") == "method" and bool(_THIS_PARAM.search(data.get("signature") or ""))
+    if data.get("kind") != "method":
+        return False
+    # A static extension member has no ``this`` parameter; its receiver is
+    # recorded beside the signature instead.
+    return bool(_THIS_PARAM.search(data.get("signature") or "")) or bool(
+        data.get("extension_receiver")
+    )
 
 
 def _is_assembly_level(blob: bytes | None, declares_types: bool) -> bool:

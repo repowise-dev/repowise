@@ -25,7 +25,10 @@ from ..extractors import (
 )
 from ..extractors.cobol import cobol_condition_parent
 from ..extractors.synthetic_symbols import extract_synthetic_symbols
-from ..extractors.synthetic_symbols.csharp_extension_blocks import drop_extension_block_symbols
+from ..extractors.synthetic_symbols.csharp_extension_blocks import (
+    drop_extension_block_symbols,
+    rewrite_extension_block_members,
+)
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
@@ -802,6 +805,7 @@ def _finalize_symbols(
         existing = {(s.id, symbol_discriminator(s)) for s in symbols}
         symbols.extend(s for s in synthetic if (s.id, symbol_discriminator(s)) not in existing)
     if lang == "csharp":
+        symbols = rewrite_extension_block_members(symbols, root, src, file_info)
         # The grammar reads a C# 14 extension block as a constructor
         # named ``extension``; its members were added above instead.
         symbols = drop_extension_block_symbols(symbols, root, src)
