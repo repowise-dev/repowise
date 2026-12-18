@@ -90,6 +90,7 @@ _KNOWN_MODULES = frozenset(
     {
         "repowise",
         "aiosqlite",
+        "annotated_types",
         "alembic",
         "anthropic",
         "anyio",
@@ -117,6 +118,9 @@ _KNOWN_MODULES = frozenset(
         "jsonschema",
         "jwt",
         "litellm",
+        "markdown_it",
+        "markupsafe",
+        "mdurl",
         "mcp",
         "multipart",
         "networkx",
@@ -128,6 +132,7 @@ _KNOWN_MODULES = frozenset(
         "pydantic",
         "pydantic_core",
         "pydantic_settings",
+        "pygments",
         "pywintypes",
         "repowise_grammars",
         "rich",
@@ -168,8 +173,9 @@ def _module_label(name: str) -> str:
 def missing_module_label(exc: BaseException | None) -> str | None:
     """The top-level module a failed import names, as a fixed label, or None.
 
-    Walks *exc*, the exceptions it was raised from and the leaves of an
-    exception group, and labels the first ``ImportError`` that names a module.
+    Walks *exc*, the exceptions it was raised ``from`` and the leaves of an
+    exception group (not ``__context__``: an import a command handled earlier
+    did not end the run), and labels the first ``ImportError`` that names a module.
     A tree-sitter grammar reads as ``tree_sitter_grammar`` and a module outside
     :data:`_KNOWN_MODULES` as ``other``.
     """
@@ -186,8 +192,6 @@ def missing_module_label(exc: BaseException | None) -> str | None:
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
         pending.append(current.__cause__)
-        if not current.__suppress_context__:
-            pending.append(current.__context__)
     return None
 
 

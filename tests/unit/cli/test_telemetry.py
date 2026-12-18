@@ -963,3 +963,16 @@ def test_a_missing_module_is_a_fixed_label() -> None:
 
     group = ExceptionGroup("startup", [OSError("pipe"), failed("numpy")])
     assert missing_module_label(group) == "numpy"
+
+
+def test_an_import_handled_earlier_is_not_the_missing_module() -> None:
+    """Only a ``raise ... from`` chain names the module; a handled one did not end the run."""
+    from repowise.cli.platform.telemetry import missing_module_label
+
+    try:
+        try:
+            raise ModuleNotFoundError("No module named 'yaml'", name="yaml")
+        except ImportError:
+            raise RuntimeError("unrelated")  # noqa: B904
+    except RuntimeError as outer:
+        assert missing_module_label(outer) is None

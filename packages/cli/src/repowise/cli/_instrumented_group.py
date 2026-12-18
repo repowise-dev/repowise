@@ -387,13 +387,14 @@ class InstrumentedGroup(click.Group):
         """
         from repowise.cli.platform import telemetry
 
-        missing = telemetry.missing_module_label(sys.exc_info()[1]) if status == "error" else None
         command = ctx.invoked_subcommand
-        if missing is None:
+        if status != "error":
             return command
-        telemetry.add_command_outcome(missing_module=missing)
+        missing = telemetry.missing_module_label(sys.exc_info()[1])
+        if missing is not None:
+            telemetry.add_command_outcome(missing_module=missing)
         if command is None:
-            # A command whose own module failed to import is never dispatched,
+            # A command whose own module failed to load is never dispatched,
             # so Click never names it. Only a registered name is taken.
             named = pending[0] if pending else None
             command = named if named in self.list_commands(ctx) else None

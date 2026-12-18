@@ -662,6 +662,22 @@ def test_a_module_missing_before_the_server_starts_is_the_same_refusal(
     assert runs[-1]["extra"]["transport_outcome"] == "server_refused"
 
 
+def test_a_command_that_fails_to_load_is_recorded_even_without_a_module_name(
+    monkeypatch,
+) -> None:
+    runs = _record_runs(monkeypatch)
+
+    def broken(_ctx, _name):
+        raise ImportError("cannot import name 'x'")
+
+    monkeypatch.setattr(cli, "get_command", broken)
+
+    CliRunner().invoke(cli, ["mcp"])
+
+    assert runs[-1]["command"] == "mcp"
+    assert "missing_module" not in runs[-1]["extra"]
+
+
 def test_a_command_whose_module_cannot_import_is_still_recorded(monkeypatch) -> None:
     """Click never names a command it could not load, so the event went missing."""
     runs = _record_runs(monkeypatch)
