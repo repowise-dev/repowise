@@ -128,6 +128,10 @@ class PipelineResult:
     # data module. Populated post-traversal during the graph build phase.
     tech_stack: list[dict] = field(default_factory=list)
 
+    document_section_pages: list[Any] = field(default_factory=list)
+    """Section rows persistence wrote this run (``SectionRow``), for the caller
+    to add to the full-text index and vector store after its session closes."""
+
     repo_path: str = ""
     """Working tree this run walked. Empty when the caller did not set it;
     persistence steps that need the tree (the per-commit health scan) skip."""

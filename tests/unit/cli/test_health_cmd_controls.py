@@ -144,13 +144,17 @@ def test_the_report_leads_with_fix_first() -> None:
     )
     console = Console(file=io.StringIO(), width=400, force_terminal=False)
     with patch("repowise.cli.commands.health_cmd.summary.console", console):
-        _render_fix_first((queue, queue.counts(len(queue.items))))
+        due = queue.part("queue")
+        _render_fix_first((due, queue.counts(len(due.items))))
         _render_fix_first(None)
     out = console.file.getvalue()
-    assert out.startswith("\nFix first (3 of 3 eligible")
+    assert out.startswith("\nFix first (2 of 2 due")
     # The growing, reachable database loop leads; the refactor follows.
     assert " 1. Batch the database calls loops make through load_all " in out
     assert " 2. Start breaking up run (CCN 44, 50 lines): first lift lines 20-35 " in out
+    # The later item is counted as backlog, never listed among the queue's items.
+    assert " 3. " not in out
+    assert "Backlog: 1 lower-priority item, kept apart from the queue" in out
     assert "src/core.py:10" in out
     assert "verify: pytest tests/test_core_0.py" in out
     # No item here carries a timing, so no measure line is printed.

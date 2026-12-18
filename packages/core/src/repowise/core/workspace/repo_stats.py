@@ -17,6 +17,7 @@ from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS
+from repowise.core.analysis.held_origins import stored_origin
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.persistence.crud.tombstoned_pages import LIVE_PAGE_SQL
 
@@ -135,27 +136,38 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
         result["hotspot_count"] = hotspots
 
 
-#: Hotspots in the Code Health list's scope (its held origins left out), the
-#: count every other surface quotes: ``services.hotspots.count_hotspots`` in SQL.
-_HOTSPOTS_SHOWN = (
-    "SELECT COUNT(*) FROM git_metadata g LEFT JOIN health_file_metrics h"
-    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
-    " WHERE g.is_hotspot = 1 AND CASE"
+#: Every hotspot with its stored origin (``stored_origin`` in SQL), ``NULL``
+#: when it has no health row: such a file's origin is read from its path, as
+#: ``services.hotspots.count_hotspots`` reads it. One read, no per-path query.
+_HOTSPOT_ORIGINS = (
+    "SELECT g.file_path, CASE WHEN h.id IS NULL THEN NULL"
     " WHEN h.code_origin IS NOT NULL AND h.code_origin != '' THEN h.code_origin"
     " WHEN h.is_test = 1 THEN 'test' ELSE 'production' END"
-    f" NOT IN ({','.join('?' * len(MAP_HELD_ORIGINS))})"
+    " FROM git_metadata g LEFT JOIN health_file_metrics h"
+    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
+    " WHERE g.is_hotspot = 1"
 )
 _HOTSPOT_FLAGS = "SELECT COUNT(*) FROM git_metadata WHERE is_hotspot = 1"
 
 
 def _hotspot_count(c: sqlite3.Cursor) -> int | None:
-    """The shown hotspot count; the flag count on a store from before health
-    rows carried an origin; ``None`` with no hotspot flags at all."""
-    for sql, params in ((_HOTSPOTS_SHOWN, MAP_HELD_ORIGINS), (_HOTSPOT_FLAGS, ())):
-        try:
-            row = c.execute(sql, params).fetchone()
-        except sqlite3.OperationalError:
-            continue
+    """The hotspot count every surface quotes (the Code Health list's held
+    origins left out); the flag count on a store from before health rows
+    carried an origin; ``None`` with no hotspot flags at all."""
+    try:
+        rows = c.execute(_HOTSPOT_ORIGINS).fetchall()
+    except sqlite3.OperationalError:
+        pass
+    else:
+        return sum(
+            (origin or stored_origin(None, None, unscored_path=path)) not in MAP_HELD_ORIGINS
+            for path, origin in rows
+        )
+    try:
+        row = c.execute(_HOTSPOT_FLAGS).fetchone()
+    except sqlite3.OperationalError:
+        pass
+    else:
         return row[0] if row else 0
     _log.debug("No hotspot flags in this index")  # table or column may not exist
     return None

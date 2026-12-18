@@ -243,6 +243,55 @@ async def test_dead_code_tiers_and_gated_findings(ctx, monkeypatch):
     assert "safe" not in json.dumps(items).lower()
 
 
+async def test_dead_code_headline_says_candidates_and_names_the_top_files(ctx):
+    items = await _section("dead-code", ctx)
+    head = items["dead-code"]
+    assert "candidate(s) to confirm before removal" in head["reason"]
+    assert "finding(s)" not in head["reason"]
+    top = head["data"]["top_files"]
+    assert top and {"file_path", "confidence", "tier", "whole", "findings", "lines"} <= set(top[0])
+    assert head["details"][0].startswith(f"strongest candidates, {len(top)} file(s)")
+    assert head["details"][1].startswith(f"{top[0]['file_path']}: {top[0]['tier']} confidence (")
+
+
+def test_top_files_take_a_whole_file_finding_over_the_symbols_inside_it():
+    from types import SimpleNamespace as F
+
+    from repowise.core.analysis.dead_code.serving import top_files
+
+    findings = [
+        F(file_path="a.py", kind="unused_export", confidence=0.6, lines=10),
+        F(file_path="a.py", kind="unused_export", confidence=0.5, lines=5),
+        F(file_path="b.py", kind="unused_export", confidence=0.95, lines=12),
+        F(file_path="b.py", kind="unreachable_file", confidence=0.9, lines=40),
+        F(file_path="pkg/", kind="zombie_package", confidence=0.5, lines=None),
+        F(file_path="c.py", kind="unused_export", confidence=0.6, lines=30),
+    ]
+    top = top_files(findings, 2)
+    assert [t["file_path"] for t in top] == ["b.py", "c.py"]
+    assert top[0] == {
+        "file_path": "b.py",
+        "confidence": 0.9,
+        "tier": "high",
+        "whole": "file",
+        "findings": 2,
+        "lines": 40,
+    }
+    assert top_files(findings, 5)[2] == {
+        "file_path": "a.py",
+        "confidence": 0.6,
+        "tier": "medium",
+        "whole": None,
+        "findings": 2,
+        "lines": 15,
+    }
+    assert top_files(findings, 5)[3]["whole"] == "package"
+    # A finding in a file under a zombie package's folder is the package's.
+    inside = [*findings, F(file_path="pkg/src/x.py", kind="unused_export", confidence=0.9, lines=8)]
+    rows = {t["file_path"]: t for t in top_files(inside, 9)}
+    assert "pkg/src/x.py" not in rows and rows["pkg/"]["findings"] == 2
+
+
 async def test_dead_code_not_run_is_inconclusive(ctx):
     from sqlalchemy import delete
 
@@ -307,8 +356,39 @@ async def test_test_reach_keeps_measured_and_inferred_apart(ctx):
     assert (items["line-coverage"]["basis"], items["line-coverage"]["score"]) == ("measured", 8.0)
     per = items["test-reach:components"]
     assert per["data"]["components"]["api"]["share"] == 0.5
-    assert per["details"] == ["nothing to note: api, web"]
+    # web reaches none of its files, so it is named as under half, never as quiet.
+    assert per["reason"] == "2 component(s); under half reached: 1, half or more reached: 1"
+    assert per["details"] == ["under half reached: web", "nothing to note: api"]
     assert "test-reach:api" not in items
+
+
+async def test_test_reach_splits_on_counts_not_the_rounded_share(ctx):
+    from repowise.core.report.sections import reach
+
+    def rolled(reached: int, total: int) -> dict:
+        share = round(reached / total, 2)
+        return {"test_reach": {"basis": "inferred", "method": "m", "share": share,
+                               "reached_files": reached, "production_files": total}}
+
+    async def rollups():
+        return {None: rolled(150, 301), "api": rolled(100, 201), "web": rolled(50, 100)}
+
+    ctx.rollups = rollups
+    per = _by_name(await reach.collect(ctx))["test-reach:components"]
+    # 100 of 201 rounds to a 0.50 share but is still under half.
+    assert per["details"] == ["under half reached: api", "nothing to note: web"]
+
+
+async def test_missing_coverage_reason_is_plain_text(ctx):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import HealthFileMetric
+
+    await ctx.session.execute(update(HealthFileMetric).values(line_coverage_pct=None))
+    items = await _section("test-reach", ctx)
+    reason = items["line-coverage"]["reason"]
+    assert "repowise coverage add" in reason
+    assert "`" not in reason  # renderers escape markup, so the source carries none
 
 
 async def test_unavailable_test_reach_is_said_once(ctx):
@@ -755,6 +835,43 @@ def test_generated_at_is_whole_seconds():
 
     doc = assemble({"kind": "repo", "name": "x"}, [], generated_at=_NOW.replace(microsecond=123456))
     assert doc["generated_at"] == "2026-10-01T00:00:00+00:00"
+
+
+async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ctx):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitMetadata
+
+    # Every file flagged: api/test_a.py is test code (no health row, origin read
+    # off its path) and never counts, as on the hotspot list and in the estate.
+    await ctx.session.execute(update(GitMetadata).values(is_hotspot=True))
+    ctx.session.add(GitMetadata(repository_id=ctx.repository_id, file_path="api/test_a.py",
+                                is_hotspot=True))
+    await ctx.session.flush()
+    rolled = await ctx.rollups()
+    assert "api/test_a.py" not in rolled["api"]["hotspots"]["top"]
+    assert rolled["api"]["hotspots"]["count"] == 2
+    items = await _section("hotspots", ctx)
+    rows = items["hotspots:api"]["data"]["count"] + items["hotspots:web"]["data"]["count"]
+    assert items["hotspots"]["data"]["count"] == rows == 3
+    assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
+
+
+async def test_hotspot_headline_says_how_many_sit_in_components(ctx):
+    from repowise.core.report.sections import hotspots
+
+    measured = {"basis": "measured", "method": "m"}
+    rolled = {
+        None: {"hotspots": {**measured, "count": 4, "top": []}},
+        "api": {"hotspots": {**measured, "count": 3, "top": []}},
+    }
+
+    async def rollups():
+        return rolled
+
+    ctx.rollups = rollups
+    items = _by_name(await hotspots.collect(ctx))
+    assert items["hotspots"]["reason"] == "4 hotspot file(s), 3 of them in 1 component(s)"
 
 
 async def test_component_hotspots_list_the_top_files_then_count_the_rest(ctx):

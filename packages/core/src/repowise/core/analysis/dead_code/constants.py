@@ -741,6 +741,8 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     "SessionScoped", "ConversationScoped", "ViewScoped", "Singleton", "Stateless",
     "Stateful", "MessageDriven", "Dependent", "Interceptor", "Decorator",
     "ServerEndpoint", "ClientEndpoint", "FacesConverter", "FacesValidator",
+    "FacesComponent", "FacesRenderer", "FacesBehavior", "FacesBehaviorRenderer",
+    "FlowScoped", "TransactionScoped", "ManagedBean",
     # Quarkus, Micronaut
     "QuarkusMain", "QuarkusTest", "QuarkusIntegrationTest", "NativeImageTest",
     "RegisterForReflection", "OpenApiFilter", "ConfigMapping", "Startup", "Unremovable",
@@ -758,6 +760,13 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     # JMH runs these by reflection; ``Benchmark`` sits on the methods.
     "State", "BenchmarkMode", "Benchmark",
 })
+
+# Type annotations matched by their whole name, on a class only
+# (``jvm_reachability.is_named_bean``). As a prefix each starts unrelated
+# annotations (``@NamedQuery``, ``@ModelAttribute``). A CDI ``@Named`` bean, or
+# one of the ``@Model`` stereotype, is held by the container and reached from
+# Faces pages by its name (``#{booking.next}``).
+JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS: frozenset[str] = frozenset({"Named", "Model"})
 
 # Method annotations a JVM framework dispatches to. A class declaring such a
 # method is one the framework holds, so nothing names it in code.
@@ -990,8 +999,9 @@ _CONTAINER_USE_LANGUAGES: frozenset[str] = frozenset({"csharp", "vbnet"})
 _RUN_NOT_IMPORTED_LANGUAGES: frozenset[str] = frozenset({"dockerfile", "makefile", "shell"})
 
 # Files that run, build or ship what they name by path: CI workflows, build
-# files (``code_origin.is_build_file``), task files, package manifests and
-# shell scripts. A file named there is executed or packaged, which is a use,
+# files (``code_origin.is_build_file``), task files, package manifests, shell
+# scripts and server-rendered views. A file named there is executed, packaged
+# or served (a Razor view's ``<script src="~/js/site.js">``), which is a use,
 # not a mention.
 _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
     {
@@ -1002,12 +1012,24 @@ _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
         "pyproject.toml",
         "setup.cfg",
         "package.json",
+        "bundleconfig.json",  # ASP.NET's bundler: the scripts each bundle is built from
         ".gitlab-ci.yml",
         ".pre-commit-config.yaml",
     }
 )
 _RUNNER_DIRS: tuple[str, ...] = (".github/workflows/", ".circleci/", ".buildkite/")
-_RUNNER_SUFFIXES: tuple[str, ...] = (".sh", ".bash", ".ps1", ".bat", ".cmd", ".dockerfile")
+#: Razor views, and the comments in one: what they hold is not rendered.
+VIEW_SUFFIXES: tuple[str, ...] = (".cshtml", ".razor")
+VIEW_COMMENT = re.compile(rb"@\*(?:.*?\*@|.*)|<!--(?:.*?-->|.*)", re.DOTALL)
+_RUNNER_SUFFIXES: tuple[str, ...] = (
+    ".sh",
+    ".bash",
+    ".ps1",
+    ".bat",
+    ".cmd",
+    ".dockerfile",
+    *VIEW_SUFFIXES,
+)
 # Tool configs that load files they name under a load key (below): the JS
 # tool configs above and the changesets config.
 _TOOL_CONFIG_PATHS: tuple[str, ...] = ("/.changeset/config.json",)
@@ -1043,6 +1065,8 @@ def is_runner_file(path: str) -> bool:
         or name.endswith(_RUNNER_SUFFIXES)
         or any(f"/{d}" in f"/{path}" for d in _RUNNER_DIRS)
     )
+
+
 # Languages whose imports name a namespace, never a file, so a file no edge
 # reaches is not evidence that nothing uses it: a same-namespace ``new T()``
 # needs no ``using``, and one ``using`` stands for every file of the namespace.

@@ -7,14 +7,14 @@ import { RelativeTime } from "../shared/relative-time";
 
 interface FileDocTabProps {
   wikiPage: FileWikiPageRef | null;
-  /** Server-rendered wiki content (the host renders markdown its own way). */
+  /** Rendered wiki or repository Markdown (the host renders markdown its own way). */
   docSlot?: ReactNode | undefined;
   /** The repository's own documents naming this file, rendered below the page. */
   referencesPanel?: ReactNode | undefined;
 }
 
 export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabProps) {
-  if (!wikiPage) {
+  if (!wikiPage && docSlot == null) {
     return (
       <div className="space-y-6">
         <EmptyState
@@ -40,7 +40,7 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
           page. It is in the header now, so a reader on Health or Dependencies
           can see it. Leaving a second copy here would be two doors to one
           destination on one screen. */}
-      {wikiPage.updated_at && (
+      {wikiPage?.updated_at && (
         <p
           className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]"
           title={formatDateTime(wikiPage.updated_at)}
@@ -49,7 +49,7 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
         </p>
       )}
 
-      {wikiPage.human_notes && (
+      {wikiPage?.human_notes && (
         <div className="border-l-2 border-[var(--color-text-tertiary)] pl-4">
           <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
             Team notes

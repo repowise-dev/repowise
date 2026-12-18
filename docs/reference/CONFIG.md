@@ -98,6 +98,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `forges.hosts` | `{}` |  | Which forge a self-hosted git host is: host to github, gitlab, azure, bitbucket or generic. |  |
 | `editor_setup` | `true` |  | Let update keep agent and editor files current. init --no-editor-setup writes false, which leaves them alone. |  |
 | `changes.outcome_fix_days` | `30` | 1-365 | Days after a change in which fix commits to its files are counted. |  |
+| `changes.summaries` | `true` |  | With a configured model, summarise the newest 50 changes in plain words, in the background after an update or on first view, and write the `changes brief` prose on first request; each is written once. Off sends nothing. |  |
 | `managed_checkout` | `false` |  | This checkout is a clone the server owns: before each server sync it fetches the tracked branch and fast-forwards to it. Leave off for a working tree you edit. |  |
 <!-- END GENERATED settings:config-yaml -->
 
@@ -625,8 +626,9 @@ the same way, so a developer portal shares it. See
 | `repowise.dev/criticality` | `low`, `medium`, `high`, `critical`. |
 | `repowise.dev/tags`, `repowise.dev/capability` | Tags and capability. |
 
-- Without a file, components derive from workspace services, then module pages,
-  then top-level directories.
+- Without a file, components derive from workspace services, then build units
+  (when the units below the repo root hold at least half of the code files, with the rest in
+  `outside-build-units`), then module pages, then top-level directories.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.

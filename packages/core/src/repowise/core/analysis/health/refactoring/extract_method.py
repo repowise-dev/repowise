@@ -106,6 +106,7 @@ Plan shape (open dict, no migration):
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -117,6 +118,7 @@ from ..complexity.cyclomatic import _is_boolean_operator, is_markup
 from ..complexity.languages import get_language_map
 from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
+from ..dataflow.dialects.cpp import sizeof_arrays
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
 from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
@@ -817,6 +819,7 @@ def _render_fields(
             typed_host=fn_node is not None
             and fn_node.child_by_field_name("return_type") is not None,
             throws_clause=_throws_clause(fn_node, language),
+            type_parameters=_type_parameters(fn_node, language, extraction, params + returns),
         )
     )
     rendered = {
@@ -848,6 +851,40 @@ def _throws_clause(fn_node: Any, language: str | None) -> str | None:
     if language != "java" or fn_node is None:
         return None
     return next((c.text.decode() for c in fn_node.named_children if c.type == "throws"), None)
+
+
+def _type_parameters(
+    fn_node: Any, language: str | None, extraction: Extraction, slots: tuple[render.Slot, ...]
+) -> str | None:
+    """A Java generic method's type parameters (``<T extends Method>``), for
+    the helper to repeat when its lines, slot types or ``throws`` name one. The whole
+    list is carried: a bound may name another parameter, and one the helper
+    does not use is inferred at the call."""
+    if language != "java" or fn_node is None:
+        return None
+    decl = next((c for c in fn_node.named_children if c.type == "type_parameters"), None)
+    names = _type_parameter_names(decl) if decl is not None else []
+    if not names:
+        return None
+    rows = (fn_node.text or b"").decode(errors="replace").split("\n")
+    top = fn_node.start_point[0] + 1
+    text = "\n".join(rows[extraction.start_line - top : extraction.end_line - top + 1])
+    # The helper repeats the host's ``throws`` clause, which may name one (``throws E``).
+    text += " ".join(["", *(s.type or "" for s in slots), _throws_clause(fn_node, language) or ""])
+    # A Java identifier may hold ``$``, which ``\b`` does not count as a word character.
+    used = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, names)) + r")(?![\w$])")
+    return decl.text.decode() if used.search(text) else None
+
+
+def _type_parameter_names(decl: Any) -> list[str]:
+    """The names a Java ``type_parameters`` node declares: each parameter's
+    first type identifier (``@A T extends M`` gives ``T``)."""
+    out = []
+    for tp in decl.named_children:
+        name = next((c for c in tp.named_children if c.type == "type_identifier"), None)
+        if tp.type == "type_parameter" and name is not None:
+            out.append(name.text.decode())
+    return out
 
 
 def _undeclared_outputs_note(analysis: FunctionAnalysis, extraction: Extraction) -> list[str]:
@@ -923,6 +960,9 @@ BY_REF_LOST = "by_ref_lost"
 #: Why a span was refused: it awaits, and its C# helper would take or return a
 #: ``Span<T>``, which no async method may.
 ASYNC_STACK_ONLY = "async_stack_only"
+#: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
+#: helper would take as a parameter, where the array is only a pointer.
+ARRAY_DECAYS = "array_decays"
 
 
 def _writable_spans(
@@ -938,11 +978,12 @@ def _writable_spans(
     def_lines = _def_lines(analysis)
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
+    sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines, borrows)
-        if reason is None and tied is not None:
-            reason = _tied_to_caller(analysis, x, tied)
+        reason = _unwritable(analysis, x, language, def_lines, borrows) or _passing_refusal(
+            analysis, x, tied, sized
+        )
         if reason is None:
             kept.append(x)
         else:
@@ -964,6 +1005,23 @@ def _unwritable(
         return NARROWING_LOST
     if borrows and _borrow_conflict(x, borrows):
         return BORROW_CONFLICT
+    return None
+
+
+def _passing_refusal(
+    analysis: FunctionAnalysis,
+    x: Extraction,
+    tied: TiedLocals | None,
+    sized: list[tuple[int, str]],
+) -> str | None:
+    """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
+    its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
+    takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
+    a pointer. None when every value can."""
+    if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):
+        return reason
+    if any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized):
+        return ARRAY_DECAYS
     return None
 
 

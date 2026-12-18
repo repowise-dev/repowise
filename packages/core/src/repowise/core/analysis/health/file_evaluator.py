@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.settings.model import flag
 
+from ...code_origin import UNMAINTAINED_ORIGINS
 from ...ingestion.git_indexer.function_blame import BlameIndex
 from ...ingestion.package_roots import module_for as _module_for
 from ..graph_view import HasEdge
@@ -18,6 +19,7 @@ from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
+from .complexity.class_analysis import clear_split_partials
 from .complexity.languages import has_health_dialect
 from .coverage_actions import nearest_test_file
 from .dataflow import FileDataflowCache
@@ -306,6 +308,12 @@ class FileEvaluator:
     ) -> tuple[HealthFileMetricData, list[HealthFindingData], _Assessed]:
         """The file's metric and findings, and what :meth:`suggest` reads next."""
         file_path = pf.file_info.path
+        fcx.classes = clear_split_partials(
+            fcx.classes,
+            None
+            if self.split_partial_types is None
+            else self.split_partial_types.get(file_path, frozenset()),
+        )
         clones, dup_pct = self.analyzer._without_kit_clones(
             file_path,
             self.dup_report.pairs_by_file.get(file_path, []),
@@ -331,7 +339,8 @@ class FileEvaluator:
     ) -> list[RefactoringSuggestion]:
         """The file's refactorings; *extract_method* is that detector's output
         when an :class:`ExtractMethodJob` already computed it."""
-        if not self.run.refactoring_enabled:
+        # A copied library or generated file is refactored upstream, not here.
+        if not self.run.refactoring_enabled or assessed.ctx.code_origin in UNMAINTAINED_ORIGINS:
             return []
         return self._suggestions(
             pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
@@ -352,6 +361,7 @@ class FileEvaluator:
             not self.run.refactoring_enabled
             or "extract_method" in (self.run.disabled_refactorings or ())
             or not _wants_extract_method(findings)
+            or self._code_origin(pf) in UNMAINTAINED_ORIGINS
         ):
             return None
         source = self.analyzer.read_source(pf.file_info.abs_path)

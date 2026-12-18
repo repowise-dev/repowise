@@ -15,6 +15,7 @@ caller's question.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 #: Page markup with a language spec. The templates no grammar reads
@@ -22,9 +23,14 @@ from dataclasses import dataclass, field
 PAGE_SUFFIXES: tuple[str, ...] = (".html", ".htm", ".xhtml", ".cshtml", ".php")
 ASCIIDOC_SUFFIXES: tuple[str, ...] = (".adoc", ".asciidoc")
 
-#: Comment openers and their closers. A conditional comment (``<!--[if IE]>``)
-#: still loads its script, so it is kept.
-_COMMENTS: tuple[tuple[bytes, bytes], ...] = ((b"<!--", b"-->"), (b"<#--", b"-->"), (b"<%--", b"--%>"))
+#: Comment openers and their closers, Razor's ``@* *@`` among them. A
+#: conditional comment (``<!--[if IE]>``) still loads its script, so it is kept.
+_COMMENTS: tuple[tuple[bytes, bytes], ...] = (
+    (b"<!--", b"-->"),
+    (b"<#--", b"-->"),
+    (b"<%--", b"--%>"),
+    (b"@*", b"*@"),
+)
 _PROPERTIES_COMMENT_RE = re.compile(rb"^[ \t]*[#!].*$", re.MULTILINE)
 _SCRIPT_END_RE = re.compile(rb"\.m?js(?![\w-]|\.\w)")
 _PATH_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@+~/"
@@ -38,6 +44,18 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
 _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
+#: A Jakarta Faces resource, served from ``resources/[<library>/]<name>``:
+#: ``<h:outputScript library="js" name="app.js"/>`` and ``#{resource['js:app.js']}``.
+#: A component that names a resource so (OmniFaces' ``<o:deferredScript>``)
+#: counts too. Without a ``library``, only a ``...Script`` tag's ``name`` is a
+#: resource: ``<ui:param name="x.js">`` names a parameter.
+#: XML allows no ``<`` in a tag, so each attempt stops at the next one.
+_FACES_TAG_RE = re.compile(rb"""<[\w-]+:(\w+)\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
+_FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
+_LITERAL_RESOURCE_RE = re.compile(rb"[\w./-]*")
+_FACES_RESOURCE_EL_RE = re.compile(
+    rb"""#\{\s*resource\s*\[\s*['"](?:([\w.-]+):)?([\w./-]+)['"]\s*\]\s*\}"""
+)
 #: A fully qualified class name standing alone in a config value
 #: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
 _CLASS_NAME_RE = re.compile(
@@ -97,7 +115,30 @@ def page_loads(text: bytes) -> TextLoads:
         for name in re.split(rb"[,\s]+", match.group(1)):
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
+    loads.paths.update(_faces_resource_scripts(text))
     return loads
+
+
+def _faces_resource_scripts(text: bytes) -> Iterator[str]:
+    """``resources/[<library>/]<name>`` of each Faces script resource *text* loads.
+
+    The path's end matches a web root's ``resources/`` and a jar's
+    ``META-INF/resources/`` alike.
+    """
+    pairs: list[tuple[bytes | None, bytes | None]] = []
+    for tag in _FACES_TAG_RE.finditer(text):
+        attrs = {
+            key: double + single for key, double, single in _FACES_ATTR_RE.findall(tag.group())
+        }
+        if not all(map(_LITERAL_RESOURCE_RE.fullmatch, attrs.values())):
+            continue  # a computed library or name: which file it is is unknown
+        if b"library" in attrs or tag.group(1).endswith(b"Script"):
+            pairs.append((attrs.get(b"library"), attrs.get(b"name")))
+    pairs += _FACES_RESOURCE_EL_RE.findall(text)
+    for library, name in pairs:
+        if name and name.endswith((b".js", b".mjs")):
+            folder = f"{library.decode('ascii')}/" if library else ""
+            yield f"resources/{folder}{name.decode('ascii')}"
 
 
 def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
@@ -114,26 +155,46 @@ def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
 
 
 def strip_comments(text: bytes) -> bytes:
-    """*text* without its markup comments, in one pass whatever their shape."""
+    """*text* without its markup comments, in one pass whatever their shape.
+
+    Not a comment: a conditional one (``<!--[if IE]>``, which still loads its
+    script), the ``@*/`` that ends a JS ``/*@cc_on ... @*/``, or an opener
+    nothing closes, whose text is kept.
+    """
     out: list[bytes] = []
     at = 0
+    #: Openers whose closer is not in the rest of *text*, so are never comments again.
+    unclosed: set[bytes] = set()
     while True:
-        starts = [(text.find(opening, at), opening, closing) for opening, closing in _COMMENTS]
+        starts = [
+            (text.find(opening, at), opening, closing)
+            for opening, closing in _COMMENTS
+            if opening not in unclosed
+        ]
         found = [s for s in starts if s[0] >= 0]
         if not found:
             break
         start, opening, closing = min(found)
-        if opening == b"<!--" and text.startswith(b"[if", start + 4):
-            out.append(text[at : start + 4])
-            at = start + 4
-            continue
-        end = text.find(closing, start + len(opening))
-        out.append(text[at:start])
+        after = start + len(opening)
+        skip = _not_a_comment(text, start, opening)
+        end = -1 if skip else text.find(closing, after)
         if end < 0:
-            return b" ".join(out)
+            if not skip:
+                unclosed.add(opening)
+            out.append(text[at:after])
+            at = after
+            continue
+        out.append(text[at:start])
         at = end + len(closing)
     out.append(text[at:])
     return b" ".join(out)
+
+
+def _not_a_comment(text: bytes, start: int, opening: bytes) -> bool:
+    """Whether the *opening* at *start* opens no comment, whatever follows."""
+    if opening == b"<!--":
+        return text.startswith(b"[if", start + 4)
+    return opening == b"@*" and text.startswith(b"/", start + 2)
 
 
 def config_class_loads(text: bytes) -> TextLoads:

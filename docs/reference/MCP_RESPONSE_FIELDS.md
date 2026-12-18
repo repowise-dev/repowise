@@ -237,7 +237,7 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 
 ### changes
 
-`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist.
+`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist. A change with a model-written summary carries `headline` in place of `title` when the headline, key included, takes no more bytes than the title, so a row has one of the two and never grows.
 
 - On a symbol target the rows are the changes that edited its lines (`changes_scope: "symbol"`), or the file's changes with `changes_scope: "file"` and `changes_scope_reason` (`no_line_range`, `no_indexed_commit`, `git_history_unavailable`) when git cannot walk them.
 - `ref` is the forge number (`#123`, `!12`). `provenance` label is `agent`, `human_attested` or `unknown`, absent below 30% coverage.
@@ -274,7 +274,9 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Change targets
 
-`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title`, `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title` (or `headline`, as in [changes](#changes)), `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+
+`include=["full_doc"]` adds `summary`, the whole model-written summary (`headline`, `before_after`, `mechanism`, `architecture`, `watch`), when the change has one.
 
 `provenance` is `{label, agent_commits, human_attested_commits, unknown_commits, coverage}`, or `{"unavailable": "attribution_off"}` / `{"unavailable": "not_recorded"}`. An unknown id returns `error` naming the id forms. An ambiguous short sha returns `error` with ids as `candidates`.
 
@@ -340,11 +342,13 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | Symbol | `type: "symbol"`, `symbol_id`, `name`, `kind`, `path`, `start_line`, `end_line`, `signature`, and `source` on a unique exact hit |
 | File | `type: "file"`, `page_id`, `path`, `title`, `score`. An indexed file with no page has no `page_id` or `title` |
 | Concept | `page_type`, `path` if the page names a file, `symbol_id` on a symbol page, `relevance_score`, `snippet`, `sources` |
+| Document section | A concept row with `page_type: "document_section"`, `path` (the document), `section_id` (`path#section`) and `heading_trail` |
 
 - **Rows:** `path` is the openable repo-relative file (there is no `file` key). `symbols` lists other matches in the file as `name:line`. `matched_lines` gives up to 3 live lines on the first three page rows. `sources` is `fts`, `vector`, `symbol` or a mix.
 - **`source`** on a symbol row is the live body of a uniquely named symbol of at most 20 lines. It sets `_meta.complete`, so no `get_symbol` call is needed.
 - **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
 - Outside `mode="symbol"`, `limit` counts distinct files. Non-test symbols rank first unless `kind="test"`.
+- **Document sections** are the heading sections of Markdown files and extracted documents (PDF, Office), written at index time with no model call. When code rows are present, a section never ranks above the first three code rows and at most two are served. `kind="doc"` lifts both limits.
 
 ---
 
@@ -513,6 +517,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `answer_basis` | Strongest lane: `decision`, `episode`, `rationale`, `archaeology`, `documentation`, `candidate`. Only `decision` rules |
 | `authority` | Per row: `accepted` or `candidate` |
 | `currency` | Accepted rows: `active`, `needs_review` (files moved, still binds), `uncheckable`, `superseded`, `dismissed`. Candidates: `review_state: "open"` |
+| `rule_changed` | Only on an accepted row whose rule no longer matches the code: what went away, or which names it states no code or test file holds. Replaces `still_true` on that row |
 | `alignment` | Path mode: `governing_count`, `active_count`, `deprecated_count`, `uncheckable_count`, `candidate_count`, and `score` |
 | `git_archaeology` | No decision governs the path. `git_log` keeps its 5 newest rows |
 | `provenance`, `evidence_refs` | Evidence refs. Matching ids mean shared evidence, not corroboration |
@@ -545,7 +550,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 
 Opt-in blocks, computed only when named: `outline` (page tree), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).
 
-**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person.
+**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows: `change_id`, `component`, `path`, `symbol`, `change`, `reason`; `might_break_total` when there are more), `shape` (`files` counts, `dependencies`, `links` count), `prose_status`, and `prose` (markdown, technical depth) once the model wrote it. `structure_pending` counts changes still being read when the 20-second wait ran out.
 
 ---
 
@@ -572,9 +577,11 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 
 | Field | Meaning |
 |-------|---------|
-| `lead` | The queue's first item, with `next_call` |
-| `items` | Up to 5: `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
-| `items_total`, `cursor` | Eligible items, and the page start |
+| `lead` | The queue's first due item, with `next_call`; `null` when nothing is due |
+| `items` | Up to 5 due items (`now`, `next`): `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
+| `items_total`, `cursor` | Items in the list paged (due items, or the backlog), and the page start |
+| `backlog_call` | The call that lists the backlog (`later` and `investigate` items), on a page the due items do not fill. Never mixed into `items` |
+| `list` | `backlog` on a page of the backlog (`include=["backlog"]`) |
 | `counts` | The funnel. See below |
 | `tier` | `now` (safe to start), `next` (needs judgment), `later` |
 | `kind` | `refactor` (one file's composed refactoring), `perf_fix` (one intervention and its sinks), `finding` (code-shape, no plan) |
@@ -582,7 +589,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `by_improves`, `detail_call` | Rollup. Call that opens the lead |
 | `order` | The sort key in one line. `gain` is not the key |
 
-- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25.
+- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25. Add `include=["backlog"]` to page the backlog instead.
 - **Due items:** a `now`/`next` lead carries `first_step` (`action`, `line`, `file`) and `verify` (`command`, or `prerequisite` when no test reaches it). `get_health(fix_id=...)` returns one in full.
 - **`counts`:** `inventory`, `in_scope`, `eligible`, `due`, `shown`, `excluded` (by reason: `gated_off`, `unreachable`, `history_only`), `gated` (always 0). Lists named in `only` carry the same object as `top_findings_counts`, `performance_opportunities_counts`, `refactoring_plans_counts`.
 - Always production code, whatever `scope`. `limit` never changes the lead.
@@ -632,6 +639,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `untested_complexity` | Functions by CRAP: `crap`, `ccn`, `coverage_basis`, and `coverage_pct` (measured) or `coverage_tier` (`direct`, `reached`, `none`, with `include=["unverified"]`) |
 | `doc_drift` | `findings` (document, line, wrong `target`, `reason`, `kind`, `confidence`, `suggestion`), `findings_total`, `documents`, `basis`. Evidence to check, not a proven defect |
 | `errors` | Stored production error groups. See [errors](#errors) |
+| `backlog` | `fix_first` pages its backlog (`later`, `investigate`) in place of its due queue, labelled `list: "backlog"` |
 | `semantics` | `_meta.health_semantics`: legend for deficit points and percentiles |
 | `what_if` | Up to 10 worst files (or targets) with `ceiling` (score with no structure deduction), `target_out_of_reach`, `fix_all_structure` gains, top 3 `findings` and `top_fixes`, each with `points` and `gain` |
 | `unverified`, `recipe` | Provisional and gated findings. `plan.recipe` with `plan_id` |

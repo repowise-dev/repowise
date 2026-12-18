@@ -274,6 +274,13 @@ def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
         ("src/app/_vendors/client.py", "production"),
         ("src/app/my_vendor/client.py", "production"),
         ("src/app/_vendor.py", "production"),
+        # Lower-case vendor/ at any depth; another spelling needs a library folder below it
+        ("app/vendor/assets/javascripts/select2.js", "vendored"),
+        ("Vendor/AFNetworking/AFHTTPClient.m", "vendored"),
+        ("ios/App/Vendor/SDWebImage/SDImageCache.m", "vendored"),
+        ("src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/Create.cshtml", "production"),
+        ("src/Presentation/Nop.Web/Views/Vendor/Info.cshtml", "production"),
+        ("src/main/java/com/shop/Vendor.java", "production"),
         # A library copied in under its release below a lib/ or libs/ shelf
         ("libs/reveal.js/6.0.1/plugin/notes/notes.js", "vendored"),
         ("media/libs/highlight.js/11.3.1/highlight.js", "vendored"),
@@ -1479,6 +1486,32 @@ def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
     assert code_origin(path) == expected
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        # Dotted .NET test and benchmark projects, at any depth.
+        ("src/Quartz.Tests.Unit/TestAssemblySetup.cs", "test"),
+        ("src/core/Akka.Streams.Tests.Performance/FlowThroughput.cs", "test"),
+        ("src/Foo.Tests.Shared/Builders.cs", "test"),
+        ("src/Quartz.Benchmark/Program.cs", "tooling"),
+        ("src/Quartz.Benchmark.Competitors/Scheduler.cs", "tooling"),
+        ("src/Foo.Benchmarks/ParseBench.cs", "tooling"),
+        ("benchmarks/Foo/Program.cs", "tooling"),
+        ("src/Foo.Benchmarks.Tests/ParseBenchTests.cs", "test"),  # test wins
+        # Whole words after the first dot only.
+        ("src/MassTransit.Testing/InMemoryTestHarness.cs", "production"),
+        ("src/Foo.Benchmarking/Timer.cs", "production"),
+        ("src/Foo.Contest/Entry.cs", "production"),
+        ("src/Benchmark.Core/Runner.cs", "production"),
+        ("src/Foo.Core/Scheduler.cs", "production"),
+        # A lowercase dotted bundle keeps its classification.
+        ("plugins/org.foo.benchmark.model/src/Model.java", "production"),
+    ],
+)
+def test_dotted_dotnet_test_and_benchmark_projects(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+
+
 def _docs_site(tmp_path, folder: str, marker: str) -> None:
     (tmp_path / folder).mkdir(parents=True)
     (tmp_path / folder / marker).write_text("")
@@ -2175,3 +2208,61 @@ def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
     assert _origin_in(root, f"openapi-docs/{source}") == "production"
     # Pages but not named for docs: the module ships.
     assert _origin_in(root, f"core/{source}") == "production"
+
+
+def test_a_preserve_banner_under_resources_is_vendored() -> None:
+    leaflet = (
+        "/* @preserve\n"
+        " * Leaflet 1.6.0+Detached: bd88f73, a JS library for interactive maps. http://leafletjs.com\n"
+        " * (c) 2010-2019 Vladimir Agafonkin, (c) 2010-2011 CloudMade\n"
+        " */\n\n(function (global, factory) {})\n"
+    )
+    path = "src/main/webapp/resources/leaflet/leaflet-src.js"
+    assert code_origin(path, leaflet, project="cargotracker") == "vendored"
+    own = "/* Copyright (c) 2024 Example. Cargo map widget. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", own) == "production"
+    assert code_origin(path, "\ufeff" + leaflet, project="cargotracker") == "vendored"
+    kept = "/* @preserve Copyright (c) 2024 Example Corp. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", kept) == "production"
+    mention = "/* Mapping helpers, see @preserve notes below. (c) Example */\nvar a = 1\n"
+    assert code_origin("src/main/webapp/resources/js/map.js", mention) == "production"
+
+
+def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
+    select2 = (
+        "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    )
+    path = "src/pretix/static/select2/i18n/ar.js"
+    assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
+    own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
+    assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    linked = "/* Billing v2.1 | https://github.com/acme/billing/blob/main/LICENSE */\n"
+    assert code_origin("static/js/billing.js", linked, project="shop") == "production"
+    page = "/*! Billing 2.0.1 | see https://example.org/license-check */\n"
+    assert code_origin("static/js/billing.js", page, project="shop") == "production"
+    unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
+    assert code_origin(path, unlicensed + "!function(){}();", project="pretix") == "production"
+
+
+def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
+    notice = f"/*    MIT License\n    Copyright (c) 2017 TGASharpLib\n\n{_MIT_TEXT}\n*/\n"
+    path = "source/Playnite/Common/TGASharpLib.cs"
+    assert code_origin(path, notice + "using System;", project="playnite") == "vendored"
+    # The project unknown, a file named for its folder or the repository, a holder
+    # that is not the file, or no license text: the repository's own.
+    assert code_origin(path, notice + "using System;") == "production"
+    named = notice.replace("TGASharpLib", "Playnite")
+    assert code_origin("source/Playnite/Playnite.cs", named, project="playnite") == "production"
+    sdk = notice.replace("TGASharpLib", "PlayniteSdk")
+    assert code_origin("source/Sdk/PlayniteSdk.cs", sdk, project="playnite") == "production"
+    folder = notice.replace("TGASharpLib", "Parser")
+    assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
+    person = notice.replace("TGASharpLib", "Jane Doe")
+    assert code_origin(path, person + "using System;", project="playnite") == "production"
+    mixed = notice.replace(
+        "Copyright (c) 2017 TGASharpLib",
+        "Portions Copyright (c) 2017 TGASharpLib\n    Copyright (c) 2024 Shop",
+    )
+    assert code_origin(path, mixed + "using System;", project="playnite") == "production"
+    bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
+    assert code_origin(path, bare, project="playnite") == "production"

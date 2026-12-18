@@ -138,7 +138,8 @@ export with strong evidence".
 
 A file loaded by path is not reported at all: a script a page, template or
 web descriptor names by URL (the literal end of the path, so
-`${url.resourcesPath}/js/login.js` counts), a script loaded under a computed
+`${url.resourcesPath}/js/login.js` counts), a script a Jakarta Faces page loads
+from its `resources/` folder (`<h:outputScript library="js" name="app.js"/>`), a script loaded under a computed
 name that another file writes, a source file an AsciiDoc page includes
 (`include::` or Spring's `include-code::`), a class an XML or properties file
 names by its full name (a Spring bean, a servlet filter), and a classpath
@@ -165,11 +166,18 @@ benchmark runs never count, because tests run dead code too. The order of
 Some files and symbols are never reported, because static reachability is the
 wrong tool for them. These are entry points and programs (`__main__.py`,
 `main.go`, files with a shebang), build and CI files and anything they name by
-path, test files, generated code, vendored trees, files a JS framework loads
-from where they sit, and symbols registered by a framework decorator or
-annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
-stereotypes, Jackson components, CDI observers and similar, including a
-repository's own annotation that carries one). Names that follow dynamic-dispatch conventions
+path, files a Razor view serves (`<script src="~/js/site.js">`), test files,
+generated code, vendored trees, files a JS framework loads from where they
+sit, and symbols registered by a framework decorator or annotation (pytest
+fixtures, Flask and FastAPI routes, Celery tasks, Spring stereotypes, Jackson
+components, CDI beans and observers, Jakarta Faces flow beans and components and similar, including a repository's own annotation
+that carries one). A C# class the runtime finds by type is live too: one that
+implements or derives from a type the repository scans for, through its own
+type finder (`FindClassesOfType<IRouteProvider>()`), a reflection loop, Scrutor,
+Autofac, MEF, ABP, FluentValidation, FluentMigrator, AutoMapper, MediatR or Razor
+`@addTagHelper`, or that carries a registration attribute (`[Export]`,
+`[RegisterSingleton<IFoo, Foo>]`). A container registering an assembly's
+classes by interface keeps a class only when code uses one of its interfaces. Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 A symbol an annotation processor, the compiler or a source generator writes
 (a Lombok builder, a MapStruct `*MapperImpl`, an AutoValue or Immutables
@@ -237,7 +245,9 @@ The cases where a finding is most likely wrong:
   system, a non-`private` `package.json`, a CMake `install(TARGETS)` library)
   is held at `0.30`, below the default floor, with an evidence line naming the
   package. A zombie package that is itself such a package (a published client
-  SDK) is held the same way. Apps keep their findings.
+  SDK) is held the same way. Apps keep their findings. A Gradle build that CI
+  or its build logic releases counts all of its library projects, and a JVM
+  type annotated as internal API is never held.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported.
 

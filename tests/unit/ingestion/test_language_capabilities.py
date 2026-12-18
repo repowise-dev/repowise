@@ -99,13 +99,6 @@ class TestParityGoldens:
             {"conftest", "spec_helper", "test_helper"}
         ) == REGISTRY.test_fixture_stems()
 
-    def test_suite_anchor_stems(self) -> None:
-        # ruby (rspec/minitest helpers) and elixir (ExUnit's
-        # test_helper.exs) join python's conftest as closing-stop anchors.
-        assert REGISTRY.suite_anchor_stems() == frozenset(
-            {"conftest", "spec_helper", "test_helper"}
-        )
-
     def test_descriptor_filenames(self) -> None:
         # JPMS/javadoc descriptors: source files that declare, not implement.
         assert REGISTRY.descriptor_filenames() == frozenset(

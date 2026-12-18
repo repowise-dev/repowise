@@ -100,6 +100,7 @@ gain, the effort and the tests to run.
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
 | Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait, reason shown). A measured hotspot with no next step is labelled `investigate` (read the function first) and is never due |
+| Queue and backlog | The queue is the due items (`now` and `next`) in rank order, and every surface lists only those as Fix first. `later` and `investigate` items are the backlog, shown apart: a closed list under the queue on the dashboard, a count line in `repowise health`, `get_health(include=["backlog"])` over MCP. Do next, `repowise next`, `get_overview` and the generated agent files read the queue only. A repository with nothing due shows an empty queue and its backlog |
 | First step | A stored Extract Method plan that shrinks the function leads, showing the helper header and replacing call. Otherwise "Break up" with the function's shape and what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
 | Effort | `S` up to 40 lines touched, `M` up to 150, `L` up to 400, `XL` beyond, the same buckets refactoring plans use. A plan's item is sized by the plan. A finding's item is sized by the lines its whole fix touches: about 80% of the function's code lines for a size or nesting finding, or one line per term for a complex condition. The basis names the lines it was `inferred` from. A finding no stored measure bounds (an error handler, a long parameter list, a duplicate, missing tests) reads `not sized` |
 | Shown | A `now` or `next` item shows its first step and check command on the card and over MCP |
@@ -172,7 +173,9 @@ every id with its threshold and weight is in
   [`assertions:` block](../reference/CONFIG.md#the-assertions-block).
 - History amplifies code risk: alone it costs a file at most 1.0 point, so a simple file
   that changes often reads as busy, not broken, and never drops below 9.0 from history
-  alone. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
+  alone. History markers still count in the score, but no surface ranks them as findings:
+  they are context (a watch item in the file view, `history_context` in
+  `repowise health --format json`, held from `get_health` lists), since no edit clears one. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
   and the `small-team` profile lowers them further.
 - Per-language coverage: [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#code-health-coverage).
 

@@ -505,6 +505,64 @@ export interface BlastRadiusResponse {
   overall_risk_score_compatibility: RiskCompatibilityField;
 }
 
+export interface BriefingChange {
+  id: string;
+  title: string;
+  headline?: string | null;
+  merged_at?: string | null;
+  production_lines?: number | null;
+}
+
+/**
+ * How much of the window the ranking read; ``structure_pending`` > 0 while
+ * the largest changes' structure is still being read.
+ */
+export interface BriefingCoverage {
+  changes: number;
+  structure_read: number;
+  structure_pending: number;
+  structure_failed?: number;
+  summaries: number;
+}
+
+export interface BriefingRanked {
+  component: string;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+}
+
+/** What the window did to the code's shape, measured; each row names its change. */
+export interface BriefingShape {
+  files: Record<string, number>;
+  files_added: Record<string, unknown>[];
+  dependencies: Record<string, unknown>[];
+  links: Record<string, unknown>[];
+  links_total?: number;
+}
+
+/** One of the window's top-ranked components and the changes behind it. */
+export interface BriefingTheme {
+  component: string;
+  title?: string | null;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+  signals: Record<string, number>;
+  changes: BriefingChange[];
+  more_changes?: number;
+}
+
+/** ``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from. */
+export interface BriefingWindow {
+  kind: string;
+  since?: string | null;
+  until?: string | null;
+  changes: number;
+  production_changes: number;
+  components_touched: number;
+}
+
 export interface C4ComponentResponse {
   id: string;
   name: string;
@@ -659,6 +717,25 @@ export interface ChangeBlastRadiusResponse {
   missing_partners_total?: number | null;
   review?: ChangeReview | null;
   review_unavailable?: string | null;
+}
+
+/**
+ * What changed in a window: ranked themes, shape and what might break, and
+ * the model's prose over them when a model is configured.
+ */
+export interface ChangeBriefingResponse {
+  window: BriefingWindow;
+  depth: "plain" | "technical";
+  themes: BriefingTheme[];
+  might_break: Record<string, unknown>[];
+  might_break_total?: number;
+  shape: BriefingShape;
+  other_changes: number;
+  ranked: BriefingRanked[];
+  roots?: Record<string, string>;
+  coverage: BriefingCoverage;
+  prose?: string | null;
+  prose_status: string;
 }
 
 export interface ChangeCandidateModel {
@@ -821,6 +898,7 @@ export interface ChangeListItem {
   provenance?: ChangeProvenance | null;
   health?: HealthRollupResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   evidence_summary?: ChangeEvidenceSummary | null;
 }
 
@@ -831,6 +909,15 @@ export interface ChangeListResponse {
   offset: number;
   attribution: boolean;
   checklists_built?: ChecklistsBuilt | null;
+}
+
+/** A change in plain words, written by the repository's configured model. */
+export interface ChangeNarrative {
+  headline: string;
+  before_after?: string | null;
+  mechanism?: string | null;
+  architecture?: string | null;
+  watch?: string | null;
 }
 
 /** Three-state AI provenance over the change's commits, with its coverage. */
@@ -861,10 +948,12 @@ export interface ChangeRecord {
   provenance?: ChangeProvenance | null;
   health?: ChangeHealthResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   category_basis?: ChangeCategoryBasis | null;
   commits: string[];
   files: ChangeFile[];
   metadata: ChangeForgeMetadata;
+  summary?: ChangeNarrative | null;
   evidence?: ChangeEvidence | null;
   evidence_building?: boolean;
 }
