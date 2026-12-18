@@ -77,6 +77,20 @@ def _claim(latest: str) -> bool:
     return True
 
 
+def record_notice_shown() -> None:
+    """Count a notice the hook wrote. Never raises.
+
+    Its own event, as the MCP server sends it: the installed hook entry point
+    runs outside the CLI group that records command outcomes.
+    """
+    try:
+        from repowise.core.platform import telemetry
+
+        telemetry.record_event("update_notice_shown", {"surface": "session_start"})
+    except Exception:
+        pass
+
+
 def release_notice() -> str | None:
     """The line to show the person, or None. Never raises."""
     try:
@@ -93,11 +107,6 @@ def release_notice() -> str | None:
         from repowise.core.upgrade.release import running_upgrade_command
 
         command = running_upgrade_command()
-        # Its own event, as the MCP server sends it: the installed hook entry
-        # point runs outside the CLI group that records command outcomes.
-        from repowise.core.platform import telemetry
-
-        telemetry.record_event("update_notice_shown", {"surface": "session_start"})
     except Exception:
         return None
     # The installed files are locked while a Windows process runs from them.

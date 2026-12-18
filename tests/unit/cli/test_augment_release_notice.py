@@ -104,3 +104,21 @@ def test_session_start_shows_it_to_the_person(
     response = json.loads(result.output)
     assert response["systemMessage"].startswith("repowise 0.64.1 is available")
     assert "additionalContext" not in response["hookSpecificOutput"]
+
+
+def test_the_notice_is_counted_only_once_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A racing hook whose copy is dropped must not count a notice nobody saw."""
+    from repowise.cli.commands.augment_cmd import command
+
+    sent: list[str] = []
+    monkeypatch.setattr(command, "record_notice_shown", lambda: sent.append("shown"))
+    monkeypatch.setattr(command, "_claim_emission", lambda e, c: False)
+    _cache("0.64.1")
+    payload = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(tmp_path)}
+
+    result = CliRunner().invoke(cli, ["augment"], input=json.dumps(payload))
+
+    assert result.output == ""
+    assert sent == []

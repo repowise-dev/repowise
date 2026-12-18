@@ -119,7 +119,7 @@ from .coverage_reingest import coverage_reingest_notice
 from .decision_capture import commit_capture_notice
 from .edit_capture import capture_edit
 from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent, bound_ids
-from .release_notice import release_notice
+from .release_notice import record_notice_shown, release_notice
 from .search import _handle_search_post
 from .served_reads import _handle_mcp_read_post, _log_read_after_served
 from .session_start import _handle_claude_session_start, _handle_claude_subagent_start
@@ -247,8 +247,12 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         # Shown to the person, not the agent: agents rarely pass the MCP
         # server's newer-release note on.
         notice = release_notice()
-        if result or notice:
-            _emit_response(event, result or "", session_id, system_message=notice)
+        wrote = bool(result or notice) and _emit_response(
+            event, result or "", session_id, system_message=notice
+        )
+        if wrote and notice:
+            # Only once it is written: a racing hook's copy is dropped.
+            record_notice_shown()
         _count_run(cwd, session_id, event, "", emitted=bool(result or notice))
         return
 
@@ -345,7 +349,7 @@ def _count_run(cwd: str, session_id: str, event: str, tool: str, *, emitted: boo
 
 def _emit_response(
     event: str, result: HookResult | str, session_id: str = "", *, system_message: str | None = None
-) -> None:
+) -> bool:
     """Write the hook JSON response to stdout.
 
     Two fields, and they are not alternatives: ``additionalContext`` is
@@ -363,7 +367,8 @@ def _emit_response(
     *system_message* is the top-level ``systemMessage``, which Claude Code
     shows to the person and not to the agent.
 
-    Suppressed when an identical emission was just produced (see
+    Returns whether it wrote. Suppressed when an identical emission was just
+    produced (see
     :func:`_claim_emission`) so two concurrently-registered repowise hooks —
     one bundled in the Claude Code plugin, one written to
     ``~/.claude/settings.json`` by ``repowise init`` — can't echo the same
@@ -379,7 +384,7 @@ def _emit_response(
     # only one claims the day's release notice, and the other must still read
     # as the same emission.
     if not _claim_emission(event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}"):
-        return
+        return False
     payload: dict[str, object] = {"hookEventName": event}
     if result.context:
         payload["additionalContext"] = result.context
@@ -391,6 +396,7 @@ def _emit_response(
     out = _response_stream or sys.stdout
     out.write(json.dumps(response))
     out.flush()
+    return True
 
 
 # Window within which an identical (event, context) emission is treated as a
