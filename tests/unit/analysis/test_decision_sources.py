@@ -487,3 +487,38 @@ def test_cap_keeps_the_newest_adrs_of_a_folder(tmp_path, monkeypatch):
     found = adr.find_adr_files(tmp_path)
 
     assert [p.name for p in found] == ["D11.md", "D10.md", "D9.md"]
+
+
+def test_title_and_named_sections_do_not_swallow_their_neighbours():
+    from repowise.core.analysis.decisions.adr import split_headings
+
+    titled = split_headings("# Decisions\n\nintro\n\n## Context\nc\n")
+    madr = split_headings("# T\n## Decision Outcome\nChosen X.\n### Consequences\n* Good, a\n")
+
+    assert titled["decision"] == "intro"
+    assert madr["decision outcome"] == "Chosen X."
+    assert madr["consequences"] == "* Good, a"
+
+
+def test_only_leading_metadata_lines_are_dropped_from_prose():
+    from repowise.core.analysis.decisions.adr import lead_block
+
+    _, prose = lead_block(
+        "# T\nDate: 2024-01-01\nWe decided to use Postgres because it is mature.\n\n"
+        "Motivation: it is fast.\nSee https://example.com/adr for the discussion.\n"
+    )
+
+    assert prose.splitlines() == [
+        "We decided to use Postgres because it is mature.",
+        "",
+        "Motivation: it is fast.",
+        "See https://example.com/adr for the discussion.",
+    ]
+
+
+def test_a_backtick_fence_inside_a_tilde_fence_does_not_close_it():
+    from repowise.core.analysis.decisions.adr import split_headings
+
+    sections = split_headings("# T\n\n## Context\n\n~~~\n```\n## Decision\nx\n~~~\n")
+
+    assert "decision" not in sections

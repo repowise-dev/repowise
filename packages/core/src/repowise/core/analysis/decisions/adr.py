@@ -53,7 +53,7 @@ _ADR_PAGE_STEMS = frozenset(
 )
 _STEM_TOKEN_RE = re.compile(r"[^\W\d_]+")
 # A numbered or dated ADR name: 0007-x, ADR-012-x, adr_3, D14, 2022-03-25-x.
-_ADR_SHAPED_NAME_RE = re.compile(r"^[a-z]{0,4}[-_ ]?\d+(?:[-_ .]|$)", re.IGNORECASE)
+_ADR_SHAPED_NAME_RE = re.compile(r"^(?:adr|dr|d)?[-_ ]?\d+(?:[-_ .]|$)", re.IGNORECASE)
 _FIRST_NUMBER_RE = re.compile(r"\d+")
 
 
@@ -91,6 +91,8 @@ def is_adr_page(fname: str) -> bool:
     words = [w for w in _STEM_TOKEN_RE.findall(stem) if w not in ("adr", "adrs")]
     if not words:  # "adr.md" describes ADRs; "0007.md" is one
         return not _FIRST_NUMBER_RE.search(stem)
+    if "template" in words and not _FIRST_NUMBER_RE.search(stem):
+        return True
     return len(words) == 1 and words[0] in _ADR_PAGE_STEMS
 
 
@@ -125,7 +127,7 @@ def _newest_first(paths: list[Path]) -> list[Path]:
 def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
     """The repo-relative folder a ``.adr-dir`` file in *dirpath* names."""
     try:
-        line = (dirpath / _ADR_DIR_FILE).read_text(encoding="utf-8").strip().splitlines()
+        line = (dirpath / _ADR_DIR_FILE).read_text(encoding="utf-8-sig").strip().splitlines()
         target = (dirpath / line[0].strip()).resolve().relative_to(repo_path.resolve())
     except (OSError, UnicodeDecodeError, IndexError, ValueError):
         return None
@@ -138,6 +140,28 @@ def _read_adr_dir_file(repo_path: Path, dirpath: Path) -> str | None:
 _ADR_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 _ADR_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# Section names that never nest: "### Consequences" under "## Decision Outcome"
+# (MADR) is its own section, not part of the decision.
+_SECTION_KEYS = frozenset(
+    {
+        "status",
+        "context",
+        "context and problem statement",
+        "decision",
+        "decision outcome",
+        "decision drivers",
+        "rationale",
+        "consequences",
+        "positive consequences",
+        "negative consequences",
+        "considered options",
+        "alternatives",
+        "alternatives considered",
+        "pros and cons of the options",
+        "confirmation",
+        "more information",
+    }
+)
 # "背景（Context）": the bracketed English word names a translated heading.
 _BRACKETED_RE = re.compile(r"[(（]\s*([a-z][a-z /&-]*?)\s*[)）]")
 _LATIN_RE = re.compile(r"[a-z]")
@@ -163,7 +187,7 @@ _HEADING_SYNONYMS = {
     "影響": "consequences",
 }
 # "- **Status:** Accepted", "* Decision: ...", "**决定**：..." under the title.
-_FIELD_RE = re.compile(r"^\s*(?:[-*+]\s+)?\**([^:：*\n]{1,40}?)\**\s*[:：]\s*\**\s*(.*)$")
+_FIELD_RE = re.compile(r"^\s*(?:[-*+]\s+)?\**([^:：*\n]{1,40}?)\**\s*[:：](?!//)\s*\**\s*(.*)$")
 _FIELD_KEYS = frozenset({"status", "context", "decision", "rationale", "consequences"})
 # Other "Label: value" lines under the title are metadata (Date, Deciders,
 # Tracking, Relates to), unless the label is long or the line runs on as prose.
@@ -311,34 +335,50 @@ def heading_key(raw: str) -> str:
     return _HEADING_SYNONYMS.get(text, text)
 
 
+def _fence(line: str, fence: str | None) -> str | None:
+    """The code fence open after *line*: ``` and ~~~ each close only their own."""
+    m = _FENCE_RE.match(line)
+    if not m:
+        return fence
+    if fence is None:
+        return m.group(1)
+    return None if m.group(1) == fence else fence
+
+
 def split_headings(text: str) -> dict[str, str]:
     """Map normalised markdown headings (:func:`heading_key`) to their bodies.
 
     A section runs to the next heading of the same or a higher level, so a
-    ``## Decision`` keeps the ``###`` subsections it is written as. Lines in
-    fenced code blocks are never headings, and the first non-empty body of a
-    repeated heading wins.
+    ``## Decision`` keeps the ``###`` subsections it is written as. The H1
+    title and the named ADR sections (:data:`_SECTION_KEYS`) never hold other
+    sections. Lines in fenced code blocks are never headings, and the first
+    non-empty body of a repeated heading wins.
     """
     sections: dict[str, str] = {}
     open_: list[tuple[str, int, list[str]]] = []
-    in_fence = False
+    fence: str | None = None
     for line in text.splitlines():
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-        m = None if in_fence else _ADR_HEADING_RE.match(line)
+        fence = _fence(line, fence)
+        m = None if fence else _ADR_HEADING_RE.match(line)
         if m:
             level = len(line) - len(line.lstrip("#"))
-            while open_ and open_[-1][1] >= level:
+            key = heading_key(m.group(1))
+            while open_ and _ends_section(open_[-1][1], level, key):
                 _close_section(sections, open_.pop())
-            open_.append((heading_key(m.group(1)), level, []))
-            for _, _, buf in open_[:-1]:
+            for _, _, buf in open_:
                 buf.append(line)
+            open_.append((key, level, []))
             continue
         for _, _, buf in open_:
             buf.append(line)
     while open_:
         _close_section(sections, open_.pop())
     return sections
+
+
+def _ends_section(open_level: int, level: int, key: str) -> bool:
+    """Whether a heading of *level* named *key* ends a section open at *open_level*."""
+    return open_level >= level or open_level == 1 or key in _SECTION_KEYS
 
 
 def _close_section(sections: dict[str, str], section: tuple[str, int, list[str]]) -> None:
@@ -357,11 +397,10 @@ def _lead_lines(text: str) -> list[str]:
     """
     lines = text.splitlines()
     start: int | None = None
-    in_fence = False
+    fence: str | None = None
     for i, line in enumerate(lines):
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-        if in_fence or not _ADR_HEADING_RE.match(line):
+        fence = _fence(line, fence)
+        if fence or not _ADR_HEADING_RE.match(line):
             continue
         if start is None and line.startswith("# "):
             start = i + 1
@@ -376,7 +415,8 @@ def lead_block(text: str) -> tuple[dict[str, str], str]:
     *fields* holds ``Status:``/``Decision:``-style lines (bulleted or bold,
     any colon) keyed by :func:`heading_key`; a field runs on over following
     lines until a blank line, a bullet or the next field. *prose* is every
-    other line, less metadata label lines (``Date:``, ``**Relates to:**``).
+    other line, less the metadata label lines (``Date:``, ``**Relates to:**``)
+    and their indented continuations that head the block before any prose.
     """
     fields: dict[str, str] = {}
     prose: list[str] = []
@@ -388,11 +428,12 @@ def lead_block(text: str) -> tuple[dict[str, str], str]:
         if m and key in _FIELD_KEYS:
             current = key
             fields.setdefault(key, m.group(2).strip())
-        elif m and _is_label_line(line, m.group(1)):
+        elif m and not "".join(prose).strip() and _is_label_line(line, m.group(1)):
             current = ""
-        elif current is not None and line.strip() and not line.lstrip().startswith(("-", "*", "+")):
-            if current:
-                fields[current] = f"{fields[current]}\n{line.strip()}"
+        elif current and line.strip() and not line.lstrip().startswith(("-", "*", "+")):
+            fields[current] = f"{fields[current]}\n{line.strip()}"
+        elif current == "" and line[:1].isspace() and line.strip():
+            continue
         else:
             current = None
             prose.append(line)
