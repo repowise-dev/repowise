@@ -109,9 +109,8 @@ async def _run(repo_path: Path, repo_id: str) -> int:
 
 def _log(repo_path: Path, text: str) -> None:
     # Detached with stdio on DEVNULL, so anything worth reading goes to a file.
-    with contextlib.suppress(OSError):
-        with _log_path(repo_path).open("a", encoding="utf-8") as f:
-            f.write(text + "\n")
+    with contextlib.suppress(OSError), _log_path(repo_path).open("a", encoding="utf-8") as f:
+        f.write(text + "\n")
 
 
 def _arm_deadline(repo_path: Path) -> threading.Timer:

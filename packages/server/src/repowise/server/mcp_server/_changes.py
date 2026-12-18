@@ -126,8 +126,6 @@ async def change_cards(
     The model's headline stands in for the title when the change has one;
     *summary* (``include=["full_doc"]``) adds the whole summary.
     """
-    from repowise.core.changes.summary import summaries_for
-
     attribution = attribution_enabled(repository.local_path)
     cards: dict[str, dict[str, Any]] = {}
     for target in targets:
@@ -136,43 +134,59 @@ async def change_cards(
         if len(found) != 1:
             cards[target] = _change_miss(target, ref, found)
             continue
-        row = found[0]
-        record = change_record(row, attribution=attribution)
-        card: dict[str, Any] = {"target": target, "type": "change", "id": record["id"]}
-        if record["forge_ref"]:
-            card["ref"] = record["forge_ref"]
-        kept = (await summaries_for(session, repository.id, [row.head_sha])).get(row.head_sha)
-        card.update(_what(row, (kept or {}).get("headline")))
-        card.update(
-            merged_at=record["merged_at"],
-            category=record["category"],
-            shape=record["shape"],
-            head_sha=record["head_sha"],
-            commit_count=len(record["commits"]),
-            files_changed=record["files_changed"],
-            lines_added=record["lines_added"],
-            lines_deleted=record["lines_deleted"],
+        cards[target] = await _change_card(
+            session, repository, target, found[0], collector, attribution, summary=summary
         )
-        cap_collection(
-            card,
-            "files",
-            [f["path"] for f in record["files"]],
-            _CARD_FILES_CAP,
-            collector,
-            label=f"{record['id']} files beyond cap={_CARD_FILES_CAP}",
-        )
-        if not attribution:
-            card["provenance"] = dict(_ATTRIBUTION_OFF)
-        else:
-            # Stored while attribution was off: no label to report.
-            card["provenance"] = record["provenance"] or {"unavailable": "not_recorded"}
-        linked = await record_linked_issues(session, repository.id, record)
-        if linked:
-            card["linked_issues"] = linked
-        if summary and kept:
-            card["summary"] = {k: v for k, v in kept.items() if k != "headline"}
-        cards[target] = card
     return cards
+
+
+async def _change_card(
+    session: Any,
+    repository: Any,
+    target: str,
+    row: Any,
+    collector: OmissionCollector,
+    attribution: bool,
+    *,
+    summary: bool,
+) -> dict[str, Any]:
+    from repowise.core.changes.summary import summaries_for
+
+    record = change_record(row, attribution=attribution)
+    card: dict[str, Any] = {"target": target, "type": "change", "id": record["id"]}
+    if record["forge_ref"]:
+        card["ref"] = record["forge_ref"]
+    kept = (await summaries_for(session, repository.id, [row.head_sha])).get(row.head_sha)
+    card.update(_what(row, (kept or {}).get("headline")))
+    card.update(
+        merged_at=record["merged_at"],
+        category=record["category"],
+        shape=record["shape"],
+        head_sha=record["head_sha"],
+        commit_count=len(record["commits"]),
+        files_changed=record["files_changed"],
+        lines_added=record["lines_added"],
+        lines_deleted=record["lines_deleted"],
+    )
+    cap_collection(
+        card,
+        "files",
+        [f["path"] for f in record["files"]],
+        _CARD_FILES_CAP,
+        collector,
+        label=f"{record['id']} files beyond cap={_CARD_FILES_CAP}",
+    )
+    if not attribution:
+        card["provenance"] = dict(_ATTRIBUTION_OFF)
+    else:
+        # Stored while attribution was off: no label to report.
+        card["provenance"] = record["provenance"] or {"unavailable": "not_recorded"}
+    linked = await record_linked_issues(session, repository.id, record)
+    if linked:
+        card["linked_issues"] = linked
+    if summary and kept:
+        card["summary"] = {k: v for k, v in kept.items() if k != "headline"}
+    return card
 
 
 def _change_miss(target: str, ref: str, found: list[Any]) -> dict[str, Any]:
