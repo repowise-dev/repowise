@@ -48,6 +48,7 @@ from .ordering import (
     _protect_exact_symbols,
     _protect_named_symbols,
 )
+from .ranking import _cap_and_order_document_hits
 from .retrieval import _neg_score, _per_repo, _search_single_repo
 from .serve import (
     _page_language,
@@ -275,7 +276,11 @@ def _hybrid_mode_results(plan: _SearchPlan, pools: _Pools, exact: bool) -> list[
     rest = [
         item for item in pools.concepts + pools.symbols + pools.spare if id(item) not in served
     ]
-    results = _collapse_by_file(window + rest)[: plan.limit]
+    # Each repo's concept pool is capped; a workspace merge can still stack them.
+    results, _ = _cap_and_order_document_hits(
+        _collapse_by_file(window + rest), plan.kind, plan.limit
+    )
+    results = results[: plan.limit]
     # Explicit page types can return rows without a file.
     if not plan.page_type:
         results = [item for item in results if hit_file_path(item)]
