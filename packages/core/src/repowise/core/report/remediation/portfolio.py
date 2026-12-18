@@ -15,9 +15,9 @@ code health, never business value:
 
 - x: commits in the last 90 indexed days against a reference. The reference is
   the median over the rows when there are two or more with history and that
-  median is above zero; otherwise (one repo, or an estate where most rows had
-  no commit) it is :data:`ACTIVE_FLOOR`, one commit a week. A row at or above
-  its reference, with at least one commit, is *active*.
+  median is above :data:`ACTIVE_FLOOR` (one commit a week); otherwise it is the
+  floor, so a quiet estate never makes its own median active. A row at or
+  above its reference, with at least one commit, is *active*.
 - y: hotspot health (production, NLOC-weighted over hotspot files), falling
   back to average production health when the row has no scored hotspot.
   Below :data:`HEALTH_LINE` is low.
@@ -25,9 +25,12 @@ code health, never business value:
 Active and low is ``invest``, active and healthy ``maintain``, quiet and low
 ``contain``, quiet and healthy ``leave``. A quiet row declared
 ``repowise.dev/criticality: critical`` with a critical risk open moves to
-``invest``. A firm profile override (``disposition_overrides``, keyed by repo
-or ``repo/component``) wins and is recorded in the basis next to the measured
-disposition.
+``invest``. A repo with nothing open in its backlog is never ``invest``: there
+is nothing to invest in, so it is ``maintain``. A ``leave`` repo with
+:data:`AT_RISK_REVIEW` or more of its scored code at risk keeps ``leave``, with
+a basis that asks for a review of its business criticality. A firm profile
+override (``disposition_overrides``, keyed by repo or ``repo/component``) wins
+and is recorded in the basis next to the measured disposition.
 
 :func:`heat_map` is pure over a finished document's packages and units.
 """
@@ -39,7 +42,11 @@ from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from typing import Any
 
-from repowise.core.report.index_coverage import coverage_caveat, coverage_for
+from repowise.core.report.index_coverage import (
+    coverage_caveat,
+    coverage_for,
+    reach_not_analysed,
+)
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.model import DISPOSITIONS, THEMES, Disposition, PortfolioRow
 
@@ -50,6 +57,8 @@ HEALTH_LINE = 7.0
 ACTIVE_FLOOR = 13
 #: Bands whose NLOC counts toward ``at_risk_share``.
 AT_RISK_BANDS = ("needs_work", "at_risk")
+#: Share of scored code at risk from which a ``leave`` asks for a criticality review.
+AT_RISK_REVIEW = 0.25
 #: The declared criticality that moves a quiet row with live risks to ``invest``.
 CRITICAL = "critical"
 #: Said wherever a disposition is printed.
@@ -238,8 +247,12 @@ def _activity(activity: Any, paths: Iterable[str]) -> dict[str, int] | None:
     return {"commits": len(commits), "authors": len(authors)}
 
 
-def _test_reach(whole: dict[str, Any] | None) -> dict[str, Any]:
+def _test_reach(whole: dict[str, Any] | None, unread: str | None) -> dict[str, Any]:
+    """Measured coverage, else the inferred share; *unread* (from
+    :func:`reach_not_analysed`) leaves it unresolved with that reason."""
     reach = (whole or {}).get("test_reach") or {"basis": "unavailable"}
+    if unread:
+        return {"pct": None, "basis": "unresolved", "reason": unread}
     if reach["basis"] == "unavailable":
         return {"pct": None, "basis": "unresolved"}
     measured = reach.get("line_coverage")
@@ -290,7 +303,10 @@ async def portfolio_row(ctx: ReportContext) -> PortfolioRow:
         "at_risk_share": _at_risk_share(rows),
         "scored_nloc": _scored_nloc(rows),
         "critical_risks": _risk_counts(facts["risks"]),
-        "test_reach": _test_reach(rollups.get(None)),
+        "test_reach": _test_reach(
+            rollups.get(None),
+            await reach_not_analysed(ctx, (rollups.get(None) or {}).get("test_reach")),
+        ),
         "bus_factor_1_critical": _bus_factor_1(facts["components"], rollups),
         "activity_90d": _activity(facts["activity"], facts["everything"]),
         "disposition": None,
@@ -345,14 +361,17 @@ def activity_reference(commits: Iterable[int | None]) -> tuple[float, str]:
     """``(reference, wording)`` the x axis compares 90-day commits with.
 
     The median over the rows with history when there are two or more and it is
-    above zero, else :data:`ACTIVE_FLOOR`.
+    above :data:`ACTIVE_FLOOR`, else the floor (named beside a lower median).
     """
     known = [c for c in commits if c is not None]
+    floor = f"the floor of {ACTIVE_FLOOR} (one a week)"
     if len(known) >= 2:
         median = statistics.median(known)
-        if median > 0:
+        if median > ACTIVE_FLOOR:
             return float(median), f"the estate median of {median:g}"
-    return float(ACTIVE_FLOOR), f"the floor of {ACTIVE_FLOOR} (one a week)"
+        if median > 0:
+            return float(ACTIVE_FLOOR), f"{floor}, above the estate median of {median:g}"
+    return float(ACTIVE_FLOOR), floor
 
 
 def _y(health: Mapping[str, Any] | None) -> tuple[float | None, str]:
@@ -411,6 +430,21 @@ def _measured(
     return disposition, basis
 
 
+def _qualified(
+    measured: tuple[str | None, str], *, open_units: int | None, at_risk: float | None
+) -> tuple[str | None, str]:
+    """No ``invest`` without open work; a ``leave`` over much code at risk asks for a review."""
+    disposition, basis = measured
+    if disposition == "invest" and open_units == 0:
+        return "maintain", f"{basis}; maintain, not invest: nothing in the backlog to invest in"
+    if disposition == "leave" and at_risk is not None and at_risk >= AT_RISK_REVIEW:
+        return disposition, (
+            f"{basis}; leave as is: low change activity, but {at_risk * 100:.0f}% of scored "
+            "code is at risk, so review its business criticality"
+        )
+    return measured
+
+
 def _override(
     measured: tuple[str | None, str], key: str, overrides: Mapping[str, str] | None
 ) -> tuple[str | None, str]:
@@ -427,12 +461,16 @@ def _override(
 
 
 def assign_dispositions(
-    rows: list[PortfolioRow], overrides: Mapping[str, str] | None = None
+    rows: list[PortfolioRow],
+    overrides: Mapping[str, str] | None = None,
+    open_units: Mapping[str, int] | None = None,
 ) -> None:
     """Fill ``disposition`` and ``disposition_basis`` on every row, in place.
 
     *overrides* maps a repo alias to a disposition (the profile's
     ``disposition_overrides``); an unknown disposition raises ``ValueError``.
+    *open_units* maps a repo alias to its open units: a repo with none is
+    never ``invest``. Without it the backlog is not read.
     """
     reference = activity_reference((r.get("activity_90d") or {}).get("commits") for r in rows)
     for row in rows:
@@ -442,6 +480,11 @@ def assign_dispositions(
             reference,
             critical=row.get("criticality") == CRITICAL,
             live_risks=sum(n or 0 for n in (row.get("critical_risks") or {}).values()),
+        )
+        measured = _qualified(
+            measured,
+            open_units=None if open_units is None else open_units.get(row["repo"], 0),
+            at_risk=row.get("at_risk_share"),
         )
         row["quadrant"] = _quadrant(row.get("activity_90d"), row.get("health"), reference[0])
         row["disposition"], row["disposition_basis"] = _override(measured, row["repo"], overrides)
@@ -564,6 +607,7 @@ def _add(
 
 __all__ = [
     "ACTIVE_FLOOR",
+    "AT_RISK_REVIEW",
     "DISPOSITION_NOTE",
     "HEALTH_LINE",
     "RISK_LEVELS",

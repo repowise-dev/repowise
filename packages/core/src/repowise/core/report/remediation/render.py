@@ -531,7 +531,7 @@ def _reach_text(reach: Mapping[str, Any] | None) -> str:
         return f"{reach['pct']:g}% measured"
     if reach.get("share") is not None:
         return f"{_pct(reach['share'])} inferred"
-    return "n/a"
+    return reach.get("reason") or "n/a"
 
 
 def _row_risks(risks: Mapping[str, Any]) -> str:
@@ -556,8 +556,19 @@ def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
         _num(row.get("bus_factor_1_critical")),
         f"{_num(activity.get('commits'))} / {_num(activity.get('authors'))}",
         _backlog_text(doc, row["repo"]),
-        row.get("disposition") or "none",
+        _disposition_text(row),
     ]
+
+
+def _disposition_text(row: Mapping[str, Any]) -> str:
+    """The disposition; a ``leave`` over much code at risk asks for a criticality review."""
+    from repowise.core.report.remediation.portfolio import AT_RISK_REVIEW
+
+    disposition = row.get("disposition") or "none"
+    share = row.get("at_risk_share")
+    if disposition == "leave" and share is not None and share >= AT_RISK_REVIEW:
+        return "leave as is (low change activity), review business criticality"
+    return disposition
 
 
 def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:

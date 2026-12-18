@@ -57,10 +57,22 @@ def _items(component: str | None, reach: dict[str, Any]) -> list[dict[str, Any]]
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
+    from repowise.core.report.index_coverage import reach_not_analysed
+
     rollups = await ctx.rollups()
     whole = rollups.get(None)
     if whole is None:
         return []
+    unread = await reach_not_analysed(ctx, whole["test_reach"])
+    if unread:
+        return [
+            check(
+                "test-reach",
+                reason=f"{unread}: no test convention to pair tests with, and no coverage report",
+                method="test pairing from health analysis",
+                basis="unresolved",
+            )
+        ]
     out = _items(None, whole["test_reach"])
     if whole["test_reach"]["basis"] != "unavailable" and "line_coverage" not in whole["test_reach"]:
         out.append(

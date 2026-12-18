@@ -2,7 +2,10 @@
 
 Counts come from the stored summary every dead-code surface serves, with the
 workspace's cross-repo cut when the context carries one; the stored
-``safe_to_delete`` flag is never read.
+``safe_to_delete`` flag is never read. Findings are candidates to investigate,
+and lines are counted once where findings overlap. A repository whose
+production code is all in languages dead-code analysis leaves out says so,
+never 0.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     from repowise.core.analysis.dead_code.serving import TIER_DESCRIPTIONS
     from repowise.core.components.store import dead_code_ran
     from repowise.core.persistence.crud.analysis.dead_code import get_dead_code_summary
+    from repowise.core.report.index_coverage import not_analysed, unanalysed_languages
 
     if not await dead_code_ran(ctx.session, ctx.repository_id):
         return [
@@ -28,16 +32,19 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
                 basis="unresolved",
             )
         ]
-    summary = await get_dead_code_summary(
-        ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
-    )
+    unread = await not_analysed(ctx, "dead_code")
+    if unread:
+        return [check("dead-code", reason=unread, method=_METHOD, basis="unresolved")]
+    summary = await get_dead_code_summary(ctx.session, ctx.repository_id, **(ctx.cross_repo or {}))
     tiers = summary["confidence_summary"]
+    skipped = (await unanalysed_languages(ctx))["dead_code"]
     out = [
         check(
             "dead-code",
             reason=(
-                f"{summary['total_findings']} open finding(s), {summary['total_lines']} line(s) "
-                "where counted"
+                f"{summary['total_findings']} open finding(s) to investigate, "
+                f"{summary['total_lines']} line(s) where counted, each line once"
+                + (f"; not analysed for {', '.join(skipped)}" if skipped else "")
             ),
             details=[f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())],
             method=_METHOD,

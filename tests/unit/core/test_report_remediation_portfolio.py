@@ -211,9 +211,11 @@ async def test_component_axes_attribute_risks_and_commits_to_their_component(ctx
     assert axes["api"]["live_risks"] == 2
     assert axes["web"]["live_risks"] == 0
     out = component_dispositions("shop", list(axes.values()))
-    # lib has history but no score: it counts toward the median (2, 1, 0 -> 1) and gets none.
-    assert out["api"]["disposition"] == "invest"
-    assert out["web"]["disposition"] == "maintain"
+    # lib has history but no score: it counts toward the median (2, 1, 0 -> 1) and gets
+    # none. A median of 1 is under the weekly floor, so no component is active.
+    assert out["api"]["disposition"] == "contain"
+    assert out["web"]["disposition"] == "leave"
+    assert "above the estate median of 1" in out["api"]["basis"]
     assert out["lib"]["disposition"] is None
 
 
@@ -435,3 +437,56 @@ def test_fixture_portfolio_still_validates_after_dispositions():
     assert [r["disposition"] for r in rows] == ["invest", "leave"]
     doc["portfolio"] = rows
     assert validate(doc) == []
+
+
+def test_a_median_below_the_floor_never_makes_a_quiet_estate_active():
+    rows = [_row("a", 4, hotspot=5.0), _row("b", 4, hotspot=8.0), _row("c", 2, avg=8.0)]
+    assign_dispositions(rows)
+    assert [r["disposition"] for r in rows] == ["contain", "leave", "leave"]
+    assert (
+        "the floor of 13 (one a week), above the estate median of 4"
+        in (rows[0]["disposition_basis"])
+    )
+
+
+def test_invest_needs_open_work_and_a_risky_leave_asks_for_a_review():
+    busy = _row("busy", 40, hotspot=5.0)
+    risky = _row("risky", 0, avg=7.6, at_risk_share=0.31)
+    calm = _row("calm", 0, avg=9.0, at_risk_share=0.05)
+    assign_dispositions([busy, risky, calm], open_units={"busy": 0, "risky": 2})
+    assert busy["disposition"] == "maintain" and busy["quadrant"] == "invest"
+    assert "nothing in the backlog to invest in" in busy["disposition_basis"]
+    assert risky["disposition"] == "leave"
+    assert (
+        "31% of scored code is at risk, so review its business criticality"
+        in (risky["disposition_basis"])
+    )
+    assert "review" not in calm["disposition_basis"]
+
+
+async def test_languages_no_analysis_covers_read_as_not_analysed_never_zero(ctx, monkeypatch):
+    from repowise.core.persistence.crud.analysis import dead_code as crud
+    from repowise.core.report.index_coverage import not_analysed
+    from repowise.core.report.sections import reach
+
+    async def cobol_only(_session, _repo_id):
+        return ["cobol", "jcl"]
+
+    monkeypatch.setattr(crud, "production_file_languages", cobol_only)
+    assert await not_analysed(ctx, "dead_code") == "not analysed for COBOL"
+    row = await portfolio_row(ctx)
+    assert row["test_reach"] == {
+        "pct": None,
+        "basis": "unresolved",
+        "reason": "not analysed for COBOL",
+    }
+    (check,) = await reach.collect(ctx)
+    assert check["basis"] == "unresolved"
+    assert check["reason"].startswith("not analysed for COBOL")
+
+
+async def test_a_language_with_a_test_convention_keeps_its_figures(ctx):
+    from repowise.core.report.index_coverage import not_analysed
+
+    assert await not_analysed(ctx, "dead_code") is None
+    assert (await portfolio_row(ctx))["test_reach"]["basis"] != "unresolved"

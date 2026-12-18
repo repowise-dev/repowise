@@ -340,6 +340,9 @@ class PortfolioRow(TypedDict, total=False):
     scored_nloc: int
     #: ``None`` for a risk the index holds no evidence on (no advisory file, no git history).
     critical_risks: dict[str, int | None]
+    #: ``pct``, ``basis`` (measured, inferred, unresolved), ``share`` when
+    #: inferred, and ``reason`` ("not analysed for COBOL") when no production
+    #: language has a test convention to pair tests by.
     test_reach: dict[str, Any]
     bus_factor_1_critical: int | None
     activity_90d: dict[str, int]  # commits, authors (counted)

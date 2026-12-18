@@ -89,7 +89,8 @@ def _dispositions(
         component_dispositions,
     )
 
-    assign_dispositions([m.row for m in members], overrides)
+    open_units = {m.alias: sum(u.get("status", "open") == "open" for u in m.units) for m in members}
+    assign_dispositions([m.row for m in members], overrides, open_units)
     out: dict[tuple[str, str | None], str] = {}
     for m in members:
         if m.row.get("disposition"):

@@ -492,8 +492,18 @@ def _points(units: list[Mapping[str, Any]], weights: Mapping[str, int]) -> int:
 
 
 def _dead_lines(document: Mapping[str, Any], repo: str) -> int:
-    return sum(
-        int(((u.get("facts") or {}).get("extra") or {}).get("lines_removed") or 0)
+    """The repo's open dead-code lines, each counted once (an export inside an
+    unreachable file is one line count, not two)."""
+    from repowise.core.analysis.dead_code.serving import unique_lines
+
+    return unique_lines(
+        {
+            "kind": u["kind"],
+            "file_path": _location(u).get("path") or "",
+            "start_line": _location(u).get("line_start"),
+            "end_line": _location(u).get("line_end"),
+            "lines": int(((u.get("facts") or {}).get("extra") or {}).get("lines_removed") or 0),
+        }
         for u in document.get("units") or ()
         if u["repo"] == repo and u.get("theme") == "dead-code" and u.get("status") not in _WITHDRAWN
     )
