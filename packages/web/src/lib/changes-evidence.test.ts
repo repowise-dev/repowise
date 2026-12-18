@@ -29,6 +29,28 @@ describe("splitEvidence", () => {
     expect(view.exceptions.map((i) => i.kind)).toEqual(["decisions_crossed", "components_touched"]);
     expect(view.passed.map((i) => i.kind)).toEqual(["owners"]);
   });
+
+  it("gives the change's shape its own section and lists it only when it may break callers", () => {
+    const quiet = splitEvidence([ev("structure", "ok"), ev("owners", "ok")]);
+    expect(quiet.structure?.kind).toBe("structure");
+    expect(quiet.passed.map((i) => i.kind)).toEqual(["owners"]);
+    const breaking = splitEvidence([ev("structure", "attention")]);
+    expect(breaking.exceptions.map((i) => i.kind)).toEqual(["structure"]);
+  });
+});
+
+describe("the structure line", () => {
+  it("reads every fact in both catalogs", () => {
+    const params = { files: 2, added: 1, removed: 1, renamed: 0, deps: 1, deps_removed: 0, links: 1, api: 2 };
+    for (const messages of [en, zhCN]) {
+      const t = createTranslator({ locale: "en", messages, namespace: "views.changes" });
+      expect(t("evidenceLine.structure", params)).toMatch(/2/);
+    }
+    const t = createTranslator({ locale: "en", messages: en, namespace: "views.changes" });
+    expect(t("evidenceLine.structure", params)).toBe(
+      "2 files added, removed or renamed; 1 new dependency; 1 new link between components; 2 public API changes that may break callers",
+    );
+  });
 });
 
 const finding = {

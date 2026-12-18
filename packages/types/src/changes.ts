@@ -35,6 +35,7 @@ export const EVIDENCE_SCHEMA_VERSION = 1;
 
 /** Every item a checklist carries, in order. */
 export const EVIDENCE_KINDS = [
+  "structure",
   "components_touched",
   "owners",
   "suggested_reviewers",

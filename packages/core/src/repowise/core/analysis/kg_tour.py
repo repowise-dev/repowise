@@ -20,25 +20,25 @@ from repowise.core.analysis.kg_inputs import (
 )
 from repowise.core.analysis.knowledge_graph import KnowledgeGraphResult, _slugify
 from repowise.core.code_origin import path_origin
-from repowise.core.generation.layers import ADJACENT_LAYERS, compute_layer_order, infer_layer
+from repowise.core.generation.layers import (
+    ADJACENT_LAYERS,
+    DOCS_TOOLING_LAYER,
+    compute_layer_order,
+    infer_layer,
+)
 from repowise.core.generation.tour import (
     DEFAULT_MAX_STOPS,
+    _bfs_depths,
     build_tour,
-    score_entry_points,
     select_hotspot_stop,
 )
 from repowise.core.ids import is_external
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from repowise.core.support_paths import is_support_path
-from repowise.core.test_paths import is_test_project_dir
 
-# Closing-stop anchors (conftest, spec_helper, test_helper, …) and
-# declaration descriptors (module-info.java) — both registry-declared.
-_SUITE_ANCHOR_STEMS: frozenset[str] = _LANG_REGISTRY.suite_anchor_stems()
-_DESCRIPTOR_FILENAMES: frozenset[str] = _LANG_REGISTRY.descriptor_filenames()
-# Test-fixture filename shapes (FooFixtures.java) — case-sensitive,
-# per-extension; fixture files hold test data, they never face the suite.
-_FIXTURE_CAMEL_RES = _LANG_REGISTRY.camel_fixture_res_by_extension()
+# A folder is a test tree when at least this share of its code is tests:
+# ``tests/`` keeps its fixtures and helpers, ``src/`` holding both is not one.
+_TEST_TREE_SHARE = 0.8
 
 # Honest-degradation thresholds. Density is import edges per dominant-language
 # file; resolution is internal targets over all targets. Repos below the file
@@ -49,13 +49,6 @@ _FLOW_DENSITY_FLOOR = 2.0
 _FLOW_RESOLUTION_FLOOR = 0.7
 _STRUCTURAL_DENSITY_FLOOR = 0.3
 _MODE_MIN_FILES = 25
-
-
-def _is_fixture_shaped(path: str) -> bool:
-    """True when the filename matches its language's fixture convention."""
-    pp = PurePosixPath(path)
-    fixture_re = _FIXTURE_CAMEL_RES.get(pp.suffix.lower())
-    return fixture_re is not None and fixture_re.search(pp.stem) is not None
 
 
 def _graph_mode(dominant_lang: str, lang_by_path: dict[str, str], graph_builder: Any) -> str:
@@ -149,11 +142,6 @@ def _readme_overview_node(kg: KnowledgeGraphResult) -> dict | None:
     if not candidates:
         return None
     return min(candidates, key=lambda n: _readme_rank(n["filePath"]))
-
-
-def _best_in_layer(paths: list[str], rank: dict[str, float], pagerank: dict[str, float]) -> str:
-    """Highest-ranked path in a layer (entry score, then PageRank, then name)."""
-    return sorted(paths, key=lambda p: (-rank.get(p, 0.0), -pagerank.get(p, 0.0), p))[0]
 
 
 def _structural_walk(
@@ -267,23 +255,16 @@ def _directory_faces(
     return faces
 
 
-_FANOUT_GROUP_MIN = 3
-
-
-def _import_groups(
-    graph_builder: Any, edge_types: frozenset[str] = frozenset({"imports"})
-) -> dict[str, list[list[str]]]:
+def _import_groups(graph_builder: Any) -> dict[str, list[list[str]]]:
     """Imports edges grouped per source by originating import statement.
 
     A resolver fan-out (Go/JVM package import → every file in the package)
     emits many edges that share one source and identical ``imported_names``
-    — semantically ONE import relationship. Groups of
-    ``>= _FANOUT_GROUP_MIN`` targets are treated as fan-outs; smaller
-    groups stay one-edge-one-relationship (multi-ext probes, pairs).
+    — semantically ONE import relationship.
     """
     keyed: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
     try:
-        for src, dst, data in _internal_edges(graph_builder, edge_types):
+        for src, dst, data in _internal_edges(graph_builder, frozenset({"imports"})):
             names = tuple(sorted(data.get("imported_names") or ())) or (dst,)
             keyed[(src, names)].append(dst)
     except Exception:  # pragma: no cover - defensive
@@ -307,25 +288,6 @@ def _internal_edges(
         # go; only repo-internal relationships count.
         if not (is_external(src) or is_external(dst)):
             yield src, dst, data
-
-
-# The harness signal is "this test file *depends on* that one": imports and
-# type references are that evidence. Deliberately narrower than
-# FILE_DEPENDENCY_EDGE_TYPES, since framework and dynamic wiring is not.
-_DEPENDENCY_EDGE_TYPES = frozenset({"imports", "type_use"})
-
-
-def _import_pairs_excluding_fanout(graph_builder: Any) -> list[tuple[str, str]]:
-    """``(src, dst)`` dependency pairs with fan-out groups dropped."""
-    pairs: list[tuple[str, str]] = []
-    for src, target_groups in _import_groups(
-        graph_builder, edge_types=_DEPENDENCY_EDGE_TYPES
-    ).items():
-        for targets in target_groups:
-            if len(targets) >= _FANOUT_GROUP_MIN:
-                continue
-            pairs.extend((src, dst) for dst in targets)
-    return pairs
 
 
 def _anchor_fanout_rank(graph_builder: Any) -> dict[str, int]:
@@ -391,14 +353,21 @@ def _curate_tour(
     overview_target = readme["filePath"] if readme is not None else None
     walk_universe = _walk_universe(ctx, overview_target)
     project_name = kg.project.get("name") or "repository"
-    base = _base_tour(ctx, parsed_files, graph_builder, walk_universe, project_name)
+    base = _base_tour(
+        ctx,
+        parsed_files,
+        graph_builder,
+        walk_universe,
+        project_name,
+        entry_paths=kg.project.get("entry_points"),
+    )
 
     overview, infra, base_code = _split_base_tour(base)
     if not overview:
         overview_target = None
 
-    closing_paths = _closing_stop_paths(ctx, graph_builder)
-    budget = max(0, DEFAULT_MAX_STOPS - len(overview) - len(closing_paths) - len(infra))
+    test_home = _test_home(ctx)
+    budget = max(0, DEFAULT_MAX_STOPS - len(overview) - (test_home is not None) - len(infra))
 
     if ctx.graph_mode == "structural":
         # Structure, not flow: evidence-ranked anchor + one face per
@@ -417,9 +386,8 @@ def _curate_tour(
         tour.append(_overview_step(overview[0], readme, ctx.file_layers))
     walk_steps, max_depth = _walk_steps(flow, base_code, ctx, first_order=len(tour) + 1)
     tour.extend(walk_steps)
-    tour.extend(
-        _closing_steps(closing_paths, ctx, first_order=len(tour) + 1, depth_after=max_depth)
-    )
+    if test_home is not None:
+        tour.append(_test_home_step(test_home, ctx, order=len(tour) + 1, depth=max_depth + 1))
     tour.extend(_infra_steps(infra, ctx, first_order=len(tour) + 1))
     return tour
 
@@ -455,8 +423,14 @@ def _base_tour(
     graph_builder: Any,
     walk_universe: list[str],
     project_name: str,
+    *,
+    entry_paths: list[str] | None,
 ) -> list[Any]:
-    """:func:`build_tour`'s overview, execution-ordered code and infra stops."""
+    """:func:`build_tour`'s overview, execution-ordered code and infra stops.
+
+    The walk opens on *entry_paths*, the curated entry points, so the tour and
+    every other orientation surface name the same ways in.
+    """
     # In structural mode the BFS walk is withheld entirely (a fake flow over
     # a near-edgeless graph is a lie); build_tour still selects the overview
     # and infra stops.
@@ -471,6 +445,7 @@ def _base_tour(
         max_stops=DEFAULT_MAX_STOPS,
         graph_mode=ctx.graph_mode,
         anchor_rank=_anchor_fanout_rank(graph_builder),
+        entry_paths=entry_paths,
     )
 
 
@@ -487,7 +462,7 @@ class _TourContext:
     file_layers: dict[str, str]
     order: list[str]
     pagerank: dict[str, float]
-    rank: dict[str, float]
+    imports: dict[str, list[str]]  # repo-internal import adjacency
     barrels: set[str]
     by_layer: dict[str, list[str]]
 
@@ -514,10 +489,10 @@ class _TourContext:
         dominant_lang = _dominant_language(code_langs)
         graph_mode = _graph_mode(dominant_lang, lang_by_path, graph_builder)
         file_layers = {p: infer_layer(p, lang_by_path.get(p)) for p in paths}
-        order = compute_layer_order(file_layers, _file_import_edges(graph_builder))
+        import_edges = _file_import_edges(graph_builder)
+        order = compute_layer_order(file_layers, import_edges)
 
         pagerank = graph_builder.pagerank() or {}
-        rank = {path: s for s, path in score_entry_points(parsed_files, pagerank)}
         barrels = {
             pf.file_info.path
             for pf in parsed_files
@@ -536,90 +511,88 @@ class _TourContext:
             file_layers=file_layers,
             order=order,
             pagerank=pagerank,
-            rank=rank,
+            imports=_internal_adjacency(import_edges),
             barrels=barrels,
             by_layer=by_layer,
         )
 
 
-def _closing_stop_paths(ctx: _TourContext, graph_builder: Any) -> list[str]:
-    """One closing stop per adjacent layer present (the test suite).
+def _internal_adjacency(import_edges: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """``src -> [dst, ...]`` over repo-internal import edges."""
+    imports: dict[str, list[str]] = defaultdict(list)
+    for src, dst in import_edges:
+        if not (is_external(src) or is_external(dst)):
+            imports[src].append(dst)
+    return imports
 
-    Tests verify the system rather than start it, so they close the tour.
-    Shared harness files (imported by other test files) never face the suite.
+
+@dataclass(frozen=True)
+class _TestHome:
+    """Where the tests live: the folder holding the most of them."""
+
+    path: str  # "" for the repository root
+    tests_here: int
+    tests_total: int
+    folders_elsewhere: int  # other folders holding the rest
+    is_tree: bool  # a test tree (``tests/``) rather than tests beside the code
+
+
+def _test_home(ctx: _TourContext) -> _TestHome | None:
+    """The folder that stands for the test suite, or None without tests.
+
+    The largest test tree (a folder whose code is at least
+    :data:`_TEST_TREE_SHARE` tests, and whose parent is not one) wins; with
+    none, tests sit beside the code they verify and the folder holding the
+    most of them stands in. A folder, never one file: no single test file
+    is the suite. Test means ``code_origin`` test.
     """
-    adjacent_paths = {p for layer in ADJACENT_LAYERS for p in ctx.by_layer.get(layer, [])}
-    # A package-import fan-out is not evidence that a specific file is
-    # referenced, so only single-target imports count as harness evidence.
-    harness_in: Counter[str] = Counter()
-    for src, dst in _import_pairs_excluding_fanout(graph_builder):
-        if src != dst and src in adjacent_paths and dst in adjacent_paths:
-            harness_in[dst] += 1
-    closing_paths: list[str] = []
-    for layer in ctx.order:
-        cands = ctx.by_layer.get(layer)
-        if layer not in ADJACENT_LAYERS or not cands:
-            continue
-        closing_paths.append(_suite_face(cands, ctx, harness_in))
-    return closing_paths
-
-
-def _suite_face(cands: list[str], ctx: _TourContext, harness_in: Counter[str]) -> str:
-    """The file that stands for one adjacent layer's suite in the tour.
-
-    A registry-declared suite anchor wins; else the best non-harness,
-    non-fixture code file; else the layer's best file of any kind.
-    """
-    anchors = sorted(
-        (p for p in cands if PurePosixPath(p).stem.lower() in _SUITE_ANCHOR_STEMS),
-        key=lambda p: (len(PurePosixPath(p).parts), p),
-    )
-    if anchors:
-        return anchors[0]
-    code_cands = _suite_code_candidates(cands, ctx, harness_in)
-    if not code_cands:
-        return _best_in_layer(cands, ctx.rank, ctx.pagerank)
-    # Prefer the dominant language, then the shallowest file, then PageRank.
-    return min(
-        code_cands,
-        key=lambda p: (
-            ctx.lang_by_path.get(p, "") != ctx.dominant_lang,
-            len(PurePosixPath(p).parts),
-            -ctx.pagerank.get(p, 0.0),
-            p,
-        ),
+    code = [p for p in ctx.paths if ctx.type_by_path.get(p) not in {"config", "document"}]
+    tests = {p for p in code if path_origin(p) == "test"}
+    if not tests:
+        return None
+    trees, tests_under = _test_trees(code, tests)
+    if trees:
+        home = min(trees, key=lambda d: (-tests_under[d], d.count("/"), d))
+        here = {p for p in tests if p.startswith(f"{home}/")}
+    else:
+        beside = Counter(_parent_folder(p) for p in tests)
+        home = min(beside, key=lambda d: (-beside[d], d.count("/"), d))
+        here = {p for p in tests if _parent_folder(p) == home}
+    return _TestHome(
+        path=home,
+        tests_here=len(here),
+        tests_total=len(tests),
+        folders_elsewhere=len({_parent_folder(p) for p in tests - here}),
+        is_tree=bool(trees),
     )
 
 
-def _suite_code_candidates(
-    cands: list[str], ctx: _TourContext, harness_in: Counter[str]
-) -> list[str]:
-    """The suite's code files, narrowed to non-harness and test-project files."""
-    code_cands = [
-        p
-        for p in cands
-        if ctx.type_by_path.get(p) not in {"config", "document"}
-        # Declaration descriptors describe a module; fixtures hold test data.
-        and PurePosixPath(p).name not in _DESCRIPTOR_FILENAMES
-        and not _is_fixture_shaped(p)
-    ]
-    # Drop harness files unless that would leave nothing: one single-target
-    # import from another test file is already harness evidence.
-    non_harness = [p for p in code_cands if harness_in.get(p, 0) < 1]
-    if non_harness:
-        code_cands = non_harness
-    # When the repo declares test projects (Foo.Tests/), the suite lives there.
-    in_test_project = [p for p in code_cands if _in_test_project(p)]
-    return in_test_project or code_cands
+def _test_trees(code: list[str], tests: set[str]) -> tuple[set[str], Counter[str]]:
+    """The outermost test trees among *code*'s folders, and tests per folder."""
+    tests_under: Counter[str] = Counter()
+    code_under: Counter[str] = Counter()
+    for p in code:
+        for folder in _folders_above(p):
+            code_under[folder] += 1
+            tests_under[folder] += p in tests
+    trees = {d for d, n in tests_under.items() if n >= _TEST_TREE_SHARE * code_under[d]}
+    return {d for d in trees if _parent_folder(d) not in trees}, tests_under
+
+
+def _folders_above(path: str) -> list[str]:
+    """``a/b/c.py`` -> ``["a", "a/b"]``; the root is not a folder here."""
+    parts = PurePosixPath(path).parts[:-1]
+    return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+
+def _parent_folder(path: str) -> str:
+    parent = PurePosixPath(path).parent.as_posix()
+    return "" if parent == "." else parent
 
 
 def _in_dot_dir(path: str) -> bool:
     """Dot-dir tooling (``.github/``, ``.vscode/``) never stands in the walk."""
     return PurePosixPath(path).parts[0].startswith(".")
-
-
-def _in_test_project(path: str) -> bool:
-    return any(is_test_project_dir(seg) for seg in PurePosixPath(path).parts[:-1])
 
 
 @dataclass
@@ -654,7 +627,9 @@ def _flow_walk(
     reserve = 1 if (hotspot_path is not None and hotspot_path not in code_order[:budget]) else 0
     flow = _FlowWalk(walk=code_order[: max(0, budget - reserve)])
 
-    _diversify_layers(flow, ctx, base_code, overview_target)
+    seeds = [s.target_path for s in base if s.kind == "code" and s.depth == 0]
+    reached = _bfs_depths(seeds, ctx.imports, set(walk_universe))
+    _diversify_layers(flow, ctx, reached, overview_target)
 
     # Spend the reserved slot last so layer-coverage swaps keep priority.
     if reserve and hotspot_path is not None and hotspot_path not in flow.walk:
@@ -694,29 +669,36 @@ def _hotspot_stop(
 def _diversify_layers(
     flow: _FlowWalk,
     ctx: _TourContext,
-    base_code: dict[str, Any],
+    reached: dict[str, int],
     overview_target: str | None,
 ) -> None:
-    """Swap redundant same-layer stops for faces of uncovered layers.
+    """Trade the walk's last redundant same-layer stops for faces of uncovered layers.
 
-    Swaps slots, never re-sorts, so the walk keeps its execution order.
+    The walk keeps its execution order; the faces follow it in the layers'
+    dependency order (callers before what they call), so the tour reads from
+    the way in, along the flow, down to the layers underneath. *reached* is
+    each file's import depth from the entry points. Faces take at most half
+    the walk, so the flow from the entry points keeps the other half; the
+    largest layers get them first.
     """
     walk = flow.walk
     seen_layers, redundant_positions = _layer_repeats(walk, ctx)
-    uncovered = [
-        name for name in ctx.order if name not in seen_layers and name not in ADJACENT_LAYERS
-    ]
-    for layer in uncovered:
-        if not redundant_positions:
-            break
-        rep = _layer_face(layer, ctx, walk, overview_target)
-        if rep is None:
+    # An entry point stays however many share its layer.
+    redundant_positions = [i for i in redundant_positions if reached.get(walk[i]) != 0]
+    faces: dict[str, str] = {}
+    for layer in ctx.order:
+        if layer in seen_layers or layer in ADJACENT_LAYERS or layer == DOCS_TOOLING_LAYER:
             continue
-        pos = redundant_positions.pop()
-        replaced = base_code.get(walk[pos])
-        flow.swapped_depth[rep] = replaced.depth if replaced is not None else 0
-        walk[pos] = rep
-        seen_layers.add(layer)
+        face = _layer_face(layer, ctx, walk, overview_target, reached)
+        if face is not None:
+            faces[layer] = face
+    room = min(len(redundant_positions), len(walk) // 2)
+    kept = set(sorted(faces, key=lambda layer: -len(ctx.by_layer[layer]))[:room])
+    chosen = [faces[layer] for layer in ctx.order if layer in kept]
+    for face in chosen:
+        flow.swapped_depth[face] = reached[face]
+    dropped = set(redundant_positions[len(redundant_positions) - len(chosen) :])
+    flow.walk = [p for i, p in enumerate(walk) if i not in dropped] + chosen
 
 
 def _layer_repeats(walk: list[str], ctx: _TourContext) -> tuple[set[str], list[int]]:
@@ -733,24 +715,31 @@ def _layer_repeats(walk: list[str], ctx: _TourContext) -> tuple[set[str], list[i
 
 
 def _layer_face(
-    layer: str, ctx: _TourContext, walk: list[str], overview_target: str | None
+    layer: str,
+    ctx: _TourContext,
+    walk: list[str],
+    overview_target: str | None,
+    reached: dict[str, int],
 ) -> str | None:
-    """The stop that represents *layer* in the walk, or None if it has no face."""
+    """Where the walk enters *layer*: its code file fewest imports from the
+    entry points, or None when the entry points never reach it.
+
+    Not its most depended-on file, which is a sink (a shared widget, a
+    helpers module) and says least about what the layer does.
+    """
     manifest_names = _LANG_REGISTRY.manifest_filenames()
     taken = {*walk, overview_target}
-    candidates = [
-        p
-        for p in ctx.by_layer.get(layer, [])
-        if p not in taken and _may_face_a_layer(p, ctx, manifest_names)
-    ]
+    candidates = _code_only(
+        [
+            p
+            for p in ctx.by_layer.get(layer, [])
+            if p in reached and p not in taken and _may_face_a_layer(p, ctx, manifest_names)
+        ],
+        ctx,
+    )
     if not candidates:
         return None
-    # A face must be code (not config, docs or infra scripts), except for the
-    # Config layer itself.
-    code_candidates = _code_only(candidates, ctx)
-    if not code_candidates and layer != "Config":
-        return None
-    return _best_in_layer(code_candidates or candidates, ctx.rank, ctx.pagerank)
+    return min(candidates, key=lambda p: (reached[p], -ctx.pagerank.get(p, 0.0), p))
 
 
 def _code_only(paths: list[str], ctx: _TourContext) -> list[str]:
@@ -829,7 +818,9 @@ def _walk_step_basis(
         # Import depth is meaningless without an import graph.
         return 0, flow.structural_reasons[path]
     if path in flow.swapped_depth:
-        return flow.swapped_depth[path], f"The {layer} layer's anchor — its most depended-on file."
+        depth = flow.swapped_depth[path]
+        imports = "1 import" if depth == 1 else f"{depth} imports"
+        return depth, f"Where the walk reaches the {layer} layer, {imports} from where it starts."
     if path == flow.hotspot_added:
         return 0, (
             "A top churn hotspot — one of the most frequently changed files "
@@ -841,24 +832,33 @@ def _walk_step_basis(
     return step.depth, step.reason
 
 
-def _closing_steps(
-    closing_paths: list[str], ctx: _TourContext, *, first_order: int, depth_after: int
-) -> list[dict]:
-    """The suite's closing stops, each one step deeper than the one before."""
-    closing_reason = _closing_reason(ctx)
-    return [
-        {
-            "order": first_order + i,
-            "target_path": p,
-            "page_type": "file_page",
-            "title": PurePosixPath(p).name,
-            "depth": depth_after + i + 1,
-            "kind": "code",
-            "reason": closing_reason,
-            "layer_id": f"layer:{_slugify(ctx.file_layers.get(p, 'Test'))}",
-        }
-        for i, p in enumerate(closing_paths)
-    ]
+def _test_home_step(home: _TestHome, ctx: _TourContext, *, order: int, depth: int) -> dict:
+    """The tour's closing stop on the tests: their folder, and how many live there."""
+    label = f"{home.path}/" if home.path else "the repository root"
+    n, total, elsewhere = home.tests_here, home.tests_total, home.folders_elsewhere
+    if not home.is_tree:
+        reason = (
+            f"The test suite sits beside the code it verifies: {label} holds "
+            f"the most test files ({n} of {total})."
+        )
+    elif n == total:
+        reason = f"The test suite: all {total} test files sit under {label}."
+    else:
+        folders = "1 other folder" if elsewhere == 1 else f"{elsewhere} other folders"
+        reason = (
+            f"The test suite: {label} holds {n} of the {total} test files; "
+            f"the rest sit in {folders}."
+        )
+    return {
+        "order": order,
+        "target_path": home.path or ".",
+        "page_type": "module_page",
+        "title": label,
+        "depth": depth,
+        "kind": "code",
+        "reason": reason,
+        "layer_id": f"layer:{_slugify('Test')}",
+    }
 
 
 def _infra_steps(infra: list[Any], ctx: _TourContext, *, first_order: int) -> list[dict]:
@@ -869,40 +869,3 @@ def _infra_steps(infra: list[Any], ctx: _TourContext, *, first_order: int) -> li
         step["layer_id"] = f"layer:{_slugify(ctx.file_layers.get(s.target_path, 'Config'))}"
         steps.append(step)
     return steps
-
-
-def _closing_reason(ctx: _TourContext) -> str:
-    """The closing stops' reason, naming other sizeable languages' suites.
-
-    Polyglot fairness: languages holding ≥20% of the code with their own test
-    files get named in the closing-stop reason — the stop faces the dominant
-    suite, but the others must not vanish.
-    """
-    other_suites = _other_suite_names(ctx)
-    if not other_suites:
-        return "The test suite — how the system's behavior is verified."
-    return (
-        "The test suite — how the system's behavior is verified "
-        f"(the {' and '.join(other_suites)} test suite"
-        f"{'s' if len(other_suites) > 1 else ''} live"
-        f"{'' if len(other_suites) > 1 else 's'} alongside it)."
-    )
-
-
-def _other_suite_names(ctx: _TourContext) -> list[str]:
-    """Display names of non-dominant languages with >= 20% of the code and tests."""
-    lang_counts = Counter(ctx.code_langs)
-    total_code = sum(lang_counts.values()) or 1
-    test_langs = {
-        ctx.lang_by_path.get(p, "")
-        for layer in ADJACENT_LAYERS
-        for p in ctx.by_layer.get(layer, [])
-    }
-    sizeable = [
-        tag for tag, n in lang_counts.items() if tag != ctx.dominant_lang and n / total_code >= 0.20
-    ]
-    return sorted(
-        spec.display_name
-        for tag in sizeable
-        if tag in test_langs and (spec := _LANG_REGISTRY.get(tag)) is not None
-    )

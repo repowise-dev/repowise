@@ -307,6 +307,7 @@ async def persist_result(
     single ``persist`` number cannot distinguish.
     """
 
+    from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
     from repowise.core.persistence import (
         FullTextSearch,
         refresh_planner_stats,
@@ -326,6 +327,7 @@ async def persist_result(
     )
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
+        persist_document_sections,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
@@ -445,6 +447,9 @@ async def persist_result(
             swept_page_ids += await sweep_store_hygiene(
                 session, persisted_repo_id, getattr(result, "parsed_files", None)
             )
+            swept_page_ids += await persist_document_sections(
+                result, session, persisted_repo_id, repo_path
+            )
             await apply_index_persistence(
                 session,
                 persisted_repo_id,
@@ -522,7 +527,10 @@ async def persist_result(
             cleanup_ids = set(swept_page_ids) | debt_fts
             if cleanup_ids:
                 record_cleanup_debt(repo_path, "fts", cleanup_ids)
-            if fts is None and (cleanup_ids or getattr(result, "preserved_page_ids", None)):
+            section_pages = getattr(result, "document_section_pages", None) or []
+            if fts is None and (
+                cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
+            ):
                 fts = FullTextSearch(engine)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
@@ -530,6 +538,8 @@ async def persist_result(
                 clear_cleanup_debt(repo_path, "fts", cleanup_ids)
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
+            if fts is not None and section_pages:
+                await fts.index_many(section_fts_rows(section_pages))
             await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
 
     async def _persist() -> str:
@@ -554,6 +564,11 @@ async def persist_result(
             # A held prune records the job only after publication, below.
             await _persist_domain(sf, "job", _job, timings)
 
+        # Sections written this run join the vector store once their rows are durable.
+        await embed_section_pages(
+            getattr(result, "vector_store", None),
+            getattr(result, "document_section_pages", None) or [],
+        )
         # FTS shares SQLite's file: delete/index only after the writer sessions
         # have closed, otherwise its connection would contend with their locks.
         await _full_text(fts, swept_page_ids)
@@ -841,9 +856,7 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(
-        state, getattr(result, "decision_report", None), head
-    )
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_full_init_scope(
         state,
         result,
