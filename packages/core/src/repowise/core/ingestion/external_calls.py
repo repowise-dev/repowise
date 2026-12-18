@@ -7,7 +7,7 @@ writes one :class:`ExternalCallSite` per such call it can prove
 (:meth:`CallResolver._external_call_site`), the graph builder collects them, and
 they are stored in their own table so no graph metric moves.
 
-For a language whose type names bind to fully qualified ones (Java), the same
+For a language whose type names bind to fully qualified ones (Java, C#), the same
 record also holds the file's other references to external types, each with its
 :data:`ExternalRefKind`: the import itself, a type named in a declaration, an
 annotation, a superclass, a construction and a static call. Standard library
@@ -23,7 +23,7 @@ from typing import Any, Literal, NamedTuple
 #: incomplete, and the next update rebuilds the graph in full to refill it.
 #: 2: calls on a module that jest.mock or vi.mock replaced are no longer
 #: recorded as calls into the package (#6429).
-#: 3: Java references, each row with its ``kind``.
+#: 3: Java and C# references, each row with its ``kind``.
 EXTERNAL_CALL_SITES_VERSION = 3
 
 #: Languages whose references into packages are recorded, to the ecosystem
@@ -33,13 +33,15 @@ EXTERNAL_CALL_ECOSYSTEMS: dict[str, str] = {
     "javascript": "npm",
     "typescript": "npm",
     "java": "maven",
+    "csharp": "nuget",
 }
 
 #: How a row's reference is written. ``call`` is a call on a value (Python and
 #: JS calls, and a Java call on a receiver whose declared type binds), ``new``
 #: a construction, ``static_call`` a call on a type name or through a static
 #: import. The rest run no code of the package: ``import`` is the statement,
-#: ``type`` a type named in a declaration, cast or ``catch``, ``annotation``
+#: ``type`` a type named in a declaration, cast or ``catch`` (in C# also the type
+#: a static member is read from, with the member in ``symbol_path``), ``annotation``
 #: and ``extends`` (superclasses and implemented interfaces).
 ExternalRefKind = Literal["import", "type", "annotation", "extends", "new", "static_call", "call"]
 
@@ -48,10 +50,11 @@ CALL_KINDS: frozenset[str] = frozenset({"call", "static_call", "new"})
 
 #: ``named``, ``module`` and ``default`` are Python and JS import bindings. A
 #: type name binds ``explicit`` (a single-type or static import), ``wildcard``
-#: (the one on-demand import that can supply it), ``implicit`` (``java.lang``)
-#: or ``qualified`` (written out in full).
+#: (the one on-demand import that can supply it), ``implicit`` (``java.lang``),
+#: ``namespace`` (the type catalog places it in a namespace the C# file imports
+#: or sits in) or ``qualified`` (written out in full).
 ExternalBinding = Literal[
-    "named", "module", "default", "explicit", "wildcard", "implicit", "qualified"
+    "named", "module", "default", "explicit", "wildcard", "implicit", "namespace", "qualified"
 ]
 
 
@@ -76,7 +79,8 @@ class ExternalCallSite:
     caller_symbol_id: str
     ecosystem: str
     #: The import specifier the resolver keyed (``os.path``, ``lodash/merge``);
-    #: for a bound type name, the type's fully qualified name (``java.lang.Thread``).
+    #: for a bound type name, the type's fully qualified name (``java.lang.Thread``),
+    #: a C# generic with its arity (``System.Collections.Generic.List`1``).
     module: str
     #: The root of ``module``: an import name, not always the distribution. For
     #: a type, its package (``java.lang``).

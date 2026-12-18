@@ -27,7 +27,11 @@ from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
-from .resolvers.dotnet.namespace_map import declared_namespaces, scan_type_declarations
+from .resolvers.dotnet.namespace_map import (
+    declared_namespaces,
+    enclosing_namespaces,
+    scan_type_declarations,
+)
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
     build_source_set_graph,
@@ -373,9 +377,7 @@ def _csharp_lookup_levels(
     level and a file declaring two namespaces sees both chains.
     """
     chain = {
-        ns.rsplit(".", depth)[0]
-        for ns in declared_namespaces(text)
-        for depth in range(ns.count(".") + 1)
+        outer for ns in declared_namespaces(text) for outer in enclosing_namespaces(ns) if outer
     }
     innermost_first = sorted(chain, key=lambda ns: -ns.count("."))
     # ``using static`` names a type, whose members are not types in scope.

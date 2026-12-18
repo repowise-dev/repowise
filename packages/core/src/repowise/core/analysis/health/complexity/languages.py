@@ -151,6 +151,10 @@ class LanguageNodeMap:
     # whose methods routinely touch one field or none: Rust setters, getters
     # and ``match self`` arms, and ``new()`` with no ``self`` at all.
     cohesion_counts_state_only: bool = False
+    # A file is one program whose units share its data (a COBOL program's
+    # paragraphs read one WORKING-STORAGE and run by ``PERFORM ... THRU``),
+    # so no unit can move to another file: Split File never applies.
+    file_is_one_program: bool = False
 
     # ------------------------------------------------------------------
     # Assertion detection (test-quality smells). Both fields default to
@@ -1205,6 +1209,10 @@ _CSHARP = LanguageNodeMap(
     continue_kinds=frozenset({"continue_statement"}),
     scoped_resource_decl_kinds=frozenset({"local_declaration_statement"}),
     scoped_resource_decl_tokens=frozenset({"using"}),
+    # ``await x``, ``await foreach`` and ``await using`` all carry the token.
+    # An ``async delegate { }`` owns its awaits as a lambda does.
+    await_kinds=frozenset({"await"}),
+    await_scope_kinds=frozenset({"anonymous_method_expression"}),
 )
 
 
@@ -1866,6 +1874,7 @@ _PHP = LanguageNodeMap(
 # COBOL procedures are header leaves with sibling bodies, so ``cobol.py`` walks
 # them; this map only marks the language as walked.
 _COBOL = LanguageNodeMap(
+    file_is_one_program=True,
     function_kinds=frozenset(),
     lambda_kinds=frozenset(),
     branch_kinds=frozenset(),

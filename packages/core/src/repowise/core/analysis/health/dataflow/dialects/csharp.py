@@ -24,7 +24,8 @@ must-def proof conservative.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, NamedTuple
 
 from .base import BaseDefUseDialect, HandlerHead, Occurrence, StatementDefUse, node_text
 
@@ -68,6 +69,14 @@ _SCOPE_BOUNDARIES = frozenset(
         "interface_declaration",
     }
 )
+
+#: The language tags this dialect reads.
+CSHARP_TAGS = frozenset({"csharp", "razor"})
+# The modifiers of a parameter that aliases the caller's variable.
+_BY_REF = frozenset({"ref", "out"})
+# The types only a stack frame may hold: no async method takes or returns one.
+_STACK_ONLY = re.compile(r"(?:^|[\s.])(?:ReadOnly)?Span\s*<")
+_CONTEXT_FREE = re.compile(r"\.ConfigureAwait\(\s*(?:continueOnCapturedContext\s*:\s*)?false\s*\)$")
 
 # Callee node kinds that name a function/method, not a variable.
 _CALLEE_NAME_KINDS = frozenset({"generic_name", "qualified_name"})
@@ -385,3 +394,79 @@ class CSharpDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = CSharpDefUseDialect()
+
+
+class TiedLocals(NamedTuple):
+    """The names of a function that a helper cannot simply take by value."""
+
+    #: ``ref`` / ``out`` parameters and ``ref`` locals: a write through one
+    #: lands in a variable outside the function.
+    by_ref: frozenset[str]
+    #: ``Span<T>`` / ``ReadOnlySpan<T>`` names, illegal in an async signature.
+    stack_only: frozenset[str]
+
+
+def tied_locals(fn_node: Node) -> TiedLocals:
+    """:class:`TiedLocals` of *fn_node*, by name over the whole function, which
+    can only refuse more. A nested function's names are its own. A ``var``
+    holding a span is not recognised."""
+    by_ref: set[str] = set()
+    stack_only: set[str] = set()
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(c for c in node.named_children if not DIALECT._is_scope_boundary(c))
+        typ = node.child_by_field_name("type")
+        if typ is None or node.type not in ("parameter", "variable_declaration", _FOREACH):
+            continue
+        names = _declared_names(node)
+        modifiers = {node_text(c) for c in node.children if c.type == "modifier"}
+        if typ.type == "ref_type" or modifiers & _BY_REF:
+            by_ref |= names
+        if _STACK_ONLY.search(node_text(typ)):
+            stack_only |= names
+    return TiedLocals(frozenset(by_ref), frozenset(stack_only))
+
+
+def _declared_names(node: Node) -> set[str]:
+    """What a parameter, a ``variable_declaration`` or a ``foreach`` names."""
+    if node.type == _FOREACH:
+        left = node.child_by_field_name("left")
+        return {node_text(left)} if left is not None else set()
+    holders = [c for c in node.named_children if c.type == _DECLARATOR] or [node]
+    names = (h.child_by_field_name("name") for h in holders)
+    return {node_text(n) for n in names if n is not None}
+
+
+def awaits_context_free(fn_node: Node, start: int, end: int) -> bool:
+    """Whether every await on lines *start*-*end* is ``ConfigureAwait(false)``,
+    so the code after them does not return to the caller's context. A nested
+    function's awaits are its own."""
+    found = False
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        if node.end_point[0] + 1 < start or node.start_point[0] + 1 > end:
+            continue
+        if node.type == "await":
+            if not all(_is_context_free(v) for v in _awaited(node.parent)):
+                return False
+            found = True
+        stack.extend(c for c in node.children if not DIALECT._is_scope_boundary(c))
+    return found
+
+
+def _is_context_free(value: Node) -> bool:
+    """Whether awaited *value* is itself a ``.ConfigureAwait(false)`` call."""
+    return value.type == _INVOCATION and bool(_CONTEXT_FREE.search(node_text(value)))
+
+
+def _awaited(node: Node) -> list[Node]:
+    """The values *node* awaits: the operand of ``await x``, the stream of
+    ``await foreach``, the resources of ``await using``."""
+    if node.type == _FOREACH:
+        return [v for v in (node.child_by_field_name("right"),) if v is not None]
+    value = node.named_children[0]  # a ``using`` statement's body comes after it
+    if value.type != "variable_declaration":
+        return [value]
+    return [d.named_children[-1] for d in value.named_children if d.type == _DECLARATOR]

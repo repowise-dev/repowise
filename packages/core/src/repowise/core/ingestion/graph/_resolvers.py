@@ -676,14 +676,16 @@ class ResolveMixin:
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
         jvm_index: Any | None = None,
+        dotnet_index: Any | None = None,
     ) -> None:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
         decorate, over every file. *cpp_index* is the C/C++ workspace index
         the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index and *jvm_index* the Java and Kotlin
-        package index, on the same terms.
+        *rails_index* is the Zeitwerk index, *jvm_index* the Java and Kotlin
+        package index and *dotnet_index* the .NET project index, on the same
+        terms.
         """
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
@@ -700,6 +702,7 @@ class ResolveMixin:
             heritage_parents=self._heritage_parents(),
             partial_fragments=self._partial_fragments,
             csharp_project_usings=self._csharp_project_usings,
+            dotnet_index=dotnet_index,
             cpp_index=cpp_index,
             rails_index=rails_index,
             jvm_index=jvm_index,
@@ -837,7 +840,7 @@ class ResolveMixin:
         external_sites: dict[str, list[ExternalCallSite]],
     ) -> None:
         """Add each file's imports and type names into packages, ahead of its
-        calls, where its language binds them by type (Java)."""
+        calls, where its language binds them by type (Java, C#)."""
         for path in paths:
             refs = resolver.external_refs_of_file(path)
             if refs:

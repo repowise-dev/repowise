@@ -268,6 +268,11 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
+    # True when no source declares this symbol: an annotation processor, the
+    # compiler or a source generator emits it (a Lombok builder, a MapStruct
+    # ``Impl``, a record accessor). It is kept so calls resolve, and the
+    # dead-code passes never report it, since there is nothing to delete.
+    is_synthesized: bool = False
     # C# type and method declarations only: how many type parameters it
     # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
     # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
@@ -859,8 +864,13 @@ class TypeReference:
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both
 #: superclasses and implemented interfaces. ``parameter`` declares a type
-#: parameter of that name, which shadows a type in its scope.
-TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter"]
+#: parameter of that name, which shadows a type in its scope. ``member`` is a
+#: member path read in an expression (``HttpContext.Current``), which starts with
+#: a type only if the binder says so, and ``variable`` a name a body declares with
+#: no type written (``var x``, ``x => ..``) or under which a type could be misread.
+TypeMentionKind = Literal[
+    "type", "annotation", "extends", "new", "parameter", "member", "variable"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -875,7 +885,8 @@ class TypeMention:
     """
 
     #: The name as written, generics and array marks dropped (``Map.Entry``,
-    #: ``javax.persistence.Query``, ``Thread``).
+    #: ``javax.persistence.Query``, ``Thread``). A C# generic keeps its arity as
+    #: the CLR spells it (``List`1``), since ``Task`` and ``Task<T>`` are two types.
     name: str
     line: int
     kind: TypeMentionKind = "type"

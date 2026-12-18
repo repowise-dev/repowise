@@ -87,6 +87,9 @@ class MavenProject:
     java: DeclaredVersion | None = None
     #: ``spring-boot`` and ``spring-framework`` versions the effective POM declares.
     frameworks: tuple[DeclaredVersion, ...] = ()
+    #: ``groupId:artifactId`` of every plugin this POM itself configures and of
+    #: what those plugins load. Not inherited: the POM that writes one uses it.
+    build_tools: tuple[str, ...] = ()
 
     @property
     def coordinate(self) -> str:
@@ -160,6 +163,8 @@ class _RawPom:
     property_lines: dict[str, int] = field(default_factory=dict)
     #: ``maven-compiler-plugin`` ``release``/``target``/``source`` to (value, line).
     compiler: dict[str, tuple[str, int]] = field(default_factory=dict)
+    #: (groupId, artifactId) of each configured plugin and its own dependencies.
+    build_tools: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -216,6 +221,30 @@ def _dependencies(element: ET.Element | None, lines: dict[ET.Element, int]) -> l
             )
         )
     return result
+
+
+def _build_tools(root: ET.Element) -> list[tuple[str, str]]:
+    """(groupId, artifactId) of every ``<plugin>`` this POM runs and of what each loads.
+
+    Read wherever the POM configures one: ``<build>``, ``<reporting>`` or a
+    ``<profile>``. Maven builds such a module of the reactor first, as it does
+    a dependency. A plugin only ``<pluginManagement>`` names runs nowhere by
+    that, but its ``<dependencies>`` load wherever a module applies it.
+    """
+    tools: list[tuple[str, str]] = []
+    managed = {
+        plugin
+        for element in root.iter()
+        if _strip_ns(element.tag) == "pluginManagement"
+        for plugin in element.iter()
+    }
+    for plugin in root.iter():
+        if _strip_ns(plugin.tag) != "plugin":
+            continue
+        if plugin not in managed:
+            tools.append((_find_text(plugin, "groupId"), _find_text(plugin, "artifactId")))
+        tools.extend((dep.group_id, dep.artifact_id) for dep in _dependencies(plugin, {}))
+    return tools
 
 
 def _compiler_settings(
@@ -350,6 +379,7 @@ def _parse_raw(
         parent_line=parent_line,
         property_lines=property_lines,
         compiler=_compiler_settings(root, lines),
+        build_tools=_build_tools(root),
     )
 
 
@@ -848,6 +878,12 @@ def load_maven_reactor(
             dependencies=tuple(dependencies),
             java=_java_level(scope, compiler),
             frameworks=_frameworks(scope, tuple(managed_entries), tuple(dependency_entries)),
+            build_tools=tuple(
+                dict.fromkeys(
+                    f"{_resolve(group, properties)}:{_resolve(artifact, properties)}"
+                    for group, artifact in raw.build_tools
+                )
+            ),
         )
         if not group_id or not artifact_id or project.has_unresolved_coordinate:
             diagnostics.append(

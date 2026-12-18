@@ -57,6 +57,7 @@ from ..parser_helpers import (
     _objc_container_parent,
     _qualified_cpp_parent,
     _qualified_pascal_parent,
+    _ruby_definition_scope,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -68,6 +69,7 @@ from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
     split_python_property_mutators,
+    split_type_value_twins,
     symbol_discriminator,
 )
 from .symbol_rules import (
@@ -630,6 +632,13 @@ def _resolve_parent_name(
         export_parents = export_type_parents if no_export_type else None
         return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
 
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
+
     parent_name = _find_parent(def_node, config, receiver_nodes, src)
     if parent_name is not None:
         return parent_name
@@ -799,6 +808,8 @@ def _finalize_symbols(
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
+    if lang in _TS_JS_LANGUAGES:
+        split_type_value_twins(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

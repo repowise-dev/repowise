@@ -150,6 +150,15 @@ def test_malformed_pyproject_returns_empty(tmp_path):
     assert pypi.parse(p, tmp_path) == []
 
 
+def test_npm_workspace_member_does_not_hide_a_pypi_dependency(tmp_path):
+    _write(tmp_path, "package.json", '{"workspaces": ["packages/*"]}')
+    _write(tmp_path, "packages/core/package.json", '{"name": "shared"}')
+    _write(tmp_path, "packages/app/package.json", '{"dependencies": {"shared": "1.0.0"}}')
+    _write(tmp_path, "requirements.txt", "shared==2.0.0\n")
+
+    assert [(r.ecosystem, r.name) for r in extract_external_systems(tmp_path)] == [("pypi", "shared")]
+
+
 def test_uv_workspace_members_not_external(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "app"\ndependencies = ["app-core", "httpx"]\n'

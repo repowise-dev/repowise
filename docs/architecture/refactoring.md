@@ -52,12 +52,15 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   overlap it is offered, never a slightly smaller copy of it. Estimated gain
   never exceeds the share of decision points removed.
 - Async: a span that awaits (Python `await`, `async with`, `async for`;
-  TypeScript and JavaScript `await`, `for await`; Rust `.await`; C++
-  `co_await`) carries `needs_async: true`: the helper is async and its call is
-  awaited. An await inside a nested function, closure or Rust `async` block
-  does not count. When the function holding the span is not declared async (a
-  C++ coroutine), the step is a judgment call with reason
-  `async_helper_unexpressible`.
+  TypeScript and JavaScript `await`, `for await`; C# `await`, `await foreach`,
+  `await using`; Rust `.await`; C++ `co_await`) carries `needs_async: true`:
+  the helper is async and its call is awaited. Where no header is written out
+  (C#), a note names the form: `async Task`, or `async Task<T>` when the helper
+  returns a value, and the call keeps `.ConfigureAwait(false)` when every await
+  in the span has it. An await inside a nested function, closure, C# anonymous
+  delegate or Rust `async` block does not count. When the function holding the
+  span is not declared async (a C++ coroutine), the step is a judgment call
+  with reason `async_helper_unexpressible`.
 - Receivers: the plan says under `new_symbol` whether the helper must be a
   method on the same object (the span uses `self`, `this` or a Go receiver)
   and which of the object's fields the span assigns directly. A span that uses
@@ -106,7 +109,32 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   helper would take both a value and a local holding a mutable borrow into it
   (`files` built from `&mut theme.index`), recorded as `borrow_conflict`. A
   Rust helper takes the names a format string captures (`"{name}"`) and the
-  outer name a shadowing `let` reads in its own initializer.
+  outer name a shadowing `let` reads in its own initializer. A C# span is not
+  offered when it uses a `ref` or `out` name without returning it
+  (`by_ref_lost`), or when it awaits and its helper would take or return a
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`).
+- COBOL (`extract_paragraph.py`): the span moves into a new paragraph that
+  the host `PERFORM`s, with no parameters or returns, since paragraphs share
+  WORKING-STORAGE. A span is whole statements at one nesting level with their
+  `END-` terminators, holds no period inside a scope (nor any period when the
+  paragraph has a `NEXT SENTENCE`), and has no `GO TO`, `ALTER`, `EXIT`,
+  `GOBACK`, `STOP RUN`, `NEXT SENTENCE`, `COPY`, statement the parser cannot
+  see into, or `EXEC CICS RETURN`, `XCTL` or `ABEND`. The new paragraph goes
+  in the host's section, after a procedure control can never run off: one
+  whose last sentence is an unconditional `GOBACK`, `STOP RUN`, `GO TO` or
+  `EXEC CICS RETURN` or `XCTL` without `RESP`, or one no fall-through chain,
+  jump, `HANDLE` or `WHENEVER` label or `COPY` reaches and no `PERFORM ...
+  THRU` range runs past. The program's opening statements count when they end
+  in such a transfer. A program with `DECLARATIVES`, `ENTRY` or `REPLACE`, or
+  with no such place, gets no plan (`no_safe_placement`). Text a procedure
+  `COPY` brings in is not read, beyond treating the header after it as an
+  entry point. A paragraph whose decisions only set fields (a
+  screen's attributes, messages or input copies, where each `IF` or `WHEN`
+  guards a `MOVE`, `SET`, `INITIALIZE`, `STRING`, a `NUMVAL` conversion or a
+  `PERFORM` of such a paragraph) is refused as `declarative_flat`, and so is a
+  span that is one of three or more near-identical blocks
+  (`repeated_blocks`). Plans are `medium` confidence, since copybook text is
+  not read.
 - Payoff: a plan the index stops detecting is resolved, with a `payoff`
   outcome. `applied` (Extract Method only) means the target lost at least half
   the predicted complexity and a function the size of the extracted span

@@ -108,8 +108,18 @@ key, MCP returns `error: "no_provider"`.
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
 
+Not every type applies to every language. Extract Class needs classes, so Go,
+C and COBOL get none, and C and COBOL have no methods for Move Method to move. Split File moves a file's top-level
+symbols into new files, so it seldom applies where a file holds one type (most
+Java, C# and Apex files), which routes to Extract Class instead, and never to a
+COBOL program, whose paragraphs share one WORKING-STORAGE and run through
+`PERFORM ... THRU`. A COBOL program gets Extract Paragraph (an Extract Method
+plan) and Extract Helper.
+
 Each detector reports nothing when a signal it needs is missing, so a gap means
-"no suggestion", never a guessed one. The same commit gives the same plans and
+"no suggestion", never a guessed one. The per-file detectors skip a file whose
+code origin is vendored or generated: a copied library changes upstream, and
+generated code changes in its generator's input. The same commit gives the same plans and
 the same ids.
 
 ### Plans and opportunities
@@ -222,7 +232,14 @@ Most plans answer a health finding, so per-path marker rules in
   [architecture/refactoring.md](../architecture/refactoring.md#extract-method-gates).
 - An Extract Method plan writes out the new helper's header and the line that
   replaces the span, in the file's language. `<type>` marks a type for you to
-  fill in. An awaiting span carries `needs_async: true`.
+  fill in. An awaiting span carries `needs_async: true`, and its helper is
+  async with an awaited call. A C# plan has no written header, so a note names
+  the form: `async Task` or `async Task<T>`.
+- A COBOL plan (Extract Paragraph) moves the span into a new paragraph and
+  replaces it with `PERFORM`, and names the procedure the new paragraph goes
+  after, chosen so control never falls into it. A paragraph whose decisions
+  only set fields, such as a screen's attribute or message setup, gets no plan
+  and stays out of Fix first.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.

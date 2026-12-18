@@ -20,6 +20,7 @@ Settings, under ``events:`` in ``.repowise/config.yaml``::
       enabled: true            # snapshots and events at all
       retention_days: 365      # runs and events older than this are dropped
       compact_after_days: 30   # older runs keep one per ISO week
+      health_regression_band: needs_work   # or fair, at_risk
       kinds: {new_hotspot: true}
       sinks: [jsonl, stdout]   # names in the event-sink seam
 """
@@ -28,15 +29,24 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+import subprocess
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete, select
 
-from .diff import band_drops, contract_occurrences, diff_snapshots, repo_occurrences
+from .diff import (
+    DEFAULT_REGRESSION_BAND,
+    REGRESSION_BANDS,
+    band_drops,
+    contract_occurrences,
+    diff_snapshots,
+    repo_occurrences,
+)
 from .model import (
     EVENT_SCHEMA_VERSION,
     KINDS,
@@ -70,11 +80,22 @@ class EventSettings:
     compact_after_days: int = 30
     kinds: frozenset[str] = frozenset(k.name for k in KINDS.values() if k.default_on)
     sinks: tuple[str, ...] = ()
+    #: The mildest band a file must fall into for a ``health_regression``.
+    health_regression_band: str = DEFAULT_REGRESSION_BAND
     #: What was wrong in the block; each wrong value kept its default.
     errors: tuple[str, ...] = ()
 
 
-_KEYS = frozenset({"enabled", "retention_days", "compact_after_days", "kinds", "sinks"})
+_KEYS = frozenset(
+    {
+        "enabled",
+        "retention_days",
+        "compact_after_days",
+        "health_regression_band",
+        "kinds",
+        "sinks",
+    }
+)
 
 
 def load_event_settings(repo_root: Path | str) -> EventSettings:
@@ -117,6 +138,7 @@ def load_event_settings(repo_root: Path | str) -> EventSettings:
         compact_after_days=_positive(raw, "compact_after_days", base.compact_after_days, errors),
         kinds=frozenset(kinds),
         sinks=tuple(str(s) for s in sinks) if isinstance(sinks, list) else (),
+        health_regression_band=_band(raw, base.health_regression_band, errors),
         errors=tuple(errors),
     )
 
@@ -128,6 +150,14 @@ def _positive(raw: dict, key: str, default: int, errors: list[str]) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     errors.append(f"events.{key}: expected a positive whole number of days")
+    return default
+
+
+def _band(raw: dict, default: str, errors: list[str]) -> str:
+    value = raw.get("health_regression_band")
+    if value is None or value in REGRESSION_BANDS:
+        return value or default
+    errors.append(f"events.health_regression_band: expected one of {', '.join(REGRESSION_BANDS)}")
     return default
 
 
@@ -198,7 +228,7 @@ async def record_snapshot(
     pairs: list[tuple[Any, Any]] = []
     # A gap marker's stamp never equals a real one, so a run after it is a baseline.
     if previous is not None and previous.stamp == stamp:
-        pairs = await _run_pairs(session, previous, facts, settings.kinds - CONTRACT_KINDS)
+        pairs = await _run_pairs(session, previous, facts, settings, root, head)
     pairs += await _contract_pairs(session, run, facts, settings.kinds & CONTRACT_KINDS)
     events = await _store_events(session, repo, run, pairs, facts, taken_at)
     await compact(session, repository_id, settings, now=taken_at)
@@ -208,25 +238,66 @@ async def record_snapshot(
 
 
 async def _run_pairs(
-    session: Any, previous: Any, facts: dict[str, dict[str, Any]], kinds: frozenset[str]
+    session: Any,
+    previous: Any,
+    facts: dict[str, dict[str, Any]],
+    settings: EventSettings,
+    root: Path,
+    head: str | None,
 ) -> list[tuple[Any, Any]]:
-    """``(previous, occurrence)`` for *kinds* between *previous* and this run's *facts*."""
+    """``(previous, occurrence)`` for every kind but the contract ones between
+    *previous* and this run's *facts*."""
+    kinds = settings.kinds - CONTRACT_KINDS
     before = await run_facts(session, previous.id)
     old, new = before.get(REPO_ROW), facts.get(REPO_ROW)
-    found = diff_snapshots(before, facts) + repo_occurrences(old, new)
+    in_files = repo_occurrences(old, new)
+    # Git is asked only when something looks new, and once.
+    renames = cache(lambda: _renames(root, previous.commit_sha, head))
+    if in_files and renames():
+        in_files = repo_occurrences(old, new, renames())
+    found = diff_snapshots(before, facts) + in_files
     if "health_regression" in kinds:
-        found += await _band_drops(session, old, new)
+        found += await _band_drops(session, old, new, settings.health_regression_band, renames)
     return [(previous, o) for o in found if o[0] in kinds]
+
+
+def _renames(root: Path, base: str | None, head: str | None) -> dict[str, str]:
+    """``{old path: new path}`` between two runs' commits, as the index names
+    them; empty when git cannot answer (no commit, or *base* is gone)."""
+    from repowise.core.analysis.changed_lines import renamed_and_deleted
+    from repowise.core.analysis.git_cli import checkout_relative
+
+    if not base or not head or base == head:
+        return {}
+    try:
+        renames, _deleted = renamed_and_deleted(str(root), base, head)
+        by_old = checkout_relative(str(root), renames)
+        by_new = checkout_relative(str(root), {new: old for old, new in by_old.items()})
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logger.debug("renames between %s and %s unavailable: %s", base, head, exc)
+        return {}
+    return {old: new for new, old in by_new.items()}
 
 
 def _health_snapshot_id(facts: dict[str, Any] | None) -> str | None:
     return ((facts or {}).get("health") or {}).get("snapshot_id")
 
 
+def _with_new_paths(scores: dict[str, float], renames: dict[str, str]) -> dict[str, float]:
+    """*scores* with each renamed file's score at its new path too."""
+    moved = {new: scores[old] for old, new in renames.items() if old in scores}
+    return {**moved, **scores}
+
+
 async def _band_drops(
-    session: Any, before: dict[str, Any] | None, after: dict[str, Any] | None
+    session: Any,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    threshold: str,
+    renames: Callable[[], dict[str, str]],
 ) -> list[Any]:
-    """:func:`~.diff.band_drops` between the health snapshots current at two runs.
+    """:func:`~.diff.band_drops` between the health snapshots current at two
+    runs, a renamed file compared with its score at the old path.
 
     Nothing when either run names none, both name the same one (this run wrote
     no new scores), one was pruned, or they were scored by different analyzer
@@ -243,9 +314,11 @@ async def _band_drops(
     if old is None or new is None or old.analyzer_version != new.analyzer_version:
         return []
     was, now = json.loads(old.per_file_scores_json), json.loads(new.per_file_scores_json)
+    if set(now) - set(was):
+        was = _with_new_paths(was, renames())
     paths = sorted(set(was) & set(now))
     origins = origins_of(paths, await stored_origins(session, new.repository_id, paths))
-    return band_drops(was, now, origins)
+    return band_drops(was, now, origins, threshold)
 
 
 async def refresh_contract_facts(session: Any, repository_id: str) -> list[EngineEvent]:

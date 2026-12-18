@@ -1763,6 +1763,8 @@ export interface DeadCodeSummaryResponse {
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
   outside_production?: Record<string, unknown>;
+  judged_languages?: string[];
+  not_judged?: Record<string, number>;
 }
 
 /**
@@ -2634,6 +2636,7 @@ export interface FixContext {
 export interface FixEffortEstimate {
   bucket: "S" | "M" | "L" | "XL";
   basis: string;
+  lines?: number | null;
 }
 
 export interface FixFact {
@@ -2762,6 +2765,8 @@ export interface FixVerify {
   basis: "measured" | "inferred" | "unknown";
   prerequisite?: string | null;
   measure?: Record<string, unknown> | null;
+  command_tests?: number | null;
+  command_widened?: boolean;
 }
 
 /** Optional per-call provider/model overrides, as chat accepts. */
