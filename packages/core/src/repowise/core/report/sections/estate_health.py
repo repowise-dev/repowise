@@ -148,6 +148,20 @@ def _dated(aliases: list[str], facts: dict[str, Any]) -> list[str]:
     ]
 
 
+def _commits_indexed(facts: dict[str, Any]) -> str:
+    """``N commits indexed``, and whether that count is the whole history.
+
+    The index reads only the newest ``commit_limit`` commits, so a count that
+    reaches the cap is the newest slice of a longer history, not the repo's
+    total. Churn hotspots are ranked on that slice, and the reader has to know.
+    """
+    count = facts["commits"]
+    cap = facts.get("commit_cap")
+    if isinstance(cap, int) and cap > 0 and count >= cap:
+        return f"{count} commits indexed, the newest {cap} of a longer history"
+    return f"{count} commits indexed"
+
+
 def _top(files: list[str], total: int) -> str:
     rest = total - len(files)
     return ", ".join(files) + (f" and {rest} more" if rest > 0 else "")
@@ -160,7 +174,7 @@ def _churn(ctx: WorkspaceReportContext, history: dict[str, Any]) -> dict[str, An
     )
     total = sum(f["hotspots"] for f in measured.values())
     lines = [
-        f"{a}: {f['hotspots']} of {f['files']} code file(s), {f['commits']} commits indexed: "
+        f"{a}: {f['hotspots']} of {f['files']} code file(s), {_commits_indexed(f)}: "
         f"{_top(f['top_hotspots'], f['hotspots'])}"
         for a, f in hot
     ]

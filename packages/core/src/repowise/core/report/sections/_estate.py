@@ -3,6 +3,7 @@ and the git facts read from each member's index."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from repowise.core.report.model import WorkspaceReportContext, check
@@ -38,10 +39,11 @@ def evidence_note(evidence: Any) -> str:
 TOP_FILES = 5
 
 
-async def _git_facts(session: Any, repository_id: str) -> dict[str, Any]:
+async def _git_facts(session: Any, repository_id: str, root: Path) -> dict[str, Any]:
     from sqlalchemy import and_, func, select
 
     from repowise.core.analysis.held_origins import counts_as_hotspot
+    from repowise.core.index_scope import load_index_scope
     from repowise.core.persistence.crud import code_file_rows
     from repowise.core.persistence.models import GitCommit, GitMetadata, HealthFileMetric
 
@@ -83,8 +85,12 @@ async def _git_facts(session: Any, repository_id: str) -> dict[str, Any]:
             .order_by(GitMetadata.fix_mass.desc(), GitMetadata.file_path)
         )
     ).all()
+    # The index reads only the newest ``commit_limit`` commits, so a repo whose
+    # count reaches the cap has a longer history the report cannot see.
+    scope = load_index_scope(root) or {}
     return {
         "commits": int(commits or 0),
+        "commit_cap": scope.get("git_commit_cap"),
         "newest_commit": newest.date().isoformat() if newest else None,
         "files": int(files or 0),
         "files_with_fixes": int(with_fixes or 0),
@@ -104,8 +110,8 @@ async def _git_facts(session: Any, repository_id: str) -> dict[str, Any]:
 
 async def git_history(ctx: WorkspaceReportContext) -> dict[str, Any]:
     """``alias -> git facts`` per indexed member (an exception when its index was unreadable):
-    commits indexed and the newest one's date, code files, churn hotspots and bug magnets
-    with their top files."""
+    commits indexed (and the cap that count may have hit) with the newest one's date, code
+    files, churn hotspots and bug magnets with their top files."""
     return await ctx.each_index("git_history", _git_facts)
 
 
