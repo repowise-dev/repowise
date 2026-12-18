@@ -106,6 +106,13 @@ describe("filterOverviewData", () => {
     expect(shown.hiddenUnlinked).toBe(2);
   });
 
+  it("keeps a pinned file's own rule when no file has a dependency edge", () => {
+    const loose = [node("a.py", 0), node("b.py", 0), node("c.py", 0)];
+    const cochange = { source: "a.py", target: "b.py", imported_names: [], edge_type: "co_changes" };
+    const out = filterOverviewData({ nodes: loose, links: [cochange] }, { showExternal: false, pinned: "a.py" });
+    expect(out.nodes.map((n) => n.node_id)).toEqual(["a.py", "b.py"]);
+  });
+
   it("keeps the edges between drawn files of every kind, for the toggles", () => {
     const withCoChange = [...links, { source: "b.py", target: "a.py", imported_names: [], edge_type: "co_changes" }];
     const out = filterOverviewData({ nodes, links: withCoChange }, { showExternal: false });

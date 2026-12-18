@@ -1325,6 +1325,17 @@ export function GraphFlow(props: GraphFlowProps) {
     return { members, boundary: communitySlice.nodes.length - members };
   }, [communitySlice]);
 
+  // An empty canvas unmounts the toolbar that closes the path finder and the
+  // flow panel, so they are closed with it rather than reopening, unasked,
+  // when the scope fills again.
+  const canvasEmptied =
+    !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
+  useEffect(() => {
+    if (!canvasEmptied) return;
+    setShowPathFinder(false);
+    setShowFlows(false);
+  }, [canvasEmptied]);
+
   // No hooks below this line.
   //
   // The header stays up while the graph loads, so the scope switcher works and
@@ -1361,8 +1372,7 @@ export function GraphFlow(props: GraphFlowProps) {
   // there, so both go; the node filter stays, as the way back from an empty
   // dead or hot view.
   const legendCopy = { ...GRAPH_LEGEND_COPY, ...copy.legend };
-  const isEmptyCanvas =
-    !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
+  const isEmptyCanvas = canvasEmptied;
   const nodeFilterControl =
     // Withdrawn inside a community: the slice endpoint returns the whole
     // community whatever the signal says, so the pill lit, the URL changed

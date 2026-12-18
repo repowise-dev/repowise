@@ -91,6 +91,35 @@ describe("GraphFlow shell", () => {
     expect(screen.getByTestId("sigma-canvas")).toBeTruthy();
   });
 
+  it("closes an open flow panel with the canvas, so it does not reopen on refill", () => {
+    const flows = {
+      total_entry_points: 1,
+      flows: [
+        {
+          entry_point: "app.py::main",
+          entry_point_name: "main",
+          entry_point_score: 1,
+          trace: ["app.py::main"],
+          depth: 1,
+          crosses_community: false,
+          communities_visited: [0],
+        },
+      ],
+    };
+    const full = { nodes: [fileNode("app.py", "python")], links: [] } as never;
+    const { rerender } = render(
+      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Trace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
+    expect(screen.getByText("Execution Flows")).toBeTruthy();
+    rerender(
+      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={{ nodes: [], links: [] } as never} />,
+    );
+    rerender(<GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />);
+    expect(screen.queryByText("Execution Flows")).toBeNull();
+  });
+
   it("draws a small repo whose files link to nothing but third-party code", () => {
     render(
       <GraphFlow

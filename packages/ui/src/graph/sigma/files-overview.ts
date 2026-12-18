@@ -44,7 +44,8 @@ export interface OverviewData {
  *
  * When no file has a dependency edge (a few scripts and a README, say), the
  * rule would leave an empty canvas while the repo plainly has files, so every
- * file is drawn instead: unlinked files on a map are better than no map.
+ * file is drawn instead (unless a file is pinned): unlinked files on a map
+ * are better than no map.
  *
  * `pinned` (a `?node=` link from a file page, a symbol, a dead-code finding)
  * is always drawn, with every edge it has to a drawn file and the files at
@@ -84,7 +85,8 @@ export function filterOverviewData(
     linked.add(l.source);
     linked.add(l.target);
   }
-  if (!anyDependency) for (const id of present) linked.add(id);
+  // A pinned file keeps its own rule: itself, its edges and their far ends.
+  if (!anyDependency && !(pinned && present.has(pinned))) for (const id of present) linked.add(id);
   const nodes = data.nodes.filter((n) => linked.has(n.node_id));
   const links = data.links.filter((l) => linked.has(l.source) && linked.has(l.target));
   let shownExternal = 0;
