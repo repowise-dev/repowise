@@ -15,6 +15,7 @@ caller's question.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 #: Page markup with a language spec. The templates no grammar reads
@@ -43,6 +44,12 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
 _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
+#: A Jakarta Faces script in a resource library, served from ``resources/<library>/<name>``:
+#: ``<h:outputScript library="js" name="app.js"/>`` or ``#{resource['js:app.js']}``.
+#: Without a library the name is a path the scan for ``.js`` already reads.
+_FACES_SCRIPT_TAG_RE = re.compile(rb"<\w+:outputScript\b[^>]*>")
+_FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*["']([\w./-]+)["']""")
+_FACES_RESOURCE_EL_RE = re.compile(rb"""#\{resource\[\s*['"]([\w.-]+):([\w./-]+)['"]\s*\]\}""")
 #: A fully qualified class name standing alone in a config value
 #: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
 _CLASS_NAME_RE = re.compile(
@@ -102,7 +109,22 @@ def page_loads(text: bytes) -> TextLoads:
         for name in re.split(rb"[,\s]+", match.group(1)):
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
+    loads.paths.update(_faces_library_scripts(text))
     return loads
+
+
+def _faces_library_scripts(text: bytes) -> Iterator[str]:
+    """``<library>/<name>`` of each Faces script *text* loads from a resource library."""
+    pairs = [
+        (attrs.get(b"library"), attrs.get(b"name"))
+        for attrs in (
+            dict(_FACES_ATTR_RE.findall(m.group())) for m in _FACES_SCRIPT_TAG_RE.finditer(text)
+        )
+    ]
+    pairs += _FACES_RESOURCE_EL_RE.findall(text)
+    for library, name in pairs:
+        if library and name and name.endswith((b".js", b".mjs")):
+            yield f"{library.decode('ascii')}/{name.decode('ascii')}"
 
 
 def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:

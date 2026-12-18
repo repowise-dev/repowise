@@ -44,12 +44,13 @@ from .constants import (
     JVM_HANDLER_ANNOTATIONS,
     JVM_OBSERVER_PARAMETER_RE,
     JVM_REGISTERING_TYPE_ANNOTATIONS,
+    JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS,
 )
 from .entry_shape import defines_main_function
 
 # Class-level annotation names that mark the bearing class as
 # runtime-instantiated, and method annotations a framework dispatches to.
-_STEREOTYPE_ANNOTATIONS = JVM_REGISTERING_TYPE_ANNOTATIONS
+_STEREOTYPE_ANNOTATIONS = JVM_REGISTERING_TYPE_ANNOTATIONS | JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS
 
 
 def _pkg_dir(node: str) -> str:

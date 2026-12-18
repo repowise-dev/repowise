@@ -91,3 +91,24 @@ def test_a_nested_service_provider_keeps_its_outer_class(tmp_path: Path) -> None
     }
     dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
     assert f"{_SRC}/op/CheckId.java" not in dead
+
+
+def test_a_faces_or_cdi_bean_is_held_by_its_container(tmp_path: Path) -> None:
+    files = {
+        f"{_SRC}/web/Booking.java": (
+            'package org.acme.web;\n@Named\n@FlowScoped("booking")\npublic class Booking {}\n'
+        ),
+        f"{_SRC}/web/Login.java": "package org.acme.web;\n@jakarta.inject.Named\npublic class Login {}\n",
+        f"{_SRC}/web/Search.java": "package org.acme.web;\n@Model\npublic class Search {}\n",
+        f"{_SRC}/web/Spinner.java": (
+            'package org.acme.web;\n@FacesComponent("acme.Spinner")\npublic class Spinner {}\n'
+        ),
+        # A whole-name match: a JPA named query or graph registers nothing.
+        f"{_SRC}/db/Leftover.java": (
+            'package org.acme.db;\n@NamedQuery(name = "x", query = "y")\n'
+            '@NamedEntityGraph(name = "g")\npublic class Leftover {}\n'
+        ),
+        f"{_SRC}/db/Form.java": "package org.acme.db;\n@ModelAttribute\npublic class Form {}\n",
+    }
+    dead = {d.partition("::")[0] for d in _dead(tmp_path, files)}
+    assert dead == {f"{_SRC}/db/Leftover.java", f"{_SRC}/db/Form.java"}
