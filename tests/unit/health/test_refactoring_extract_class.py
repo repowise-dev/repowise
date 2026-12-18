@@ -455,6 +455,8 @@ def test_a_group_with_a_bound_method_stays():
         ("csharp", "A.cs", "class A { int x; [HttpGet] public int G(){return x;} [Obsolete] public void H(){x++;} public virtual void V(){x++;} public void P(){x++;} }", {"G", "V"}),
         ("typescript", "a.ts", "class A { x = 1; @Get() g() { return this.x } h() { return this.x } }", {"g"}),
         ("python", "a.py", "class A:\n    @property\n    def p(self): return self.x\n    @app.route('/')\n    def r(self): return self.x\n", {"r"}),
+        # The contract every subclass overrides, like Java's ``abstract``.
+        ("python", "a.py", "class A(ABC):\n    @abstractmethod\n    def run(self): return self.x\n    @staticmethod\n    def s(): return 1\n", {"run"}),
     ],
 )
 def test_bound_methods_are_read_per_language(language, path, source, pinned):

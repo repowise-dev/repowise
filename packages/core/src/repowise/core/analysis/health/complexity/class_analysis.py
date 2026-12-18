@@ -1157,7 +1157,7 @@ _NEUTRAL_ANNOTATIONS = frozenset(
     {
         "deprecated", "obsolete", "suppresswarnings", "suppressmessage",
         "safevarargs", "nullable", "nonnull", "notnull", "checkfornull", "nonnullapi",
-        "property", "cached_property", "staticmethod", "classmethod", "abstractmethod",
+        "property", "cached_property", "staticmethod", "classmethod",
         "functools.cached_property", "pure", "testvisible", "inline", "jvmstatic",
         "mustbeinvokedbyoverriders", "contract",
     }
