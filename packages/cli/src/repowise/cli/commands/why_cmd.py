@@ -282,7 +282,7 @@ def project(payload: dict) -> dict:
 
 
 @click.command("why")
-@click.argument("query", required=False, default=None)
+@click.argument("query_words", metavar="[QUERY]", nargs=-1)
 @click.option(
     "--target",
     "targets",
@@ -291,7 +291,7 @@ def project(payload: dict) -> dict:
 )
 @_ta.target_options
 def why_command(
-    query: str | None,
+    query_words: tuple[str, ...],
     targets: tuple[str, ...],
     path: str | None,
     repo_alias: str | None,
@@ -309,6 +309,8 @@ def why_command(
     rationale comments in its source. --full adds the origin story and git
     history to any path.
     """
+    # An unquoted question arrives as several words: read them as one.
+    query = " ".join(query_words) or None
     fmt = _ta.resolve_format_for(fmt, full)
     repo_path = _ta.resolve_indexed_repo(
         path=path,

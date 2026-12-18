@@ -40,6 +40,7 @@ from repowise.core.index_scope import (
     load_index_scope,
     upgrade_line,
 )
+from repowise.core.repo_config import has_repo_index
 from repowise.server.mcp_server import _checkout, _code_drift
 from repowise.server.mcp_server._rounding import round_float
 
@@ -81,6 +82,9 @@ def full_meta(tool: str | None = None) -> bool:
 # The preferred path is the git-HEAD comparison below, which fires only on a
 # real mismatch and gives a single, calibrated stale signal.
 _STALE_AGE_FLOOR_DAYS = 90
+#: Past this age a lean reply keeps ``indexed_commit`` (:func:`keeps_indexed_commit`):
+#: a week-old index is worth naming, though not worth a warning.
+_STAMP_AGE_DAYS = 7
 
 
 def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | None:
@@ -118,11 +122,39 @@ def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | No
         and getattr(repository, "id", None) == _state._served_repo_id
     ):
         root = Path(served)
-        if (root / ".repowise").is_dir() and (root / ".git").exists():
+        if has_repo_index(root) and (root / ".git").exists():
             return str(root)
     # Ceiling: a workspace server keeps each repo's stored path; giving it
     # the same override needs the registry to record each store's one row.
     return getattr(repository, "local_path", None) or (str(ctx_path) if ctx_path else None)
+
+
+def member_path(root: str | Path | None) -> str | None:
+    """The workspace-relative directory of the member served at *root*, when
+    it is not the default repo; ``None`` otherwise.
+
+    Run from the workspace root, a command printed for that member must name
+    it (``next_call.for_member``), or it acts on the default repo. Single-repo
+    servers, the default member and a checkout outside the workspace get
+    ``None``, so their replies do not grow.
+    """
+    from repowise.server.mcp_server import _state
+
+    registry = _state._registry
+    if registry is None or not root:
+        return None
+    target = Path(root).resolve()
+    for entry in registry.ws_config.repos:
+        if (registry.workspace_root / entry.path).resolve() == target:
+            return None if entry.alias == registry.get_default_alias() else entry.path
+    return None
+
+
+def member_command(command: str, root: str | Path | None) -> str:
+    """*command* for the checkout at *root*, as it is run from the workspace root."""
+    from repowise.core.analysis.next_call import for_member
+
+    return for_member(command, member_path(root))
 
 
 def _no_source() -> bool:
@@ -315,24 +347,29 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
         try:
             import subprocess
 
-            res = subprocess.run(
+            from repowise.core.git_timeout import run_git_bounded
+
+            # A status past the timeout is stopped, never killed holding the index lock.
+            res = run_git_bounded(
                 [
                     "git",
                     "-C",
                     local_path,
                     "--no-pager",
+                    # Never write the refreshed stat cache, so never take the index lock.
+                    "--no-optional-locks",
                     "status",
                     "--porcelain",
                     "-z",
                     "--untracked-files=normal",
                 ],
-                capture_output=True,
                 timeout=_DIRTY_PATHS_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
             )
             if res.returncode == 0:
                 entries = res.stdout.decode("utf-8", errors="replace").split("\0")
                 paths: set[str] = set()
+                worktree_only: list[str] = []
                 i = 0
                 while i < len(entries):
                     entry = entries[i]
@@ -340,18 +377,55 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
                     if len(entry) < 4:
                         continue
                     paths.add(entry[3:])
+                    if entry[:2] == " M":
+                        worktree_only.append(entry[3:])
                     if entry[0] in "RC" and i < len(entries):
                         # The rename or copy source follows; it is gone or
                         # changed in the working tree too.
                         paths.add(entries[i])
                         i += 1
-                dirty = frozenset(paths)
+                dirty = frozenset(paths - _line_ending_only(local_path, worktree_only))
         except Exception:
             dirty = None
     if len(_dirty_paths_cache) >= _DIRTY_PATHS_CACHE_MAX:
         _dirty_paths_cache.clear()
     _dirty_paths_cache[local_path] = (now, dirty)
     return dirty
+
+
+def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
+    """Of *paths* (modified in the working tree only), those ``git diff`` shows
+    no change in: status lists a file whose only difference is line endings
+    ``core.autocrlf`` normalises away, and that is not an edit."""
+    # Past the cap the command line grows too long to pass; those stay dirty,
+    # the side that never hides an edit.
+    if not paths or len(paths) > _UNTRACKED_DIR_FILE_CAP:
+        return set()
+    import subprocess
+
+    from repowise.core.git_timeout import run_git_bounded
+
+    # git diff refreshes the index under its lock too.
+    res = run_git_bounded(
+        [
+            "git",
+            "--literal-pathspecs",
+            "-C",
+            local_path,
+            "--no-pager",
+            "diff",
+            "--name-only",
+            "-z",
+            "--",
+            *paths,
+        ],
+        timeout=_DIRTY_PATHS_TIMEOUT_S,
+        stdin=subprocess.DEVNULL,
+    )
+    if res.returncode != 0:
+        return set()
+    changed = set(res.stdout.decode("utf-8", errors="replace").split("\0"))
+    return {p for p in paths if p not in changed}
 
 
 def _working_tree_record(local_path: str) -> tuple[frozenset[str], float] | None:
@@ -516,9 +590,10 @@ def freshness_from_repo(
         HEAD mismatch with real file changes on a repo-level response, OR very
         old with no git)
       * ``index_behind``.   The live-vs-indexed comparison ran and reached a
-        definitive answer: ``true`` whenever HEAD has moved (with or without an
-        accompanying ``stale_warning``, which is the sharper, content-scoped
-        signal), ``false`` when the two commits match. Omitted only when the
+        definitive answer: ``true`` whenever HEAD has moved to a different tree
+        (with or without an accompanying ``stale_warning``, which is the
+        sharper, content-scoped signal), ``false`` when the two commits match
+        or their trees are identical. Omitted only when the
         comparison could not run at all (no git, no local path, or no indexed
         commit), so absence means "not evaluated", never "false". Emitting the
         false case matters downstream: a field that is only ever present as
@@ -564,10 +639,10 @@ def freshness_from_repo(
 
     if live_full and indexed_full:
         if live_full != indexed_full:
-            # HEAD moved, so the index *is* behind, true regardless of which
-            # sub-branch below fires. Emitted unconditionally here (rather than
-            # only on the quiet branches) so consumers can compute a rate:
-            # a key that only ever appears as True makes every aggregate 100%.
+            # HEAD moved, so the index is behind unless the trees turn out
+            # identical below. Emitted on both branches (rather than only when
+            # true) so consumers can compute a rate: a key that only ever
+            # appears as True makes every aggregate 100%.
             out["index_behind"] = True
             changed = (
                 _changed_files_between(local_path, indexed_full, live_full) if local_path else None
@@ -580,8 +655,9 @@ def freshness_from_repo(
                 # and a warning that fires when nothing changed trains an agent
                 # to stop reading the field. Checked before the targets branch
                 # because it holds for repo-level responses too, which are
-                # exactly the ones that previously always warned.
-                pass
+                # exactly the ones that previously always warned. The index
+                # holds exactly what HEAD holds, so it is not behind either.
+                out["index_behind"] = False
             elif targets and changed is not None and targets_hit_by_changes(targets, changed):
                 out["stale_warning"] = _checkout.stale_fact(
                     indexed_full[:12],
@@ -670,8 +746,12 @@ def _borrowed_freshness(
     The caller's HEAD stands in for live HEAD, and its working tree for the
     uncommitted edits. The warning names both checkouts and commits instead
     of an update command: updating this index does not describe the caller's.
+
+    ``checkout_borrowed`` marks the answer as another checkout's, so telemetry
+    counts it apart from lag that ``repowise update`` would clear: a worktree
+    on its own branch differs from the main checkout's index by design.
     """
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"checkout_borrowed": True}
     head = read_live_head(str(caller.caller))
     if head:
         out["live_head"] = head[:12]
@@ -850,6 +930,7 @@ _DEBUG_FRESHNESS_KEYS = (
     "indexed_commit",
     "live_head",
     "index_behind",
+    "checkout_borrowed",
     "working_tree_dirty",
 )
 #: Accounting a reader gets from ``_meta.omitted`` and ``<x>_total`` instead.
@@ -914,9 +995,26 @@ def drop_false_status_flags(result: Any) -> Any:
     return result
 
 
+def keeps_indexed_commit(meta: dict[str, Any]) -> bool:
+    """Whether a lean ``_meta`` keeps ``indexed_commit``: the index is behind HEAD
+    or older than :data:`_STAMP_AGE_DAYS`, and no ``stale_warning`` names it already
+    (the age-only warning names none).
+
+    A current index says nothing by its hash, so the default reply stays its size.
+    """
+    commit = meta.get("indexed_commit")
+    if commit and commit in (meta.get("stale_warning") or ""):
+        return False
+    age = meta.get("index_age_days")
+    return meta.get("index_behind") is True or (isinstance(age, int) and age > _STAMP_AGE_DAYS)
+
+
 def _lean_meta(meta: dict[str, Any]) -> None:
+    stamp = meta.get("indexed_commit") if keeps_indexed_commit(meta) else None
     for key in (*_DEBUG_FRESHNESS_KEYS, *_DEBUG_ACCOUNTING_KEYS, *_DEBUG_LAYER_KEYS, "embedder"):
         meta.pop(key, None)
+    if stamp:
+        meta["indexed_commit"] = stamp
     existing = meta.pop("degraded", None)
     reasons = [existing] if isinstance(existing, str) else list(existing or [])
     for key in sorted(k for k in meta if k.endswith("_degraded")):
@@ -1080,10 +1178,16 @@ def _release_meta() -> dict[str, Any]:
     if check.latest_version == _state._release_announced:
         return {}
     _state._release_announced = check.latest_version
+    from repowise.core.platform import telemetry
+    from repowise.core.upgrade.release import running_upgrade_command
+
+    if _state.telemetry_allowed():
+        telemetry.record_event("update_notice_shown", {"surface": "mcp"})
     return {
         "newer_release": (
             f"repowise {check.latest_version} is available, this server runs "
-            f"{check.current_version}; upgrade and restart the MCP server"
+            f"{check.current_version}; upgrade with `{running_upgrade_command()}` "
+            "and restart the MCP server"
         )
     }
 
@@ -1099,13 +1203,12 @@ _CALLS_WAIT_S = 5.0
 #: When the count gives up, releasing its DB session.
 _COUNT_CEILING_S = 60.0
 
-# The signed-in agent CLI a keyless line names, probed once per served path in
-# a daemon thread (the probe is a subprocess), and the model calls ``generate``
-# makes, which size its minutes, per repository. Both hold for the process: the line itself
-# says to restart once a model is set up.
+# The signed-in agent CLI a keyless line names, first probed per served path in
+# a daemon thread (the probe is a subprocess, its result cached for the process
+# in core and shared with the setup steps), and the model calls ``generate``
+# makes, which size its minutes, per repository.
 _route_lock = threading.Lock()
 _route_probes: dict[str, threading.Thread] = {}
-_routes: dict[str, FreeRoute | None] = {}
 _generate_calls: dict[str, int] = {}
 _generate_counts: dict[str, asyncio.Task[int | None]] = {}
 #: Served paths whose overview already named the upgrade this process.
@@ -1115,15 +1218,14 @@ _overview_upgrade_named: set[str] = set()
 def _detect_route(local_path: str | None) -> FreeRoute | None:
     from repowise.core.providers.llm.subscription import detect_free_route
 
-    return detect_free_route(local_path)
+    return detect_free_route(local_path, cached=True)
 
 
 def _probe_route(key: str) -> None:
     try:
-        _routes[key] = _detect_route(key or None)
+        _detect_route(key or None)
     except Exception:
         _log.debug("repowise MCP: agent CLI probe failed", exc_info=True)
-        _routes[key] = None
 
 
 def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
@@ -1142,7 +1244,14 @@ def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
     # charge every later response on the path its wait again.
     if started:
         probe.join(wait)
-    return _routes.get(key)
+    if probe.is_alive():
+        return None
+    try:
+        # The probe is cached now; only the provider check runs, so a provider
+        # set since clears the line.
+        return _detect_route(local_path)
+    except Exception:
+        return None
 
 
 async def _upgrade_route(
@@ -1322,6 +1431,7 @@ def answer_hint(
     degraded: str | None = None,
     retrieval_quality: str | None = None,
     has_bodies: bool = False,
+    body_answers: bool = False,
 ) -> str | None:
     """Hint for `get_answer` callers.
 
@@ -1346,7 +1456,9 @@ def answer_hint(
     and let `confidence` rate the other half.
     """
     if degraded:
-        if retrieval_quality == "weak":
+        # A served body that answers the question is the evidence however
+        # retrieval rated: a refine-the-search hint would send the agent away.
+        if retrieval_quality == "weak" and not body_answers:
             return (
                 "No synthesis, and retrieval was weak. Refine the query with "
                 "search_codebase rather than reading these files in order."

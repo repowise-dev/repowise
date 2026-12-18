@@ -19,6 +19,8 @@ The same three things have to hold as for the other adapters:
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -231,6 +233,22 @@ def _spy_run(payload, calls: list):
 def repo(tmp_path):
     (tmp_path / ".repowise").mkdir()
     return tmp_path
+
+
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".repowise" / ".gitkeep").write_text("", encoding="utf-8")
+    subprocess.run(["git", "add", ".repowise"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+            "commit", "-m", "chore: seed",
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def _invoke(monkeypatch, command, args, repo, payload, calls=None, expect_exit=0):
@@ -696,10 +714,16 @@ def test_every_repo_failing_is_an_error_not_an_empty_result(monkeypatch, tmp_pat
     and the second one is a failure the exit code has to carry."""
     import click
 
-    per_repo = {"api": {"error": "no index yet"}, "web": {"error": "no index yet"}}
+    from repowise.cli.tool_bridge import ToolReply
+
+    failed = ToolReply({"error": "no index yet"})
+    failed.error_reason = "no_index"
+    per_repo = {"api": failed, "web": {"error": "no index yet"}}
     with pytest.raises(click.exceptions.Exit) as excinfo:
         _fan(monkeypatch, tmp_path, per_repo, fmt="json")
     assert excinfo.value.exit_code == 1
+    # The reason the first failed repo's tool gave, as a one-repo search records.
+    assert excinfo.value.reason == "no_index"
 
 
 def test_a_hint_survives_only_when_every_repo_agrees(monkeypatch, tmp_path, capsys):
@@ -899,6 +923,7 @@ def test_the_fan_out_table_renders_lines_omitted(monkeypatch, tmp_path, capsys):
 
 def test_risk_without_a_target_still_scores_a_revspec(monkeypatch, repo):
     """The collapse must not move the command's default subject."""
+    _init_git_repo(repo)
     called: list = []
     monkeypatch.setattr(
         "repowise.cli.commands.risk_cmd.change.score_live_change",
@@ -1021,6 +1046,7 @@ def test_risk_table_keeps_the_fix_counts_on_top_symbols(monkeypatch, repo):
 def test_risk_full_on_a_revspec_is_json_not_a_table(monkeypatch, repo):
     """``--full`` means "the complete payload, as JSON" on every command that
     has it; silently ignoring it hands a script asking for JSON a rich table."""
+    _init_git_repo(repo)
     from repowise.core.analysis.change_risk import ChangeRiskResult
 
     monkeypatch.setattr(
@@ -1061,6 +1087,7 @@ class _FakeChangeResult:
     risk = type("R", (), {"score": 4.2, "level": "moderate", "top_drivers": []})()
     percentile = None
     priority = None
+    riskignore_excludes: tuple = ()
     request_excludes: tuple = ()
     working_tree = False
     owned_excludes: tuple = ()
@@ -1073,3 +1100,212 @@ def test_changed_file_without_a_target_is_a_usage_error(monkeypatch, repo):
         risk_command, ["--changed-file", "a.py", "--path", str(repo)]
     )
     assert result.exit_code == 2
+
+
+# Two workspace members can share a folder name (services/x/api, services/y/api);
+# the fan-out has to report them under their unique workspace aliases (#7510).
+
+
+def _fan_same_folder(monkeypatch, tmp_path, x_payload, y_payload, *, fmt="json", full=False):
+    from repowise.cli.commands import search_cmd
+
+    x, y = tmp_path / "x" / "api", tmp_path / "y" / "api"
+    for p in (x, y):
+        (p / ".repowise").mkdir(parents=True)
+    by_path = {x: x_payload, y: y_payload}
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: by_path[rp])
+    notices = _Notices()
+    search_cmd._fan_out(
+        [x, y], "q", 10, "fulltext", "concept", fmt, full, notices, labels={x: "api", y: "api-2"}
+    )
+    return notices
+
+
+def test_the_fan_out_labels_same_named_folders_by_alias(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+    )
+
+    rows = json.loads(capsys.readouterr().out)["results"]
+    assert sorted(r["repo"] for r in rows) == ["api", "api-2"]
+
+
+def test_the_full_fan_out_keeps_both_same_named_folders(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+        full=True,
+    )
+
+    repos = json.loads(capsys.readouterr().out)["repos"]
+    assert set(repos) == {"api", "api-2"}
+    assert repos["api"]["results"][0]["target_path"] == "app_x.py"
+    assert repos["api-2"]["results"][0]["target_path"] == "app_y.py"
+
+
+def test_a_failed_same_named_folder_is_reported_by_alias(monkeypatch, tmp_path, capsys):
+    notices = _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"error": "index unreadable"},
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["api"]
+    assert any("search failed for api-2" in said for said in notices.said)
+
+
+def test_an_alias_that_differs_from_the_folder_name_is_used(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    repo = tmp_path / "checkout-dir"
+    (repo / ".repowise").mkdir(parents=True)
+    monkeypatch.setattr(
+        search_cmd, "_run_search", lambda rp, q, lim, tm: {"results": [_hit("a.py", 1.0)]}
+    )
+
+    search_cmd._fan_out(
+        [repo], "q", 10, "fulltext", "concept", "json", False, _Notices(), labels={repo: "billing"}
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["billing"]
+
+
+def test_a_repo_missing_from_labels_falls_back_to_its_folder_name(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    repo = tmp_path / "solo"
+    (repo / ".repowise").mkdir(parents=True)
+    monkeypatch.setattr(
+        search_cmd, "_run_search", lambda rp, q, lim, tm: {"results": [_hit("a.py", 1.0)]}
+    )
+
+    search_cmd._fan_out(
+        [repo],
+        "q",
+        10,
+        "fulltext",
+        "concept",
+        "json",
+        False,
+        _Notices(),
+        labels={tmp_path / "other": "x"},
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["solo"]
+
+
+def test_markup_in_an_alias_is_escaped_when_a_search_fails(monkeypatch, tmp_path):
+    from repowise.cli.commands import search_cmd
+
+    x, y = tmp_path / "x" / "api", tmp_path / "y" / "api"
+    for p in (x, y):
+        (p / ".repowise").mkdir(parents=True)
+    by_path = {x: {"results": [_hit("app_x.py", 1.0)]}, y: {"error": "index unreadable"}}
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: by_path[rp])
+    notices = _Notices()
+    search_cmd._fan_out(
+        [x, y],
+        "q",
+        10,
+        "fulltext",
+        "concept",
+        "json",
+        False,
+        notices,
+        labels={x: "api", y: "api[/red]"},
+    )
+    failed = [said for said in notices.said if "search failed for" in said]
+    assert failed and "api\[/red]" in failed[0], failed
+    assert "api[/red]" not in failed[0]
+
+
+def _workspace_target(root, members):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        is_workspace=True,
+        repo_path=None,
+        ws_root=root,
+        ws_config=SimpleNamespace(
+            repos=[SimpleNamespace(path=path, alias=alias) for path, alias in members]
+        ),
+        repo_filter=None,
+        primary_path=lambda: None,
+        notice=lambda *_a, **_kw: None,
+        narrow=lambda *_a, **_kw: root,
+    )
+
+
+def test_search_all_passes_the_workspace_aliases_to_the_fan_out(monkeypatch, tmp_path):
+    """The command has to hand _fan_out alias labels keyed by resolved repo path."""
+    from repowise.cli.commands import search_cmd
+
+    members = [("services/x/api", "api"), ("services/y/api", "api-2")]
+    for path, _ in members:
+        (tmp_path / path / ".repowise").mkdir(parents=True)
+    target = _workspace_target(tmp_path, members)
+    monkeypatch.setattr("repowise.cli.helpers.resolve_command_target", lambda **_kw: target)
+    seen = {}
+
+    def fake_fan_out(repo_paths, *args, **kwargs):
+        seen["paths"] = list(repo_paths)
+        seen["labels"] = kwargs.get("labels")
+
+    monkeypatch.setattr(search_cmd, "_fan_out", fake_fan_out)
+    search_cmd.search_command.callback(
+        query="q",
+        path=None,
+        mode="fulltext",
+        limit=5,
+        repo_alias=None,
+        search_all=True,
+        no_workspace=False,
+        fmt="json",
+        full=False,
+    )
+
+    x = (tmp_path / "services/x/api").resolve()
+    y = (tmp_path / "services/y/api").resolve()
+    assert seen["paths"] == [x, y]
+    assert seen["labels"] == {x: "api", y: "api-2"}
+
+
+def test_costs_all_names_skipped_repos_by_alias(monkeypatch, tmp_path):
+    from repowise.cli.commands import costs_cmd
+
+    members = [("services/x/api", "api"), ("services/y/api", "api-2")]
+    (tmp_path / "services/x/api" / ".repowise").mkdir(parents=True)
+    (tmp_path / "services/y/api").mkdir(parents=True)  # not indexed
+    target = _workspace_target(tmp_path, members)
+    monkeypatch.setattr(costs_cmd, "resolve_command_target", lambda **_kw: target)
+    said = []
+
+    class _N:
+        def print(self, *args, **kwargs):
+            said.append(" ".join(str(a) for a in args))
+
+    monkeypatch.setattr(costs_cmd, "notice_console", lambda fmt: _N())
+    monkeypatch.setattr(costs_cmd, "run_async", lambda _coro: [])
+    monkeypatch.setattr(costs_cmd, "_query_costs", lambda *a, **k: None)
+
+    costs_cmd.costs_command.callback(
+        path=None,
+        since=None,
+        group_by="operation",
+        repo_path_flag=None,
+        repo_alias=None,
+        show_all=True,
+        no_workspace=False,
+        fmt="table",
+    )
+
+    skipped = [s for s in said if "Skipping unindexed repos" in s]
+    assert skipped, said
+    assert "api-2" in skipped[0]
+    assert "api," not in skipped[0]

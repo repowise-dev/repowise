@@ -17,7 +17,10 @@ a path says otherwise.
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
+| `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
+| `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
+| `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
@@ -57,21 +60,28 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
 
 Candidate: file-node in-degree 0 after entry points, never-flag paths and the
 rescues in `file_reachability.py`. `co_changes` and `documents` edges do not
-count, so a file only a README links to is still a candidate. Base confidence comes from git
-(`_git_age_confidence`, `_GIT_AGE_RUNGS`):
+count, so a file only a README links to is still a candidate. Base
+confidence comes from git (`_git_age_confidence`, `_GIT_AGE_RUNGS`). The
+rows are checked in the order shown and the first match wins:
 
 | Condition | Confidence |
 |-----------|-----------|
-| No git row at all | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
-| Commits in the last 90 days | `0.40` |
+| No git row at all, because git has no history for the file (for example, not yet committed) | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
+| Commits in the last 90 days, including a new file's creating commit, so a newly committed file starts here | `0.40` |
 | No commits in 90 days, last commit 365+ days ago | `1.00` |
 | ... 180+ days ago | `0.90` |
 | ... 90+ days ago | `0.80` |
-| File under 30 days old | `0.55` |
+| No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
-factor, a namespace-import language (C#). `unreachable_file` is in
+factor, a namespace-import language (C#). Caps to `0.50`
+(`UNPROVEN_FILE_CONFIDENCE`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
+tag whose `import_support` is not `full`, plus PHP, Ruby and Swift), or a file
+whose stem or public top-level module name another production file of the same
+language family writes (`_production_mentions`: one identifier scan, writers
+judged by `code_origin`;
+type names are left to `clamp_named_types`). `unreachable_file` is in
 `REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.
 
@@ -86,7 +96,11 @@ Filename split on `. _ -`; directory segments matched whole.
 | `bootstrap` | `bootstrap`, `startup`, `entrypoint` | `bootstrap` |
 | `database` | `database`, `db`, `schema`, `seed`, `seeds`, `migration`, `migrations`, `datastore`, `sqlite` | `database`, `db`, `migrations` |
 | `script` | none | `scripts`, `bin`, `tasks` |
-| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `www` |
+| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `_static`, `www`, `wwwroot`, `webcontent`, `staticresources` |
+
+A `.js` or `.mjs` file under `src/main/resources/` or `src/main/webapp/` (or a
+Kotlin Multiplatform `src/<target>Main/resources/`) is an `asset` too: the
+build copies it into the jar or war as it is.
 
 Excluded on purpose: broad names (`app`, `main`, `index`, `core`, `base`,
 `util`) would cap ordinary modules, and `assets` is the bundled-source
@@ -105,7 +119,8 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 `_DEFAULT_DYNAMIC_PATTERNS` (`*Plugin`, `*Handler`, `*Adapter`, `*Middleware`,
 `*Mixin`, `*Command`, `register_*`, `on_*`, `*_view`, `*_endpoint`,
 `*_route`, `*_callback`, `*_signal`, `*_task`), framework inner classes
-(Python `Meta`), same-file TS/JS type uses, and Python local references.
+(Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
+`graphene`), same-file TS/JS type uses, and Python local references.
 
 Base confidence (`_unused_export_confidence`):
 
@@ -137,6 +152,19 @@ only at `>= 0.7` with no risk factor.
   live.
 - **C#**: a file a .NET reference assembly (`ref/*.cs`) lists is never
   reported; packaged projects are held at `0.30` by `published_api.py`.
+- **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
+  Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
+  class carrying an attribute the repository declares and its own generator looks up by name
+  (`ForAttributeWithMetadataName("Ns.FooAttribute")`), an
+  Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
+  `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
+  imports the platform namespace), a PowerShell `[Cmdlet]`, an MSBuild
+  task a project file's `<UsingTask TaskName>` names, a class a project
+  property named for a type (`...TypeName`) names by its full name, and an EF
+  Core migration or model snapshot (a `Migration` or `ModelSnapshot` subclass
+  in a file that imports EF's namespace, which the migrator finds in its
+  assembly), are never reported when every top-level type of their file is one
+  of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
@@ -147,31 +175,60 @@ only at `>= 0.7` with no risk factor.
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
 importer, base `0.65`, never deletion-ready. Hidden on default surfaces by
-`finding_registry.py` (measured 0.5% precision, 1,511 findings). A COBOL
-paragraph is judged from the program's source text instead of edges
-(`cobol_paragraphs.py`), at `0.30`.
+`finding_registry.py` (precision on held-out repositories is below the
+publishing bar). A COBOL paragraph is judged from the program's source text
+instead of edges (`cobol_paragraphs.py`), at `0.30`.
 
 `zombie_package`: a top-level directory with no inter-package import edges (`documents` edges do not count),
 base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
-scripts are run, not imported.
+scripts are run, not imported. A package is used, and never reported, when a
+build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
+`project(':x')` at any configuration, Maven dependencies at any scope, Maven
+plugins and what they load), when another Gradle build composes it in with
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+through `published_api.py` like an unused export and is held at `0.30`.
+
+Symbols marked `is_synthesized` (every provider in
+`ingestion/extractors/synthetic_symbols/` except those in `_SOURCE_DECLARED`:
+Lombok, MapStruct, AutoValue, Immutables, Java records, Kotlin and the C# MVVM
+toolkit) are kept for call resolution and skipped by the unused-export and
+unused-internal passes.
 
 ## Never flagged
 
 `never_flag_path` and `_NEVER_FLAG_PATTERNS` in `constants.py` cover: entry
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
-`asgi.py`, `setup.py`, `main.go`), build files (Gradle, Maven, CMake,
+`asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
 files a CI workflow, task file, manifest or script names by path, framework
-routes (Next.js, SvelteKit, Nuxt, Remix, Astro, ASP.NET minimal APIs, Blazor and
-Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
+routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
+Blazor and Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
 Cython, Roslyn `*.g.cs`, Dart `*.g.dart`, `**/generated/**`), reflective
 loading (Alembic and Django migrations, EF configurations, COM class
 factories), vendored trees, build artifacts, and non-code languages from the
 language registry. Read the constants for the exact globs; they change more
 often than this page.
+
+Other JS framework files (Next.js Pages and App Router, Remix routes, SvelteKit, Nuxt,
+Astro, Expo Router, React Email, `vite-plugin-pages`) are not on that list.
+They are anchored to a `framework:` node from the `package.json` that depends
+on the framework (`ingestion/framework_facts/`), so a `page.tsx` or
+`middleware.ts` in a package without Next.js can still be reported.
+
+A JVM type a framework finds by annotation is never reported:
+`JVM_REGISTERING_TYPE_ANNOTATIONS` in `constants.py` is the one table both the
+export pass and the file pass (`jvm_reachability.py`) read (Spring and Spring
+Boot stereotypes, Jackson and gRPC components, Jakarta EE, Quarkus, Micronaut,
+Log4j and PF4J plugins, Quartz jobs). So is a class declaring a method listed
+in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
+jobs) or taking an `@Observes` parameter, and a type nested in a class marked
+by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
+or Java `@interface` carrying one of these annotations counts as one
+(`meta_annotations.py`).
 
 ## Serving
 
@@ -189,3 +246,119 @@ file another repo's package imports reach (`package_link_reaches` in
 `workspace/package_reach.py`, the rule get_risk's `affected_repos` also uses),
 keep the confidence. Each adds a
 `cross_repo_note` and withdraws `safe_to_delete`.
+
+Runtime evidence acts on the stored rows instead, so every reader, not only
+`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids an
+`evidence_symbol_costs` row of a `production`, `entry_point` or `load_test`
+profile names when its `body_digest` equals the current `function_facts` one
+(same id, same body; no lineage), and the `raised_symbol_id` and
+`frames_json` ids of production `evidence_error_groups`. It looks each up in
+`graph_nodes` and matches an open finding by its node's file, name and start
+line (or an enclosing node, the file, or a folder for a zombie package); a key
+two nodes share is never matched. A matched row gets confidence `* 0.3`,
+`safe_to_delete = False` and one evidence line, which a lookup by id serves as
+`ran`; a row already carrying it is left alone. It runs after every
+`symbol_hotness` rebuild (profile ingest, and the health step of an index or
+update, after `function_facts` are written), after the dead-code write of a
+full `update` (whose health step comes first) and after an `error_event` run is
+stored. An index that runs no health step does not re-check the rows it
+writes until the next of those.
+
+## Rule lists the user page summarises
+
+These lists back the short forms in [layers/DEAD_CODE.md](../layers/DEAD_CODE.md).
+The code decides. Read the named modules when a list here disagrees.
+
+- **Build-listed C and C++ sources.** A `.c`, `.cc`, `.cpp` or `.cxx` file is
+  never reported when a CMake target, an MSBuild `.vcxproj`, an SCons
+  `SConscript`/`SConstruct`, a setuptools extension (`setup.py` or
+  `[[tool.setuptools.ext-modules]]` in `pyproject.toml`) or an Unreal Engine
+  module (every source under the directory holding a `*.Build.cs`) lists it.
+  Otherwise it is capped at `0.30`.
+- **Unindexed importers.** An unreachable file that a file Repowise could not
+  index imports by path (a generated registry index, for example) is capped at
+  `0.30` with an evidence line naming the import. Its unused exports keep their
+  own confidence.
+- **Templates no grammar reads** (`.ftl`, `.jsp`, `.erb`, `.haml`, `.twig`,
+  `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
+  `ingestion/traverser.py`). Their identifiers count as names in an unindexed
+  file, so an export one of them writes is capped at `0.40` with that file in
+  the evidence. They are listed without a cap and read before the other
+  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
+  names it, unless every importer leaves out the file extension, which only a
+  bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
+  indexed, so the name-occurrence search covers the names they write.
+- **Loaded by path** (`text_loads.py`). A script a page loads is used:
+  HTML, Razor and PHP pages, the unread templates above, and unread `.xml`
+  and `.properties` files are read for paths ending in `.js` or `.mjs`. The
+  literal end of the path is matched against indexed files by trailing
+  segments (a leading segment no folder has, such as `/static/`, is dropped
+  while two remain), and the copy nearest the page wins, every one on a tie.
+  A bare file name counts only beside the page, or after a computed URL prefix
+  (`${base}/utils.js`) when one file has that name. A `.min.js` path also
+  matches the `.js` beside it, unless the minified file is in the repository
+  too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
+  view loads `lib/form/link/link.js`. Comments do not count,
+  except IE conditional comments. A computed name (`js/${key}.js`) loads the
+  files of that folder whose name another indexed file writes. An export of a
+  loaded script is used when a page loading it writes its name. An AsciiDoc
+  `include::` path and Spring's `include-code::` (the enclosing section id as a
+  package path, in every language present) make the whole included file used.
+  A class an unread `.xml`, `.properties` or `.tld` file or a template names by
+  its full name (a Spring `<bean class>`, `key=org.acme.Type`, a JSP
+  `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
+  `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
+  package.
+  A classpath resource a Java or Kotlin file reads by a literal name
+  (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
+  `classpath:`) gets a
+  `dynamic_uses` edge from the JVM dynamic hints.
+- **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
+  JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
+  C# and C/C++, for example `importlib.import_module`, dynamic `import(`,
+  `require.context(`, `Class.forName(`, `ServiceLoader.load(`, `const_get(`,
+  `plugin.Open(`, `//go:embed`, `NSClassFromString(`,
+  `Activator.CreateInstance(`, `dlopen(` and `LoadLibrary(`. Dynamic edges the
+  extractors find count the same way.
+- **Loaders read as imports.** A Vite `import.meta.glob(...)` call gets an
+  import edge to every indexed file its patterns match (relative patterns,
+  `**`, patterns rooted at an alias the repository's imports already use such
+  as tsconfig `paths`, Nuxt `~/` or SvelteKit `$lib`, and `!` exclusions). Its
+  `import:` option names the one export used. `new URL('./x',
+  import.meta.url)` gets an edge to the file beside the caller.
+- **JS framework convention paths** (the `safe_to_delete` blocker). React
+  Email `emails/`, Next.js `pages/`, App Router `page`, `layout`, `route` and
+  metadata files, `middleware`, `proxy` and `instrumentation`, Remix
+  `app/routes/`, Nuxt pages, layouts, plugins, middleware, `server/`,
+  `@nuxtjs/i18n` locale files (its `langDir`) and auto-imported `components/`,
+  `composables/` and `utils/` under its `srcDir`, SvelteKit hooks and routes
+  where its `kit.files` puts them, Astro `src/pages/`, Expo Router `app/`,
+  `vite-plugin-pages` and `unplugin-vue-router` `src/pages/`. Nuxt's
+  auto-imported directories block deletion but are not exempt.
+- **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
+  to the graph, its import support is not full, none of its call edges has a
+  recorded resolution, or more than half of them are name matches.
+- **Published libraries** (held at `0.30`). A packed .NET project (one that
+  opts into packing, or a library a CI workflow or root build script runs
+  `dotnet pack` on, by name or through the solution it names) or one with a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
+  that builds no program (not its `main` or `internal/` packages), a Rust
+  crate with a library target and no `publish = false`, a Maven or Gradle
+  module that deploys (not a war, Spring Boot or `application` module), also
+  through a `buildSrc` or `build-logic` convention plugin that applies
+  `maven-publish`, a
+  `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
+  `_private` modules), a `package.json` that is not `private` and names an
+  entry, and a C/C++ library a CMake `install(TARGETS)` installs.
+- **Name-occurrence cap.** The "is the name written elsewhere" search counts
+  production writers by `code_origin`. A test or doc naming a file does not
+  lift the unreachable-file cap.
+- **Private-symbol uses with no edge.** Some uses of a private symbol inside
+  its own file (object shorthand, `typeof`, reads of a module-level constant)
+  leave no graph edge, one reason `unused_internal` stays hidden.
+- **Workspace reach.** A package import reaches the module or subpath it
+  names and the files that module's re-exports forward the imported names to.
+  Where the workspace has no recorded reach (an overlay from before reach was
+  recorded, or an import it could not place), every file inside the package
+  directory counts. Fix first and plan annotations are built per repo before
+  the workspace pass, so they read stored values.

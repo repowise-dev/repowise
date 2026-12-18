@@ -234,10 +234,11 @@ def server_entry(scope: Scope, repo_path: Path | None = None) -> dict:
 
     Scope decides the invocation, following the rule the whole codebase uses. A
     project ``opencode.json`` is committed, so it carries the bare ``repowise``
-    command and names its repo by absolute path. The user file is per machine
-    and serves every workspace, so it pins the absolute binary of the install
-    that wrote it -- a PATH shadow cannot hijack it -- and passes **no** repo
-    path, letting the server resolve the repo it was launched in. That bare
+    command whenever that launches and names its repo by absolute path. The
+    user file is per machine and serves every workspace, so it pins the
+    absolute binary of the install that wrote it -- a PATH shadow cannot hijack
+    it -- and passes **no** repo path, letting the server resolve the repo it
+    was launched in. That bare
     ``repowise mcp`` form is not novel: it is what ``.mcp.json``, the README and
     both plugins have always emitted.
     """

@@ -2,13 +2,18 @@
 
 A build unit is one thing a build tool declares: a .NET project, a Cargo
 crate, an npm workspace package, a Gradle project, a Go module, a Maven
-module, a Python distribution, a Dart package, a Swift package, a Composer package, a Delphi or Lazarus project
-or package. `repowise.core.build_units` reads them once, from the resolver indexes the graph build
-already holds, and stores one answer to three questions:
+module, a Python distribution, a Dart package, a Swift package, a Composer
+package, a Delphi or Lazarus project or package, a Ruby gem, an sbt project, a
+CMake target. `repowise.core.build_units` reads them once, from the resolver
+indexes the graph build already holds, and stores one answer to three
+questions:
 
 - What units does this repo build?
 - Which units own this file?
 - Which in-repo units does a unit depend on, and which depend on it?
+
+Each unit also carries the runtime and framework versions its build files
+declare, with the file and line of each ([Declared versions](#declared-versions)).
 
 There is one model, available live on `GraphBuilder.build_units` during a
 build and from the store afterwards. Code that needs any of these answers reads
@@ -17,7 +22,8 @@ units instead of reading a manifest. See
 
 | File | Role |
 |---|---|
-| `build_units/model.py` | `BuildUnit` and `BuildUnitIndex` |
+| `build_units/model.py` | `BuildUnit`, `UnitFacts` and `BuildUnitIndex` |
+| `ingestion/declared_versions.py` | `DeclaredVersion`, one version with its file and line |
 | `build_units/collect.py` | `collect_build_units(ctx)`, the one entry point, and the `_ADAPTERS` registry |
 | `build_units/adapters/<ecosystem>.py` | One `units(ctx) -> Found` function per ecosystem |
 | `build_units/adapters/manifest_roots.py` | The fallback for every package root no adapter claimed |
@@ -31,13 +37,14 @@ Paths are relative to `packages/core/src/repowise/core/`.
 
 | Field | Meaning |
 |---|---|
-| `id` | Ecosystem-prefixed and stable across runs: `dotnet:<manifest>`, `cargo:<crate>`, `npm:<package>`, `gradle:<project path>` (`gradle::` for the root project), `go:<module path>`, `maven:<groupId>:<artifactId>`, `python:<PEP 503 name>`, `swift:<package name>`, `pascal:<project name>` (`pascal:<manifest>` when several projects share the name), `dart:<package name>`, `php:<composer name>` / `php:<dir>` when unnamed, `manifest:<root>` (`manifest:.` at the repo root) |
-| `ecosystem` | `dotnet`, `cargo`, `npm`, `gradle`, `go`, `maven`, `python`, `dart`, `swift`, `php`, `pascal` or `manifest` |
-| `name` | The name the build tool uses (assembly, crate, package, module path, artifactId) |
+| `id` | Ecosystem-prefixed and stable across runs: `dotnet:<manifest>`, `cargo:<crate>`, `npm:<package>`, `gradle:<project path>` (`gradle::` for the root project), `go:<module path>`, `maven:<groupId>:<artifactId>`, `python:<PEP 503 name>`, `swift:<package name>`, `pascal:<project name>` (`pascal:<manifest>` when several projects share the name), `dart:<package name>`, `php:<composer name>` / `php:<dir>` when unnamed, `ruby:<gem name>`, `scala:<project name>`, `cmake:<target>`, `manifest:<root>` (`manifest:.` at the repo root) |
+| `ecosystem` | `dotnet`, `cargo`, `npm`, `gradle`, `go`, `maven`, `python`, `dart`, `swift`, `php`, `pascal`, `ruby`, `scala`, `cmake` or `manifest` |
+| `name` | The name the build tool uses (assembly, crate, package, module path, artifactId, target) |
 | `root` | Repo-relative POSIX directory, `""` at the repo root |
 | `manifest` | Repo-relative path of the file that declares the unit |
-| `source` | The reader that produced it: `msbuild`, `cargo`, `gradle`, `npm-workspace`, `go-mod`, `maven`, `pyproject`, `pubspec`, `swiftpm`, `composer`, `pascal`, `manifest-root` |
+| `source` | The reader that produced it: `msbuild`, `cargo`, `gradle`, `npm-workspace`, `go-mod`, `maven`, `pyproject`, `pubspec`, `swiftpm`, `composer`, `pascal`, `sbt`, `cmake`, `manifest-root` |
 | `deps` | Sorted ids of the in-repo units this one depends on. Third-party dependencies are not units |
+| `facts` | `UnitFacts`: the runtime and framework versions the unit's build files declare. Empty when they declare none |
 
 `BuildUnitIndex` holds every unit by id and the owners of each file:
 
@@ -47,6 +54,7 @@ Paths are relative to `packages/core/src/repowise/core/`.
 | `file_owners` | `{path: tuple[unit id, ...]}`, sorted |
 | `unit(unit_id)` | The unit, or `None` |
 | `units_owning(path)` | The units owning `path`, sorted by id. A path the index never saw is answered by the deepest unit root above it |
+| `units_owning_dir(directory, language)` | The units owning `directory`'s code in `language` (a registry tag), sorted by id: those at the deepest unit root holding it, by the rule an unlisted file of that language goes by. One answer per directory and language, for a Go `main` package or every file of one language in a folder |
 | `dependents(unit_id)` | The units listing `unit_id` in their `deps` |
 | `from_units(units, paths, explicit, failed_ecosystems)` | Builds an index, assigning ownership as described below |
 | `failed_ecosystems` | Ecosystems whose reader failed in this collection run. Left out of equality, so an index read back from the store equals the one written |
@@ -58,10 +66,19 @@ the same rows.
 
 1. **Listed files first.** An adapter that knows a unit's exact files lists
    them: a .NET project's compiled sources, a Gradle project's source-set
-   directories (which may sit outside the project, `srcDirs("../shared/src")`).
-   A listed file is owned by every unit listing it.
+   directories (which may sit outside the project, `srcDirs("../shared/src")`),
+   a CMake target's sources and the headers under its public include
+   directories. A listed file is owned by every unit listing it.
 2. **Otherwise the deepest unit root.** Any other file is owned by the units
-   whose `root` is the deepest directory above it.
+   whose `root` is the deepest directory above it. A unit declared in a
+   build file (a manifest the language registry lists as build config, such
+   as `CMakeLists.txt` or a Bazel `BUILD`) sits at no package root, so at its
+   root it does not own files in another code language: a `.py`, `.rb` or
+   `.hs` file, or a `Makefile`, goes on to the deepest root holding a unit
+   that may own it. Code is every language the registry does not class as
+   config, markup or data, parsed or not. Its own build file, files in its
+   languages and files in no code language (`*.cmake`, a README) stay with
+   it.
 3. **Several owners are normal.** Two units at one root (a `Web.csproj` and a
    workspace `package.json` side by side) both own its unlisted files, such as
    `index.ts`. The C# files the .NET project lists are owned by that project
@@ -76,7 +93,10 @@ Which units exist is decided per manifest:
 - A unit's own manifest and its ruled-out manifests are the only ones an
   adapter decides. `manifest_roots` then gives a `manifest:` unit to every
   package root that still holds an undecided manifest.
-- **A specific adapter's unit wins** over the fallback at the same root.
+- **A specific adapter's unit wins** over the fallback at the same root,
+  unless that unit is declared in a build file. A build file is no package
+  manifest, so the root's package manifests are still undecided and keep
+  their `manifest:` unit.
 - **An unreadable manifest falls back.** A manifest that fails to parse is
   never decided, so its root still gets a `manifest:` unit and its files keep
   an owner.
@@ -102,8 +122,11 @@ Which units exist is decided per manifest:
 | Python | `pyproject.toml` read with `read_toml_or_none`, names normalised as PyPI does | One unit per `pyproject.toml` naming a distribution (`[project] name`, else `[tool.poetry] name`) | `[project]` dependencies and optional dependencies, Poetry dependencies, uv `workspace = true` sources, matched by name; uv and Poetry `path` sources matched by the directory they point at |
 | Dart | `pubspec.yaml` read with `yaml.safe_load`, name from top-level `name` | One unit per `pubspec.yaml` naming a package (`name:`) | `path:` dependencies in `dependencies` and `dev_dependencies`, resolved against the package root and matched by directory |
 | Swift | `Package.swift` read with `parse_package_manifest` | One unit per `Package.swift` naming a package (`Package(name: "...")`) | `.package(path: "...")` calls matched by the directory they point at |
+| Ruby | `Gemfile` and `.gemspec` read as text (no Ruby reader exists), manifest names from the Ruby language spec | One unit per `Gemfile` or `.gemspec` root, named by the gemspec's literal `spec.name` (its file stem otherwise), else the directory name | Gemfile `gem ... path:` entries, also when the arguments span lines, matched by the in-repo gem root they point at |
+| Scala | `ScalaProjectIndex` (`ingestion/resolvers/scala_build.py`) | One unit per `project.in(file(...))` definition in `build.sbt` | `dependsOn` arguments matching other subprojects by identifier |
 | Delphi, Lazarus | `PascalProjectIndex` (`ingestion/resolvers/pascal.py`) | One unit per readable `.dpr`, `.dpk`, `.lpr` and `.lpk`, listing the files its `uses` and `contains` clauses reach | `.dpk` `requires`, `.lpk` `RequiredPkgs`, `.lpi` `RequiredPackages`, and `.dproj` `DCC_UsePackage` under `UsePackages`, matched by name to packages of the same toolchain, the requiring project's directory first |
-| Fallback | `scan_package_manifests` over the language registry's package manifest names | One `manifest:` unit per undecided package root (Ruby and the rest) | None |
+| CMake | `CppWorkspaceIndex` (`ingestion/resolvers/cpp_workspace.py`), its CMake targets only | One unit per `add_library` / `add_executable` target, rooted at the directory of the `CMakeLists.txt` declaring it; sources, named headers and headers under its PUBLIC or INTERFACE include directories listed | `target_link_libraries` names matching another target |
+| Fallback | `scan_package_manifests` over the language registry's package manifest names | One `manifest:` unit per undecided package root | None |
 
 ### Ceilings
 
@@ -134,6 +157,12 @@ answer:
   `.package(url: ...)` and registry deps (`.package(id: ...)`) are external;
   a local package reached by `file://` is not linked. Upgrade path:
   `swift package dump-package` / `Package.resolved`.
+- **sbt subprojects must be written `project.in(file(...))`.** Other forms (`project in file(...)`,
+  a bare `lazy val x = project`), `LocalProject`/`ProjectRef` arguments and cross-projects are not
+  read; Mill builds and single-project builds fall back to a `manifest:` unit. Only the leading
+  identifier of each `dependsOn` argument is read, so `core % "test->test"` links `core`, and
+  `Seq(a, b): _*` is unwrapped. Comments are ignored. An aggregate-only root (no `src/`) gets a
+  `manifest:.` unit, so root-level files such as `project/*.scala` keep an owner.
 - **PHP only reads path repositories.** A `composer.json` requiring a package
   by name without a `{"type": "path"}` repository pointing at it links nothing;
   reading `composer show --tree` / `composer.lock` is the upgrade path.
@@ -146,17 +175,29 @@ answer:
   named under any of them counts. Pascal declares no package manifest, so an
   unreadable project gets no `manifest:` unit: its files go to the deepest
   other unit.
+- **CMake is read without configuring.** Generator expressions, targets and
+  deps built in loops, functions or `include()`-d modules, and every `if()`
+  branch are read statically. `ALIAS` and `IMPORTED` libraries become units
+  of their own, so a dep on an alias points at an empty unit. An include
+  directory several targets declare gives its headers several owners, since
+  the build gives them none, and headers under another target's root inside
+  that directory stay with that target. Private include directories are not read. Below
+  the repo root, `${CMAKE_CURRENT_SOURCE_DIR}/x` paths resolve wrongly (and
+  `${PROJECT_SOURCE_DIR}/x` on Windows), so those files are missed. A
+  `CMakeLists.txt` is build config, not a package manifest, so the fallback
+  never covers a CMake directory. A CMake File API reply in the build tree is
+  the upgrade path, and the index already prefers it when present.
 - **The fallback has no deps.** Ecosystems without an adapter get correct
   roots and ownership but no edges until an adapter is added.
 
 ## Storage
 
 Three tables, created in migration `0129_build_units` and by `init_db` for
-local stores:
+local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
 
 | Table | Key | Holds |
 |---|---|---|
-| `build_units` | `(repository_id, unit_id)` | `ecosystem`, `name`, `root`, `manifest`, `source` |
+| `build_units` | `(repository_id, unit_id)` | `ecosystem`, `name`, `root`, `manifest`, `source`, and `facts_json` (the unit's `UnitFacts` as one JSON object, NULL when it declares none) |
 | `build_unit_deps` | `(repository_id, unit_id, dep_unit_id)` | One row per in-repo dependency |
 | `build_unit_files` | `(repository_id, path, unit_id)`, indexed on `(repository_id, unit_id)` | One row per file and owning unit |
 
@@ -182,6 +223,60 @@ local stores:
   for an empty index, so a store with no rows reads as "unknown", not as "no
   units".
 
+## Declared versions
+
+`UnitFacts` holds what a unit's build files say about its platform, as
+written. Nothing is inferred from a default, and no version is normalised or
+ordered here: `1.8` stays `1.8` and `v4.7.2` stays `v4.7.2`.
+
+| Field | Holds |
+|---|---|
+| `runtimes` | One `DeclaredVersion` per runtime the unit targets, with id `java`, `dotnet`, `dotnet-framework`, `python` or `node`. A .NET project gets one per target framework, so `net48;net8.0` gives a `dotnet-framework` and a `dotnet` entry |
+| `frameworks` | `spring-boot` and `spring-framework`, each once |
+| `sdk` | The `dotnet-sdk` version the nearest `global.json` at or above a .NET project pins |
+| `project_style` | `sdk` or `legacy` for a .NET project |
+
+A `DeclaredVersion` has `id`, `version`, `file` (repo-relative), `line`
+(1-based, 0 when the line could not be placed) and `via`. Each ecosystem's
+existing manifest reader produces them, so no build file is parsed twice:
+
+| Ecosystem | Reader | Runtime from | Frameworks from |
+|---|---|---|---|
+| Maven | `maven_model.load_maven_reactor` (`MavenProject.java`, `.frameworks`) | The effective POM's `maven-compiler-plugin` `<release>`, then `maven.compiler.release`, `<target>`, `maven.compiler.target`, `<source>`, `maven.compiler.source`, then `java.version` under a Spring Boot parent. Local parents and `<pluginManagement>` are inherited, and the module's own setting wins | `spring-boot` from an external `spring-boot-starter-parent` (or `spring-boot-dependencies`) parent, else a `spring-boot-dependencies` BOM import (`pom` type, `import` scope). `spring-framework` from a `spring-framework-bom` import or a pinned `spring-core` or `spring-context` |
+| Gradle | `external_systems/gradle.py` `DeclaredJvmVersions` | A toolchain `languageVersion` or `jvmToolchain(n)`, then `targetCompatibility`, `sourceCompatibility`, then Kotlin `jvmTarget`, in Groovy and Kotlin DSL | The `org.springframework.boot` plugin with a version, an `alias(libs.plugins.*)` resolved through `gradle/libs.versions.toml`, or a Boot plugin or BOM coordinate. A project applying the plugin without a version takes the one the root build script or settings script declares |
+| .NET | `resolvers/dotnet/msbuild.py` `declared_runtimes`, `declared_sdk` | `TargetFramework`, else `TargetFrameworks` (the SDK multi-targets only when the singular is empty), else legacy `TargetFrameworkVersion`, the last unconditioned value, from the project or else the nearest `Directory.Build.props`. `$(Name)` values are read from both files' literal properties. A sole `netstandard` target is kept under `dotnet` | None |
+| npm, Python, fallback | `external_systems/npm.py` `declared_node_engine`, `external_systems/pypi.py` `declared_requires_python` | `engines.node`; `[project] requires-python`, else Poetry's `python` dependency. A `manifest:` unit gets the runtime of the `package.json` or `pyproject.toml` at its root | None |
+
+A property only an external parent POM can define is kept as written:
+`<release>${java.version}</release>` under `spring-boot-starter-parent`
+gives version `${java.version}` with
+`via: "external parent org.springframework.boot:spring-boot-starter-parent:2.7.18"`.
+A reference nothing can define is left out.
+
+The repo-level tech stack (`ingestion/tech_stack.py`) reads its Java version
+and .NET target framework through the same readers.
+
+Ceilings:
+
+- **Gradle shared configuration is not applied.** `allprojects` and
+  `subprojects` blocks and convention plugins under build logic do not reach a
+  project, so a project configured only through them has no Java level.
+- **MSBuild reads the nearest `Directory.Build.props` only**, without its
+  `<Import>` chain, `Directory.Build.targets` or a conditioned target
+  framework. Unconditioned values count, and a `$(Name)` reference reads the
+  final literal value of `Name`, not its value at that point of evaluation.
+- **Maven compiler settings are read per plugin, not per execution.** An
+  `<execution>`'s own configuration and `<inherited>false</inherited>` are not
+  read.
+- **Gradle reads literals.** A `subprojects { }` block is skipped for the
+  project that declares it, and an expression (`JavaLanguageVersion.of(a + b)`)
+  is not evaluated.
+- **JSON and TOML lines are found by key.** The line is that of the first
+  matching key under the expected table or object name, so an identically
+  named key nested earlier can take its place.
+- **Python reads `pyproject.toml` only.** `setup.cfg` `python_requires` and
+  `setup.py` are not read.
+
 ## How precision is measured
 
 Each ecosystem is checked against its build tool's own answer:
@@ -204,14 +299,11 @@ and edge precision and recall are 1.0 on every repo. File ownership agrees
 with the oracle's deepest unit on 50 of 50 sampled source files per repo. No
 adapter fails on any of them.
 
-## Adding an adapter
+CMake is checked against `tests/fixtures/cmake_build_units`, which builds with
+CMake. Its oracle for a public-repo measurement is the CMake File API codemodel
+of a configured build (targets, their sources and their link dependencies).
 
-Open adapter requests: Ruby
-([#5802](https://github.com/repowise-dev/repowise/issues/5802)), Elixir
-([#5806](https://github.com/repowise-dev/repowise/issues/5806)) and Scala
-([#5807](https://github.com/repowise-dev/repowise/issues/5807)). C and C++
-targets (CMake, Bazel) are tracked with the build-graph partitioner in
-[#5775](https://github.com/repowise-dev/repowise/issues/5775).
+## Adding an adapter
 
 1. **Check the manifest names.** The ecosystem's package manifests must be in
    its `LanguageSpec.manifest_files` (or `manifest_globs`), and files that only

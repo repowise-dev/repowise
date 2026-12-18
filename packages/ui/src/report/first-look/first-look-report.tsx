@@ -10,13 +10,15 @@ import type {
 } from "@repowise-dev/types/first-look";
 import { cn } from "../../lib/cn";
 import { formatCost, formatDate, formatNumber } from "../../lib/format";
+import { healthMark } from "../../health/tokens";
 import { renderActionTitle as inline } from "../../overview/next-actions";
 import { ContourPattern } from "./contour-pattern";
 import { BUTTON, CONTROL, ShareMenu, copyLater, type ShareAction } from "./controls";
 import { FIRST_LOOK_COPY_EN, type FirstLookCopy } from "./copy";
-import { PAIRED, isClosed, progress, resolvedBySection, stripValue, type Progress } from "./living";
+import { PAIRED, isClosed, progress, resolvedBySection, startHereItems, stripValue, type Progress } from "./living";
 import {
   ReportSection,
+  sectionHref,
   sectionIcon,
   type FirstLookHrefFor,
   type LinkLike,
@@ -30,6 +32,12 @@ export interface FirstLookReportProps {
   /** The living report: rebuilt from the index, compared with the first look. */
   report: FirstLookLivingReport;
   hrefFor: FirstLookHrefFor;
+  /**
+   * The page for a section the report could not collect (`report.unavailable`).
+   * Omitted, the section's route key goes through `hrefFor`; null leaves the
+   * line without a link.
+   */
+  unavailableHref?: (section: string) => string | null;
   /** Where the top bar's back link goes. */
   overviewHref: string;
   /** The prompt for an item, a section, or the whole report (null). */
@@ -129,7 +137,7 @@ function shareActions({
 
 function ExportNote({ copy, onExit }: { copy: FirstLookCopy; onExit: () => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2.5 bg-[var(--color-accent-muted)] p-2 text-[12.5px] print:hidden">
+    <div className="flex flex-wrap items-center justify-center gap-2.5 bg-[var(--color-bg-inset)] p-2 text-xs print:hidden">
       {copy.exportNote}
       <button type="button" className={BUTTON} onClick={onExit}>
         {copy.exitExport}
@@ -158,7 +166,7 @@ function TopBar({
       <div className="mx-auto flex max-w-[900px] items-center gap-3 px-4 py-3">
         <Link
           href={overviewHref}
-          className="flex items-center gap-1.5 text-[13px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+          className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
         >
           <ChevronLeft aria-hidden className="size-4" />
           {copy.back}
@@ -183,20 +191,90 @@ function Footer({
   copy: FirstLookCopy;
   sinceCommand: string | null | undefined;
 }) {
-  const { stamp } = report;
+  const { stamp, repo } = report;
+  const sha = (stamp.commit ?? "").slice(0, 7);
+  // Read after mount: the server render has no location, and the page's own
+  // address is the link a printed copy points back to.
+  const [href, setHref] = useState<string | null>(null);
+  useEffect(() => setHref(window.location.href.split("#")[0] ?? null), []);
+  const provenance = [
+    repo.name,
+    sha ? (repo.branch ? `${repo.branch} @ ${sha}` : sha) : null,
+    copy.generatedOn(formatDate(stamp.created_at)),
+    href,
+  ].filter(Boolean);
   return (
-    <footer className="mt-[52px] flex flex-wrap gap-x-[18px] gap-y-1.5 border-t border-[var(--color-border-default)] pt-4 text-[12.5px] text-[var(--color-text-secondary)]">
-      <span className="font-mono">{copy.reportAt((stamp.commit ?? "").slice(0, 7))}</span>
+    <footer className="mt-[52px] flex flex-wrap gap-x-[18px] gap-y-1.5 border-t border-[var(--color-border-default)] pt-4 text-xs text-[var(--color-text-secondary)]">
+      <span className="font-mono print:hidden">{copy.reportAt(sha)}</span>
       {sinceCommand ? (
-        <span>
-          {copy.sinceThen} <code className="font-mono text-[0.86em]">{sinceCommand}</code>
+        <span className="print:hidden">
+          {copy.sinceThen} <code className="font-mono">{sinceCommand}</code>
         </span>
       ) : null}
+      {/* Print only: where this copy came from, since paper has no page head to scroll back to. */}
+      <span className="hidden font-mono [overflow-wrap:anywhere] print:block">{provenance.join(" · ")}</span>
     </footer>
   );
 }
 
+/**
+ * The sections the report could not collect, each with core's reason, so an
+ * absent section never reads as "nothing found". Nothing when all were read.
+ */
+function Unavailable({
+  report,
+  copy,
+  title,
+  href,
+  Link,
+}: {
+  report: FirstLookLivingReport;
+  copy: FirstLookCopy;
+  title: (key: string) => string;
+  href: (section: string) => string | null;
+  Link: LinkLike;
+}) {
+  const entries = Object.entries(report.unavailable ?? {});
+  if (!entries.length) return null;
+  return (
+    <section aria-labelledby="fl-unavailable" className="mt-11">
+      <h2 id="fl-unavailable" className="m-0 font-serif text-[22px] font-semibold">
+        {copy.notInReport}
+      </h2>
+      <ul className="m-0 mt-3.5 list-none border-t border-[var(--color-border-default)] p-0">
+        {entries.map(([key, reason]) => {
+          const name = title(key);
+          const to = href(key);
+          return (
+            <li
+              key={key}
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-[var(--color-border-default)] py-3"
+            >
+              <span className="font-medium">{name}</span>
+              <span className="min-w-0 flex-1 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{reason}</span>
+              {to ? (
+                <Link
+                  href={to}
+                  className={cn(CONTROL, "inline-flex items-center gap-1 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline")}
+                >
+                  {copy.openSection(name)}
+                  <ArrowUpRight aria-hidden className="size-4" />
+                </Link>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 type Rewrite = { onRewrite: () => void; cost: number | null; running: boolean } | null;
+
+/** "about $0.03", or "under $0.01" for a rewrite cheaper than a cent. */
+function costText(cost: number, copy: FirstLookCopy): string {
+  return cost < 0.01 ? copy.costUnder(formatCost(0.01)) : copy.approxCost(formatCost(cost));
+}
 
 /** Who wrote the wording, and the way to have the model write it again. */
 function ProseSource({ report, copy, rewrite }: { report: FirstLookLivingReport; copy: FirstLookCopy; rewrite: Rewrite }) {
@@ -204,7 +282,7 @@ function ProseSource({ report, copy, rewrite }: { report: FirstLookLivingReport;
   const model = source.writer !== "template";
   const label = model ? copy.rewrite : copy.rewriteWithModel;
   return (
-    <div className="flex flex-wrap items-center gap-x-1.5 text-[12.5px] text-[var(--color-text-secondary)]">
+    <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-[var(--color-text-secondary)]">
       <span title={model ? source.writer : undefined}>
         {model ? copy.wordingByModel(formatDate(source.written_at ?? report.stamp.created_at)) : copy.wordingTemplate}
         {model ? <span className="sr-only"> ({source.writer})</span> : null}
@@ -218,10 +296,10 @@ function ProseSource({ report, copy, rewrite }: { report: FirstLookLivingReport;
             type="button"
             onClick={rewrite.onRewrite}
             disabled={rewrite.running}
-            className={cn(CONTROL, "text-[var(--color-accent-primary)] hover:underline disabled:opacity-60")}
+            className={cn(CONTROL, "text-[var(--color-model)] hover:text-[var(--color-model-hover)] hover:underline disabled:opacity-60")}
           >
             {rewrite.running ? copy.writing : label}
-            {rewrite.cost != null && !rewrite.running ? ` (${copy.approxCost(formatCost(rewrite.cost))})` : null}
+            {rewrite.cost != null && !rewrite.running ? ` (${costText(rewrite.cost, copy)})` : null}
           </button>
         </>
       ) : null}
@@ -233,7 +311,7 @@ function Toast({ message }: { message: string | null }) {
   return (
     <div role="status" aria-live="polite">
       {message ? (
-        <div className="fixed bottom-[calc(20px+env(safe-area-inset-bottom,0px))] left-1/2 z-20 max-w-[calc(100%-32px)] -translate-x-1/2 rounded-lg bg-[var(--color-action-primary)] px-3.5 py-2 text-[13px] text-[var(--color-text-on-action)] print:hidden">
+        <div className="fixed bottom-[calc(20px+env(safe-area-inset-bottom,0px))] left-1/2 z-20 max-w-[calc(100%-32px)] -translate-x-1/2 rounded-lg bg-[var(--color-action-primary)] px-3.5 py-2 text-xs text-[var(--color-text-on-action)] print:hidden">
           {message}
         </div>
       ) : null}
@@ -250,6 +328,7 @@ function Toast({ message }: { message: string | null }) {
 export function FirstLookReport({
   report,
   hrefFor,
+  unavailableHref,
   overviewHref,
   loadPrompt,
   promptFlavor = "generic",
@@ -323,7 +402,7 @@ export function FirstLookReport({
   const paired = PAIRED.every(has);
 
   return (
-    <div data-export={exporting || undefined} className="text-[14.5px] leading-[1.55] text-[var(--color-text-primary)]">
+    <div data-export={exporting || undefined} className="text-[15px] leading-[1.55] text-[var(--color-text-primary)]">
       <style>{"[data-export] .first-look-control{display:none!important}[data-export] [data-decoration]{display:none}"}</style>
       {exporting ? <ExportNote copy={copy} onExit={() => setExporting(false)} /> : null}
       <TopBar
@@ -345,6 +424,13 @@ export function FirstLookReport({
         <StartHere report={report} copy={copy} text={text} />
         {report.sections.map((s) => (paired && PAIRED.includes(s.key) ? null : renderSection(s.key)))}
         {paired ? <div className="grid gap-x-10 md:grid-cols-2">{PAIRED.map(renderSection)}</div> : null}
+        <Unavailable
+          report={report}
+          copy={copy}
+          title={title}
+          href={unavailableHref ?? ((key) => sectionHref(key, hrefFor))}
+          Link={Link}
+        />
         <Footer report={report} copy={copy} sinceCommand={sinceCommand} />
       </main>
       <Toast message={toast} />
@@ -352,10 +438,14 @@ export function FirstLookReport({
   );
 }
 
-function ProgressBar({ p }: { p: Progress }) {
+/** Resolved then acknowledged, as shares of every item; decorative, the counts beside it carry the meaning. */
+export function ProgressBar({ p, className }: { p: Progress; className?: string }) {
   const share = (n: number) => `${p.total ? (n / p.total) * 100 : 0}%`;
   return (
-    <span aria-hidden className="flex h-1.5 w-[160px] flex-none overflow-hidden rounded-[3px] bg-[var(--color-bg-inset)]">
+    <span
+      aria-hidden
+      className={cn("flex h-1.5 w-[160px] flex-none overflow-hidden rounded-[3px] bg-[var(--color-bg-inset)]", className)}
+    >
       <i className="block h-full bg-[var(--color-success)]" style={{ width: share(p.resolved) }} />
       <i className="block h-full bg-[var(--color-warning)]" style={{ width: share(p.acknowledged) }} />
     </span>
@@ -366,7 +456,7 @@ function ProgressBar({ p }: { p: Progress }) {
 export function ProgressLine({ p, copy, tail }: { p: Progress; copy: FirstLookCopy; tail?: string | undefined }) {
   const b = (n: number) => <b className="font-semibold tabular-nums text-[var(--color-text-primary)]">{formatNumber(n)}</b>;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-[var(--color-text-secondary)]">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--color-text-secondary)]">
       <ProgressBar p={p} />
       <span>
         {b(p.resolved)} {copy.resolved} · {b(p.acknowledged)} {copy.acknowledged} · {b(p.added)} {tail ?? copy.newSince}
@@ -382,8 +472,8 @@ function Header({ report, copy, rewrite }: { report: FirstLookLivingReport; copy
   return (
     <header className="relative isolate grid gap-3.5 pt-9">
       <ContourPattern sha={stamp.commit} />
-      <div className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--color-accent-primary)]">{copy.eyebrow}</div>
-      <h1 className="m-0 font-serif text-[clamp(28px,4.6vw,38px)] font-semibold leading-[1.15] [overflow-wrap:anywhere] [text-wrap:balance]">
+      <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">{copy.eyebrow}</div>
+      <h1 className="m-0 font-serif text-[22px] font-semibold leading-[1.25] [overflow-wrap:anywhere] [text-wrap:balance]">
         {repo.name}
       </h1>
       <div className="flex flex-wrap gap-x-3.5 gap-y-1 font-mono text-xs text-[var(--color-text-secondary)]">
@@ -395,20 +485,42 @@ function Header({ report, copy, rewrite }: { report: FirstLookLivingReport; copy
       <ProseSource report={report} copy={copy} rewrite={rewrite} />
       {first ? <ProgressLine p={progress(report)} copy={copy} /> : null}
       {report.prose?.summary ? (
-        <p className="m-0 mt-1 max-w-[66ch] text-[16.5px] leading-[1.6]">{inline(report.prose.summary)}</p>
+        <p className="m-0 mt-1 max-w-[66ch]">{inline(report.prose.summary)}</p>
       ) : null}
     </header>
   );
 }
 
+const TILE = "grid gap-[3px] border-b border-r border-[var(--color-border-default)] px-3 pb-[11px] pt-3 md:border-b-0 md:last:border-r-0";
+
+/** The ribbon's first tile: the repository's health score and band, as Overview shows it. */
+function HealthTile({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
+  const score = report.repo.health?.score;
+  if (score == null) return null;
+  const mark = healthMark(score);
+  return (
+    <div className={TILE}>
+      <span className="text-xs text-[var(--color-text-secondary)]">{copy.healthTile}</span>
+      <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]" style={{ color: mark.color }}>
+        {mark.value}
+      </span>
+      <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">
+        {report.repo.health?.band_label || mark.label}
+      </span>
+    </div>
+  );
+}
+
 function Strip({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
   if (!report.sections.length) return null;
+  const tiles = report.sections.length + (report.repo.health?.score != null ? 1 : 0);
   return (
     <nav
       aria-label={copy.eyebrow}
       className="mt-[22px] grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] min-[441px]:grid-cols-4 md:[grid-template-columns:repeat(var(--n),minmax(0,1fr))]"
-      style={{ ["--n" as string]: report.sections.length }}
+      style={{ ["--n" as string]: tiles }}
     >
+      <HealthTile report={report} copy={copy} />
       {report.sections.map((s) => {
         const Icon = sectionIcon(s.key);
         const hot = s.key === "security" && s.items.some((i) => !isClosed(i));
@@ -416,14 +528,14 @@ function Strip({ report, copy }: { report: FirstLookLivingReport; copy: FirstLoo
           <a
             key={s.key}
             href={`#${s.key}`}
-            className="grid gap-[3px] border-b border-r border-[var(--color-border-default)] px-3 pb-[11px] pt-3 hover:bg-[var(--color-bg-inset)] md:border-b-0 md:last:border-r-0"
+            className={cn(TILE, "hover:bg-[var(--color-bg-inset)]")}
           >
             <span className={cn("flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]", hot && "text-[var(--color-error)]")}>
               <Icon aria-hidden className="size-4" />
               {copy.stripTitle[s.key] ?? s.key}
             </span>
-            <span className="text-xl font-semibold tabular-nums tracking-[-0.01em]">{stripValue(s)}</span>
-            <span className="text-[11.5px] leading-[1.3] text-[var(--color-text-tertiary)]">{copy.stripUnit[s.key] ?? ""}</span>
+            <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]">{stripValue(s, copy.countOf)}</span>
+            <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">{copy.stripUnit[s.key] ?? ""}</span>
           </a>
         );
       })}
@@ -436,13 +548,13 @@ function Insight({ report, copy }: { report: FirstLookLivingReport; copy: FirstL
   if (!headline) return null;
   const lift = report.repo.headline_facts?.find((f) => typeof f.lift === "number")?.lift as number | undefined;
   return (
-    <div className="mt-[18px] flex flex-col gap-1 rounded-[10px] bg-[var(--color-accent-muted)] px-3.5 py-3 min-[441px]:flex-row min-[441px]:items-baseline min-[441px]:gap-3">
+    <div className="mt-[18px] flex flex-col gap-1 rounded-[10px] border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3.5 py-3 min-[441px]:flex-row min-[441px]:items-baseline min-[441px]:gap-3">
       {lift != null ? (
         <span className="whitespace-nowrap font-mono font-medium text-[var(--color-accent-primary)]">{lift.toFixed(1)}×</span>
       ) : null}
       <p className="m-0">
         {inline(headline)}{" "}
-        <span className="whitespace-nowrap rounded border border-[var(--color-border-default)] px-[5px] py-px font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--color-text-secondary)]">
+        <span className="whitespace-nowrap rounded border border-[var(--color-border-default)] px-[5px] py-px font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--color-text-tertiary)]">
           {copy.measured}
         </span>
       </p>
@@ -450,13 +562,24 @@ function Insight({ report, copy }: { report: FirstLookLivingReport; copy: FirstL
   );
 }
 
+/** An item's first place, `path:line`, on its own quiet line. */
+export function ItemPlace({ item }: { item: FirstLookLivingItem }) {
+  const loc = item.locations[0];
+  if (!loc) return null;
+  return (
+    <span className="mt-0.5 block font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+      {loc.path}
+      {loc.line ? `:${loc.line}` : ""}
+    </span>
+  );
+}
+
 function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy: FirstLookCopy; text: Text }) {
-  const byId = new Map(report.sections.flatMap((s) => s.items).map((i) => [i.id, i]));
-  const top = report.top.map((id) => byId.get(id)).filter((i): i is FirstLookLivingItem => i != null);
+  const top = startHereItems(report);
   if (!top.length) return null;
   return (
     <section aria-labelledby="fl-start" className="mt-[34px]">
-      <h2 id="fl-start" className="m-0 font-serif text-[21px] font-semibold">
+      <h2 id="fl-start" className="m-0 font-serif text-[22px] font-semibold">
         {copy.startHere}
       </h2>
       <ol className="m-0 mt-3.5 list-none border-t border-[var(--color-border-default)] p-0">
@@ -470,12 +593,15 @@ function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy
               <span className="font-mono text-xs text-[var(--color-text-tertiary)]">{n + 1}</span>
               <a
                 href={`#${item.id}`}
-                className="flex items-center gap-1.5 text-[12.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+                className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
               >
                 <Icon aria-hidden className="size-4" />
                 {copy.stripTitle[item.section] ?? item.section}
               </a>
-              <span className="col-start-2 md:col-start-auto">{inline(text(item))}</span>
+              <span className="col-start-2 md:col-start-auto">
+                {inline(text(item))}
+                <ItemPlace item={item} />
+              </span>
             </li>
           );
         })}

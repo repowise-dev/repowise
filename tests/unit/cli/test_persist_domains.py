@@ -24,6 +24,9 @@ class _Session:
         self.harness = harness
         self.domain = None
         self.attempt = 0
+        # Per-session scratch, as on a real AsyncSession: deleted decision ids
+        # are noted here and must not outlive the session that noted them.
+        self.info = {}
 
     async def __aenter__(self):
         self.harness.sessions.append(self)
@@ -42,15 +45,29 @@ class _Session:
 
     async def execute(self, *_args, **_kwargs):
         # The search cleanup-debt seed reads tombstoned page ids once per store.
+        class _Scalars(list):
+            def all(self):
+                return list(self)
+
         class _Rows:
             def scalars(self):
-                return []
+                return _Scalars()
 
         return _Rows()
 
 
 class _Harness:
-    def __init__(self, monkeypatch, *, index_done=True, domain=None, stage=None, errors=()):
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        index_done=True,
+        domain=None,
+        stage=None,
+        errors=(),
+        note_decisions=False,
+    ):
+        self.note_decisions = note_decisions
         self.sessions = []
         self.events = []
         self.calls = Counter()
@@ -121,6 +138,10 @@ class _Harness:
     async def analysis(self, result, session, repo_id):
         assert repo_id == f"repo-{self.calls['repository']}"
         self.start(session, "analysis")
+        if self.note_decisions:
+            from repowise.core.persistence.crud import note_deleted_decisions
+
+            note_deleted_decisions(session, [f"d{session.attempt}"])
 
     async def generation(self, result, session, repo_id):
         self.start(session, "generation")
@@ -197,6 +218,31 @@ async def test_only_failed_domain_replays(monkeypatch, tmp_path, index_done, dom
     h.engine.dispose.assert_awaited_once()
 
 
+@pytest.mark.parametrize("domain", ["analysis", "generation"])
+async def test_decision_vectors_from_analysis_reach_the_generation_delete(
+    monkeypatch, tmp_path, domain
+):
+    # The analysis domain's session carries the decision ids it deleted, and it
+    # closes before the generation domain deletes vectors. The ids of the
+    # attempt that committed must reach that delete; a failed attempt's must not.
+    h = _Harness(
+        monkeypatch,
+        domain=domain,
+        stage="commit",
+        errors=[ConnectionDoesNotExistError()],
+        note_decisions=True,
+    )
+    await persistence.persist_result(h.result, tmp_path)
+    analysis_attempt = h.calls["analysis"]
+    generation_deletes = [
+        set(e[1]) for e in h.events if e[0] == "delete" and any("swept" in i for i in e[1])
+    ]
+    assert generation_deletes
+    for ids in generation_deletes:
+        assert f"decision:d{analysis_attempt}" in ids
+        assert not any(f"decision:d{a}" in ids for a in range(1, analysis_attempt))
+
+
 @pytest.mark.parametrize("domain", ["generation", "prune"])
 async def test_delete_failure_replays_domain(monkeypatch, tmp_path, domain):
     h = _Harness(monkeypatch, domain=domain, stage="delete", errors=[ConnectionDoesNotExistError()])
@@ -225,7 +271,8 @@ async def test_nonconnection_and_cancellation_do_not_retry(monkeypatch, tmp_path
     h.ledger.mark_completed.assert_not_awaited()
     h.publish.assert_not_awaited()
     h.engine.dispose.assert_awaited_once()
-    assert not any(e[0] == "done" for e in h.events)
+    # The persist.sites substep closes on its own; the persist phase must not.
+    assert ("done", "persist") not in h.events
 
 
 @pytest.mark.parametrize("stage", ["work", "commit"])

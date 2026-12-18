@@ -21,7 +21,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.test_paths import in_test_tree
 
 from ...execution_roles import COLD_ROLES, EXECUTION_ROLES
-from ..perf.actionability import EXPECTED_REASONS, NO_STRATEGY_FOR_MARKER
+from ..perf.actionability import EXPECTED_REASONS, MEASURED_HOTSPOT, NO_STRATEGY_FOR_MARKER
 from ..perf.causal import code_context
 from ..rows import detail_map, field, json_field
 from ..worth import (
@@ -315,11 +315,19 @@ def small(shape: Mapping[str, int]) -> bool:
 
 
 def unit_verdict(
-    facts: UnitFacts, path: str, symbol: str | None, *, complexity: bool, line: int | None = None
+    facts: UnitFacts,
+    path: str,
+    symbol: str | None,
+    *,
+    complexity: bool,
+    line: int | None = None,
+    keep_tests: bool = False,
 ) -> Verdict:
     """Whether a unit on ``symbol`` is worth an item.
 
-    Unreachable code is deleted, not fixed. A deprecated function is on its
+    A function that is test code in a production file (a Rust ``#[test]``
+    or ``#[cfg(test)]`` item) is a test, as a test file's would be, unless
+    ``keep_tests``. Unreachable code is deleted, not fixed. A deprecated function is on its
     way out, and a dormant one does not run. A complexity unit on a function
     that is mostly one dispatch on one value is usually fine as it is, unless
     a duplicate also sits in it; one on a small function is not worth an item.
@@ -328,9 +336,11 @@ def unit_verdict(
     history is known leads only on evidence that it costs something: it
     changes often or fixes land there. Unknown history keeps it in.
     """
+    shape = facts.shape(path, symbol)
+    if shape.get("test_code") and not keep_tests:
+        return Verdict("test")
     if facts.unreachable(path, symbol, line):
         return Verdict("unreachable")
-    shape = facts.shape(path, symbol)
     if shape.get("deprecated"):
         return Verdict("deprecated")
     if dormant(shape):
@@ -364,6 +374,8 @@ def refactor_verdict(
     facts: UnitFacts,
     path: str,
     concrete: Callable[[Mapping[str, Any]], bool],
+    *,
+    keep_tests: bool = False,
 ) -> Verdict:
     """Whether an open refactoring opportunity in scope is a candidate.
     ``concrete(step)`` says whether its lead step names an edit to make."""
@@ -381,6 +393,7 @@ def refactor_verdict(
         lead.get("target_symbol"),
         complexity=kind == "extract_method",
         line=lead.get("line_start"),
+        keep_tests=keep_tests,
     )
     if verdict.eligible and not concrete(lead):
         return Verdict("no_concrete_step")
@@ -388,7 +401,7 @@ def refactor_verdict(
 
 
 def finding_verdict(
-    finding: Any, facts: UnitFacts, concrete: Callable[[Any], bool]
+    finding: Any, facts: UnitFacts, concrete: Callable[[Any], bool], *, keep_tests: bool = False
 ) -> Verdict:
     """Whether a finding with no plan is a candidate. ``concrete(finding)``
     says whether it has a first edit to name."""
@@ -403,6 +416,7 @@ def finding_verdict(
         field(finding, "function_name"),
         complexity=marker in SIZE_MARKERS,
         line=field(finding, "line_start"),
+        keep_tests=keep_tests,
     )
     if verdict.eligible and not concrete(finding):
         return Verdict("no_concrete_step")
@@ -418,11 +432,27 @@ DEFAULT_QUEUE_PROOFS = frozenset({"proven"})
 work with a strategy whose loop size is known.
 
 Test, tooling and unclassified code, ``expected`` repetition, causes with no
-supported strategy (``investigate``, whose plan state is always ``no_safe_plan``)
-and causes whose loop nobody measured (``worth.cost_proof``) are true and stay one
+supported strategy or no rule naming the fix (``investigate``) and causes
+whose loop nobody measured (``worth.cost_proof``) are true and stay one
 filter away, but none of them is work to schedule. Each is counted by
 :func:`perf_queue_counts` so leaving it out is never silent.
 """
+
+
+def measured_investigate(item: Any) -> bool:
+    """Whether *item* is a measured hotspot stored ``investigate``: a leading
+    run proved its cost but no rule names the fix (``perf.actionability.to_investigate``).
+
+    The default queue (the ``now`` scope) leaves it out as it leaves out any
+    cause with no strategy to apply (``no_strategy``, "need investigation"),
+    while Fix first lists it, labelled ``investigate``, judged as the
+    ``plan_ready`` cause it was before its state moved (``investigate=True``
+    on the verdicts below). Reads an opportunity, an ORM row or a plain row.
+    """
+    return (
+        field(item, "actionability_state") == "investigate"
+        and field(item, "biomarker_type") == MEASURED_HOTSPOT
+    )
 
 DEFAULT_QUEUE_EXCLUSIONS = (
     "test",
@@ -460,19 +490,20 @@ def observation(item: Any) -> bool:
 
 
 def perf_strategy_verdict(
-    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
 ) -> Verdict:
     """Whether a cause is work to schedule, by context and state.
 
     Reads an opportunity, an ORM row or a plain row. *contexts* widens it for a
     caller that asked for more (Fix first's ``scope="all"`` keeps test code);
-    the state rule never moves.
+    the state rule never moves. *investigate* admits a
+    :func:`measured_investigate` cause: Fix first's list, not the default queue.
     """
     context = field(item, "execution_context")
     if context not in contexts:
         return _verdict(context)
     state = field(item, "actionability_state")
-    if state in DEFAULT_QUEUE_STATES:
+    if state in DEFAULT_QUEUE_STATES or (investigate and measured_investigate(item)):
         return ELIGIBLE
     if state != "expected":
         return Verdict("no_strategy")
@@ -485,12 +516,17 @@ def _role_reason(item: Any) -> Reason | None:
 
     A loop only startup, a CLI, tooling or tests run is paid once per process,
     unless a leading workload measured it: the role is a guess, the run is not.
-    A scheduled job's loop matters only once it is shown to grow with the data.
+    A scheduled job's loop matters only once it is shown to grow with the data,
+    or a production window counted its per-item statements.
     """
     role = execution_role(item)
     if role in COLD_ROLES:
         return None if measured(perf_facets(item)) else "cold_role"
-    if role == "scheduled_job" and perf_facets(item).get("loop_magnitude") != "grows_with_data":
+    if (
+        role == "scheduled_job"
+        and perf_facets(item).get("loop_magnitude") != "grows_with_data"
+        and not _window_confirmed(item)
+    ):
         return "background_unproven"
     return None
 
@@ -511,16 +547,26 @@ def queue_proof(item: Any) -> QueueProof:
     return proof
 
 
-def perf_queue_verdict(item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS) -> Verdict:
+def perf_queue_verdict(
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
+) -> Verdict:
     """Whether the performance default queue holds *item*.
 
     One reason per cause, context first and role last, so the counts of every
     reason and the queue add up to the whole.
     """
-    verdict = perf_strategy_verdict(item, contexts)
+    verdict = perf_strategy_verdict(item, contexts, investigate=investigate)
     if verdict.eligible and cost_proof(item) not in DEFAULT_QUEUE_PROOFS:
         return Verdict("unmeasured_cost")
     return verdict if not verdict.eligible else _verdict(_role_reason(item))
+
+
+def _window_confirmed(item: Any) -> bool:
+    """Whether a production statement row confirmed the cause with its N+1
+    step: only such a cause carries a statement row
+    (``perf.opportunities._statement_led``)."""
+    row = field(item, "measured_row") or detail_map(item).get("measured_row") or {}
+    return row.get("statements") is not None
 
 
 def _unconfirmed(item: Any) -> bool:
@@ -540,8 +586,15 @@ def _unconfirmed(item: Any) -> bool:
     """
     # Deliberate ceiling: advisory causes in the default queue labelled 0 TRUE
     # of 14 on our index, dify-api and polar-server (2026-10-19). Admit
-    # advisory once a blind held-out sample of it clears 90%.
-    if field(item, "actionability_state") != "plan_ready":
+    # advisory once a blind held-out sample of it clears 90%. Admitted ahead of
+    # that bar by founder decision a32439c7: a database loop a production
+    # statement row confirmed with its N+1 step (3 of 3 right on a labelled
+    # prod window).
+    if (
+        field(item, "actionability_state") != "plan_ready"
+        and not _window_confirmed(item)
+        and not measured_investigate(item)
+    ):
         return True
     facets = perf_facets(item)
     if lead_reason(field(item, "biomarker_type"), facets) is not None:
@@ -556,7 +609,7 @@ def _unconfirmed(item: Any) -> bool:
 
 
 def perf_confident_verdict(
-    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
 ) -> Verdict:
     """Whether *item* is a cause sure enough to be told to do: the only
     performance work Fix first, Do next and the queue's lead name.
@@ -564,7 +617,7 @@ def perf_confident_verdict(
     A default-queue cause (:func:`perf_queue_verdict`) that :func:`_unconfirmed`
     clears; the rest stay listed in the performance queue.
     """
-    verdict = perf_queue_verdict(item, contexts)
+    verdict = perf_queue_verdict(item, contexts, investigate=investigate)
     if verdict.eligible and _unconfirmed(item):
         return Verdict("unconfirmed_cost")
     return verdict
@@ -602,14 +655,17 @@ def perf_fix_verdict(
     """Whether the causes one intervention groups make a Fix first item, and
     the rows worth one.
 
-    Only a confident cause (:func:`perf_confident_verdict`) is work here. An
-    item needs a stored plan to quote. ``unreachable()`` says whether dead
-    code covers the intervention.
+    Only a confident cause (:func:`perf_confident_verdict`) is work here, a
+    :func:`measured_investigate` one too (labelled ``investigate``). An item
+    needs a stored plan to quote. ``unreachable()`` says whether dead code
+    covers the intervention.
     """
     # A row with no plan is judged on strategy alone: its facets are not loaded,
     # and it is no item either way, so it counts as ``no_plan``.
     verdicts = [
-        perf_confident_verdict(r, contexts) if _has_plan(r) else perf_strategy_verdict(r, contexts)
+        perf_confident_verdict(r, contexts, investigate=True)
+        if _has_plan(r)
+        else perf_strategy_verdict(r, contexts, investigate=True)
         for r in rows
     ]
     ready = [r for r, v in zip(rows, verdicts, strict=True) if v.eligible and _has_plan(r)]
@@ -651,6 +707,7 @@ __all__ = [
     "dead_spans",
     "dead_target",
     "finding_verdict",
+    "measured_investigate",
     "observation",
     "path_verdict",
     "perf_confident_verdict",

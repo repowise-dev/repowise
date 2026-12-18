@@ -64,6 +64,8 @@ export function UnavailableQueue({ summary }: { summary: PerformanceOpportunityS
 export function ConnectEvidenceState({
   found,
   variant = "empty",
+  prompt = buildConnectEvidencePrompt,
+  hint,
 }: {
   found?: readonly string[] | null | undefined;
   /**
@@ -71,6 +73,10 @@ export function ConnectEvidenceState({
    * place above the fold, and the row says why nothing in it is measured.
    */
   variant?: "empty" | "row";
+  /** The text the button copies. Omitted, the `repowise evidence setup` prompt. */
+  prompt?: (() => string) | undefined;
+  /** The line under the button. Omitted, it names `repowise evidence setup`; null drops it. */
+  hint?: React.ReactNode;
 }) {
   if (variant === "row") {
     return (
@@ -80,11 +86,11 @@ export function ConnectEvidenceState({
             Ranked by code shape.
           </strong>{" "}
           No profile or benchmark is connected, so nothing here is measured. One prompt has your
-          agent run the repo&apos;s own benchmarks and add the results.
+          agent profile a real run of the program and add it.
         </p>
         <AiPromptButton
           label="Copy prompt for your agent"
-          copyText={() => buildConnectEvidencePrompt()}
+          copyText={() => prompt()}
         />
       </div>
     );
@@ -112,29 +118,56 @@ export function ConnectEvidenceState({
         ) : null}
         <AiPromptButton
           label="Copy prompt for your agent"
-          copyText={() => buildConnectEvidencePrompt()}
+          copyText={() => prompt()}
         />
-        <p className="text-xs text-[var(--color-text-tertiary)]">
-          Or run <code className="font-mono">repowise evidence setup</code> yourself.
-        </p>
+        {hint !== undefined ? (
+          hint
+        ) : (
+          <p className="text-xs text-[var(--color-text-tertiary)]">
+            Or run <code className="font-mono">repowise evidence setup</code> yourself.
+          </p>
+        )}
       </div>
     </EmptyState>
   );
 }
 
 /**
+ * Setup steps the host already asks for on the page (in its step band, say),
+ * so the view leaves out its own ask for the same step. `connect`: runtime
+ * evidence is not connected yet. `stale`: the stored runs were measured at
+ * another commit.
+ */
+export interface StepAsks {
+  connect?: boolean | undefined;
+  stale?: boolean | undefined;
+}
+
+/** The view asks for runtime evidence itself: the host knows none is connected and does not ask. */
+export function asksForEvidence(
+  runtimeEvidence: { connected: boolean } | null,
+  stepAsks: StepAsks | undefined,
+): boolean {
+  return Boolean(runtimeEvidence && !runtimeEvidence.connected && !stepAsks?.connect);
+}
+
+/**
  * The slim connect row above a queue that has causes, shown only when the
- * host knows no runtime evidence is connected.
+ * host knows no runtime evidence is connected and does not ask for it itself.
  */
 export function ConnectEvidenceRow({
   runtimeEvidence,
   hasCauses,
+  prompt,
+  stepAsks,
 }: {
   runtimeEvidence: { connected: boolean } | null;
   hasCauses: boolean;
+  prompt?: (() => string) | undefined;
+  stepAsks?: StepAsks | undefined;
 }) {
-  if (!runtimeEvidence || runtimeEvidence.connected || !hasCauses) return null;
-  return <ConnectEvidenceState variant="row" />;
+  if (!hasCauses || !asksForEvidence(runtimeEvidence, stepAsks)) return null;
+  return <ConnectEvidenceState variant="row" prompt={prompt} />;
 }
 
 /**

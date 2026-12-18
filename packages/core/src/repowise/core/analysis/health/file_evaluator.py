@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.settings.model import flag
 
+from ...code_origin import UNMAINTAINED_ORIGINS
 from ...ingestion.git_indexer.function_blame import BlameIndex
 from ...ingestion.package_roots import module_for as _module_for
 from ..graph_view import HasEdge
@@ -36,13 +37,14 @@ if TYPE_CHECKING:
     from .engine import HealthAnalyzer
 
 #: Function facts a finding inside the function carries in its details.
-_FUNCTION_FACTS = ("deprecated", "gated_off")
+_FUNCTION_FACTS = ("deprecated", "gated_off", "test_code")
 
 
 def _mark_function_facts(
     findings: list[HealthFindingData], functions: list[FunctionComplexity]
 ) -> None:
-    """Stamp ``deprecated`` / ``gated_off`` on findings inside such a function; absent elsewhere."""
+    """Stamp ``deprecated`` / ``gated_off`` / ``test_code`` on findings inside
+    such a function; absent elsewhere."""
     spans = [
         (fact, fc.name, fc.start_line, fc.end_line)
         for fc in functions
@@ -150,6 +152,19 @@ class ExtractMethodJob:
     file_path: str
     source: bytes
     findings: list[HealthFindingData]
+    #: The file's clone pairs: a COBOL span copied across programs gets no plan.
+    clones: tuple[ClonePair, ...] = ()
+
+
+def extract_method_units(dataflow: Any) -> list[Any]:
+    """What Extract Method reads for a file: the flagged functions' dataflow
+    analyses, or a COBOL file's flagged procedures, whose paragraphs share
+    WORKING-STORAGE and so need none (``refactoring.extract_paragraph``)."""
+    if dataflow.language == "cobol":
+        from .refactoring.extract_paragraph import flagged_procedures
+
+        return flagged_procedures(dataflow.abs_path, dataflow.source())
+    return dataflow.flagged_analyses()
 
 
 def run_extract_method_job(
@@ -164,13 +179,14 @@ def run_extract_method_job(
     from .dataflow.facts import FileDataflow
     from .refactoring.extract_method import ExtractMethodDetector
 
-    analyses = FileDataflow(job.abs_path, job.language, job.source).flagged_analyses()
+    analyses = extract_method_units(FileDataflow(job.abs_path, job.language, job.source))
     ctx = RefactoringContext(
         file_path=job.file_path,
         language=job.language,
         nloc=0,
         findings=job.findings,
         function_analyses=analyses,
+        clones=list(job.clones),
     )
     try:
         suggestions = ExtractMethodDetector().detect(ctx)
@@ -230,6 +246,8 @@ class _RunConfig:
     disabled_refactorings: list[str]
     refactoring_enabled: bool
     refactoring_min_confidence: str | None
+    #: ``health.duplication.enabled``: off, the pass drops the clone caches too.
+    duplication_enabled: bool = True
 
     @classmethod
     def read(cls, config: dict | None) -> _RunConfig:
@@ -243,6 +261,7 @@ class _RunConfig:
             disabled_refactorings=list(cfg.get("disabled_refactorings", ())),
             refactoring_enabled=flag(cfg.get("refactoring_enabled"), True),
             refactoring_min_confidence=cfg.get("refactoring_min_confidence"),
+            duplication_enabled=flag(cfg.get("duplication_enabled"), True),
         )
 
     @property
@@ -313,7 +332,8 @@ class FileEvaluator:
     ) -> list[RefactoringSuggestion]:
         """The file's refactorings; *extract_method* is that detector's output
         when an :class:`ExtractMethodJob` already computed it."""
-        if not self.run.refactoring_enabled:
+        # A copied library or generated file is refactored upstream, not here.
+        if not self.run.refactoring_enabled or assessed.ctx.code_origin in UNMAINTAINED_ORIGINS:
             return []
         return self._suggestions(
             pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
@@ -334,13 +354,22 @@ class FileEvaluator:
             not self.run.refactoring_enabled
             or "extract_method" in (self.run.disabled_refactorings or ())
             or not _wants_extract_method(findings)
+            or self._code_origin(pf) in UNMAINTAINED_ORIGINS
         ):
             return None
         source = self.analyzer.read_source(pf.file_info.abs_path)
         if source is None:
             return None
+        clones, _ = self.analyzer._without_kit_clones(
+            pf.file_info.path, self.dup_report.pairs_by_file.get(pf.file_info.path, []), None
+        )
         return ExtractMethodJob(
-            pf.file_info.abs_path, pf.file_info.language, pf.file_info.path, source, findings
+            pf.file_info.abs_path,
+            pf.file_info.language,
+            pf.file_info.path,
+            source,
+            findings,
+            tuple(clones),
         )
 
     def _context(
@@ -556,7 +585,7 @@ class FileEvaluator:
             if self.dataflow_cache is not None
             else FileDataflowCache(self.analyzer.read_source)
         )
-        return cache.get(pf.file_info.abs_path, pf.file_info.language).flagged_analyses()
+        return extract_method_units(cache.get(pf.file_info.abs_path, pf.file_info.language))
 
 
 def _declares_only_types(file_path: str, pf: Any, read_source: SourceReader) -> bool:

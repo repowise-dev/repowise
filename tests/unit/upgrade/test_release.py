@@ -133,7 +133,7 @@ def test_check_latest_version_cached_does_not_poison_on_failure(monkeypatch, tmp
 # --- offline / opt-out switches -------------------------------------------
 
 
-@pytest.mark.parametrize("var", ["REPOWISE_OFFLINE", "DO_NOT_TRACK", "REPOWISE_TELEMETRY_DISABLED"])
+@pytest.mark.parametrize("var", ["REPOWISE_OFFLINE", "DO_NOT_TRACK"])
 def test_network_off_switches_skip_release_fetches(monkeypatch, var):
     import httpx
 
@@ -165,3 +165,54 @@ def test_do_not_track_zero_keeps_the_network_on(monkeypatch):
     monkeypatch.setenv("DO_NOT_TRACK", "0")
 
     assert network_disabled() is False
+
+
+def test_telemetry_opt_out_keeps_the_release_check(monkeypatch):
+    """Turning telemetry off must not hide upgrade notices; only the network switches do."""
+    import httpx
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"info": {"version": "9.9.9"}}
+
+    for var in ("REPOWISE_OFFLINE", "DO_NOT_TRACK"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("REPOWISE_TELEMETRY_DISABLED", "1")
+    monkeypatch.setattr(httpx, "get", lambda url, timeout: _Resp())
+
+    assert rel.fetch_latest_version() == ("9.9.9", None)
+
+
+# --- upgrade command ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("executable", "expected"),
+    [
+        ("/home/u/.local/share/uv/tools/repowise/bin/python", "uv tool upgrade repowise"),
+        (
+            r"C:\Users\u\AppData\Roaming\uv\tools\repowise\Scripts\python.exe",
+            "uv tool upgrade repowise",
+        ),
+        ("/home/u/.local/share/pipx/venvs/repowise/bin/python", "pipx upgrade repowise"),
+        (r"C:\Users\u\pipx\venvs\repowise\Scripts\python.exe", "pipx upgrade repowise"),
+        ("/opt/venv/bin/python", "/opt/venv/bin/python -m pip install -U repowise"),
+    ],
+)
+def test_running_upgrade_command_follows_the_interpreter(monkeypatch, executable, expected):
+    monkeypatch.setattr(rel.sys, "executable", executable)
+    monkeypatch.setattr(rel, "editable_checkout", lambda: None)
+
+    assert rel.running_upgrade_command() == expected
+
+
+def test_running_upgrade_command_in_a_checkout(monkeypatch, tmp_path):
+    monkeypatch.setattr(rel.sys, "executable", "/opt/venv/bin/python")
+    monkeypatch.setattr(rel, "editable_checkout", lambda: tmp_path)
+
+    assert rel.running_upgrade_command() == (
+        f"cd {tmp_path} && git pull && /opt/venv/bin/python -m pip install -e ."
+    )

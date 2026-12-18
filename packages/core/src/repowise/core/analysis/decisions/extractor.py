@@ -221,9 +221,9 @@ def _pagerank(g: Any) -> dict[str, float]:
     if not 0 < node_count <= _PAGERANK_NODE_CEILING:
         return {}
     try:
-        import networkx as nx
+        from repowise.core.ingestion.graph._pagerank import pagerank
 
-        return nx.pagerank(g, max_iter=50, tol=1e-4)
+        return pagerank(g, max_iter=50, tol=1e-4)
     except Exception:
         return {}
 
@@ -909,9 +909,9 @@ class DecisionExtractor:
     def _rel_path(self, path: Path) -> str:
         """*path* relative to the repo root, or as given when it lies outside it."""
         try:
-            return str(path.relative_to(self._repo_path))
+            return path.relative_to(self._repo_path).as_posix()
         except ValueError:
-            return str(path)
+            return path.as_posix()
 
     def _read_source_text(self, rel_path: str) -> str | None:
         """Decode one file's text, preferring ingestion's in-memory bytes.

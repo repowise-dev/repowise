@@ -14,11 +14,9 @@ import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { AGENT_PROMPT_LABEL, useAiPromptAction } from "@repowise-dev/ui/health/ai-prompt-action";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import {
-  ACCOUNTING_METHOD_VERSION,
   RepowiseUsage,
   SavingsNudge,
   SavingsPageBody,
-  SavingsResetNotice,
   type SpendGrouping,
 } from "@repowise-dev/ui/savings";
 import { getCostSummary, getSavings, listCosts } from "@/lib/api/costs";
@@ -26,6 +24,7 @@ import { getMcpToolSurface } from "@/lib/api/mcp-tools";
 import type { SetupResponse } from "@/lib/api/setup";
 import { useRepo } from "@/lib/hooks/use-repo";
 import { useSetupData, useSetupView } from "@/components/setup/use-setup";
+import { allRows } from "@/components/setup/setup-rows";
 import { useSetupText } from "@/components/setup/setup-row";
 import { setupHref } from "@/components/settings/settings-groups";
 import type { SetupRow } from "@/components/setup/setup-rows";
@@ -44,12 +43,6 @@ import {
 const METHODOLOGY_HREF =
   "https://github.com/repowise-dev/repowise/blob/main/docs/architecture/savings-accounting.md";
 const BENCHMARK_HREF = "https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md";
-
-/** Dismissal is scoped to a repository *and* an accounting-method version, so
- *  a later methodology change announces itself once more. */
-function resetNoticeKey(repoId: string): string {
-  return `repowise:savings-reset-dismissed:${repoId}:v${ACCOUNTING_METHOD_VERSION}`;
-}
 
 type Range = "7" | "30" | "all";
 const RANGE_DAYS: Record<Range, number | undefined> = { "7": 7, "30": 30, all: undefined };
@@ -103,7 +96,7 @@ export default function CostsPage() {
   );
   const { repo } = useRepo(id);
   const view = useSetupView(id, repo?.name ?? id, setup);
-  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view?.optional ?? []);
+  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view ? allRows(view) : []);
 
   const usage = {
     summary: summary.data,
@@ -115,7 +108,7 @@ export default function CostsPage() {
         <SpendFallback failed={Boolean(summary.error)} retry={summary.mutate} />
       ) : undefined,
   };
-  const agentRow = view?.essentials.find((row) => row.id === "agent");
+  const agentRow = view ? allRows(view).find((row) => row.id === "agent") : undefined;
 
   return (
     <PageShell
@@ -134,8 +127,6 @@ export default function CostsPage() {
         />
       }
     >
-      <ResetNotice repoId={id} />
-
       {savings.error ? (
         <div className="flex flex-col gap-14">
           <ApiError
@@ -256,31 +247,4 @@ function SavingsSkeleton() {
       </div>
     </SkeletonRegion>
   );
-}
-
-/** The savings-reset disclosure, once per repository and accounting version.
- *  Starts hidden and reveals after the storage read. */
-function ResetNotice({ repoId }: { repoId: string }) {
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    try {
-      setVisible(!window.localStorage.getItem(resetNoticeKey(repoId)));
-    } catch {
-      // Storage unavailable: show it. Shown twice beats never explained.
-      setVisible(true);
-    }
-  }, [repoId]);
-
-  const dismiss = useCallback(() => {
-    try {
-      window.localStorage.setItem(resetNoticeKey(repoId), "1");
-    } catch {
-      // Not remembered; hidden for now.
-    }
-    setVisible(false);
-  }, [repoId]);
-
-  if (!visible) return null;
-  return <SavingsResetNotice onDismiss={dismiss} methodologyHref={METHODOLOGY_HREF} LinkComponent={Link} />;
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -21,9 +22,7 @@ def test_mcp_help_lists_streamable_http_transport() -> None:
 def test_mcp_cli_passes_tools_override(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        "repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw)
-    )
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw))
 
     result = CliRunner().invoke(
         cli, ["mcp", str(tmp_path), "--tools", "+get_execution_flows,-get_dead_code"]
@@ -38,9 +37,7 @@ def test_mcp_cli_passes_tools_override(monkeypatch, tmp_path: Path) -> None:
 def test_mcp_cli_all_flag_overrides_tools(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        "repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw)
-    )
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw))
 
     result = CliRunner().invoke(cli, ["mcp", str(tmp_path), "--all", "--tools", "get_answer"])
 
@@ -50,14 +47,10 @@ def test_mcp_cli_all_flag_overrides_tools(monkeypatch, tmp_path: Path) -> None:
     assert captured["workspace_mode"] is True
 
 
-def test_mcp_cli_no_workspace_flag_forces_single_repo(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_mcp_cli_no_workspace_flag_forces_single_repo(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        "repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw)
-    )
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw))
 
     result = CliRunner().invoke(cli, ["mcp", str(tmp_path), "--no-workspace"])
 
@@ -65,9 +58,7 @@ def test_mcp_cli_no_workspace_flag_forces_single_repo(
     assert captured["workspace_mode"] is False
 
 
-def test_mcp_cli_no_workspace_ignores_enclosing_workspace(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_mcp_cli_no_workspace_ignores_enclosing_workspace(monkeypatch, tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     nested = workspace / "vendor" / "microdot"
     nested.mkdir(parents=True)
@@ -84,9 +75,7 @@ def test_mcp_cli_no_workspace_ignores_enclosing_workspace(
     (nested / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
 
     captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        "repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw)
-    )
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **kw: captured.update(kw))
 
     result = CliRunner().invoke(cli, ["mcp", str(nested), "--no-workspace"])
 
@@ -250,7 +239,16 @@ def test_mcp_cli_passes_host_to_run_mcp(monkeypatch, tmp_path: Path) -> None:
 
     result = CliRunner().invoke(
         cli,
-        ["mcp", str(tmp_path), "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "7342"],
+        [
+            "mcp",
+            str(tmp_path),
+            "--transport",
+            "streamable-http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "7342",
+        ],
     )
 
     assert result.exit_code == 0
@@ -398,10 +396,10 @@ def test_a_group_from_startup_is_unwrapped_too(monkeypatch, isolated_run_mcp) ->
 
     from repowise.server.mcp_server import _server
 
-    def boom():
+    def boom(_names):
         raise ExceptionGroup("startup", [PermissionError("wiki.db is not writable")])
 
-    monkeypatch.setattr("repowise.server.mcp_server.ensure_full_surface", boom)
+    monkeypatch.setattr("repowise.server.mcp_server.ensure_surface", boom)
 
     with pytest.raises(PermissionError):
         _server.run_mcp(transport="stdio")
@@ -441,9 +439,7 @@ def test_a_crash_carries_the_names_of_every_leaf(monkeypatch, isolated_run_mcp) 
     )
 
 
-def test_the_root_group_reports_those_names(
-    monkeypatch, tmp_path: Path, isolated_run_mcp
-) -> None:
+def test_the_root_group_reports_those_names(monkeypatch, tmp_path: Path, isolated_run_mcp) -> None:
     """End to end through the CLI: the names reach the invocation's outcome."""
 
     from repowise.cli.platform import telemetry
@@ -497,9 +493,7 @@ def test_the_way_a_session_ended_reaches_the_invocation_outcome(
     (tmp_path / ".repowise").mkdir()
     recorded: dict[str, object] = {}
     monkeypatch.setattr(telemetry, "add_command_outcome", recorded.update)
-    monkeypatch.setattr(
-        "repowise.server.mcp_server.run_mcp", lambda **_kw: "client_closed"
-    )
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **_kw: "client_closed")
 
     result = CliRunner().invoke(cli, ["mcp", str(tmp_path)])
 
@@ -574,9 +568,7 @@ def test_mcp_cli_streamable_http_prints_no_deprecation_notice(
     (tmp_path / ".repowise").mkdir()
     monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **kwargs: None)
 
-    result = CliRunner().invoke(
-        cli, ["mcp", str(tmp_path), "--transport", "streamable-http"]
-    )
+    result = CliRunner().invoke(cli, ["mcp", str(tmp_path), "--transport", "streamable-http"])
 
     assert result.exit_code == 0
     assert "deprecated" not in result.output
@@ -607,3 +599,139 @@ def test_workspace_summary_matches_server_detection_for_sibling_and_member(
     summary = _workspace_summary(member)
     assert summary is not None
     assert summary["default_repo"] == "b"
+
+
+def _record_runs(monkeypatch) -> list[dict[str, object]]:
+    """Capture each run's telemetry event as the root group records it."""
+    from repowise.cli.platform import telemetry
+
+    runs: list[dict[str, object]] = []
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: runs.append(kw))
+    return runs
+
+
+def test_a_missing_module_is_one_line_with_the_fix(monkeypatch, tmp_path: Path) -> None:
+    """A partial install printed a traceback on every host restart."""
+    import builtins
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "repowise.server.mcp_server":
+            raise ModuleNotFoundError("No module named 'anyio'", name="anyio")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    result = CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert "the module 'anyio' is missing" in flat
+    assert "Reinstall repowise with:" in flat
+    assert "Traceback" not in result.output
+    assert runs[-1]["error_type"] == "ClickException"
+    assert runs[-1]["extra"]["failure_reason"] == "missing_dependency"
+
+
+def test_a_module_missing_at_startup_is_a_refusal(
+    monkeypatch, tmp_path: Path, isolated_run_mcp
+) -> None:
+    from repowise.server.mcp_server import _server
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+
+    def boom(**_kw):
+        raise ExceptionGroup("startup", [ModuleNotFoundError("no numpy", name="numpy")])
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    result = CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    extra = runs[-1]["extra"]
+    assert extra["transport_outcome"] == "server_refused"
+    assert extra["failure_reason"] == "missing_dependency"
+    assert extra["error_leaves"] == "ModuleNotFoundError"
+
+
+def test_a_system_exit_leaf_is_not_filed_under_the_group(
+    monkeypatch, tmp_path: Path, isolated_run_mcp
+) -> None:
+    """The exit is named and its siblings recorded, not the wrapper class."""
+    from repowise.server.mcp_server import _server
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+
+    def boom(**_kw):
+        raise BaseExceptionGroup("exit", [SystemExit(3), asyncio.CancelledError()])
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert runs[-1]["error_type"] == "SystemExit"
+    assert runs[-1]["extra"]["error_leaves"] == "CancelledError,SystemExit"
+
+
+def test_a_closed_session_points_stdout_at_devnull(monkeypatch, tmp_path: Path) -> None:
+    """Otherwise the exit flush to a closed pipe fails and Python exits 120."""
+    from repowise.cli.commands import mcp_cmd
+
+    (tmp_path / ".repowise").mkdir()
+    released: list[bool] = []
+    monkeypatch.setattr(mcp_cmd, "_release_closed_pipes", lambda: released.append(True))
+    monkeypatch.setattr("repowise.server.mcp_server.run_mcp", lambda **_kw: "client_closed")
+
+    assert CliRunner().invoke(cli, ["mcp", str(tmp_path)]).exit_code == 0
+    assert released == [True]
+
+
+def test_releasing_stdout_redirects_its_descriptor(monkeypatch, tmp_path: Path) -> None:
+    import os
+    import sys
+
+    from repowise.cli.commands import mcp_cmd
+
+    path = tmp_path / "out.txt"
+    with path.open("w") as handle:
+        monkeypatch.setattr(sys, "stdout", handle)
+        mcp_cmd._release_closed_pipes()
+        os.write(handle.fileno(), b"dropped")
+
+    assert path.read_text() == ""
+
+
+def test_a_failed_import_inside_repowise_stays_a_fault(
+    monkeypatch, tmp_path: Path, isolated_run_mcp
+) -> None:
+    """A broken import of repowise's own code is a bug, not a missing dependency."""
+    from repowise.server.mcp_server import _server
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+
+    def boom(**_kw):
+        raise ImportError("cannot import name 'x'", name="repowise.core.thing")
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert runs[-1]["error_type"] == "ImportError"
+    assert runs[-1]["extra"]["transport_outcome"] == "server_fault"
+
+
+def test_releasing_pipes_tolerates_missing_streams(monkeypatch) -> None:
+    import sys
+
+    from repowise.cli.commands import mcp_cmd
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    mcp_cmd._release_closed_pipes()

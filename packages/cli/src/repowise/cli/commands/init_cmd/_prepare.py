@@ -181,7 +181,8 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
     replaces content and stamps provider_name="template", keeping the old text
     only as a version snapshot. Fine when the user meant it, a bad surprise
     when they were reaching for a re-index, so ask. Non-interactive runs refuse
-    rather than guess. ``--yes`` and ``--force`` both mean "do not ask me".
+    instead of guessing. ``--yes`` and ``--force`` both mean "do not ask me";
+    ``--progress json`` alone does not, since it only turns the prompts off.
     """
     prior_state = load_state(run.repo_path)
     # Whether this repo has ever been indexed, captured before the run writes
@@ -193,14 +194,14 @@ def _confirm_wiki_overwrite(run: InitRun) -> bool:
     if opts.run_mode == "fast":
         _announce_kept_documentation(run)
         return True
-    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.yes:
+    if not opts.index_only or run.prior_docs_mode != "llm" or opts.force or opts.approve_spend:
         return True
     console.print(
         f"\n[{WARN}]This repo already has documentation written by a model.[/] "
         "Indexing without a model\nrebuilds every page from code; the "
         "written versions stay in page history."
     )
-    if not sys.stdin.isatty():
+    if not sys.stdin.isatty() or opts.progress == "json":
         raise reasoned_error(
             "Refusing to replace documentation written by a model with pages built "
             "from code. Re-run with --yes to confirm, or drop --no-prose.",

@@ -11,7 +11,10 @@ authenticator therefore plugs in by listing its ``authorization_servers``.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import logging
 import os
 import re
 import time
@@ -29,6 +32,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from repowise.core.registry import ToolEntry
 from repowise.server.auth import (
     Action,
     Authenticator,
@@ -43,8 +47,12 @@ from repowise.server.auth import (
     is_action_aware,
 )
 
+logger = logging.getLogger(__name__)
+
 #: Lists repos rather than reading one; it filters its own output to the scope.
 _SELF_SCOPED_TOOLS = frozenset({"list_repos"})
+#: Takes ``repo`` as a filter over workspace data whose rows name other repos.
+_WORKSPACE_WIDE_TOOLS = frozenset({"get_conformance"})
 
 WELL_KNOWN = "/.well-known/oauth-protected-resource"
 #: Externally visible base URL (``https://host[/prefix]``) for the metadata and
@@ -165,7 +173,10 @@ class BearerGate:
         path = scope["path"]
         relative = path[len(root) :] if root and path.startswith(root) else path
         resource_path = root + self.endpoint
-        if relative in (WELL_KNOWN, WELL_KNOWN + self.endpoint) or path == WELL_KNOWN + resource_path:
+        if (
+            relative in (WELL_KNOWN, WELL_KNOWN + self.endpoint)
+            or path == WELL_KNOWN + resource_path
+        ):
             await _send_json(send, 200, _metadata_doc(scope, resource_path), [])
             return
 
@@ -251,7 +262,7 @@ def _call_targets(arguments: dict[str, Any]) -> list[tuple[str | None, ...]]:
     the repo id (None when it cannot be read) and the alias or name."""
     from repowise.server.mcp_server import _state
 
-    repo = arguments.get("repo") or None
+    repo = arguments.get("repo")
     registry = _state._registry
     if registry is not None:
         try:
@@ -260,24 +271,95 @@ def _call_targets(arguments: dict[str, Any]) -> list[tuple[str | None, ...]]:
             return [(repo,)]
         aliases = resolved if isinstance(resolved, list) else [resolved]
         return [(registry.repo_id(alias), alias) for alias in aliases]
-    if repo is not None and not _served_checkout_path(repo, _state.served_path()):
+    # "." names the served repo, as in the tools (_get_repo).
+    if (
+        repo
+        and Path(repo) != Path(".")
+        and not _served_checkout_path(repo, _state.served_path())
+    ):
         return [(repo,)]
     served = _state.served_path()
     name = Path(served).name if served else None
     return [(_state._served_repo_id, name)]
 
 
-def tool_action(tool: str) -> Action:
-    """``WRITE`` for a tool declared mutating, or one the registry does not
-    know (fail closed); otherwise ``READ``."""
+def _tool_entry(tool: str) -> ToolEntry | None:
+    """The registry's entry for *tool*, or None for a name it does not know."""
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.mcp_server import ensure_full_surface
 
-    ensure_full_surface()  # tool modules import lazily; idempotent after the first call
-    for entry in mcp_tool_registry.entries():
-        if entry.name == tool:
-            return action_for_safety(entry.safety)
-    return Action.WRITE
+    # A served tool is registered already; only a name the registry lacks
+    # needs the rest of the catalog, which tool modules import lazily.
+    for attempt in range(2):
+        if attempt:
+            ensure_full_surface()
+        for entry in mcp_tool_registry.entries():
+            if entry.name == tool:
+                return entry
+    return None
+
+
+def tool_action(tool: str) -> Action:
+    """``WRITE`` for a tool declared mutating, or one the registry does not
+    know (fail closed); otherwise ``READ``."""
+    entry = _tool_entry(tool)
+    return Action.WRITE if entry is None else action_for_safety(entry.safety)
+
+
+def _takes_repo(tool: str) -> bool:
+    """Whether *tool* reads a ``repo`` argument. False for a name the registry
+    does not know (fail closed)."""
+    entry = _tool_entry(tool)
+    return entry is not None and "repo" in inspect.signature(entry.fn).parameters
+
+
+def _scope_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """*arguments* as the repo check reads them: the repo the tool will use.
+
+    A tool that takes no ``repo`` ignores one the caller sent, so it stands
+    for nothing. In a workspace such a tool answers across every repo, which
+    is ``repo="all"``; on a single-repo server it reads the served repo.
+    """
+    from repowise.server.mcp_server import _state
+
+    if _takes_repo(tool) and tool not in _WORKSPACE_WIDE_TOOLS:
+        return arguments
+    return {} if _state._registry is None else {"repo": "all"}
+
+
+async def may_read_workspace(principal: Principal) -> bool:
+    """Whether *principal* may read every repo of the served workspace.
+
+    Decided on every call: it also counts a member added to the workspace file
+    since the server started, and one removed that the cross-repo data still names.
+    """
+    from repowise.server.mcp_server import _state
+
+    registry = _state._registry
+    if registry is None:
+        return not checks_repo_access(principal)
+    await registry.ensure_repo_ids()
+    try:
+        # Both read member indexes from disk.
+        members = await asyncio.to_thread(
+            lambda: _call_targets({"repo": "all"}) + registry.unloaded_members()
+        )
+    except Exception:  # an unreadable member list covers nobody
+        logger.warning("workspace_members_unreadable", exc_info=True)
+        return False
+    # Ceiling: a removed member is known by the alias the loaded map names, and
+    # artifacts read from disk (the estate) are not compared. Recording each
+    # artifact's member ids when it is written is the upgrade path.
+    enricher = _state._cross_repo_enricher
+    if enricher is not None:
+        members += [(alias,) for alias in enricher.repos - {ids[-1] for ids in members}]
+    # A workspace with no member has nothing a limited token covers.
+    return bool(members) and all(authorize_repo(principal, ids) for ids in members)
+
+
+def reads_every_repo(tool: str, arguments: dict[str, Any]) -> bool:
+    """Whether the call reads the whole workspace rather than one repo."""
+    return _scope_arguments(tool, arguments).get("repo") == "all"
 
 
 def _call_action(tool: str, authorizer: Authorizer) -> Action:
@@ -294,9 +376,10 @@ def tool_allowed(principal: Principal, tool: str, authorizer: Authorizer | None 
 def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> str | None:
     """Why ``principal`` may not make this call, or None when it may.
 
-    ``repo="all"`` is refused for a repository-scoped principal, as before; for
-    any other principal an action-aware authorizer must allow every repo it
-    expands to.
+    The repo checked is the one the tool will read (:func:`_scope_arguments`).
+    ``repo="all"`` needs every repo it expands to. The context the tool then
+    opens is checked again where it is resolved (``_helpers._resolve_repo_context``),
+    since only there is the repository known for certain.
     """
     authorizer = get_authorizer()
     action = _call_action(tool, authorizer)
@@ -304,13 +387,15 @@ def call_denial(principal: Principal, tool: str, arguments: dict[str, Any]) -> s
         return f"Tool '{tool}' is outside this credential's scope."
     if tool in _SELF_SCOPED_TOOLS or not checks_repo_access(principal, authorizer):
         return None
+    arguments = _scope_arguments(tool, arguments)
     if arguments.get("repo") == "all":
-        if principal.repo_scope is not None:
-            return "repo='all' is not available to a repository-scoped credential."
         if not all(
             authorize_repo(principal, ids, action, authorizer) for ids in _call_targets(arguments)
         ):
-            return "repo='all' reaches repositories outside this credential's scope."
+            return (
+                "This call reads every repository (repo='all'), and some are outside "
+                "this credential's scope."
+            )
         return None
     for identifiers in _call_targets(arguments):
         if not authorize_repo(principal, identifiers, action, authorizer):

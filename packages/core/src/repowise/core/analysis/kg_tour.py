@@ -19,6 +19,7 @@ from repowise.core.analysis.kg_inputs import (
     _is_barrel,
 )
 from repowise.core.analysis.knowledge_graph import KnowledgeGraphResult, _slugify
+from repowise.core.code_origin import path_origin
 from repowise.core.generation.layers import ADJACENT_LAYERS, compute_layer_order, infer_layer
 from repowise.core.generation.tour import (
     DEFAULT_MAX_STOPS,
@@ -29,6 +30,7 @@ from repowise.core.generation.tour import (
 from repowise.core.ids import is_external
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from repowise.core.support_paths import is_support_path
+from repowise.core.test_paths import is_test_project_dir
 
 # Closing-stop anchors (conftest, spec_helper, test_helper, …) and
 # declaration descriptors (module-info.java) — both registry-declared.
@@ -37,9 +39,6 @@ _DESCRIPTOR_FILENAMES: frozenset[str] = _LANG_REGISTRY.descriptor_filenames()
 # Test-fixture filename shapes (FooFixtures.java) — case-sensitive,
 # per-extension; fixture files hold test data, they never face the suite.
 _FIXTURE_CAMEL_RES = _LANG_REGISTRY.camel_fixture_res_by_extension()
-# Test-project dir suffixes (.Tests/.Specs) — when present, the suite's
-# face must come from inside one.
-_TEST_PROJECT_DIR_SUFFIXES: tuple[str, ...] = _LANG_REGISTRY.test_dir_suffixes()
 
 # Honest-degradation thresholds. Density is import edges per dominant-language
 # file; resolution is internal targets over all targets. Repos below the file
@@ -437,13 +436,17 @@ def _walk_universe(ctx: _TourContext, overview_target: str | None) -> list[str]:
     """Files the walk may visit.
 
     The README is the overview stop, so it stays out of the walk. Tests and
-    examples are excluded before build_tour spends its step budget on them.
+    examples are excluded before build_tour spends its step budget on them,
+    and so is code whose origin is not production (a ``scripts/`` gate,
+    generated code) unless nothing else is left.
     """
-    return [
+    universe = [
         p
         for p in ctx.paths
         if p != overview_target and not ctx.off_the_walk(p) and not _in_dot_dir(p)
     ]
+    production = [p for p in universe if path_origin(p) == "production"]
+    return production or universe
 
 
 def _base_tour(
@@ -616,10 +619,7 @@ def _in_dot_dir(path: str) -> bool:
 
 
 def _in_test_project(path: str) -> bool:
-    return any(
-        seg.endswith(_TEST_PROJECT_DIR_SUFFIXES) and len(seg) > 1
-        for seg in PurePosixPath(path).parts[:-1]
-    )
+    return any(is_test_project_dir(seg) for seg in PurePosixPath(path).parts[:-1])
 
 
 @dataclass
@@ -764,8 +764,11 @@ def _code_only(paths: list[str], ctx: _TourContext) -> list[str]:
 
 
 def _may_face_a_layer(path: str, ctx: _TourContext, manifest_names: frozenset[str]) -> bool:
-    """Support files, re-export shells, dot-dir tooling and manifests never face a layer."""
+    """Support files, re-export shells, dot-dir tooling, manifests and code
+    whose origin is not production never face a layer."""
     if is_support_path(path) or path in ctx.barrels or _in_dot_dir(path):
+        return False
+    if path_origin(path) != "production":
         return False
     return PurePosixPath(path).name not in manifest_names
 

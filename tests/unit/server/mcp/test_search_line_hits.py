@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import shutil
 import subprocess
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -786,6 +787,45 @@ def test_token_nowhere_in_the_repo_is_complete_and_empty(scan_repo):
     assert _line_hits._scan_listed(scan_repo, "noSuchTokenAnywhere", True) == ([], [])
 
 
+def test_untracked_files_match_by_word_and_glob_as_git_grep_would(scan_repo):
+    (scan_repo / "notes.txt").write_text("retryLimitOld\n", encoding="utf-8")
+
+    assert "README.md" in _line_hits._files_holding(scan_repo, "retryLimit", word=True)
+    # Untracked, and holding the needle only inside a longer name.
+    assert "notes.txt" in _line_hits._files_holding(scan_repo, "retryLimit")
+    assert "notes.txt" not in _line_hits._files_holding(scan_repo, "retryLimit", word=True)
+    docs = _line_hits._files_holding(scan_repo, "retryLimit", word=True, globs=("*.md",))
+    assert sorted(docs) == ["README.md", "docs/api/retry.md", "docs/guide.md"]
+
+
+def test_untracked_pruned_dirs_are_never_read(scan_repo):
+    # An unignored index directory: gigabytes on a real checkout.
+    (scan_repo / ".repowise").mkdir()
+    (scan_repo / ".repowise" / "wiki.db").write_text("retryLimit\n", encoding="utf-8")
+
+    held = _line_hits._files_holding(scan_repo, "retryLimit")
+    assert held and not any(f.startswith(".repowise/") for f in held)
+
+
+def test_one_call_lists_the_untracked_files_once(scan_repo, monkeypatch):
+    real_run = subprocess.run
+    listings: list[list[str]] = []
+
+    def counting(cmd, *args, **kwargs):
+        if "ls-files" in cmd:
+            listings.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(_line_hits.subprocess, "run", counting)
+    with _line_hits.line_read_memo():
+        first = _line_hits._files_holding(scan_repo, "retryLimit")
+        _line_hits._files_holding(scan_repo, "retryLimit", word=True)
+        assert _line_hits._files_holding(scan_repo, "retryLimit") is first
+    assert len(listings) == 1
+    _line_hits._files_holding(scan_repo, "retryLimit")
+    assert len(listings) == 2
+
+
 @pytest.mark.parametrize("needle", ["a\nb", "a\0b", "-e", "café"])
 def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, needle):
     assert _line_hits._files_holding(scan_repo, needle) is None
@@ -1206,3 +1246,138 @@ async def test_a_cut_to_the_line_cap_gets_no_hint(tree, monkeypatch):
 )
 def test_the_hint_takes_a_name_any_letter_opens(name, ok):
     assert bool(_line_hits._IDENTIFIER.fullmatch(name)) is ok
+
+
+@pytest.mark.asyncio
+async def test_prefetched_greps_serve_the_scans_of_one_call(scan_repo, monkeypatch):
+    real = _line_hits._git_files_holding
+    greps: list[str] = []
+
+    def counting(root, needle, **kwargs):
+        greps.append(needle)
+        return real(root, needle, **kwargs)
+
+    monkeypatch.setattr(_line_hits, "_git_files_holding", counting)
+    await _line_hits.prefetch_word_scans(scan_repo, ["retryLimit"])
+    assert greps == []  # nothing would keep the answer
+    with _line_hits.line_read_memo():
+        await _line_hits.prefetch_word_scans(scan_repo, ["retryLimit", "noSuchToken"])
+        rows, complete, _unread = _line_hits.word_scan(scan_repo, "retryLimit")
+    assert sorted(greps) == ["noSuchToken", "retryLimit"]
+    assert complete and rows
+
+
+def test_an_untracked_symlink_is_not_followed(scan_repo, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("retryLimit\n", encoding="utf-8")
+    try:
+        (scan_repo / "link.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+
+    assert "link.txt" not in _line_hits._files_holding(scan_repo, "retryLimit")
+
+
+def test_a_slow_untracked_read_falls_back_as_a_slow_grep(scan_repo, monkeypatch):
+    real = _line_hits._holds
+    reads: list[str] = []
+
+    def slow(path, needle):
+        reads.append(path.name)
+        time.sleep(1.2)
+        return real(path, needle)
+
+    for name in ("a.txt", "b.txt"):
+        (scan_repo / name).write_text("x\n", encoding="utf-8")
+    # The tracked grep of this tiny repo finishes well inside the budget.
+    monkeypatch.setattr(_line_hits, "_GIT_GREP_SECONDS", 2.0)
+    monkeypatch.setattr(_line_hits, "_holds", slow)
+
+    assert _line_hits._files_holding(scan_repo, "retryLimit") is None
+    assert 0 < len(reads) < 4  # four untracked files; the budget stops the pass
+
+
+def test_an_untracked_file_the_pass_cannot_read_whole_falls_back(scan_repo, monkeypatch):
+    monkeypatch.setattr(_line_hits, "_MAX_STREAM_BYTES", 4)
+
+    # README.md is untracked and past the cap: the fallback scan reports it.
+    assert _line_hits._files_holding(scan_repo, "retryLimit") is None
+
+
+def test_untracked_passes_lock_per_repo(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    assert _line_hits._untracked_lock(a) is _line_hits._untracked_lock(a)
+    # Another repo's listing never waits on this one's.
+    assert _line_hits._untracked_lock(a) is not _line_hits._untracked_lock(b)
+
+
+def test_regex_alternation_narrows_per_branch_and_finishes_complete(tmp_path, monkeypatch):
+    import re
+
+    # Many decoy files plus three scattered holders — one per branch, including a
+    # wildcard branch and a declaration to verify declared-first ordering.
+    for i in range(120):
+        p = tmp_path / "pkg" / f"decoy_{i:03d}.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"value_{i} = {i}\n", encoding="utf-8")
+    (tmp_path / "pkg" / "launcher.py").write_text('msg = "nothing to launch"\n', encoding="utf-8")
+    (tmp_path / "pkg" / "version.py").write_text(
+        'err = "server is at 0.63 but this CLI is 0.64"\n', encoding="utf-8"
+    )
+    (tmp_path / "pkg" / "cleanup.py").write_text("def orphaned_rows():\n    return []\n", encoding="utf-8")
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "pkg"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "seed"], check=True)
+
+    # Full repo listing must not be touched when every branch narrows through git grep.
+    monkeypatch.setattr(
+        _line_hits,
+        "_listed_files",
+        lambda _root: (_ for _ in ()).throw(AssertionError("should not fall back to full listing")),
+    )
+    pattern = re.compile(r"nothing to launch|is at .* but this CLI is|orphaned")
+    rows, reasons = _line_hits._scan_listed_regex(tmp_path, pattern)
+    rows.sort(key=_line_hits._row_order(False))
+
+    assert reasons == []
+    assert [(r["path"], r["line"], r["kind"]) for r in rows] == [
+        ("pkg/cleanup.py", 1, "definition"),
+        ("pkg/launcher.py", 1, "match"),
+        ("pkg/version.py", 1, "match"),
+    ]
+
+
+def test_regex_alternation_with_unindexed_branch_names_it_on_budget_stop(scan_repo, monkeypatch):
+    import re
+
+    pattern = re.compile(r"retryLimit|.*|nonexistent_token")
+    # Completing within budget stays complete with no spurious reason.
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows and reasons == []
+
+    # Stopping on the time budget names the branch that forced the full scan.
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows == []
+    assert any(r.startswith("time budget:") for r in reasons)
+    assert "full scan: alternative '.*' has no required literal" in reasons
+
+
+def test_regex_alternation_falls_back_when_any_branch_cannot_narrow(scan_repo, monkeypatch):
+    import re
+
+    real_holding = _line_hits._files_holding
+
+    def partial_holding(root, needle, **kwargs):
+        return None if needle == "café_token" else real_holding(root, needle, **kwargs)
+
+    (scan_repo / "src" / "intl.py").write_text("x = 'café_token'\n", encoding="utf-8")
+    monkeypatch.setattr(_line_hits, "_files_holding", partial_holding)
+
+    pattern = re.compile(r"retry\w+|café_token")
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert reasons == []
+    assert "src/intl.py" in {r["path"] for r in rows}
+    assert "src/core/retry.ts" in {r["path"] for r in rows}

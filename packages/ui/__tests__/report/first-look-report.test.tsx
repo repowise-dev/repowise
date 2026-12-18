@@ -137,6 +137,32 @@ function renderReport(props: Partial<Parameters<typeof FirstLookReport>[0]> = {}
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("FirstLookReport, sections it could not collect", () => {
+  const unavailable = { ownership: "No checkout to read history from.", coverage: "No coverage report stored." };
+
+  it("names each one with its reason and links the ones the shell has a page for", () => {
+    renderReport({ report: report({ unavailable }) });
+    const block = screen.getByRole("heading", { name: "Not in this report" }).closest("section")!;
+    expect(within(block).getByText("No checkout to read history from.")).toBeInTheDocument();
+    expect(within(block).getByText("No coverage report stored.")).toBeInTheDocument();
+    expect(within(block).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/r/ownership"]);
+  });
+
+  it("takes the host's page for a section", () => {
+    renderReport({
+      report: report({ unavailable }),
+      unavailableHref: (section) => (section === "coverage" ? "/host/coverage" : null),
+    });
+    const block = screen.getByRole("heading", { name: "Not in this report" }).closest("section")!;
+    expect(within(block).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/host/coverage"]);
+  });
+
+  it("adds nothing when every section was read", () => {
+    renderReport();
+    expect(screen.queryByRole("heading", { name: "Not in this report" })).toBeNull();
+  });
+});
+
 describe("FirstLookReport", () => {
   it("reads as one document: strip, Start here, then sections in report order", () => {
     const { container } = renderReport();
@@ -252,7 +278,7 @@ describe("FirstLookReport", () => {
   it("says who wrote the wording, and offers a rewrite only when the host can, with its price", () => {
     const onRewrite = vi.fn();
     const { rerender, loadPrompt } = renderReport();
-    expect(screen.queryByRole("button", { name: /Rewrite/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Write it/ })).toBeNull();
     rerender(
       <FirstLookReport
         report={report()}
@@ -264,9 +290,17 @@ describe("FirstLookReport", () => {
         rewriteCost={0.25}
       />,
     );
-    expect(screen.getByText("Template wording")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Rewrite with your model (~$0.25)" }));
+    expect(screen.getByText("Wording built from the index")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Write it with your model (about $0.25)" }));
     expect(onRewrite).toHaveBeenCalledOnce();
+  });
+
+  it("spends orange on one point only, the measured lift, and keeps the rewrite violet", () => {
+    const { container } = renderReport({ canRewrite: true, onRewrite: vi.fn(), rewriteCost: 0.01 });
+    const orange = [...container.querySelectorAll("[class*='accent-primary'], [class*='accent-muted']")];
+    expect(orange.map((el) => el.textContent)).toEqual(["8.3×"]);
+    expect(screen.getByText("measured").className).toContain("text-tertiary");
+    expect(screen.getByRole("button", { name: /Write it/ }).className).toContain("color-model");
   });
 
   it("draws the header contours from the commit, the same every time", () => {
@@ -276,12 +310,24 @@ describe("FirstLookReport", () => {
 });
 
 describe("RepoReportCard", () => {
-  it("shows progress since the first look, the top three and a way in", () => {
+  it("is one line: progress since the first look, the lead item and a way in, with no list", () => {
     render(<RepoReportCard report={report()} href="/r/first-look" />);
     expect(screen.getByRole("heading", { name: "Repo report" })).toBeInTheDocument();
     expect(screen.getByText(/new since Nov 20, 2026/).textContent).toMatch(/1 resolved · 1 acknowledged · 1 new since/);
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.getByTitle("Rotate 2 hard-coded credentials.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open report/ })).toHaveAttribute("href", "/r/first-look");
+  });
+
+  it("drops a zero acknowledged count, and the progress without a first look", () => {
+    const r = report();
+    for (const s of r.sections) s.items = s.items.map((i) => (i.status === "acknowledged" ? { ...i, status: "open" } : i));
+    const { unmount } = render(<RepoReportCard report={r} href="/r/first-look" />);
+    expect(screen.getByText(/new since/).textContent).not.toMatch(/acknowledged/);
+    unmount();
+    render(<RepoReportCard report={report({ baseline: { stamp: null, resolved: [] } })} href="/r/first-look" />);
+    expect(screen.queryByText(/resolved/)).toBeNull();
+    expect(screen.getByRole("link", { name: /Open report/ })).toBeInTheDocument();
   });
 });
 
@@ -335,9 +381,48 @@ describe("Prose source and mark reasons", () => {
     const wording = screen.getByText(/^Wording by your model, Nov 20, 2026/);
     expect(wording).toHaveAttribute("title", "claude-haiku-5-5");
     expect(wording).toHaveTextContent("(claude-haiku-5-5)");
-    expect(screen.getByRole("button", { name: "Rewrite" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write it again" })).toBeInTheDocument();
     const pill = within(document.getElementById("fl_perf")!).getByText(/^acknowledged/);
     expect(pill).toHaveAttribute("title", "batched later");
     expect(pill).toHaveTextContent("acknowledged: batched later");
+  });
+});
+
+describe("Report fixes: names, lists and the ribbon", () => {
+  it("leads the ribbon with the health score and band, and calls the refactor count what it is", () => {
+    renderReport();
+    const strip = screen.getByRole("navigation", { name: "Repo report" });
+    expect(strip.firstElementChild).toHaveTextContent("Health7.7Good");
+    expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("8");
+  });
+
+  it("lists the files the coverage section names", () => {
+    const fragile = item("fl_fragile", "tests", { rule: "fragile_measured_coverage" });
+    const r = report();
+    renderReport({
+      report: {
+        ...r,
+        sections: r.sections.map((s) => (s.key === "tests" ? { ...s, items: [fragile] } : s)),
+        prose: { ...r.prose, items: { ...r.prose.items, fl_fragile: "`fragile.py` is 12.0% covered." } },
+      },
+    });
+    expect(within(document.getElementById("tests")!).getByText("fragile.py")).toBeInTheDocument();
+  });
+
+  it("shows five decisions, links the rest and says the scope where print drops the link", () => {
+    const decisions = Array.from({ length: 8 }, (_, n) => item(`fl_d${n}`, "decisions", { rule: "stale_decision" }));
+    const r = report();
+    renderReport({
+      report: { ...r, sections: [...r.sections, { key: "decisions", source_layer: "decisions", items: decisions, facts: {} }] },
+    });
+    const section = document.getElementById("decisions")!;
+    expect(section.querySelectorAll("li")).toHaveLength(5);
+    expect(within(section).getByRole("link", { name: /3 more in the app/ })).toHaveAttribute("href", "/r/decision");
+    expect(within(section).getByText("Showing 5 of 8")).toHaveClass("print:block");
+  });
+
+  it("prints where the copy came from", () => {
+    renderReport();
+    expect(screen.getByText(/acme-web · main @ c120332 · generated/)).toHaveClass("print:block");
   });
 });

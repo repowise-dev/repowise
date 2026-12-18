@@ -14,6 +14,7 @@ import pytest
 from repowise.core.analysis import security_gate
 from repowise.core.analysis.changed_lines import changed_lines
 from repowise.core.analysis.doc_drift.render import render_sarif as doc_drift_sarif
+from repowise.core.analysis.security.patterns import RULE_KINDS
 from repowise.core.analysis.security_gate import (
     evaluate,
     fingerprint_of,
@@ -24,7 +25,6 @@ from repowise.core.analysis.security_gate import (
     scan_change,
     write_baseline,
 )
-from repowise.core.analysis.security_scan import _PATTERNS, _SPANNING_PATTERNS
 from repowise.core.ci.baseline import read_baseline, read_entries
 
 KEY = "AKIA" + "QZXNRTVYWMPKLBHG"
@@ -399,8 +399,7 @@ def test_sarif_shares_doc_drifts_envelope():
 
 
 def test_every_gating_kind_has_a_sarif_rule():
-    kinds = {kind for _, kind, _ in [*_PATTERNS, *_SPANNING_PATTERNS]}
-    assert kinds == set(security_gate._RULE_TEXT)
+    assert set(security_gate._RULE_TEXT) == RULE_KINDS
 
 
 def test_only_high_entropy_shapes_hash_their_material():

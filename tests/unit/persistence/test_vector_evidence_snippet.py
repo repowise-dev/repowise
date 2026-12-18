@@ -1,7 +1,7 @@
 """The vector arm's evidence snippet, and the field it is cut from.
 
 The full-text arm holds the page content at search time and can window it. The
-vector arm cannot: LanceDB stores a fixed prefix of the content at index time
+vector arm cannot: the vector store keeps a fixed prefix of the content at index time
 and that is all a search has to work with. So the stored prefix has to be wide
 enough for a window to be cut out of it.
 
@@ -14,10 +14,8 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.persistence.search import _SNIPPET_LEN
-from repowise.core.persistence.vector_store.lancedb_store import (
-    STORED_SNIPPET_CHARS,
-    LanceDBVectorStore,
-)
+from repowise.core.persistence.vector_store._base import STORED_SNIPPET_CHARS
+from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
 
 _OPENER = "## Overview\n\nThis module is part of the indexing pipeline. " + "Filler. " * 60
@@ -26,8 +24,18 @@ _MATCH = "The walker refuses to descend into a nested git checkout."
 
 @pytest.fixture
 async def store(tmp_path):
-    st = LanceDBVectorStore(db_path=str(tmp_path / "lancedb"), embedder=MockEmbedder())
+    st = NumpyVectorStore(tmp_path / "vectors", embedder=MockEmbedder())
     yield st
+
+
+def _stored_snippet(store: NumpyVectorStore, page_id: str) -> str:
+    store._refresh()
+    for part in store._parts:
+        for local in range(len(part)):
+            row = part.row(local)
+            if part.seg.meta.page_ids[row] == page_id:
+                return part.seg.snippet(row)
+    raise KeyError(page_id)
 
 
 def _page(content: str) -> dict:
@@ -48,18 +56,14 @@ class TestStoredWidth:
         content = _OPENER + _MATCH + " tail " * 1000
 
         await store.embed_and_upsert("p1", content, _page(content))
-        rows = await store._table.query().select(["content_snippet"]).to_list()
-
-        assert len(rows[0]["content_snippet"]) == STORED_SNIPPET_CHARS
+        assert len(_stored_snippet(store, "p1")) == STORED_SNIPPET_CHARS
 
     async def test_a_page_shorter_than_the_cap_is_stored_whole(self, store):
         content = _OPENER + _MATCH
         assert len(content) < STORED_SNIPPET_CHARS
 
         await store.embed_and_upsert("p1", content, _page(content))
-        rows = await store._table.query().select(["content_snippet"]).to_list()
-
-        assert rows[0]["content_snippet"] == content
+        assert _stored_snippet(store, "p1") == content
 
 
 class TestSearchSnippet:

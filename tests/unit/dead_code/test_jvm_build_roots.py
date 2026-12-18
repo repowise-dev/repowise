@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -208,6 +210,56 @@ def test_fqn_or_package_import_lets_a_name_refer_to_the_class():
 def test_kotlin_typealias_shadows_the_name():
     assert not _scope_refers(
         b"package org.sample.c\n\nimport org.sample.a.*\n\ntypealias Foo = String\nval f: Foo = \"\"\n"
+    )
+
+
+_STATUS = "app/src/main/java/com/ex/utils/ViewModelUtils.kt"
+_STATUS_TEXT = (
+    b"package com.ex.utils\n\nsealed class InitStatus {\n"
+    b"    data object Pending : InitStatus()\n}\n"
+)
+# Another parent's nested ``Pending``: the bare name is ambiguous.
+_VOICES = "app/src/main/java/com/ex/tts/Voices.kt"
+_VOICES_TEXT = b"package com.ex.tts\n\nsealed interface Load {\n    data object Pending : Load\n}\n"
+
+
+def _nested_refers(writer_text: bytes) -> bool:
+    from repowise.core.analysis.dead_code.jvm_name_scope import JvmNameScope
+
+    writer = "app/src/main/java/com/ex/dialogs/Dialog.kt"
+    source_map = {_STATUS: _STATUS_TEXT, _VOICES: _VOICES_TEXT, writer: writer_text}
+    return JvmNameScope(source_map).can_refer("Pending", _STATUS, set(source_map), writer)
+
+
+def test_a_nested_type_written_through_its_parent_refers_to_it():
+    assert _nested_refers(
+        b"package com.ex.dialogs\n\nimport com.ex.utils.InitStatus\n\n"
+        b"val s: InitStatus = InitStatus.Pending\n"
+    )
+    assert _nested_refers(
+        b"package com.ex.dialogs\n\nimport com.ex.utils.InitStatus.Pending\n\nval s = Pending\n"
+    )
+
+
+def test_a_kotlin_enum_class_parent_qualifies():
+    from repowise.core.analysis.dead_code.jvm_name_scope import JvmNameScope
+
+    declaring = "app/src/main/java/com/ex/utils/Mode.kt"
+    writer = "app/src/main/java/com/ex/dialogs/Dialog.kt"
+    source_map = {
+        declaring: b"package com.ex.utils\n\nenum class Mode {\n    A;\n    object Pending\n}\n",
+        _VOICES: _VOICES_TEXT,
+        writer: b"package com.ex.dialogs\n\nimport com.ex.utils.Mode\n\nval s = Mode.Pending\n",
+    }
+    assert JvmNameScope(source_map).can_refer("Pending", declaring, set(source_map), writer)
+
+
+def test_a_parent_the_writer_cannot_see_does_not_qualify():
+    # No import of InitStatus: ``InitStatus.Pending`` cannot mean ours.
+    assert not _nested_refers(b"package com.ex.dialogs\n\nval s = InitStatus.Pending\n")
+    # Another parent's ``Pending`` stays another type.
+    assert not _nested_refers(
+        b"package com.ex.dialogs\n\nimport com.ex.tts.Load\n\nval s = Load.Pending\n"
     )
 
 
@@ -414,3 +466,31 @@ def test_a_route_builder_base_without_a_camel_import_is_not_a_root(tmp_path: Pat
     }
     report = _container_report(tmp_path, files)
     assert "HomeGrown" in _named(report, DeadCodeKind.UNUSED_EXPORT)
+
+
+@pytest.mark.parametrize("provider", ["org.reflections", "other.library"])
+def test_reflections_registration_respects_type_identity(tmp_path: Path, provider: str):
+    files = {
+        "demo/AutoListener.java": "package demo;\npublic @interface AutoListener {}",
+        "other/AutoListener.java": "package other;\npublic @interface AutoListener {}",
+        "registered/JoinListener.java": (
+            "package registered;\nimport demo.AutoListener;\n@AutoListener public class JoinListener {}"
+        ),
+        "other/UnusedListener.java": "package other;\n@AutoListener public class UnusedListener {}",
+        "demo/Command.java": "package demo;\npublic interface Command {}",
+        "impl/Base.java": "package impl;\nimport demo.Command;\npublic class Base implements Command {}",
+        "plugin/Teleport.java": "package plugin;\nimport impl.Base;\npublic class Teleport extends Base {}",
+        "demo/Loader.java": (
+            f"package demo;\nimport {provider}.Reflections;\npublic class Loader {{\n"
+            "public static void main(String[] args) { Reflections r = new Reflections();\n"
+            "r.getTypesAnnotatedWith(AutoListener.class); r.getSubTypesOf(Command.class); } }"
+        ),
+    }
+    report = _container_report(tmp_path, files)
+    unreachable = _named(report, DeadCodeKind.UNREACHABLE_FILE)
+    assert "UnusedListener.java" in unreachable
+    if provider == "other.library":
+        assert {"JoinListener.java", "Teleport.java"} <= unreachable
+    else:
+        assert not {"JoinListener.java", "Teleport.java"} & unreachable
+        assert not {"JoinListener", "Teleport"} & _named(report, DeadCodeKind.UNUSED_EXPORT)

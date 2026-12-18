@@ -64,6 +64,18 @@ _DEFINES_MAX_FILES = 20
 _SYNTH_FULL_SOURCE_LINES = _INLINE_BODY_MAX_LINES
 _SYNTH_FULL_BODY_MAX_SYMBOLS = 2
 
+# Kinds that wrap other definitions. Longer than _MATCHED_SYMBOL_SOURCE_LINES,
+# one is a file's worth of code, not a body: it gets none.
+_CONTAINER_KINDS = frozenset({"module", "namespace", "package"})
+
+# Implementation bodies behind the pages synthesis reads (tool_answer.grounding):
+# the symbol a flow page or spotlight is about, and the definition of a
+# declaration a header hit shows, the question-named definition of a file hit
+# the hydrator did not enrich. Prompt-only, read at _SYNTH_FULL_SOURCE_LINES;
+# the char budget holds the prompt's growth near 2k tokens.
+_GROUNDING_MAX_BODIES = 3
+_GROUNDING_CHAR_BUDGET = 8000
+
 # Answer-by-union: when a question names a symbol with N>=2 undisambiguated defs,
 # inline the union of their bodies rather than a pointer list that triggers a
 # drill-down. Bodies render greedily under this budget; the rest are listed
@@ -384,7 +396,14 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 #     the question, and for no remarks on missing line numbers.
 # 33: each served body shows its line range, so answers cite lines; a prose
 #     line citation is not an asserted value.
-_ANSWER_SCHEMA_VERSION = 33
+# 34: a scoped answer names no file outside its scope: hits, flow paths and
+#     union definitions are filtered after every retrieval stage.
+# 35: the generic "start from / verify against the top file" hints are no
+#     longer stored; the projection writes one verify line naming path:line.
+# 36: the synthesis prompt asks for 80-200 words instead of 150-400.
+# 37: a closing caveat grades low only when the gap it admits is the question
+#     (weighty unserved words, or an admission naming one), not one stray word.
+_ANSWER_SCHEMA_VERSION = 37
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.
@@ -433,7 +452,7 @@ _STOPWORDS = STOPWORDS
 # Line cap on a real signature recovered from disk; get_symbol has the rest.
 _MAX_RICH_SIG_LINES = 4
 
-# Synthesis sampling. Answers target 150-400 words, so for a non-reasoning model
+# Synthesis sampling. Answers target 80-200 words, so for a non-reasoning model
 # the token cap is headroom. A thinking model spends hidden reasoning from the
 # same cap before the first answer token, so the cap leaves room for both.
 # Providers bill the tokens produced, not the cap. Low temperature: the answer
@@ -471,14 +490,16 @@ _SYSTEM_PROMPT = (
     "You are a code-aware retrieval assistant. You are given a developer "
     "question plus excerpts from a project wiki — file summaries, symbol "
     "signatures with docstrings, and (for symbols whose name matches the "
-    "question) the actual source body. Answer thoroughly and concretely, "
+    "question) the actual source body, and under 'implementation' the code "
+    "a page or declaration describes. Answer thoroughly and concretely, "
     "citing source files by relative path inline like (path/to/file.py) "
     "and line numbers when you have them. Prefer a structured answer "
     "(headings / bullets / short code block citing the symbol) over a "
     "paragraph when the question asks about mechanism or architecture. "
-    "Aim for 150–400 words — enough to cover the asked aspects without "
-    "padding. If a [question-match] symbol's source body is provided, "
-    "you have enough material to answer — ground in that body. Only "
+    "Aim for 80–200 words — enough to cover the asked aspects without "
+    "padding. If a [question-match] symbol's source body or an "
+    "implementation body is provided, you have enough material to answer "
+    "— ground in that body. Only "
     "hedge about having enough material (say 'inspect the source' / "
     "'the excerpts do not contain…') when there is genuinely no relevant "
     "signature, docstring, or source body in the excerpts. Never assert "
@@ -501,7 +522,7 @@ Project wiki excerpts (top {n} retrieval hits):
 
 {context}
 
-Answer thoroughly (150–400 words). Cite file paths inline and line
+Answer thoroughly (80–200 words). Cite file paths inline and line
 numbers when the excerpt provides them; when it does not, say nothing
 about line numbers. Mention a gap in the excerpts only when it limits
 the answer to this question. Prefer a structured layout

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { CopyLine, SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
 import { useTranslations } from "next-intl";
 
@@ -18,6 +19,7 @@ export function resolveWebhookBaseUrl(): string {
 
 export function WebhookSection() {
   const t = useTranslations("settings");
+  const tr = useTranslations("settings.registry");
   const [serverUrl, setServerUrl] = useState("http://localhost:7337");
   // Resolved in an effect so SSR and the first client render agree.
   useEffect(() => {
@@ -38,16 +40,21 @@ export function WebhookSection() {
           label={t("webhook.signatureLabel")}
           hint={t("webhook.signatureHint")}
         >
-          <div className="space-y-1.5">
-            <p className="font-mono text-xs text-[var(--color-text-secondary)]">
-              REPOWISE_GITHUB_WEBHOOK_SECRET=your-secret
-            </p>
-            <p className="font-mono text-xs text-[var(--color-text-secondary)]">
-              REPOWISE_GITLAB_WEBHOOK_TOKEN=your-token
-            </p>
-            <p className="text-xs text-[var(--color-text-tertiary)]">
-              {t("webhook.serverOnly")}
-            </p>
+          {/* The server reads these from its environment, so the page can only
+              hand over the names (never a placeholder value that would work as
+              a secret), or a prompt that has an agent generate and set one. */}
+          <div className="flex flex-col items-start gap-2">
+            <CopyLine value="REPOWISE_GITHUB_WEBHOOK_SECRET" copyLabel="REPOWISE_GITHUB_WEBHOOK_SECRET" className="w-full" />
+            <CopyLine value="REPOWISE_GITLAB_WEBHOOK_TOKEN" copyLabel="REPOWISE_GITLAB_WEBHOOK_TOKEN" className="w-full" />
+            <p className="text-xs text-[var(--color-text-tertiary)]">{t("webhook.serverOnly")}</p>
+            <AiPromptButton
+              variant="ghost"
+              label={tr("copyPrompt")}
+              ariaLabel={`${tr("copyPrompt")}: ${t("webhook.signatureLabel")}`}
+              copyText={() => t("webhook.signaturePrompt")}
+              copiedLabel={t("copied")}
+              failedLabel={t("copyFailed")}
+            />
           </div>
         </SettingsRow>
     </SettingsRows>

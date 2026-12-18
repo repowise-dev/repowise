@@ -30,8 +30,9 @@ from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._helpers import _get_exclude_spec, is_excluded, read_repo_file_text
 from repowise.server.mcp_server._line_hits import _files_holding, _line_row, scan_literal
-from repowise.server.mcp_server._page_paths import PAGELESS_FILE
+from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope
 from repowise.server.mcp_server._query_terms import _WORD_RE, QUESTION_FRAME_VERBS, content_terms
+from repowise.server.mcp_server._workspace_routing import allowed_aliases
 from repowise.server.mcp_server.tool_answer.config import _SPECIFIC_TOKEN_MAX_FILES
 from repowise.server.mcp_server.tool_answer.symbols import place_named_files
 
@@ -83,12 +84,16 @@ def _repowise_output(path: str) -> bool:
 
 def _roots(ctx: Any, root: Path, exclude_spec: Any, scope: str | None) -> list[tuple]:
     """``(alias, root, exclude spec)`` per repo read: this one (alias ``None``),
-    then the workspace's others unless a *scope* narrows the question to this one."""
+    then the workspace's others the caller may read, unless a *scope* narrows
+    the question to this one."""
     roots: list[tuple] = [(None, root, exclude_spec)]
     registry = _state._registry
     if registry is None or scope:
         return roots
+    allowed = allowed_aliases()
     for alias in registry.get_all_aliases():
+        if allowed is not None and alias not in allowed:
+            continue
         entry = registry.ws_config.get_repo(alias)
         if alias == getattr(ctx, "alias", None) or entry is None:
             continue
@@ -105,7 +110,7 @@ def _is_document(path: str) -> bool:
 def _servable(alias: str | None, path: str, scope: str | None) -> bool:
     """A document worth serving: production-origin, or under the *scope* the question asks about."""
     if scope:
-        return alias is None and f"{path}/".startswith(f"{scope.rstrip('/')}/")
+        return alias is None and in_scope(path, scope)
     return path_origin(path) == "production"
 
 

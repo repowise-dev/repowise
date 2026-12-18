@@ -240,14 +240,16 @@ async def _delete_page_vectors(
         if store is not None:
             await store.delete_many(sorted(page_ids))
             return
-        lance_dir = repo_path / ".repowise" / "lancedb"
-        if not lance_dir.is_dir():
-            return
-
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+        from repowise.cli.providers.vector_store import store_holds_vectors
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
         from repowise.core.providers.embedding.base import MockEmbedder
 
-        temporary = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+        store_dir = vectors_dir(repo_path)
+        if not store_holds_vectors(store_dir):
+            return
+        # Delete-only: the mock never writes a vector here.
+        temporary = NumpyVectorStore(store_dir, embedder=MockEmbedder())
         try:
             await temporary.delete_many(sorted(page_ids))
         finally:
@@ -310,7 +312,11 @@ async def persist_result(
         refresh_planner_stats,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import upsert_generation_job
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+        upsert_generation_job,
+    )
     from repowise.core.pipeline import (
         persist_analysis,
         persist_generation,
@@ -320,7 +326,13 @@ async def persist_result(
         tombstone_absent_file_pages,
     )
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
-    from repowise.core.pipeline.persist import persist_symbol_analysis, sweep_store_hygiene
+    from repowise.core.pipeline.persist import (
+        persist_routes,
+        persist_statement_sites,
+        persist_symbol_analysis,
+        sweep_store_hygiene,
+    )
+    from repowise.core.pipeline.progress import substep
 
     engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
@@ -332,6 +344,9 @@ async def persist_result(
 
     persisted_repo_id: str = _repo_id
     debt_fts: set[str] = set()
+    # Vector ids of decision records the analysis domain deleted; the
+    # generation domain drops them with the rest of its vector deletes.
+    decision_vector_ids: set[str] = set()
 
     async def _repository(session: AsyncSession) -> str:
         # Only the primitive ID crosses this transaction boundary. The factory
@@ -358,17 +373,39 @@ async def persist_result(
                 existing = {}
             existing["tech_stack"] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
+        traversal_stats = getattr(result, "traversal_stats", None)
+        if traversal_stats is not None:
+            record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
         return repo.id
 
-    async def _analysis(session: AsyncSession) -> None:
-        # Health runs after the INDEX checkpoint. Reconcile the analysed symbol
-        # complexities again so the ledger cannot claim parser defaults as done.
-        with timed(timings, "persist.analysis"):
-            if getattr(result, "health_report", None) is not None:
-                await persist_symbol_analysis(
-                    session, persisted_repo_id, getattr(result, "parsed_files", None)
-                )
-            await persist_analysis(result, session, persisted_repo_id)
+    async def _analysis(session: AsyncSession) -> set[str]:
+        # Health runs after the INDEX checkpoint and mutates the in-memory
+        # symbol complexities. Reconcile them again in this required
+        # transaction: it heals a best-effort checkpoint failure, and if this
+        # write also fails the ledger below cannot claim ANALYSIS is complete
+        # with parser-default complexity still on disk. When the ANALYSIS
+        # checkpoint landed, it already wrote these rows from the same reports,
+        # and nothing since has changed them: writing them again cost as long
+        # as the checkpoint itself on a large repo. The ceiling: a best-effort
+        # step the checkpoint logged and skipped (a drift or snapshot write)
+        # waits for the next index, not this one.
+        if not getattr(result, "analysis_persisted_incrementally", False):
+            with timed(timings, "persist.analysis"):
+                if getattr(result, "health_report", None) is not None:
+                    await persist_symbol_analysis(
+                        session, persisted_repo_id, getattr(result, "parsed_files", None)
+                    )
+                await persist_analysis(result, session, persisted_repo_id)
+        # Both re-read the working tree: minutes on a large repo.
+        with substep(progress, "persist.sites"):
+            with timed(timings, "persist.routes"):
+                await persist_routes(result, session, persisted_repo_id)
+            with timed(timings, "persist.statement_sites"):
+                await persist_statement_sites(result, session, persisted_repo_id)
+        # The decision records persist_analysis deleted are noted on this
+        # session's info, which closes with it: take their vector ids here so
+        # the generation domain can drop them with its own vector deletes.
+        return await take_deleted_decision_vector_ids(session)
 
     async def _generation(session: AsyncSession) -> list[str]:
         nonlocal debt_fts
@@ -415,7 +452,14 @@ async def persist_result(
         store = getattr(result, "vector_store", None)
         debt = await _load_search_cleanup_debt(session, persisted_repo_id, repo_path)
         regenerated_ids = {page.page_id for page in result.generated_pages or []}
-        vector_ids = set(swept_page_ids) | (debt["vectors"] - regenerated_ids)
+        vector_ids = (
+            set(swept_page_ids)
+            | (debt["vectors"] - regenerated_ids)
+            # Records persist_analysis deleted in the analysis domain; the
+            # pipeline-result branch returns its own with the swept ids.
+            | decision_vector_ids
+            | await take_deleted_decision_vector_ids(session)
+        )
         record_cleanup_debt(repo_path, "vectors", vector_ids)
         await _delete_page_vectors(engine, repo_path, store, vector_ids)
         clear_cleanup_debt(repo_path, "vectors", vector_ids)
@@ -469,7 +513,7 @@ async def persist_result(
         job.finished_at = now
 
     async def _persist() -> str:
-        nonlocal persisted_repo_id, debt_fts
+        nonlocal persisted_repo_id, debt_fts, decision_vector_ids
         fts = None
         if result.generated_pages:
             fts = FullTextSearch(engine)
@@ -477,7 +521,7 @@ async def persist_result(
 
         persisted_repo_id = await _persist_domain(sf, "repository", _repository, timings)
         if index_done:
-            await _persist_domain(sf, "analysis", _analysis, timings)
+            decision_vector_ids = await _persist_domain(sf, "analysis", _analysis, timings)
         swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
         tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
         swept_page_ids = [*swept_page_ids, *tombstoned]
@@ -660,7 +704,9 @@ def _stamp_full_init_scope(
     from repowise.cli.providers import semantic_search_command, semantic_search_status
 
     semantic = semantic_search_status(
-        embedder_name_resolved, getattr(result, "embed_failed_pages", 0)
+        embedder_name_resolved,
+        getattr(result, "embed_failed_pages", 0),
+        getattr(result, "vector_store", None),
     )
     stamp_index_scope(
         state,
@@ -826,8 +872,13 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     Every init path calls this after its config.yaml writes, since the config
     fingerprint reads them.
     """
+    from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
+
     state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
+    # This init records only a provider the repo chose, so there is no
+    # inherited one for a later review to find.
+    state[PIN_REVIEWED_KEY] = True
     # This index's health rows were written by the current analyzer, so start
     # tracking it here — otherwise a fresh install carries no stamp and the
     # first analyzer change after it cannot tell it needs a re-score.

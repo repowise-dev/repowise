@@ -78,6 +78,7 @@ async def test_get_change_risk_honors_riskignore_and_request_filters(tmp_path, m
         "ns": 1,
         "entropy": 0.0,
         "exp": 1,
+        "lines_set_aside": {},
     }
     assert diagnostics["risk_authority"]["primary_fields"] == ["risk_percentile"]
     assert result["exclude_patterns"] == ["tests/", "docs/"]
@@ -152,6 +153,35 @@ async def test_get_change_risk_bad_revspec_returns_error(tmp_path, monkeypatch) 
     assert "error" in result
     assert "does-not-exist" in result["error"]
     assert "score" not in result
+
+
+@pytest.mark.asyncio
+async def test_get_change_risk_reads_digits_as_a_perforce_changelist(tmp_path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _commit(repo, {"README.md": "# seed\n"}, "chore: seed")
+    trailer = '[git-p4: depot-paths = "//depot/main/": change = 1234567]'
+    _commit(repo, {"app.py": "value = 1\n"}, f"Add the app\n\n{trailer}")
+    _commit(repo, {"lib.py": "value = 2\n"}, "Add the lib")
+
+    module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    by_number = await module.get_change_risk(revspec="1234567", baseline=0)
+    imported = subprocess.run(
+        ["git", "rev-parse", "HEAD~1"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert by_number["ref"] == imported
+    assert [f["path"] for f in by_number["health_delta"]["files"]] == ["app.py"]
+
+    # Digits that name no changelist and no commit are refused, not read as a sha prefix.
+    refused = await module.get_change_risk(revspec="7777777", baseline=0)
+    assert "changelist 7777777" in refused["error"]
+    assert "score" not in refused
 
 
 @pytest.mark.asyncio
@@ -337,9 +367,9 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     assert it["map_present"] is True
     # app.py line 3 is covered -> its test leads; other/new are not covering.
     assert it["tests_to_run"][0] == "tests/test_app.py::test_app"
-    # No test is known for the new file, so the subset cannot be vouched for.
-    assert it["run_all"] is True
-    assert any(r.startswith("src/new.py:") for r in it["reasons"])
+    # The new file runs the tests reaching the code beside it, so the subset stands.
+    assert it["run_all"] is False
+    assert any(r.startswith("src/new.py changed: it is new in this change") for r in it["reasons"])
 
     mt = it["line_coverage"]
     # other.py is in the map but its changed lines (1,2,3) are uncovered.
@@ -749,6 +779,47 @@ async def test_get_change_risk_keeps_working_tree_without_a_revspec(tmp_path, mo
     assert result["working_tree"] is True
 
 
+@pytest.mark.parametrize(
+    ("dirty", "expected", "working_tree"),
+    [
+        # Clean tree: the score reads HEAD, so the health comparison must too.
+        ({}, {"src/app.py"}, False),
+        # Dirty tree: every block reads the uncommitted work.
+        ({"src/b.py": "b = 2\n"}, {"src/b.py"}, True),
+        # Dirty only in a path the filters drop: still HEAD, for every block.
+        ({"notes.md": "edited\n"}, {"src/app.py"}, False),
+    ],
+    ids=["clean", "dirty", "dirty_outside_filters"],
+)
+@pytest.mark.asyncio
+async def test_every_block_reviews_the_change_the_score_read_without_a_revspec(
+    tmp_path, monkeypatch, dirty, expected, working_tree
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _commit(repo, {"src/app.py": "a = 1\n", "src/b.py": "b = 1\n", "notes.md": "n\n"}, "seed")
+    _commit(repo, {"src/app.py": "a = 1\nc = 3\n"}, "feat: c")
+    for relative_path, content in dirty.items():
+        (repo / relative_path).write_text(content, encoding="utf-8")
+
+    module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    result = await module.get_change_risk(baseline=0, extensions=["py"], include=["diagnostics"])
+
+    assert result["working_tree"] is working_tree
+    assert result["features"]["nf"] == len(expected)
+    delta = result["health_delta"]
+    assert delta["status"] == "available"
+    assert delta["head"]["kind"] == ("working_tree" if working_tree else "commit")
+    assert {row["path"] for row in delta["files"]} == expected
+    assert result["directive"]["status"] != "unknown"
+
+
 @pytest.mark.asyncio
 async def test_get_change_risk_untracked_only_tree_is_one_change(tmp_path, monkeypatch) -> None:
     """Score, manifest and delta read one file set; repowise's own output drops out."""
@@ -837,6 +908,11 @@ async def test_get_change_risk_keeps_is_fix_when_true(tmp_path, monkeypatch) -> 
     result = await module.get_change_risk("HEAD", baseline=0)
 
     assert result["is_fix"] is True
+    # A range is flagged when any commit in it is a fix: it says so, rather
+    # than reading as one fix commit.
+    result = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert result["contains_fix"] is True
+    assert "is_fix" not in result
 
 
 @pytest.mark.asyncio
@@ -1012,9 +1088,9 @@ def _counted_change_risk(monkeypatch, repo: Path) -> tuple[object, list, list]:
         scores.append(revspec)
         return real_score(path, revspec, **kwargs)
 
-    def _scan(path, files, current):
+    def _scan(path, files, current, branches=None):
         scans.append(current)
-        return real_scan(path, files, current)
+        return real_scan(path, files, current, branches)
 
     async def _context(_: str | None) -> SimpleNamespace:
         return SimpleNamespace(path=str(repo))
@@ -1072,7 +1148,7 @@ async def test_a_failed_branch_rescan_never_vouches_for_a_stored_payload(
     _commit(repo, {"src/app.py": "value = 2\n"}, "feat: two")
     module, scores, _ = _counted_change_risk(monkeypatch, repo)
 
-    def _fails(_path, _files, _current):
+    def _fails(_path, _files, _current, _branches=None):
         raise OSError("git went away")
 
     monkeypatch.setattr(module, "_scan_from_trunk", _fails)
@@ -1254,3 +1330,75 @@ async def test_per_commit_refuses_a_negative_baseline(tmp_path, monkeypatch) -> 
     result = await module.get_change_risk("HEAD~1..HEAD", baseline=-1, per_commit=True)
 
     assert result == {"error": "baseline must be non-negative"}
+
+
+@pytest.mark.asyncio
+async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edits(
+    tmp_path, monkeypatch
+) -> None:
+    """The readers of one call share their git reads; nothing carries to the next call."""
+    from repowise.core.analysis import git_cli
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _commit(repo, {"src/app.py": "a = 1\n", "src/b.py": "b = 1\n"}, "seed")
+    (repo / "src" / "app.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    untracked_listings: list[str] = []
+    real_run = git_cli.subprocess.run
+
+    def _run(argv, *args, **kwargs):
+        if argv[:3] == ["git", "ls-files", "--others"]:
+            untracked_listings.append(" ".join(argv))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_cli.subprocess, "run", _run)
+
+    first = await module.get_change_risk(baseline=0, include=["diagnostics"])
+    # The score, the changed lines, the push scope and the delta each list the
+    # untracked files; one listing answers them all.
+    assert len(untracked_listings) == len(set(untracked_listings))
+    assert {row["path"] for row in first["health_delta"]["files"]} == {"src/app.py"}
+
+    (repo / "src" / "new.py").write_text("def g():\n    return 2\n", encoding="utf-8")
+    second = await module.get_change_risk(baseline=0, include=["diagnostics"])
+    assert {row["path"] for row in second["health_delta"]["files"]} == {
+        "src/app.py",
+        "src/new.py",
+    }
+    assert second["features"]["nf"] == first["features"]["nf"] + 1
+
+
+async def test_a_range_miss_reads_the_branch_tips_once(tmp_path, monkeypatch) -> None:
+    """The scan keys its kept answer on the tips the call already read."""
+    from repowise.server.mcp_server.tool_change_risk import cache
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q", "-b", "main"], repo)
+    _commit(repo, {"src/app.py": "value = 1\n"}, "chore: seed")
+    _commit(repo, {"src/app.py": "value = 2\n"}, "feat: two")
+    _git(["branch", "side", "HEAD~1"], repo)
+    module, _, scans = _counted_change_risk(monkeypatch, repo)
+    reads: list[str] = []
+    real_inputs = cache.branch_inputs
+
+    def _inputs(root):
+        reads.append(root)
+        return real_inputs(root)
+
+    monkeypatch.setattr(cache, "branch_inputs", _inputs)
+    await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert (len(reads), len(scans)) == (1, 1)
+    # A moved tip is read again and rescanned.
+    _git(["branch", "-f", "side", "HEAD"], repo)
+    cache._SCORED.clear()
+    await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert len(reads) == 2 and len(scans) == 2

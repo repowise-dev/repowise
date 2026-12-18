@@ -18,7 +18,9 @@ export function WorkspaceNextActionsPanel({ data }: { data: WorkspaceActionsResp
     <WorkspaceNextActions
       data={data}
       LinkComponent={Link}
-      hrefFor={(repoId, action) => actionHref(action, `/repos/${repoId}`)}
+      hrefFor={(repoId, action) =>
+        actionHref(action, `/repos/${repoId}`, { performancePath: "production" })
+      }
       repoHref={(repoId) => `/repos/${repoId}/overview`}
       fileHref={(repoId, path) => fileEntityPath(`/repos/${repoId}`, path)}
       contractsHref="/workspace/contracts"

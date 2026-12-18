@@ -19,8 +19,8 @@ from itertools import pairwise
 from types import MappingProxyType
 
 from ...ingestion.models import Symbol
-from ..health.duplication.tokenizer import TokenRow, tokenize_file_rows
-from ..symbol_body import body_digest, body_parts, rows_between
+from ..health.duplication.limits import DuplicationLimits
+from ..symbol_body import BodyRow, body_digest, body_parts, file_body_rows, rows_between
 from .analyzer import language_of
 
 #: ``(path, symbol name)``.
@@ -105,20 +105,39 @@ class MoveMap:
 
 
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
-    """The normalized body of each named symbol in *path*, read from its *raw* bytes."""
+    """The normalized body of each named symbol in *path*, read from its *raw* bytes.
+
+    Line-bounded: symbols that start on one over-long line (a minified or
+    generated bundle) have no body. Each of them would take the token rows of
+    the whole line, so thousands of symbols would hold thousands of copies of
+    it. The other symbols of the file keep theirs.
+    """
     language = language_of(path)
-    rows = tokenize_file_rows(language, raw, path) if language else []
+    rows = file_body_rows(language, raw, path) if language else []
     if not rows:
         return []
-    starts = [row[1] for row in rows]
+    starts = [row[0] for row in rows]
+    named = [symbol for symbol in symbols if is_body_symbol(symbol)]
+    shared = _crowded_long_lines(raw, named)
     out: list[SymbolBody] = []
-    for symbol in symbols:
-        if not is_body_symbol(symbol):
+    for symbol in named:
+        if symbol.start_line in shared:
             continue
         span = rows_between(rows, starts, symbol.start_line, symbol.end_line)
         if span:
             out.append(_body(symbol, path, raw, span))
     return out
+
+
+def _crowded_long_lines(raw: bytes, symbols: Sequence[Symbol]) -> frozenset[int]:
+    """Lines longer than the minified-line limit on which more than one of *symbols* starts."""
+    counts = Counter(symbol.start_line for symbol in symbols)
+    crowded = {line for line, count in counts.items() if count > 1}
+    if not crowded:
+        return frozenset()
+    limit = DuplicationLimits().minified_max_line_bytes
+    lines = raw.split(b"\n")
+    return frozenset(line for line in crowded if 0 < line <= len(lines) and len(lines[line - 1]) > limit)
 
 
 def is_body_symbol(symbol: Symbol) -> bool:
@@ -243,7 +262,7 @@ def _length(span: tuple[int, int]) -> int:
     return span[1] - span[0]
 
 
-def _body(symbol: Symbol, path: str, raw: bytes, rows: Sequence[TokenRow]) -> SymbolBody:
+def _body(symbol: Symbol, path: str, raw: bytes, rows: Sequence[BodyRow]) -> SymbolBody:
     name = symbol.name
     parts = body_parts(rows, raw, name)
     digest = body_digest(parts)
