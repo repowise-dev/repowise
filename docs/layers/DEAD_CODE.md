@@ -244,7 +244,9 @@ The cases where a finding is most likely wrong:
   system, a non-`private` `package.json`, a CMake `install(TARGETS)` library)
   is held at `0.30`, below the default floor, with an evidence line naming the
   package. A zombie package that is itself such a package (a published client
-  SDK) is held the same way. Apps keep their findings.
+  SDK) is held the same way. Apps keep their findings. A Gradle build that CI
+  or its build logic releases counts all of its library projects, and a JVM
+  type annotated as internal API is never held.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported.
 

@@ -383,7 +383,15 @@ The code decides. Read the named modules when a list here disagrees.
   `maven-publish`, a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules), a `package.json` that is not `private` and names an
-  entry, and a C/C++ library a CMake `install(TARGETS)` installs.
+  entry, and a C/C++ library a CMake `install(TARGETS)` installs. A Gradle
+  build that releases (a CI workflow runs a build-wide publishing task, such as
+  `publishToSonatype` or `artifactoryPublish`, other
+  than `publishToMavenLocal`, or its root script, `buildSrc` or an included
+  build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
+  publishes every production project of its root build that is not an app.
+  A project script named for its project (`web/acme-web.gradle`) is read as its
+  build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
+  `@API(status = INTERNAL)`) is never held.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not
   lift the unreachable-file cap.
