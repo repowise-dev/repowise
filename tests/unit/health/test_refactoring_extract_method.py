@@ -1937,6 +1937,37 @@ _GOTO = {
             log("end");
         }
         """),
+    "cpp": ("cpp", """
+        void m(std::vector<int> xs, bool cancel) {
+            log("start");
+            if (cancel) { goto done; }
+            for (auto x : xs) {
+                if (x > 2) { log(x); }
+                else { log(-x); }
+                if (x == 4) { log(4); }
+            }
+            if (xs.size() > 1) { log(xs.size()); }
+            log("tail");
+        done:
+            log("end");
+        }
+        """),
+    "php": ("php", """
+        <?php
+        function m($xs, $cancel) {
+            log_it("start");
+            if ($cancel) { goto done; }
+            foreach ($xs as $x) {
+                if ($x > 2) { log_it($x); }
+                else { log_it(-$x); }
+                if ($x == 4) { log_it(4); }
+            }
+            if (count($xs) > 1) { log_it(count($xs)); }
+            log_it("tail");
+            done:
+            log_it("end");
+        }
+        """),
     "go": ("go", """
         package m
 
@@ -2010,6 +2041,19 @@ def test_a_helper_lifted_from_a_generic_java_method_declares_its_type_parameters
     assert plan.plan["new_symbol"]["signature_text"].startswith(
         "private <T extends Method> List<T> extractedHelper("
     )
+
+
+def test_a_generic_java_method_named_only_by_its_throws_clause_keeps_it():
+    # The helper repeats ``throws E``, so it needs ``<E extends Exception>`` too.
+    src = (
+        _GENERIC_JAVA.replace("List<T>", "List<Method>")
+        .replace("(T method", "(Method method")
+        .replace("<T extends Method>", "<E extends Exception>")
+        .replace("Context context) {", "Context context) throws E {")
+    )
+    plan = _detect_in("java", "java", src)
+    sig = plan.plan["new_symbol"]["signature_text"]
+    assert sig.startswith("private <E extends Exception> ") and sig.endswith("throws E {")
 
 
 def test_a_helper_from_a_generic_java_method_without_its_type_parameters_stays_plain():

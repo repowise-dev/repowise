@@ -857,7 +857,7 @@ def _type_parameters(
     fn_node: Any, language: str | None, extraction: Extraction, slots: tuple[render.Slot, ...]
 ) -> str | None:
     """A Java generic method's type parameters (``<T extends Method>``), for
-    the helper to repeat when its lines or its slot types name one. The whole
+    the helper to repeat when its lines, slot types or ``throws`` name one. The whole
     list is carried: a bound may name another parameter, and one the helper
     does not use is inferred at the call."""
     if language != "java" or fn_node is None:
@@ -869,7 +869,8 @@ def _type_parameters(
     rows = (fn_node.text or b"").decode(errors="replace").split("\n")
     top = fn_node.start_point[0] + 1
     text = "\n".join(rows[extraction.start_line - top : extraction.end_line - top + 1])
-    text += " " + " ".join(s.type or "" for s in slots)
+    # The helper repeats the host's ``throws`` clause, which may name one (``throws E``).
+    text += " ".join(["", *(s.type or "" for s in slots), _throws_clause(fn_node, language) or ""])
     used = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
     return decl.text.decode() if used.search(text) else None
 
