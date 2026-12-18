@@ -18,7 +18,7 @@ from sqlalchemy import select
 from repowise.core.analysis.external_systems import package_key
 from repowise.core.inventory.usage import load_usage_index, lookup_key
 
-INVENTORY_VERSION = 1
+INVENTORY_VERSION = 2
 
 
 def _key(decl: Any) -> str:
@@ -58,6 +58,9 @@ async def component_inventory(
 
     components = []
     imported: set[str] = set()
+    test_imported: set[str] = set()
+    declared_keys = {_key(d) for d in index.declarations}
+    dev_deps = {d.key for d in index.declarations if d.is_dev_dep}
     for comp in found.resolved.components:
         files = found.resolved.files.get(comp.name, [])
         prod = [f for f in files if f not in found.test_files]
@@ -65,6 +68,7 @@ async def component_inventory(
         pkg_files: Counter[str] = Counter(k for f in prod for k in packages_of.get(f, ()))
         test_only = {k for f in files if f in found.test_files for k in packages_of.get(f, ())}
         test_only -= set(pkg_files)
+        test_imported |= test_only
         imported |= set(pkg_files) | test_only
         row: dict[str, Any] = {
             "name": comp.name,
@@ -81,7 +85,7 @@ async def component_inventory(
             "languages": dict(Counter(language[f] for f in files if language.get(f)).most_common()),
             "entry_points": sorted(f for f in files if f in entries),
             "packages": [
-                {"package_key": k, "files": n}
+                {"package_key": k, "files": n, "dev": k in dev_deps}
                 for k, n in sorted(pkg_files.items(), key=lambda kv: (-kv[1], kv[0]))
             ],
         }
@@ -92,7 +96,17 @@ async def component_inventory(
                 row[key] = getattr(comp, key)
         components.append(row)
 
-    declared_keys = {_key(d) for d in index.declarations}
+    # Files outside every component still carry import edges. A test file
+    # among them marks its packages test-only instead of leaving them on the
+    # declared_not_imported list.
+    unassigned_test_only = {
+        k
+        for f in found.resolved.unassigned
+        if f in found.test_files
+        for k in packages_of.get(f, ())
+    }
+    test_imported |= unassigned_test_only
+    imported |= unassigned_test_only
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,
@@ -101,6 +115,8 @@ async def component_inventory(
         "packages": {
             "declared": len(declared_keys),
             "imported": len(imported),
+            "test_only": sorted(test_imported),
+            "dev": sorted(declared_keys & dev_deps),
             "declared_not_imported": sorted(declared_keys - imported),
         },
         "catalog_sources": list(found.catalog.sources),
@@ -111,7 +127,11 @@ async def component_inventory(
             "languages": "file count per language of the indexed files",
             "entry_points": "files the index marks as entry points",
             "packages": "manifest-declared packages the component's production files import, "
-            "with the number of importing files; test_only_packages are imported by tests only",
+            "with the number of importing files and whether the package is a dev "
+            "dependency; test_only_packages are imported by tests only",
+            "test_only": "declared packages imported only by test files, including tests "
+            "outside every component",
+            "dev": "declared packages marked as dev dependencies in their manifests",
             "declared_not_imported": "declared packages no import edge links to; the import "
             "name may differ from the package name, so this is not proof of non-use",
         },
