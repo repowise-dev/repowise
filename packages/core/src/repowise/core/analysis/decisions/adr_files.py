@@ -65,13 +65,17 @@ _REJECTED_LABEL_RE = re.compile(
 #: not a clause, so a negation covers the list it opens ("never call `a`, `b`
 #: or `c`", "avoid: `x`, `y`").
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
-_SENTENCE_RE = re.compile(r"(`[^`\n]*`)|[.;!?](?=\s|$)|\n")
+_SENTENCE_RE = re.compile(r"(`[^`\n]*`)|[.;!?](?=\s|$)|[\u3002\uff1b\uff01\uff1f]|\n")
 #: A sentence that names something only to rule it out ("never fall back to
-#: `legacyFallback()`", "do not touch `src/legacy.ts`"), or to compare with it
-#: ("the same stance as `mkdirSecure`"), is not about that thing.
+#: `legacyFallback()`", "do not touch `src/legacy.ts`"), to compare with it
+#: ("the same stance as `mkdirSecure`") or as what came before ("previously
+#: `load()` did this") is not about that thing.
 _NEGATION_RE = re.compile(
     r"\b(?:never|not|no|nor|cannot|without|instead|rather|avoid\w*|forbid\w*|disallow\w*"
-    r"|deprecat\w*|\w+n['\u2019]t|same \w+ as|similar to|akin to|analogous)\b",
+    r"|deprecat\w*|\w+n['\u2019]t|same \w+ as|similar to|akin to|analogous"
+    r"|previous\w*|originally|formerly|used to)\b"
+    # Chinese ADRs: not / none / forbid / avoid / do not / previous version / formerly.
+    r"|\u4e0d|\u6ca1\u6709|\u7981\u6b62|\u907f\u514d|\u52ff|\u522b|\u4e0a\u4e00\u7248|\u539f\u5148",
     re.IGNORECASE,
 )
 

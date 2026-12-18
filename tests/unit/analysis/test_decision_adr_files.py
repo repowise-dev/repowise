@@ -152,3 +152,12 @@ async def test_a_rejected_subsection_inside_the_decision_binds_nothing(tmp_path)
         "Release in `pruneStale()`.\n\n### Rejected alternatives\n\n- Retry in `retryWithBackoff`.\n",
     )
     assert d.affected_files == ["src/SessionStore.ts"]
+
+
+async def test_a_negated_chinese_sentence_binds_nothing(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locks\n\n## Decision\n\n\u5b83\u4e0d\u5728 `runLoop` \u91cc\u3002"
+        "\u9501\u7531 `pruneStale` \u6e05\u7406\u3002\n",
+    )
+    assert d.affected_files == ["src/SessionStore.ts"]
