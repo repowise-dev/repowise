@@ -20,6 +20,7 @@ from typing import Any, NoReturn
 import click
 import structlog
 
+from repowise.cli._exit import exit_interrupted, exit_on_gaps
 from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.commands._index_outcome import (
@@ -29,6 +30,7 @@ from repowise.cli.commands._index_outcome import (
     refresh_stale_routes,
 )
 from repowise.cli.errors import reasoned_error
+from repowise.cli.exit_codes import EXIT_CODES_HELP
 from repowise.cli.helpers import (
     adopt_moved_repo_best_effort,
     clear_update_queued,
@@ -313,7 +315,36 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
         record_reindex_notice_shown(repo_path, verdict)
 
 
-@click.command("update")
+_PERSISTENCE_STEP_NAMES: frozenset[str] | None = None
+
+
+def _is_recoverable_persistence_step(entry: str) -> bool:
+    """True when a degraded entry was produced by an expected best-effort persistence step.
+
+    These failures are recoverable conditions: the command reports them visibly,
+    preserves the pending repair marker, advances the sync commit, and exits 0
+    so the next update can retry the range. Genuine CLI gaps (such as unrecoverable
+    exports, config failures, or workspace member repo errors) are not filtered out
+    and exit with status code 2.
+    """
+    global _PERSISTENCE_STEP_NAMES
+    if _PERSISTENCE_STEP_NAMES is None:
+        from repowise.core.pipeline.incremental.persist_index import (
+            CLEANUP_STEPS,
+            INCREMENTAL_STEPS,
+        )
+
+        from .full_persist import FULL_UPDATE_CLEANUP, FULL_UPDATE_STEPS
+
+        _PERSISTENCE_STEP_NAMES = frozenset(
+            s.name
+            for s in (*INCREMENTAL_STEPS, *CLEANUP_STEPS, *FULL_UPDATE_STEPS, *FULL_UPDATE_CLEANUP)
+        )
+    step_name = entry.split(":", 1)[0].strip()
+    return step_name in _PERSISTENCE_STEP_NAMES
+
+
+@click.command("update", epilog=EXIT_CODES_HELP)
 @click.argument("path", required=False, default=None)
 @click.option("--provider", "provider_name", default=None, help="LLM provider name.")
 @click.option("--model", default=None, help="Model identifier override.")
@@ -499,32 +530,37 @@ def update_command(
     workspace exists upstream of the working directory. Use --no-workspace to
     force single-repo mode and --workspace to force workspace mode.
     """
-    # Click ignores the return value, so don't forward run_update's outcome
-    # here (keeps this command's ``-> None`` annotation honest).
-    run_update(
-        path=path,
-        provider_name=provider_name,
-        model=model,
-        since=since,
-        reasoning=reasoning,
-        cascade_budget=cascade_budget,
-        dry_run=dry_run,
-        workspace=workspace,
-        no_workspace=no_workspace,
-        repo_alias=repo_alias,
-        index_only=index_only,
-        docs_flag=docs_flag,
-        full=full,
-        yes=yes,
-        agents_md=agents_md,
-        concurrency=concurrency,
-        no_cost_tracking=no_cost_tracking,
-        verbose=verbose,
-        progress=progress,
-        include_working_tree=include_working_tree,
-        defer_docs=defer_docs,
-        refresh_git=refresh_git,
-    )
+    degraded: list[str] = []
+    try:
+        run_update(
+            path=path,
+            provider_name=provider_name,
+            model=model,
+            since=since,
+            reasoning=reasoning,
+            cascade_budget=cascade_budget,
+            dry_run=dry_run,
+            workspace=workspace,
+            no_workspace=no_workspace,
+            repo_alias=repo_alias,
+            index_only=index_only,
+            docs_flag=docs_flag,
+            full=full,
+            yes=yes,
+            agents_md=agents_md,
+            concurrency=concurrency,
+            no_cost_tracking=no_cost_tracking,
+            verbose=verbose,
+            progress=progress,
+            include_working_tree=include_working_tree,
+            defer_docs=defer_docs,
+            refresh_git=refresh_git,
+            degraded_out=degraded,
+        )
+    except KeyboardInterrupt:
+        exit_interrupted(command="update")
+    gaps = [d for d in degraded if not _is_recoverable_persistence_step(d)]
+    exit_on_gaps(gaps)
 
 
 class UpdateOutcome(StrEnum):
@@ -537,6 +573,7 @@ class UpdateOutcome(StrEnum):
     """
 
     REGENERATED = "regenerated"  # pages/index actually rewritten
+    DEGRADED = "degraded"  # completed with member or step failures
     DEFERRED = "deferred"  # another update held the single-flight lock; queued
     NOOP = "noop"  # already current / no relevant changes to regenerate
     DRY_RUN = "dry_run"  # dry run, nothing written
@@ -805,7 +842,7 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
             reason="full_needs_one_repo",
         )
     with _errors_reported(run):
-        _workspace_update(
+        ws_outcome = _workspace_update(
             target,
             dry_run=opts.dry_run,
             agents_md=opts.agents_md,
@@ -821,8 +858,14 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
             no_cost_tracking=opts.no_cost_tracking,
             progress=opts.progress,
             include_working_tree=opts.include_working_tree,
+            degraded=run.degraded,
         )
-    return _emit_done(run, UpdateOutcome.REGENERATED)
+    outcome = (
+        UpdateOutcome.DEGRADED
+        if run.degraded or ws_outcome == UpdateOutcome.DEGRADED
+        else UpdateOutcome.REGENERATED
+    )
+    return _emit_done(run, outcome)
 
 
 def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -1137,7 +1180,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1818,11 +1861,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 
@@ -2859,6 +2898,7 @@ def run_update(
     include_working_tree: bool = False,
     defer_docs: bool = False,
     refresh_git: bool = False,
+    degraded_out: list[str] | None = None,
 ) -> UpdateOutcome:
     """Incrementally update wiki pages for files changed since last sync.
 
@@ -2908,8 +2948,8 @@ def run_update(
 
     reset_truncated_embed_count()
     run = _start_run(opts)
-    target = _resolve_target(opts)
     try:
+        target = _resolve_target(opts)
         if target.is_workspace:
             return _update_workspace_target(opts, run, target)
 
@@ -2935,6 +2975,8 @@ def run_update(
                 release_own_workspace_lock(run.workspace_lock_root)
         return outcome
     finally:
+        if degraded_out is not None:
+            degraded_out.extend(run.degraded)
         if not opts.dry_run:
             warn_truncated_embed_pages()
 

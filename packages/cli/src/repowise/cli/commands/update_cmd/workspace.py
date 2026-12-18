@@ -60,6 +60,7 @@ def _workspace_update(
     no_cost_tracking: bool = False,
     progress: str = "rich",
     include_working_tree: bool = False,
+    degraded: list[str] | None = None,
 ) -> None:
     """Update stale repos in a workspace.
 
@@ -116,16 +117,20 @@ def _workspace_update(
                 repo_filter=repo_alias,
                 agents_md=agents_md,
             )
-        return
+        from .command import UpdateOutcome
+
+        return UpdateOutcome.NOOP
 
     if dry_run:
         console.print(f"[yellow]Dry run: {scan.stale_count} repo(s) would be updated.[/yellow]")
-        return
+        from .command import UpdateOutcome
+
+        return UpdateOutcome.DRY_RUN
 
     # Repos that want docs take the full single-repo docs path; an all
     # index-only workspace stays on the fast parallel path below.
     if scan.docs_aliases:
-        _workspace_docs_update(
+        return _workspace_docs_update(
             ws_root=ws_root,
             ws_config=ws_config,
             repo_filter=repo_alias,
@@ -145,9 +150,9 @@ def _workspace_update(
             no_cost_tracking=no_cost_tracking,
             progress=progress,
             include_working_tree=include_working_tree,
+            degraded=degraded,
         )
-        return
-    _workspace_index_only_update(
+    return _workspace_index_only_update(
         ws_root,
         ws_config,
         repo_alias,
@@ -155,6 +160,7 @@ def _workspace_update(
         started_at=started_at,
         agents_md=agents_md,
         include_working_tree=include_working_tree,
+        degraded=degraded,
     )
 
 
@@ -337,6 +343,7 @@ def _workspace_index_only_update(
     started_at: datetime,
     agents_md: bool | None,
     include_working_tree: bool,
+    degraded: list[str] | None = None,
 ) -> None:
     """Update every stale repo on the fast parallel index-only path."""
     from repowise.core.workspace import update_workspace
@@ -370,6 +377,10 @@ def _workspace_index_only_update(
 
     updated = sum(1 for r in results if r.updated)
     errors = sum(1 for r in results if r.error)
+    if degraded is not None:
+        for r in results:
+            if getattr(r, "error", None):
+                degraded.append(f"{r.alias}: {r.error}")
     skipped = sum(1 for r in results if r.skipped_reason)
     total_files = sum(r.file_count for r in results if r.updated)
     total_symbols = sum(r.symbol_count for r in results if r.updated)
@@ -394,6 +405,9 @@ def _workspace_index_only_update(
         total_symbols=total_symbols,
         elapsed=time.monotonic() - start,
     )
+    from .command import UpdateOutcome
+
+    return UpdateOutcome.DEGRADED if errors else UpdateOutcome.REGENERATED
 
 
 _BREAKING_DETAIL_LINES = 3
@@ -478,6 +492,47 @@ class _DocsTally:
     changed: list[str] = field(default_factory=list)
 
 
+def _sync_docs_workspace_state(
+    ws_root: Path,
+    ws_config: Any,
+    repo_filter: str | None,
+    changed_aliases: list[str],
+    agents_md: bool | None,
+) -> None:
+    from contextlib import suppress
+
+    from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
+    from repowise.core.workspace.update import (
+        analysis_config_changed,
+        run_cross_repo_hooks,
+        sync_workspace_state_from_disk,
+    )
+
+    with suppress(Exception):
+        sync_workspace_state_from_disk(ws_root, ws_config)
+
+    for entry in ws_config.repos:
+        if repo_filter and entry.alias != repo_filter:
+            continue
+        with suppress(Exception):
+            inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
+
+    if len(ws_config.repos) >= 2 and (
+        changed_aliases or analysis_config_changed(ws_config, ws_root)
+    ):
+        console.print("Running cross-repo analysis...")
+        with suppress(Exception):
+            run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
+        console.print("[green]Cross-repo analysis updated.[/green]")
+
+    _refresh_workspace_editor_project_files(
+        ws_root=ws_root,
+        ws_config=ws_config,
+        repo_filter=repo_filter,
+        agents_md=agents_md,
+    )
+
+
 def _workspace_docs_update(
     *,
     ws_root: Path,
@@ -499,7 +554,8 @@ def _workspace_docs_update(
     no_cost_tracking: bool,
     progress: str,
     include_working_tree: bool = False,
-) -> None:
+    degraded: list[str] | None = None,
+) -> Any:
     """Update a workspace where at least one stale repo wants docs.
 
     Docs repos (``docs_aliases``) run through the full single-repo update
@@ -510,18 +566,13 @@ def _workspace_docs_update(
     once at the end over every repo that actually changed, so the cross-repo
     layer is never rebuilt from a half-updated set.
     """
-    from contextlib import suppress
-
-    from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
-    from repowise.core.workspace.update import (
-        analysis_config_changed,
-        run_cross_repo_hooks,
-        sync_workspace_state_from_disk,
-    )
-
     core_results = _update_core_members(
         ws_root, ws_config, repo_filter, docs_aliases, include_working_tree=include_working_tree
     )
+    if degraded is not None:
+        for r in core_results:
+            if getattr(r, "error", None):
+                degraded.append(f"{r.alias}: {r.error}")
     changed_aliases: list[str] = [r.alias for r in core_results if r.updated]
     docs = _update_docs_members(
         ws_root,
@@ -550,40 +601,17 @@ def _workspace_docs_update(
             skip_cross_repo_hooks=True,
             include_working_tree=include_working_tree,
         ),
+        degraded=degraded,
     )
     changed_aliases.extend(docs.changed)
-
-    # The single-repo path only writes each repo's state.json, so re-sync the
-    # workspace config: the next run then sees the docs repos up to date.
-    with suppress(Exception):
-        sync_workspace_state_from_disk(ws_root, ws_config)
-
-    # First-time members the core path just indexed inherit the workspace's
-    # distill rewrite-hook verdict, as on the index-only workspace path.
-    for entry in ws_config.repos:
-        if repo_filter and entry.alias != repo_filter:
-            continue
-        with suppress(Exception):
-            inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
-
-    # Cross-repo hooks once, over the union of index-only and docs repos, or
-    # for an edited contracts: or conformance: block with no repo changed.
-    if len(ws_config.repos) >= 2 and (
-        changed_aliases or analysis_config_changed(ws_config, ws_root)
-    ):
-        console.print("Running cross-repo analysis...")
-        with suppress(Exception):
-            run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
-        console.print("[green]Cross-repo analysis updated.[/green]")
-
-    # Every member, idempotently: docs repos were stamped by their own run.
-    _refresh_workspace_editor_project_files(
-        ws_root=ws_root,
-        ws_config=ws_config,
-        repo_filter=repo_filter,
-        agents_md=agents_md,
-    )
+    _sync_docs_workspace_state(ws_root, ws_config, repo_filter, changed_aliases, agents_md)
     _print_docs_update_summary(core_results, docs, ws_root, start=start, started_at=started_at)
+    from .command import UpdateOutcome
+
+    core_errors = any(getattr(r, "error", None) for r in core_results)
+    if core_errors or docs.failed or (degraded and len(degraded) > 0):
+        return UpdateOutcome.DEGRADED
+    return UpdateOutcome.REGENERATED
 
 
 def _update_core_members(
@@ -629,7 +657,11 @@ def _update_core_members(
 
 
 def _update_docs_members(
-    ws_root: Path, ws_config: Any, docs_aliases: set[str], update_kwargs: dict[str, Any]
+    ws_root: Path,
+    ws_config: Any,
+    docs_aliases: set[str],
+    update_kwargs: dict[str, Any],
+    degraded: list[str] | None = None,
 ) -> _DocsTally:
     """Docs members, one at a time, through the full single-repo update."""
     from .command import UpdateOutcome, run_update
@@ -641,16 +673,18 @@ def _update_docs_members(
         repo_path = (ws_root / entry.path).resolve()
         console.print(f"  Updating [bold]{entry.alias}[/bold] (docs)...")
         try:
-            outcome = run_update(path=str(repo_path), **update_kwargs)
+            outcome = run_update(path=str(repo_path), degraded_out=degraded, **update_kwargs)
         except Exception as exc:
             tally.failed += 1
+            if degraded is not None:
+                degraded.append(f"{entry.alias}: {exc}")
             console.print(f"    [red]✗ {entry.alias}: {exc}[/red]")
             continue
         # A deferred run regenerated nothing, and run_update already printed
         # its in-flight note. Only a real regeneration feeds the cross-repo pass.
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
-        elif outcome == UpdateOutcome.REGENERATED:
+        elif outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.DEGRADED):
             tally.updated += 1
             tally.changed.append(entry.alias)
         else:  # NOOP / DRY_RUN

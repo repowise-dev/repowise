@@ -43,7 +43,7 @@ _RAW_FAILURES: dict[str, int] = {
     "commands/hook_cmd.py": 2,
     "commands/hosted_cmd.py": 3,
     "commands/impacted_tests_cmd.py": 2,
-    "commands/init_cmd/_exit.py": 1,
+    "_exit.py": 1,
     "commands/login_cmd.py": 13,
     "commands/mark_cmd.py": 1,
     "commands/overlap_cmd.py": 1,
@@ -156,7 +156,11 @@ def _raw_failures(tree: ast.Module) -> int:
         if not isinstance(node, ast.Call) or id(node) in reasoned:
             continue
         name = _name(node.func)
-        if name == "ClickException" or (name in ("SystemExit", "Exit") and not _is_zero(node.args)) or (name == "exit" and isinstance(node.func, ast.Attribute) and not _is_zero(node.args)):
+        if (
+            name == "ClickException"
+            or (name in ("SystemExit", "Exit") and not _is_zero(node.args))
+            or (name == "exit" and isinstance(node.func, ast.Attribute) and not _is_zero(node.args))
+        ):
             count += 1
     return count
 
@@ -223,8 +227,6 @@ def test_every_mcp_reason_is_a_failure_reason() -> None:
 
 
 def test_the_telemetry_reference_lists_every_code() -> None:
-    doc = (_CLI_SRC.parents[2] / "docs" / "reference" / "TELEMETRY.md").read_text(
-        encoding="utf-8"
-    )
+    doc = (_CLI_SRC.parents[2] / "docs" / "reference" / "TELEMETRY.md").read_text(encoding="utf-8")
     missing = [slug for slug in FAILURE_REASONS if f"| `{slug}` |" not in doc]
     assert not missing, f"Add these codes to docs/reference/TELEMETRY.md: {missing}"
