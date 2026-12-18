@@ -109,7 +109,9 @@ key, MCP returns `error: "no_provider"`.
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
 
 Each detector reports nothing when a signal it needs is missing, so a gap means
-"no suggestion", never a guessed one. The same commit gives the same plans and
+"no suggestion", never a guessed one. The per-file detectors skip a file whose
+code origin is vendored or generated: a copied library changes upstream, and
+generated code changes in its generator's input. The same commit gives the same plans and
 the same ids.
 
 ### Plans and opportunities
