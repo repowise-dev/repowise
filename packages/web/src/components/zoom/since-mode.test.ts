@@ -131,4 +131,22 @@ describe("sinceLight", () => {
     expect(componentsOf(light, "F:main")).toEqual(["app"]);
     expect(componentsOf(null, "D:app")).toEqual([]);
   });
+
+  it("keeps a nested component the window did not touch faint inside a lit parent", () => {
+    // "views" is a component of the repo but not in this window's ranking.
+    const light = sinceLight(NODES, ranked([["app", "app", true]]), { app: "app", views: "app/views" });
+    const lit = light.highlightIds!;
+    expect(lit.has("D:app")).toBe(true);
+    expect(lit.has("F:main")).toBe(true);
+    expect(lit.has("D:views")).toBe(false);
+    expect(lit.has("F:views")).toBe(false);
+    // Without the repo's roots the parent would claim it.
+    expect(sinceLight(NODES, ranked([["app", "app", true]])).highlightIds!.has("D:views")).toBe(true);
+  });
+
+  it("lists production code outside every component as not on the map", () => {
+    const light = sinceLight(NODES, ranked([["(outside components)", null, true]]), { app: "app" });
+    expect(light.highlightIds).toBeNull();
+    expect(light.unplaced).toEqual(["(outside components)"]);
+  });
 });

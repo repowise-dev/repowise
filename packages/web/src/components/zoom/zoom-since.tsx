@@ -104,7 +104,7 @@ export function useZoomSince(
   );
   const current = forWindow(briefing, kind);
   const light = useMemo(
-    () => (zoomMap && current ? sinceLight(zoomMap.nodes, current.ranked) : null),
+    () => (zoomMap && current ? sinceLight(zoomMap.nodes, current.ranked, current.roots) : null),
     [zoomMap, current],
   );
   useKeepMarker(repoId, marker, current);

@@ -3,10 +3,10 @@
  *
  * The briefing ranks every component a window touched and marks its top few
  * (`highlight`, at most 5-7 and never more than half). Each component covers a
- * directory (`root`). A card is lit when the deepest touched component whose
- * root contains its path is a highlighted one, so a lit folder's own files
- * light with it while a touched but unhighlighted sub-component inside it
- * stays faint. When no card lies inside a root (a folder the map folds into a
+ * directory (`roots` names every component's, touched or not). A card is lit
+ * when the deepest component whose directory contains its path is a
+ * highlighted one, so a lit folder's own files light with it while any
+ * sub-component inside it, untouched or not highlighted, stays faint. When no card lies inside a root (a folder the map folds into a
  * deeper one, or one it does not draw), the deepest folder card containing
  * the root lights instead.
  *
@@ -45,9 +45,32 @@ function within(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`);
 }
 
-/** The deepest touched root containing `path`, longest root first in `roots`. */
-function owner(path: string, roots: readonly Ranked[]): Ranked | undefined {
-  return roots.find((r) => within(path, normalizeRoot(r.root)!));
+/** A component and the directory it covers, as a map path. */
+interface Owner {
+  component: string;
+  root: string;
+}
+
+/** The deepest component directory containing `path`, longest root first in `owners`. */
+function owner(path: string, owners: readonly Owner[]): Owner | undefined {
+  return owners.find((o) => within(path, o.root));
+}
+
+/**
+ * Every component that can claim a card, deepest directory first: all of the
+ * repository's components (`roots`), touched or not, plus any ranked one the
+ * map of roots lacks. Repo-wide ones are left out, or they would claim every card.
+ */
+function owners(ranked: readonly Ranked[], roots: Readonly<Record<string, string>>): Owner[] {
+  const byName = new Map<string, string>();
+  for (const [component, root] of Object.entries(roots)) byName.set(component, root);
+  for (const r of ranked) if (r.root && !byName.has(r.component)) byName.set(r.component, r.root);
+  const out: Owner[] = [];
+  for (const [component, raw] of byName) {
+    const root = normalizeRoot(raw);
+    if (root) out.push({ component, root });
+  }
+  return out.sort((a, b) => b.root.length - a.root.length);
 }
 
 /** The deepest folder card whose path contains `root`, when no card lies inside it. */
@@ -76,19 +99,22 @@ function keepTopmost(cardOf: Map<string, string>, component: string, node: ZoomN
 }
 
 /** Lit cards by the deepest touched root containing them; the components they light. */
-function litByRoot(nodes: readonly ZoomNode[], ranked: readonly Ranked[], byId: Map<string, ZoomNode>) {
-  // Repo-wide components own nothing here, or they would claim every card.
-  const roots = ranked
-    .filter((r) => normalizeRoot(r.root))
-    .sort((a, b) => normalizeRoot(b.root)!.length - normalizeRoot(a.root)!.length);
+function litByRoot(
+  nodes: readonly ZoomNode[],
+  ranked: readonly Ranked[],
+  roots: Readonly<Record<string, string>>,
+  byId: Map<string, ZoomNode>,
+) {
+  const claimants = owners(ranked, roots);
+  const lit = new Set(ranked.filter((r) => r.highlight).map((r) => r.component));
   const ownerOf = new Map<string, string>();
   const cardOf = new Map<string, string>();
   for (const n of nodes) {
     if (!n.path || (n.kind !== "folder" && n.kind !== "file")) continue;
-    const r = owner(n.path, roots);
-    if (!r?.highlight) continue;
-    ownerOf.set(n.id, r.component);
-    keepTopmost(cardOf, r.component, n, byId);
+    const o = owner(n.path, claimants);
+    if (!o || !lit.has(o.component)) continue;
+    ownerOf.set(n.id, o.component);
+    keepTopmost(cardOf, o.component, n, byId);
   }
   return { ownerOf, cardOf };
 }
@@ -116,9 +142,18 @@ function placeRest(
   return unplaced;
 }
 
-export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]): SinceLight {
+/**
+ * The cards to light for a briefing. `roots` is every component's directory
+ * (the briefing's `roots`), so a nested component the window did not touch,
+ * or did not highlight, keeps its own cards faint inside a lit parent.
+ */
+export function sinceLight(
+  nodes: readonly ZoomNode[],
+  ranked: readonly Ranked[],
+  roots: Readonly<Record<string, string>> = {},
+): SinceLight {
   const byId = new Map(nodes.map((n) => [n.id, n] as const));
-  const { ownerOf, cardOf } = litByRoot(nodes, ranked, byId);
+  const { ownerOf, cardOf } = litByRoot(nodes, ranked, roots, byId);
   const unplaced = placeRest(nodes, ranked, ownerOf, cardOf);
   if (ownerOf.size === 0) return { highlightIds: null, ownerOf, cardOf, unplaced };
   const highlightIds = new Set(ownerOf.keys());
