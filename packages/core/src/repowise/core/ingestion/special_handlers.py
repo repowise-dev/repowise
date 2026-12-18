@@ -390,7 +390,7 @@ _TSQL_GO_RE = re.compile(r"^\s*GO(?:\s+\d+)?\s*(?:--.*)?$", re.IGNORECASE)
 # schema-qualified, possibly bracket-quoted name.
 _SQL_ROUTINE_HEAD_RE = re.compile(
     r"^\s*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION)\s+"
-    r"((?:\[?[^\s.\[\](;]+\]?\s*\.\s*)*\[?[^\s.\[\](;]+\]?)",
+    r"((?:(?:\[[^\]]+\]|[^\s.\[\](;]+)\s*\.\s*)*(?:\[[^\]]+\]|[^\s.\[\](;]+))",
     re.IGNORECASE,
 )
 
@@ -481,7 +481,13 @@ def _split_tsql_batches(text: str) -> list[tuple[str, int, int]]:
     first_line = 1
     last_content_line = 1
     state, block_depth = "normal", 0
-    for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+    # Split only on \n: splitlines also breaks on \f, U+2028 etc.,
+    # which would drift batch line numbers from the file's real lines.
+    raw_lines = text.split("\n")
+    for lineno, raw in enumerate(raw_lines, start=1):
+        if lineno == len(raw_lines) and not raw:
+            break  # trailing newline: no extra line
+        line = raw + "\n" if lineno < len(raw_lines) else raw
         if state == "normal" and _TSQL_GO_RE.match(line.rstrip("\r\n")):
             if lines:
                 batches.append(("".join(lines), first_line, last_content_line))

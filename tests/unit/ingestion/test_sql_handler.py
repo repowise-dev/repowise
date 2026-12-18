@@ -230,6 +230,26 @@ class TestTsqlGoBatches:
         assert [s.end_line for s in parsed.symbols] == [3, 5, 8]
 
 
+    def test_unicode_line_break_does_not_drift_batch_lines(self, tmp_path: Path) -> None:
+        # Form feed / U+2028 are not file lines; a CREATE after one must
+        # keep its real line number.
+        source = (
+            "-- pasted\u2028text\n"  # 1
+            "GO\n"  # 2
+            "CREATE TABLE t (x int)\n"  # 3
+        )
+        parsed = _tsql_symbols(source, tmp_path)
+        assert [(s.name, s.start_line) for s in parsed.symbols] == [("t", 3)]
+
+    def test_bracketed_routine_name_with_space(self, tmp_path: Path) -> None:
+        parsed = _tsql_symbols(
+            "ALTER PROCEDURE [dbo].[Get Orders] AS BEGIN SELECT 1 END\nGO\n", tmp_path
+        )
+        assert [(s.name, s.qualified_name) for s in parsed.symbols] == [
+            ("Get Orders", "dbo.Get Orders")
+        ]
+
+
 class TestDbtModelsThroughHandler:
     def test_jinja_model_keeps_imports_and_never_crashes(self) -> None:
         source = (
