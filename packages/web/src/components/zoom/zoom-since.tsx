@@ -12,10 +12,11 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { parseAsBoolean, parseAsString, useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
 import { formatDate } from "@repowise-dev/ui/lib/format";
-import type { ZoomMap } from "@repowise-dev/ui/zoom";
+import type { ZoomMap, ZoomNode } from "@repowise-dev/ui/zoom";
 import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { defaultWindow, readVisitMarker } from "@/lib/since-marker";
@@ -34,6 +35,12 @@ export function isWindowKind(value: string | null | undefined): value is Briefin
 }
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+
+/** The window a page opens on: the link's, unless it asks for `since` with no marker. */
+export function openingWindow(asked: BriefingWindowKind | null, marker: string | null): BriefingWindowKind {
+  if (asked && (asked !== "since" || marker)) return asked;
+  return defaultWindow(marker);
+}
 
 export interface ZoomSince {
   marker: string | null;
@@ -61,7 +68,7 @@ export function useZoomSince(
     if (!on || marker !== undefined) return;
     const stored = readVisitMarker(repoId);
     setMarker(stored);
-    setKind(initialKind && (initialKind !== "since" || stored) ? initialKind : defaultWindow(stored));
+    setKind(openingWindow(initialKind, stored));
   }, [on, repoId, marker, initialKind]);
 
   const { briefing, notFound } = useChangeBriefing(
@@ -193,13 +200,14 @@ export function ZoomSinceSection({
   component,
 }: {
   repoId: string;
-  briefing: ChangeBriefingResponse;
-  component: string;
+  briefing: ChangeBriefingResponse | undefined;
+  /** The selected card's component; none renders nothing. */
+  component: string | undefined;
 }) {
   const t = useTranslations("zoom.since");
   const o = useTranslations("overview.since");
-  const theme = briefing.themes.find((th) => th.component === component);
-  if (!theme) return null;
+  const theme = component ? briefing?.themes.find((th) => th.component === component) : undefined;
+  if (!briefing || !theme) return null;
   const rows = briefing.might_break.filter((row) => row.component === component);
   const capped = (briefing.might_break_total ?? 0) > briefing.might_break.length;
   return (
@@ -212,4 +220,48 @@ export function ZoomSinceSection({
       {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
     </section>
   );
+}
+
+/**
+ * The page's side of the mode: on/off, window and component from the URL (the
+ * Overview's component links set all three), the dimming the canvas gets (the
+ * lit cards while on, else the map key's container pick), the component of
+ * the selected card, and the named component's card opened once placed.
+ */
+export function useGraphSince({
+  repoId,
+  zoomMap,
+  selected,
+  containerIds,
+  open,
+}: {
+  repoId: string;
+  zoomMap: ZoomMap | undefined;
+  selected: ZoomNode | null;
+  containerIds: ReadonlySet<string> | null;
+  open: (cardId: string) => void;
+}) {
+  const [on, setOn] = useQueryState(
+    "since",
+    parseAsBoolean.withDefault(false).withOptions({ history: "replace", shallow: true }),
+  );
+  const [windowParam] = useQueryState("window", parseAsString);
+  const [componentParam, setComponentParam] = useQueryState(
+    "component",
+    parseAsString.withOptions({ history: "replace", shallow: true }),
+  );
+  const since = useZoomSince(repoId, zoomMap, on, isWindowKind(windowParam) ? windowParam : null);
+  const card = componentParam ? since.light?.cardOf.get(componentParam) : undefined;
+  useEffect(() => {
+    if (!card) return;
+    open(card);
+    void setComponentParam(null);
+  }, [card, open, setComponentParam]);
+  return {
+    on,
+    setOn: (next: boolean) => void setOn(next || null),
+    since,
+    highlightIds: on ? (since.light?.highlightIds ?? null) : containerIds,
+    component: on && selected ? since.light?.ownerOf.get(selected.id) : undefined,
+  };
 }

@@ -24,7 +24,7 @@
  */
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parseAsBoolean, parseAsString, useQueryState } from "nuqs";
+import { parseAsString, useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
 import { ScanSearch } from "lucide-react";
 import { PageFrame, PAGE_SHELL_TITLE } from "@repowise-dev/ui/shared/page-shell";
@@ -46,8 +46,7 @@ import { useZoomCanvasLabels } from "@/components/zoom/use-zoom-canvas-labels";
 import { ZOOM_SHEET_INSET_PX, ZoomSheet } from "@/components/zoom/zoom-sheet";
 import { useZoomC4, ZoomC4Provider } from "@/components/zoom/zoom-detail-c4";
 import {
-  isWindowKind,
-  useZoomSince,
+  useGraphSince,
   ZoomSincePanel,
   ZoomSinceSection,
   ZoomSinceToggle,
@@ -97,19 +96,6 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
   // Snapshot the initial URL focus once so later URL writes don't re-trigger a jump.
   const initialFocus = useRef(focusParam ?? undefined).current;
 
-  // "Since" mode: on from the URL (the Overview's component links), which also
-  // name the window and the component to open on arrival.
-  const [sinceOn, setSinceOn] = useQueryState(
-    "since",
-    parseAsBoolean.withDefault(false).withOptions({ history: "replace", shallow: true }),
-  );
-  const [windowParam] = useQueryState("window", parseAsString);
-  const [componentParam, setComponentParam] = useQueryState(
-    "component",
-    parseAsString.withOptions({ history: "replace", shallow: true }),
-  );
-  const since = useZoomSince(repoId, zoomMap, sinceOn, isWindowKind(windowParam) ? windowParam : null);
-
   const flyTo = useCallback((id: string) => {
     canvasRef.current?.flyTo(id);
   }, []);
@@ -149,18 +135,17 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
   // The toggle only means something when a test layer was set aside.
   const hasTestLayer = useMemo(() => (zoomMap ? testLayerIds(zoomMap).size > 0 : false), [zoomMap]);
   const { c4, containers, highlightIds: containerIds, hasExternals } = useZoomC4(zoomMap, container);
-  // One dimming at a time: the since mode's lit cards, else a picked container.
-  const highlightIds = sinceOn ? (since.light?.highlightIds ?? null) : containerIds;
-  const sinceComponent = sinceOn && selected ? since.light?.ownerOf.get(selected.id) : undefined;
-
-  // A link that named a component opens on its card once the map has placed it.
-  useEffect(() => {
-    const card = componentParam ? since.light?.cardOf.get(componentParam) : undefined;
-    if (!card) return;
-    select(card);
-    flyTo(card);
-    void setComponentParam(null);
-  }, [componentParam, since.light, select, flyTo, setComponentParam]);
+  const openCard = useCallback(
+    (id: string) => {
+      // Select first: the sheet it opens is what the fly frames beside.
+      select(id);
+      flyTo(id);
+    },
+    [select, flyTo],
+  );
+  // "Since" mode: what changed lit on the map, every other card faint.
+  const sinceMode = useGraphSince({ repoId, zoomMap, selected, containerIds, open: openCard });
+  const { since } = sinceMode;
   const canvasLabels = useZoomCanvasLabels();
   const showStats = process.env.NODE_ENV === "development";
   const ready = zoomMap && !isLoading;
@@ -183,14 +168,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
         {/* Holds the search box's place while the map loads, so the header does not shift. */}
         {isLoading && <Skeleton aria-hidden className="h-[26px] w-60" />}
         {ready && (
-          <ZoomSearch
-            map={zoomMap}
-            onPick={(id) => {
-              // Select first: the sheet it opens is what the fly frames beside.
-              select(id);
-              flyTo(id);
-            }}
-          />
+          <ZoomSearch map={zoomMap} onPick={openCard} />
         )}
         {ready && hasTestLayer && (
           <label className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
@@ -203,7 +181,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             {t("showTestLinks")}
           </label>
         )}
-        {ready && <ZoomSinceToggle on={sinceOn} onChange={(on) => void setSinceOn(on || null)} since={since} />}
+        {ready && <ZoomSinceToggle on={sinceMode.on} onChange={sinceMode.setOn} since={since} />}
         {/* The export has its own endpoint and does not need the zoom map, but
             a map that failed to load is the cheapest signal that this repo has
             nothing indexed to export either. */}
@@ -225,7 +203,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             onFocusChange={onFocusChange}
             showStats={showStats}
             relationVerbs={relationVerbs}
-            highlightIds={highlightIds}
+            highlightIds={sinceMode.highlightIds}
             showTestLinks={showTestLinks}
             relationsByNode={relationsByNode}
             selectionInsetRight={ZOOM_SHEET_INSET_PX}
@@ -255,15 +233,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             />
             <ZoomHint />
           </ZoomControls>
-          {sinceOn && !selected && (
-            <ZoomSincePanel
-              since={since}
-              onPick={(id) => {
-                select(id);
-                flyTo(id);
-              }}
-            />
-          )}
+          {sinceMode.on && !selected && <ZoomSincePanel since={since} onPick={openCard} />}
           {selected && (
             <ZoomSheet onClose={closeSheet}>
               <ZoomC4Provider value={c4}>
@@ -274,11 +244,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
                   relationVerbs={relationVerbs}
                   onClose={closeSheet}
                   onZoom={flyTo}
-                  extra={
-                    sinceComponent && since.briefing ? (
-                      <ZoomSinceSection repoId={repoId} briefing={since.briefing} component={sinceComponent} />
-                    ) : undefined
-                  }
+                  extra={<ZoomSinceSection repoId={repoId} briefing={since.briefing} component={sinceMode.component} />}
                 />
               </ZoomC4Provider>
             </ZoomSheet>

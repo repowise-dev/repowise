@@ -75,8 +75,8 @@ function keepTopmost(cardOf: Map<string, string>, component: string, node: ZoomN
   if (!current || node.level < (byId.get(current)?.level ?? Infinity)) cardOf.set(component, node.id);
 }
 
-export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]): SinceLight {
-  const byId = new Map(nodes.map((n) => [n.id, n] as const));
+/** Lit cards by the deepest touched root containing them; the components they light. */
+function litByRoot(nodes: readonly ZoomNode[], ranked: readonly Ranked[], byId: Map<string, ZoomNode>) {
   // Repo-wide components own nothing here, or they would claim every card.
   const roots = ranked
     .filter((r) => normalizeRoot(r.root))
@@ -90,6 +90,16 @@ export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]
     ownerOf.set(n.id, r.component);
     keepTopmost(cardOf, r.component, n, byId);
   }
+  return { ownerOf, cardOf };
+}
+
+/** Highlighted components no card lies inside: their containing folder, else listed as unplaced. */
+function placeRest(
+  nodes: readonly ZoomNode[],
+  ranked: readonly Ranked[],
+  ownerOf: Map<string, string>,
+  cardOf: Map<string, string>,
+): string[] {
   const unplaced: string[] = [];
   for (const r of ranked) {
     if (!r.highlight || cardOf.has(r.component)) continue;
@@ -103,6 +113,13 @@ export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]
     if (!ownerOf.has(folder.id)) ownerOf.set(folder.id, r.component);
     cardOf.set(r.component, folder.id);
   }
+  return unplaced;
+}
+
+export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]): SinceLight {
+  const byId = new Map(nodes.map((n) => [n.id, n] as const));
+  const { ownerOf, cardOf } = litByRoot(nodes, ranked, byId);
+  const unplaced = placeRest(nodes, ranked, ownerOf, cardOf);
   if (ownerOf.size === 0) return { highlightIds: null, ownerOf, cardOf, unplaced };
   const highlightIds = new Set(ownerOf.keys());
   addAncestors(ownerOf.keys(), byId, highlightIds);
