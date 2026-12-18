@@ -24,6 +24,7 @@ from ..models import (
     _now_utc,
 )
 from ._shared import _BATCH_SIZE, _parse_dt
+from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
 # Page CRUD (with versioning)
@@ -946,6 +947,9 @@ def _filter_page_listing(q: Any, repository_id: str, listing: PageListing) -> An
     q = q.where(Page.repository_id == repository_id)
     if listing.page_type is not None:
         q = q.where(Page.page_type == listing.page_type)
+    else:
+        # Section rows exist for search; the Docs tree and listings never show them.
+        q = q.where(Page.page_type != SEARCH_ONLY_PAGE_TYPE)
     if not listing.include_tombstones:
         q = q.where(Page.freshness_status != "tombstone")
     if listing.has_prose is not None:
