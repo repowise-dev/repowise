@@ -34,7 +34,16 @@ from repowise.core.analysis.decisions.policy import (
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.forges import detect_forge, get_forge
 
-from .adr import _ADR_STATUS_MAP, bullets, find_adr_files, read_front_matter, split_headings
+from .adr import (
+    _ADR_STATUS_MAP,
+    bullets,
+    find_adr_files,
+    is_decision_prose,
+    is_numbered_adr,
+    lead_block,
+    read_front_matter,
+    split_headings,
+)
 from .commit_mining import (
     _BATCH_MAX_TOKENS,
     _MAX_PR_BODIES,
@@ -145,6 +154,12 @@ _MAX_SIGNAL_COMMITS = 20
 _MARKERS_PER_CALL = 5
 
 
+# "ADR-0007: " or "ADR 0004：" before an ADR's title.
+_ADR_TITLE_PREFIX_RE = re.compile(r"^ADR[-\s]*\d+[:：\s-]*", re.IGNORECASE)
+# The status word: "**Accepted**, 2026-09-02" -> "accepted", "已采用。" -> "已采用".
+_STATUS_WORD_RE = re.compile(r"[^\W\d_]+")
+
+
 def _adr_title(front_matter_title: str, body: str) -> str:
     """The ADR's title: front matter, else its first H1, less any ``ADR-0007:`` prefix."""
     title = front_matter_title
@@ -152,7 +167,7 @@ def _adr_title(front_matter_title: str, body: str) -> str:
         m = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
         if m:
             title = m.group(1).strip()
-    return re.sub(r"^ADR[-\s]*\d+[:\s-]*", "", title, flags=re.IGNORECASE).strip() or title
+    return _ADR_TITLE_PREFIX_RE.sub("", title).strip() or title
 
 
 def _first_section(sections: dict[str, str], *headings: str) -> str:
@@ -169,8 +184,8 @@ def _adr_status(declared: str) -> str:
     An undeclared status stays ``proposed``: a committed ADR is the one
     artifact allowed to accept its own decision, so a draft must not.
     """
-    status_key = declared.strip().lower().split()[0] if declared.strip() else ""
-    return _ADR_STATUS_MAP.get(status_key, "proposed")
+    m = _STATUS_WORD_RE.search(declared.lower())
+    return _ADR_STATUS_MAP.get(m.group() if m else "", "proposed")
 
 
 _TAG_KEYWORDS = {
@@ -546,16 +561,25 @@ class DecisionExtractor:
         """
         status, title, body = read_front_matter(content)
         sections = split_headings(body)
+        fields, lead = lead_block(body)
+        for key, value in fields.items():
+            if not sections.get(key):
+                sections[key] = value
         title = _adr_title(title, body)
+        status = status or sections.get("status", "")
 
         context = _first_section(sections, "context", "context and problem statement")
         decision_txt = _first_section(sections, "decision", "decision outcome")
         rationale = _first_section(sections, "rationale", "decision drivers")
 
-        # Require a Decision or Context section; anything less goes to the LLM
-        # fallback.
+        # No Decision or Context section: an ADR that states its decision as
+        # prose under the title. Only a file that declares a status, or an
+        # ADR-numbered one, counts, and only when the prose is not a list of
+        # links; anything less goes to the LLM fallback.
         if not (decision_txt or context):
-            return None
+            if not ((status or is_numbered_adr(rel_path)) and is_decision_prose(lead)):
+                return None
+            decision_txt = lead
 
         return ExtractedDecision(
             title=_truncate_title(title or rel_path, 200),
@@ -564,7 +588,7 @@ class DecisionExtractor:
             rationale=rationale.strip(),
             consequences=bullets(sections.get("consequences", "")),
             source="adr",
-            status=_adr_status(status or sections.get("status", "")),
+            status=_adr_status(status),
             confidence=0.90,
             evidence_file=rel_path,
             source_quote=(decision_txt or context).strip()[:500],
