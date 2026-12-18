@@ -2219,7 +2219,9 @@ def test_a_preserve_banner_under_resources_is_vendored() -> None:
 
 
 def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
-    select2 = "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    select2 = (
+        "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    )
     path = "src/pretix/static/select2/i18n/ar.js"
     assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
     own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
@@ -2237,6 +2239,8 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin(path, notice + "using System;") == "production"
     named = notice.replace("TGASharpLib", "Playnite")
     assert code_origin("source/Playnite/Playnite.cs", named, project="playnite") == "production"
+    sdk = notice.replace("TGASharpLib", "PlayniteSdk")
+    assert code_origin("source/Sdk/PlayniteSdk.cs", sdk, project="playnite") == "production"
     folder = notice.replace("TGASharpLib", "Parser")
     assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
     person = notice.replace("TGASharpLib", "Jane Doe")

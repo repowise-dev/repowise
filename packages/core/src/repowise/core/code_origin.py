@@ -975,9 +975,9 @@ def _third_party_header(
     versioned or preserved banner, both in comments, and the banner must not
     name *project* when the caller knows it. A repository's own
     ``Copyright (c) 2024 Acme`` header has no release banner, so it stays.
-    With *names_file*, the banner must be preserved (``/*!``) or a URL to the
+    With *names_file*, the banner must be preserved (``/*!``, ``/* @preserve``) or a URL to the
     file's own home page, and the comments must name the file's stem. With
-    *allow_homepage*, a preserved banner (``/*!``) or a home page URL naming
+    *allow_homepage*, a preserved banner (``/*!``, ``/* @preserve``) or a home page URL naming
     the file's stem satisfies the check without falling back to loose
     ``_BANNER_RE`` version strings.
     """
@@ -1812,11 +1812,13 @@ def _copied_library(name: str, dirs: list[str], header: str, project: str | None
 
 def _single_file_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
     """A file whose license notice names the file itself as the copyright holder.
-    A module named for its own folder or for the repository is the repository's."""
+    A module named for its own folder or for the repository (``PlayniteSdk.cs`` in
+    Playnite) is the repository's."""
     stem = squash(PurePosixPath(name).stem)
     if not (header and project) or len(stem) < _MIN_SELF_NAME:
         return False
-    if stem in squash(project) or stem in {squash(d) for d in dirs}:
+    own = squash(project)
+    if stem in own or own in stem or stem in {squash(d) for d in dirs}:
         return False
     return licenses_itself(stem, header)
 

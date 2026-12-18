@@ -545,10 +545,10 @@ decided with the performance queue's in `analysis/health/queue/`:
   or under `resources/` that opens with another project's license line and banner. The
   banner is a comment a minifier keeps (`/*!`, `/* @preserve`), the library's home page,
   or, in an asset folder, its release (`Leaflet 1.6.0`). A link to a license file
-  (`.../LICENSE.md`) counts as the license line. A single file whose license text names the
-  file itself as the copyright holder (`Copyright (c) 2017 TGASharpLib` in
-  `TGASharpLib.cs`) is a copied library too, unless it is named for its folder or the
-  repository.
+  (`.../LICENSE.md`) counts as the license line. A single file whose copyright line names
+  the file itself as the holder above a license text such as MIT's (`Copyright (c) 2017
+  TGASharpLib` in `TGASharpLib.cs`) is a copied library too, unless it is named for its
+  folder or the repository.
 - Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
   includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
   scripts (`.apex`).
