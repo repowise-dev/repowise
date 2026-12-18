@@ -1,4 +1,4 @@
-"""Measure whether seven document questions return their expected files.
+"""Measure whether document questions return their expected files.
 
     uv run python scripts/eval_doc_retrieval.py --repo .
 
@@ -8,7 +8,8 @@ could incur charges, so this baseline only runs with mock. No score gates CI.
 
 The live document scan sees scripts/ and untracked notes. For ordinary terms
 it requires every matching file to be a document. This script itself contains
-"founders", so MAINTAINERS.md can disappear and get_answer can score 0/7.
+"founders", so MAINTAINERS.md can disappear from get_answer, and the other
+questions' words do the same to their documents.
 Excluding this script from scoring removes literal self-hits (e.g. p4-fusion)
 but cannot undo its effect on retrieval. Keep the questions fixed across runs.
 
@@ -41,6 +42,20 @@ CASES = [
     ("p4-fusion", "docs/start/PERFORCE.md"),
     ("Which paths do the co-founders review?", "MAINTAINERS.md"),
     ("What does the roadmap say about deepening languages?", "ROADMAP.md"),
+    # Read off the docs by hand: each document answers its question on its own.
+    ("How do I opt out of telemetry?", "docs/reference/TELEMETRY.md"),
+    ("How do I report a security vulnerability?", ".github/SECURITY.md"),
+    ("keep the index fresh with a GitLab webhook", "docs/scale/AUTO_SYNC.md"),
+    ("How do I set up the project MCP server for Codex?", "docs/agent/CODEX.md"),
+    ("What makes a file a bug magnet?", "docs/layers/BUG_HISTORY.md"),
+    ("What changes when I upgrade to 0.64.0?", "docs/reference/UPGRADING.md"),
+    ("How do I index a large monorepo with its full history?", "docs/scale/LARGE_MONOREPOS.md"),
+    ("How do I run the MCP server image in Docker?", "docker/README.md"),
+    ("export the architecture as Structurizr DSL", "docs/architecture/structurizr-export.md"),
+    ("How do I silence a documentation drift finding I mean to keep?", "docs/layers/DOC_DRIFT.md"),
+    ("When is a module a knowledge silo?", "docs/layers/OWNERSHIP.md"),
+    ("run the repowise quality gates in an Azure DevOps pipeline", "docs/start/CI.md"),
+    ("How does distill shrink noisy command output for my agent?", "docs/agent/DISTILL.md"),
 ]
 ARMS = ("get_answer", "search_codebase", 'search_codebase(kind="doc", limit=8)')
 SCRIPT = "scripts/eval_doc_retrieval.py"
