@@ -280,12 +280,13 @@ def _warmup_cpp(ctx: ResolverContext) -> None:
     A second pass scans each translation unit for *registration-macro*
     markers — ``PYBIND11_MODULE``, ``REGISTER_OP``,
     ``RCLCPP_COMPONENTS_REGISTER_NODE``, ``BOOST_CLASS_EXPORT``,
-    ``LLVMFuzzerTestOneInput``, ``Q_OBJECT``, ``__attribute__((constructor))``,
+    ``IMPLEMENT_MODULE`` (and its game variants), ``LLVMFuzzerTestOneInput``,
+    ``Q_OBJECT``, ``__attribute__((constructor))``,
     ``[[gnu::retain]]`` / ``[[gnu::used]]`` and the like — and stamps
     ``is_reachability_root=True`` on the file node. These macros wire the file
-    into a runtime registry at static-init time, so a static call edge
-    will never exist; without this rescue, every such TU reads as
-    ``unreachable_file``.
+    into a runtime registry, or define the process entry point, at
+    static-init time, so a static call edge will never exist; without this
+    rescue, every such TU reads as ``unreachable_file``.
     """
     from .resolvers.cpp_workspace import get_or_build_cpp_index
 
@@ -307,13 +308,17 @@ def _warmup_cpp(ctx: ResolverContext) -> None:
 
 
 # Tokens whose presence means the surrounding TU wires itself into a
-# runtime registry at static-init time. Every match marks the file node
-# as an entry point so the dead-code analyzer treats it as live.
+# runtime registry, or defines the process entry point, at static-init
+# time. Every match marks the file node as an entry point so the dead-code
+# analyzer treats it as live.
 _CPP_ENTRY_MARKERS = (
     "PYBIND11_MODULE",
     "PYBIND11_EMBEDDED_MODULE",
     "BOOST_PYTHON_MODULE",
     "NAPI_MODULE",
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
     "REGISTER_OP",
     "REGISTER_KERNEL_BUILDER",
     "BOOST_CLASS_EXPORT",
