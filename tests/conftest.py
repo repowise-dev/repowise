@@ -173,6 +173,14 @@ def _no_declared_claude_plugin(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _not_run_from_a_worktree(monkeypatch):
+    """Registration tests read the same whether pytest runs from a worktree's venv or not."""
+    from repowise.cli.editor_integrations import claude_config
+
+    monkeypatch.setattr(claude_config, "running_from_worktree", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_local_ollama_probe(monkeypatch):
     """No test reaches an Ollama on this machine: the probe answers "not running".
 
