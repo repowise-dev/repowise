@@ -137,3 +137,12 @@ def test_one_added_file_does_not_outrank_the_work_users_will_notice():
     ]
     ranked = rk.rank_components(changes, owner)
     assert ranked[0].name == "cli"
+
+
+def test_production_code_no_component_covers_still_ranks():
+    files = [{"path": "db.go", "added": 900, "deleted": 100}, {"path": "cmd/x/main.go", "added": 5}]
+    origins = {"db.go": "production", "cmd/x/main.go": "production"}
+    lines = rk.production_lines(files, origins, {"cmd/x/main.go": "x"})
+    assert lines == {rk.OUTSIDE: 1000, "x": 5}
+    ranked = rk.rank_components([_change("pr-1", lines)], {})
+    assert ranked[0].name == rk.OUTSIDE

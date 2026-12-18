@@ -37,6 +37,7 @@ from typing import Any
 import structlog
 
 from repowise.core.changes.ranking import (
+    OUTSIDE,
     RankedComponent,
     WindowFacts,
     fill_shapes,
@@ -200,7 +201,11 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
         for row in getattr(ch.shape, fact, None) or []:
             where = row.get("path") or row.get("manifest") or ""
             out.append(
-                {"change_id": ch.change_id, "component": facts.component_of.get(where), **row}
+                {
+                    "change_id": ch.change_id,
+                    "component": facts.component_of.get(where, OUTSIDE),
+                    **row,
+                }
             )
     return out
 

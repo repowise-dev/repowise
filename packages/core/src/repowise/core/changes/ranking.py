@@ -53,6 +53,10 @@ HIGHLIGHT_MAX = 7
 #: Weight of each signal's rank in a component's score; they sum to 1.
 WEIGHTS = {"lines": 0.5, "structure": 0.15, "breaking": 0.2, "visible": 0.15}
 
+#: Where production code no component covers is counted (a Go repository's
+#: root package, say), so the busiest code never drops out of the ranking.
+OUTSIDE = "(outside components)"
+
 #: Headline prefixes a summary uses for a change nobody using the product sees.
 QUIET_PREFIXES = ("Docs:", "Tests:", "Internal:")
 
@@ -121,15 +125,14 @@ def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[t
     """``(component, signal)`` for each structure fact of *shape*; a link counts
     for both of its ends."""
     added = (r["path"] for r in shape.files if r["status"] == "added")
-    yield from ((c, "files_added") for p in added if (c := component_of.get(p)))
+    yield from ((component_of.get(p, OUTSIDE), "files_added") for p in added)
     for row in shape.links or ():
         # Each end as the catalog names it now; the kept name when it no longer resolves.
         yield component_of.get(row["from"], row["from_component"]), "links"
         yield component_of.get(row["to"], row["to_component"]), "links"
     for fact, signal, key in _PLACED_FACTS:
         for row in getattr(shape, fact) or ():
-            if c := component_of.get(row.get(key) or ""):
-                yield c, signal
+            yield component_of.get(row.get(key) or "", OUTSIDE), signal
 
 
 def _signals(
@@ -224,7 +227,8 @@ def production_lines(
     out: dict[str, int] = defaultdict(int)
     for f in files:
         path = f["path"]
-        if origins.get(path) == "production" and (comp := component_of.get(path)):
+        if origins.get(path) == "production":
+            comp = component_of.get(path, OUTSIDE)
             out[comp] += int(f.get("added") or 0) + int(f.get("deleted") or 0)
     return dict(out)
 
@@ -430,6 +434,7 @@ def _shape_paths(shape: Shape) -> Iterable[str]:
 
 __all__ = [
     "HIGHLIGHT_MAX",
+    "OUTSIDE",
     "STRUCTURE_CHANGES",
     "ChangeFacts",
     "Coverage",
