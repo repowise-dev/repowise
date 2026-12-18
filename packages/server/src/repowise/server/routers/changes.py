@@ -27,6 +27,7 @@ from repowise.core.changes.collect import (
 )
 from repowise.core.changes.evidence import ChangeEvidence, item_line
 from repowise.core.changes.record import change_record
+from repowise.core.changes.summary import start_if_missing, summaries_for
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.issue_links import record_linked_issues
 from repowise.core.persistence.database import get_session
@@ -120,9 +121,12 @@ async def list_changes(
     else:
         rows, total = await crud.list_changes(session, repo_id, where, limit=limit, offset=offset)
     health = await change_health(session, repo_id, [_inputs(r) for r in rows], stamp)
+    summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
+    await _summarise_missing(session, repo_id)
     items = []
     for r in rows:
-        item = summary_from_record(change_record(r, attribution=attribution))
+        record = change_record(r, attribution=attribution, summary=summaries.get(r.head_sha))
+        item = summary_from_record(record)
         item.health = rollup_response(health[r.change_id].rollup)
         item.touches_hotspot = health[r.change_id].touches_hotspot
         if evidence:
@@ -141,6 +145,13 @@ async def list_changes(
         attribution=attribution,
         checklists_built=checklists,
     )
+
+
+async def _summarise_missing(session: AsyncSession, repo_id: str) -> None:
+    """Start the background summaries an ``init`` left to its first reader."""
+    repo = await crud.get_repository(session, repo_id)
+    if repo is not None:
+        await start_if_missing(session, repo_id, repo.local_path)
 
 
 def _change_filter(params: HistoryParams, **narrow: str | None) -> crud.ChangeFilter:
@@ -194,7 +205,11 @@ async def get_change(
     row = await crud.get_change(session, repo_id, change_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Change not found")
-    record = change_record(row, attribution=attribution)
+    summary = (await summaries_for(session, repo_id, [row.head_sha])).get(row.head_sha)
+    if summary is None:
+        await _summarise_missing(session, repo_id)
+    record = change_record(row, attribution=attribution, summary=summary)
+    record["headline"] = (summary or {}).get("headline")
     record["metadata"]["linked_issues"] = await record_linked_issues(session, repo_id, record)
     record["health"], record["touches_hotspot"] = await change_detail_health(
         session, repo_id, _inputs(row), await current_stamp(session, repo_id)

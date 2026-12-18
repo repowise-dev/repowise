@@ -440,15 +440,6 @@ def _cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
     return (input_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000
 
 
-def _reasoning(provider: Any) -> str:
-    """Low effort where the model offers it: the job is short prose, not thinking."""
-    try:
-        modes = provider.supported_reasoning_modes()
-    except Exception:
-        return "auto"
-    return "low" if "low" in modes else "auto"
-
-
 # ---------------------------------------------------------------------------
 # The call
 # ---------------------------------------------------------------------------
@@ -456,6 +447,8 @@ def _reasoning(provider: Any) -> str:
 
 async def _call(provider: Any, model: str | None, repo_root: Any, sent: dict[str, Any]) -> Any:
     """The one ``generate`` call, its spend recorded under :data:`OPERATION`."""
+    from repowise.core.providers.llm.base import light_reasoning
+
     runner = _provider_for(provider, model, repo_root)
     tracker = getattr(runner, "_cost_tracker", None)
     scope = (
@@ -469,7 +462,7 @@ async def _call(provider: Any, model: str | None, repo_root: Any, sent: dict[str
             json.dumps(sent, ensure_ascii=False),
             max_tokens=MAX_TOKENS,
             temperature=0.2,
-            reasoning=_reasoning(runner),
+            reasoning=light_reasoning(runner),
         )
 
 

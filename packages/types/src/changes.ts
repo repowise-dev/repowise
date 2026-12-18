@@ -25,6 +25,7 @@ export type {
   ChangeIdentity,
   ChangeListItem,
   ChangeListResponse,
+  ChangeNarrative,
   ChangeProvenance,
   ChangeRecord,
   EvidenceItem,

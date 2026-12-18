@@ -368,6 +368,13 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
     assert not describes_section("Two import cycles tie modules together.")
 
 
+def test_a_functions_importers_are_its_files() -> None:
+    """No file imports a function on its own: the count reads as its file's."""
+    text = item_text(_item("health", "finding", "src/big.py"))
+    assert "its file is imported by 75 files" in text
+    assert "import it" not in text
+
+
 def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     text = item_text(_item("health", "lowest_health_file", "src/big.py"))
     assert "`repowise health --file src/big.py`" in text

@@ -1023,6 +1023,11 @@ async def _write(ctx: IncrementalPersist) -> None:
             await refresh_commit_health_after_update(
                 sf, ctx.repo_id, str(ctx.repo_path), background=True
             )
+        # The new changes' summaries, written by a detached process once this
+        # run releases its locks; nothing when no model is configured.
+        from repowise.core.changes.summary import start_after_update
+
+        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
 
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 

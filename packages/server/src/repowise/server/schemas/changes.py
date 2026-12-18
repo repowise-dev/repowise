@@ -62,6 +62,16 @@ class ChangeCategoryBasis(BaseModel):
     value: str | None = None
 
 
+class ChangeNarrative(BaseModel):
+    """A change in plain words, written by the repository's configured model."""
+
+    headline: str
+    before_after: str | None = None
+    mechanism: str | None = None
+    architecture: str | None = None
+    watch: str | None = None
+
+
 class ChangeSummary(BaseModel):
     schema_version: int
     id: str
@@ -85,6 +95,9 @@ class ChangeSummary(BaseModel):
     health: HealthRollupResponse | None = None
     #: Files the change touched that are hotspots now.
     touches_hotspot: int = 0
+    #: The model-written headline; null without a configured model or before
+    #: the change has been summarised.
+    headline: str | None = None
 
 
 class EvidenceLine(BaseModel):
@@ -138,6 +151,9 @@ class ChangeRecord(ChangeSummary):
     commits: list[str]
     files: list[ChangeFile]
     metadata: ChangeForgeMetadata
+    #: The change in plain words; null without a configured model or before
+    #: the change has been summarised.
+    summary: ChangeNarrative | None = None
     # Present only when the request asked for it (``?evidence=true``).
     evidence: ChangeEvidence | None = None
     # True when the checklist is still being built; ask again shortly.
@@ -195,6 +211,7 @@ def summary_from_record(record: dict) -> ChangeListItem:
     return ChangeListItem(
         **{k: v for k, v in record.items() if k in ChangeSummary.model_fields},
         commit_count=len(record["commits"]),
+        headline=(record.get("summary") or {}).get("headline"),
     )
 
 
