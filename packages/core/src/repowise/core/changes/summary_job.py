@@ -100,7 +100,10 @@ async def _run(repo_path: Path, repo_id: str) -> int:
     engine = create_engine(resolve_db_url(repo_path))
     try:
         factory = create_session_factory(engine)
-        tracker = CostTracker(session_factory=factory, repo_id=repo_id, buffered=True)
+        # Unbuffered: each call's cost row lands with it, so a run cut off at its
+        # cap or by an error still records what it spent. A busy store drops the
+        # row rather than waiting (CostTracker._persist).
+        tracker = CostTracker(session_factory=factory, repo_id=repo_id)
         provider = build_provider(repo_path, tracker)
         if provider is None:
             return 0

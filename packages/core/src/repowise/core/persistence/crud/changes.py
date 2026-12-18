@@ -583,6 +583,7 @@ async def changes_without_summary(
         .where(Change.repository_id == repository_id)
         .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
         .limit(newest)
+        .correlate(None)  # its own FROM, never the outer query's
     )
     rows = await session.execute(
         select(Change)

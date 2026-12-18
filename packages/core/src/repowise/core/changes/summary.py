@@ -300,9 +300,6 @@ async def summarize_pending(
     scope = tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext()
     with scope:
         done = await asyncio.gather(*(one(row, text) for row, text in work))
-    if tracker is not None:
-        await _until_quiet(stop)
-        await tracker.flush()  # buffered: cost rows land once, outside any index
     return sum(done)
 
 
