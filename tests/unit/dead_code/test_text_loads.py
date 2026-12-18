@@ -35,7 +35,9 @@ def _dead(root: Path, files: dict[str, str]) -> set[str]:
         repo_root=root,
         unindexed_source_files=traverser.stats.unindexed_source_files(),
     ).analyze({"min_confidence": 0.0})
-    return {f"{f.file_path}::{f.symbol_name}" if f.symbol_name else f.file_path for f in report.findings}
+    return {
+        f"{f.file_path}::{f.symbol_name}" if f.symbol_name else f.file_path for f in report.findings
+    }
 
 
 @pytest.mark.parametrize(
@@ -214,3 +216,44 @@ def test_an_opener_nothing_closes_hides_nothing_after_it() -> None:
     page = b'<p>@* draft</p>\n<script src="/js/site.js"></script>\n'
     assert page_loads(page).paths == {"/js/site.js"}
     assert page_loads(b'@* a *@<script src="/js/a.js"></script>').paths == {"/js/a.js"}
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        '<h:outputScript name="js/progress.js" />',
+        '<h:outputScript library="js" name="progress.js" target="head"/>',
+        "<link href=\"#{resource['js:progress.js']}\"/>",
+        '<o:deferredScript library="js" name="progress.js" rendered="#{a > b}"/>',
+    ],
+)
+def test_a_faces_page_loads_a_script_from_its_resources(tmp_path: Path, written: str) -> None:
+    script = "src/main/webapp/resources/js/progress.js"
+    page = "src/main/webapp/admin/about.xhtml"
+    dead = _dead(tmp_path, {page: f"<ui:composition>{written}</ui:composition>", script: _SCRIPT})
+    assert script not in dead
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        '<h:outputScript library="vendor" name="progress.js"/>',
+        '<ui:param name="progress.js" value="x"/>',
+        '<h:outputScript library="#{skin.library}" name="progress.js"/>',
+    ],
+)
+def test_another_library_or_a_parameter_loads_nothing(tmp_path: Path, written: str) -> None:
+    script = "src/main/webapp/resources/progress.js"
+    page = "src/main/webapp/admin/about.xhtml"
+    assert script in _dead(tmp_path, {page: written, script: _SCRIPT})
+
+
+def test_a_faces_script_without_a_library_sits_in_resources(tmp_path: Path) -> None:
+    script = "src/main/resources/META-INF/resources/progress.js"
+    page = "src/main/webapp/admin/about.xhtml"
+    written = '<h:outputScript name="progress.js"/>'
+    assert script not in _dead(tmp_path, {page: written, script: _SCRIPT})
+
+
+def test_a_faces_tag_is_read_in_linear_time() -> None:
+    assert page_loads(b'<h:outputScript name="' * 20_000).paths == set()

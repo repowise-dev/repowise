@@ -89,10 +89,12 @@ async def load_baseline(
     session: Any, repository_id: str, repo_root: Path | None
 ) -> FirstLookReport | None:
     """The stored report: the checkout's file, else the index row."""
+    from .context import repository_scope
     from .store import load_report, read_report_file
 
-    stored = read_report_file(repo_root) if repo_root is not None else None
-    return stored or await load_report(session, repository_id)
+    name = await repository_scope(session, repository_id, repo_root)
+    stored = read_report_file(repo_root, name) if repo_root is not None else None
+    return stored or await load_report(session, repository_id, repository=name)
 
 
 def _with_items(current: FirstLookReport, carried: list[Item]) -> FirstLookReport:

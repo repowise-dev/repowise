@@ -317,7 +317,8 @@ def _rescan_adrs(
 ) -> None:
     """Re-read the ADRs this update added or changed; init is the only other ADR pass.
 
-    Ceiling: a deleted ADR leaves its record in place.
+    A deleted or renamed ADR is the lifecycle pass's: ``apply_adr_presence``
+    judges every ADR record against HEAD on each init and update.
     """
     try:
         from repowise.core.analysis.decision_extractor import DecisionExtractor

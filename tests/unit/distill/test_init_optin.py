@@ -9,10 +9,17 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from repowise.cli import _stdio
 from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 from repowise.cli.commands.init_cmd._interactive import offer_distill_rewrite_hook
 from repowise.cli.editor_integrations import claude_config
 from repowise.cli.helpers import HOOK_REPLACEMENT_SURFACES
+
+
+@pytest.fixture(autouse=True)
+def _faked_tty_is_a_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stdin whose ``isatty()`` is faked true counts as a console on every OS."""
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: True)
 
 
 @pytest.fixture
@@ -93,6 +100,20 @@ class TestOfferDistillRewriteHook:
         assert not (repo / ".repowise" / "config.yaml").exists()
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
         assert "--distill-hook" in printed and "repowise hook rewrite install" in printed
+
+    def test_no_flag_and_windows_nul_stdin_installs_nothing(
+        self, settings_path, repo, monkeypatch
+    ) -> None:
+        """``< NUL`` passes ``isatty()`` on Windows, but no one is there to answer."""
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+        monkeypatch.setattr(ClaudeCodeAdapter, "detect", lambda self: True)
+        console = MagicMock()
+        offer_distill_rewrite_hook(console, [repo], flag=None)
+        assert not settings_path.exists()
+        printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
+        assert "--distill-hook" in printed
 
     def test_no_flag_without_claude_code_does_nothing(self, settings_path, repo, monkeypatch) -> None:
         monkeypatch.setattr(sys.stdin, "isatty", lambda: False)

@@ -517,6 +517,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `answer_basis` | Strongest lane: `decision`, `episode`, `rationale`, `archaeology`, `documentation`, `candidate`. Only `decision` rules |
 | `authority` | Per row: `accepted` or `candidate` |
 | `currency` | Accepted rows: `active`, `needs_review` (files moved, still binds), `uncheckable`, `superseded`, `dismissed`. Candidates: `review_state: "open"` |
+| `rule_changed` | Only on an accepted row whose rule no longer matches the code: what went away, or which names it states no code or test file holds. Replaces `still_true` on that row |
 | `alignment` | Path mode: `governing_count`, `active_count`, `deprecated_count`, `uncheckable_count`, `candidate_count`, and `score` |
 | `git_archaeology` | No decision governs the path. `git_log` keeps its 5 newest rows |
 | `provenance`, `evidence_refs` | Evidence refs. Matching ids mean shared evidence, not corroboration |

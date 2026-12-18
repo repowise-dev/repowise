@@ -294,6 +294,7 @@ _TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
     ".tag",
     ".twig",
     ".vm",
+    ".xhtml",  # Jakarta Faces (Facelets) pages
 }
 
 # ---------------------------------------------------------------------------

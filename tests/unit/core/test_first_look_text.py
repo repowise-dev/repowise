@@ -401,3 +401,13 @@ def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() ->
     # own section's prompt was asked for.
     assert owner.id not in prompt
     assert owner.id in render_report_prompt(report, standing=True)
+
+
+def test_bus_factor_wording_says_what_the_figure_measures() -> None:
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([owner], {"ownership": {"components": 4}})
+    intro = template_prose(report)["sections"]["ownership"]
+    # Bus factor 1: one primary owner holds over half the owned files, not all of them.
+    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half the owned")
+    assert "rests on one person" not in intro and "rest on one person" not in intro
+    assert item_text(owner).startswith("In 1 of 4 components, one person is the primary owner")

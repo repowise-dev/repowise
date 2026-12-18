@@ -15,6 +15,7 @@ caller's question.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 #: Page markup with a language spec. The templates no grammar reads
@@ -43,6 +44,18 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
 _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
+#: A Jakarta Faces resource, served from ``resources/[<library>/]<name>``:
+#: ``<h:outputScript library="js" name="app.js"/>`` and ``#{resource['js:app.js']}``.
+#: A component that names a resource so (OmniFaces' ``<o:deferredScript>``)
+#: counts too. Without a ``library``, only a ``...Script`` tag's ``name`` is a
+#: resource: ``<ui:param name="x.js">`` names a parameter.
+#: XML allows no ``<`` in a tag, so each attempt stops at the next one.
+_FACES_TAG_RE = re.compile(rb"""<[\w-]+:(\w+)\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
+_FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
+_LITERAL_RESOURCE_RE = re.compile(rb"[\w./-]*")
+_FACES_RESOURCE_EL_RE = re.compile(
+    rb"""#\{\s*resource\s*\[\s*['"](?:([\w.-]+):)?([\w./-]+)['"]\s*\]\s*\}"""
+)
 #: A fully qualified class name standing alone in a config value
 #: (``<bean class="org.acme.Chat"/>``, ``<filter-class>``, ``x=org.acme.Y``).
 _CLASS_NAME_RE = re.compile(
@@ -102,7 +115,30 @@ def page_loads(text: bytes) -> TextLoads:
         for name in re.split(rb"[,\s]+", match.group(1)):
             if name:
                 loads.paths.add(name.decode("ascii").replace(".", "/") + ".js")
+    loads.paths.update(_faces_resource_scripts(text))
     return loads
+
+
+def _faces_resource_scripts(text: bytes) -> Iterator[str]:
+    """``resources/[<library>/]<name>`` of each Faces script resource *text* loads.
+
+    The path's end matches a web root's ``resources/`` and a jar's
+    ``META-INF/resources/`` alike.
+    """
+    pairs: list[tuple[bytes | None, bytes | None]] = []
+    for tag in _FACES_TAG_RE.finditer(text):
+        attrs = {
+            key: double + single for key, double, single in _FACES_ATTR_RE.findall(tag.group())
+        }
+        if not all(map(_LITERAL_RESOURCE_RE.fullmatch, attrs.values())):
+            continue  # a computed library or name: which file it is is unknown
+        if b"library" in attrs or tag.group(1).endswith(b"Script"):
+            pairs.append((attrs.get(b"library"), attrs.get(b"name")))
+    pairs += _FACES_RESOURCE_EL_RE.findall(text)
+    for library, name in pairs:
+        if name and name.endswith((b".js", b".mjs")):
+            folder = f"{library.decode('ascii')}/" if library else ""
+            yield f"resources/{folder}{name.decode('ascii')}"
 
 
 def _add_script(loads: TextLoads, before: bytes, ending: bytes) -> None:
