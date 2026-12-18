@@ -114,7 +114,7 @@ function leadGauges(data: StatsHighlights, contributorsHref: string | undefined)
     out.push({ label: "Age", ...ageLabel(origin.age_days), sub: since });
   }
   out.push(
-    { label: "People", value: formatNumber(origin.contributor_count), sub: "have committed", href: contributorsHref },
+    { label: "People", value: formatNumber(origin.contributor_count), sub: "have ever committed", href: contributorsHref },
     {
       label: "Active days",
       value: formatNumber(rhythm.active_days),

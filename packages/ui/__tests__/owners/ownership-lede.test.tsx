@@ -52,6 +52,13 @@ describe("OwnershipLede", () => {
     expect(container.textContent).not.toContain("Ana Example");
   });
 
+  it("names the truck factor's population as people, never a file bus factor", () => {
+    const { container } = render(<OwnershipLede coverage={coverage(0.3)} summary={summary} hrefForTab={href} />);
+    expect(screen.getByText("person")).toBeTruthy();
+    expect(screen.getByText(/counts people, not files/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/bus factor 1/i);
+  });
+
   it("says so when nothing with history changed", () => {
     render(<OwnershipLede coverage={coverage(null)} summary={summary} hrefForTab={href} />);
     expect(screen.getByText(/no moving\s+code to measure/)).toBeTruthy();
