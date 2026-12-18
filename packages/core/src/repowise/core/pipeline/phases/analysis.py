@@ -20,6 +20,7 @@ from repowise.core.analysis.decisions.discovery import (
     DiscoveryReport,
     run_update_discovery,
 )
+from repowise.core.analysis.held_origins import shown_hotspot_count
 from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 from repowise.core.pipeline.progress import ProgressCallback
 
@@ -281,7 +282,6 @@ async def _run_health_analysis(
             # the entire pre-walk — most of the phase's wall-clock.
             progress.on_phase_start("health", 2 * len(parsed_files))
 
-
         # Ingest coverage (auto-discovered or explicitly passed) so biomarkers
         # see real line/branch coverage instead of the has_test_file fallback.
         coverage_map: dict[str, dict] = {}
@@ -341,9 +341,13 @@ async def _run_health_analysis(
             findings_count = len(report.findings)
             avg = report.kpis.get("average_health", 10.0)
             worst = report.kpis.get("worst_performer_score", 10.0)
+            hotspots = shown_hotspot_count(
+                git_meta_map, {m.file_path: m.code_origin for m in report.metrics}
+            )
             progress.on_message(
                 "info",
-                f"→ {findings_count} health findings · avg {avg}/10 · worst {worst}/10",
+                f"→ {findings_count} health findings · avg {avg}/10 · worst {worst}/10"
+                + (f" · {hotspots:,} hotspots" if hotspots else ""),
             )
 
         _phase_done(progress, "health")
@@ -588,9 +592,7 @@ def _report_decision_sources(
         and _found_nothing(source, bs, not_run=not_run, failures=failures, staged=staged)
     ]
     if staged:
-        progress.on_message(
-            "info", f"→ {staged} session-discovery candidate(s) staged for review"
-        )
+        progress.on_message("info", f"→ {staged} session-discovery candidate(s) staged for review")
     if empty:
         progress.on_message("info", f"→ Nothing found in: {', '.join(empty)}")
     for source, label in _DECISION_SOURCE_LABELS:
@@ -632,8 +634,7 @@ def _decision_headline(report: Any) -> str:
     summary = ", ".join(found) if found else ""
     candidates = sum(bs.values())
     headline = (
-        f"→ {report.total_found} architectural decisions kept from "
-        f"{candidates} candidates"
+        f"→ {report.total_found} architectural decisions kept from {candidates} candidates"
         if candidates > report.total_found
         else f"→ {report.total_found} architectural decisions found"
     )

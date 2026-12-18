@@ -366,7 +366,8 @@ async def test_every_surface_reports_the_same_counts(client, app):
 @pytest.mark.asyncio
 async def test_an_unjudged_store_lists_what_fix_first_takes_live(client, app):
     """A store whose rows carry no verdict yet (an older store, or a judging
-    write that did not run) still lists Fix first's plans, counted not judged."""
+    write that did not run) still lists Fix first's plans, and its counts say
+    what the list shows: the lede's eligible count is the board's total."""
     from sqlalchemy import update
 
     from repowise.core.persistence.models import RefactoringOpportunity
@@ -381,7 +382,11 @@ async def test_an_unjudged_store_lists_what_fix_first_takes_live(client, app):
     body = (await client.get(f"/api/repos/{repo_id}/refactoring/opportunities")).json()
     assert sorted(i["file_path"] for i in body["items"]) == ["pkg/a.py", "pkg/b.py"]
     assert body["hidden"] == {"total": 2, "by_reason": {"not_judged": 2}}
-    assert body["counts"]["excluded"] == {"not_judged": 4}
+    assert body["counts"]["eligible"] == body["total"] == 2
+    assert body["counts"]["excluded"] == {"not_judged": 2}
+    # Every other plan count reads the same shared count.
+    overview = (await client.get(f"/api/repos/{repo_id}/health/overview")).json()
+    assert {**overview["queue_counts"]["plans"], "shown": 2} == body["counts"]
 
 
 @pytest.mark.asyncio

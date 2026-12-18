@@ -274,15 +274,19 @@ async def test_the_stored_report_round_trips_and_goes_stale(async_session) -> No
     assert found.fixed == (credentials,)
 
 
-async def test_deletions_below_the_batch_floor_are_not_listed(async_session) -> None:
+async def test_deletions_below_the_batch_floor_are_listed_and_counted(async_session) -> None:
+    """Below the floor `next` makes no deletion action, but the report still
+    lists the deletion-ready export its count names, with no batch prompt."""
     rid = await _seed(async_session)
     await async_session.execute(
         delete(DeadCodeFinding).where(DeadCodeFinding.symbol_name.in_(("f2", "f3")))
     )
     await async_session.commit()
     report = await collect_first_look(async_session, rid, now=NOW)
-    rules = {i.rule for i in report.section("dead_code").items}
-    assert rules == {"unreachable_file"}
+    section = report.section("dead_code")
+    assert {i.rule for i in section.items} == {"safe_to_delete", "unreachable_file"}
+    assert section.facts["safe"] == section.facts["safe_exports"] == 1
+    assert section.facts["batch_action_id"] is None
 
 
 async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:

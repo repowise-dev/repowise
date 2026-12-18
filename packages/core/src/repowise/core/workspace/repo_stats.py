@@ -17,6 +17,7 @@ from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS
+from repowise.core.analysis.held_origins import stored_origin
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.persistence.crud.tombstoned_pages import LIVE_PAGE_SQL
 
@@ -146,6 +147,13 @@ _HOTSPOTS_SHOWN = (
     f" NOT IN ({','.join('?' * len(MAP_HELD_ORIGINS))})"
 )
 _HOTSPOT_FLAGS = "SELECT COUNT(*) FROM git_metadata WHERE is_hotspot = 1"
+#: Hotspots with no health row: SQL reads them as production, and
+#: ``count_hotspots`` reads their path (``unscored_held_paths``).
+_UNSCORED_HOTSPOTS = (
+    "SELECT g.file_path FROM git_metadata g LEFT JOIN health_file_metrics h"
+    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
+    " WHERE g.is_hotspot = 1 AND h.id IS NULL"
+)
 
 
 def _hotspot_count(c: sqlite3.Cursor) -> int | None:
@@ -156,7 +164,13 @@ def _hotspot_count(c: sqlite3.Cursor) -> int | None:
             row = c.execute(sql, params).fetchone()
         except sqlite3.OperationalError:
             continue
-        return row[0] if row else 0
+        count = row[0] if row else 0
+        if sql is _HOTSPOTS_SHOWN:
+            unscored = [p for (p,) in c.execute(_UNSCORED_HOTSPOTS).fetchall()]
+            count -= sum(
+                stored_origin(None, None, unscored_path=p) in MAP_HELD_ORIGINS for p in unscored
+            )
+        return count
     _log.debug("No hotspot flags in this index")  # table or column may not exist
     return None
 
