@@ -529,6 +529,11 @@ _AWAITED_BEFORE_READ = [
     ("var a = new[] { t, u }; await Task.WhenAll(a); var r = t.Result;", "array initializer"),
     ("await Task.WhenAll(new[] { t, u }); var r = u.Result;", "inline array"),
     ("var d = await Task.WhenAny(t, u); var r = d.Result;", "task returned by WhenAny"),
+    ("var d = await F(); var r = d.Result;", "local holds the awaited value"),
+    (
+        "var d = await F().ConfigureAwait(false); var r = d.Result;",
+        "local holds the awaited value, ConfigureAwait",
+    ),
     ("await Task.WhenAll(t, u); t.GetAwaiter().GetResult();", "GetAwaiter().GetResult()"),
     ("await t; if (c) { var r = t.Result; }", "read in a branch after a straight-line await"),
 ]
@@ -550,6 +555,8 @@ _NOT_AWAITED_BEFORE_READ = [
     ("var r = t.Result; await t;", "await after the read"),
     ("await Task.WhenAny(t, u); var r = t.Result;", "WhenAny argument may still run"),
     ("System.Action f = async () => await t; var r = t.Result;", "await inside a lambda"),
+    ("var d = F(); var r = d.Result;", "local holds the task, not awaited"),
+    ("if (c) { var d = await F(); } var r = t.Result;", "another local was awaited in a branch"),
 ]
 
 
