@@ -252,7 +252,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 | `pattern` | string | none | Alias for `query`, which wins when both are given. Accepted, not advertised |
 | `limit` | int | `5` | Max results (distinct files outside `symbol` mode), up to 20 |
 | `mode` | string | `"auto"` | `auto`, `concept`, `symbol`, `path`, `hybrid`; unknown runs as `auto` |
-| `kind` | string | none | `implementation`, `test`, `config` or `doc` |
+| `kind` | string | none | `implementation`, `test`, `config` or `doc` (prose files and document sections). `code` is the first three together |
 | `symbol_kind` | string | none | Symbol filter, e.g. `function`, `class`, `method` |
 | `page_type` | string | none | One page type, usually `file_page` or `module_page`. Accepted, not advertised |
 | `repo` | string | default repo | In a workspace, `"all"` searches every repo; a single-repo server does not advertise it and serves it as the one repo |
