@@ -153,8 +153,8 @@ _NOT_RUN = re.compile(
     r"|\b(?:echo|Write-Host|Write-Output)\b",
     re.IGNORECASE,
 )
-#: What separates two commands on one line.
-_COMMAND_SEPARATOR = re.compile(r"&&|\|\||[;|&]")
+#: What separates two commands on one line, or a quoted span it may sit in unread.
+_COMMAND_SEPARATOR = re.compile(r"(\"[^\"]*\"|'[^']*')|&&|\|\||[;|&]")
 #: A shell, PowerShell or cmd line continuation.
 _CONTINUATION = re.compile(r"[\\`^][ \t]*\r?\n")
 #: ``dotnet pack`` options that take the next word as their value.
@@ -183,8 +183,9 @@ _PACK_VALUE_OPTIONS = frozenset(
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
-#: SDKs whose projects are not packable unless they say so: a web app.
-_UNPACKED_SDKS = ("microsoft.net.sdk.web",)
+#: SDKs whose projects are apps, not libraries: a web app (also a classic
+#: ASP.NET one on ``MSBuild.SDK.SystemWeb``) or a worker service.
+_UNPACKED_SDKS = ("microsoft.net.sdk.web", "msbuild.sdk.systemweb", "microsoft.net.sdk.worker")
 
 
 def _ci_packed_projects(facts: BuildFacts, root: Path) -> frozenset[Path]:
@@ -211,14 +212,22 @@ def ci_command_arguments(root: Path, command: re.Pattern[str]) -> Iterator[str]:
     ``echo building && dotnet pack`` runs it. Each command on a line is read
     on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``.
     """
-    # Ceiling: a separator inside a quoted argument (``-p:X="a;b"``) also cuts
-    # the command there. Splitting with a shell lexer would lift it.
     for text in _build_scripts(root):
         for line in _CONTINUATION.sub(" ", text).splitlines():
-            for segment in _COMMAND_SEPARATOR.split(line):
+            for segment in _commands(line):
                 match = command.search(segment)
                 if match is not None and not _NOT_RUN.search(segment[: match.start()]):
                     yield match.group(1)
+
+
+def _commands(line: str) -> list[str]:
+    """*line* split at each command separator outside quotes (``-p:X="a;b"`` stays whole)."""
+    out, start = [], 0
+    for match in _COMMAND_SEPARATOR.finditer(line):
+        if match.group(1) is None:
+            out.append(line[start : match.start()])
+            start = match.end()
+    return [*out, line[start:]]
 
 
 def _build_scripts(root: Path) -> Iterator[str]:

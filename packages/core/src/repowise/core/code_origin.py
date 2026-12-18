@@ -52,6 +52,7 @@ from .test_paths import is_test_related_path
 __all__ = [
     "CODE_ORIGINS",
     "CONTENT_TEST_SUFFIXES",
+    "UNMAINTAINED_ORIGINS",
     "CodeOrigin",
     "code_origin",
     "declares_test",
@@ -71,6 +72,10 @@ __all__ = [
 CodeOrigin = Literal[
     "production", "test", "vendored", "docs_example", "generated", "tooling", "build", "data"
 ]
+
+#: Code this repository does not write by hand: a copied library or a
+#: generator's output. Changes belong upstream or in the generator's input.
+UNMAINTAINED_ORIGINS: frozenset[CodeOrigin] = frozenset({"vendored", "generated"})
 
 CODE_ORIGINS: tuple[CodeOrigin, ...] = (
     "production",
