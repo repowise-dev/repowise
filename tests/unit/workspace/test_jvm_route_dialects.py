@@ -186,6 +186,27 @@ class TestJavalin:
         )
         assert set(_contracts(repo, "provider")) == {"http::GET::/api/x"}
 
+    def test_an_angle_bracket_path_param_is_a_param(self, tmp_path: Path) -> None:
+        # Javalin's `<name>` is a path parameter that may hold slashes, as `{name}`
+        # is one that may not.
+        repo = _write(
+            tmp_path,
+            "App.java",
+            "import io.javalin.Javalin;\n"
+            "import static io.javalin.apibuilder.ApiBuilder.*;\n"
+            "class App {\n"
+            "    void run() {\n"
+            "        Javalin app = Javalin.create();\n"
+            '        app.get("/files/<path>", ctx -> ctx.result("file"));\n'
+            '        path("/repos/<repo>", () -> get("/tree", ctx -> ctx.result("tree")));\n'
+            "    }\n"
+            "}\n",
+        )
+        assert set(_contracts(repo, "provider")) == {
+            "http::GET::/files/{param}",
+            "http::GET::/repos/{param}/tree",
+        }
+
     def test_a_verb_on_an_unknown_receiver_is_not_a_route(self, tmp_path: Path) -> None:
         repo = _write(
             tmp_path,

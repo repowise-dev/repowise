@@ -16,9 +16,14 @@ import os
 import re
 from functools import lru_cache
 
-from repowise.core.code_origin import is_build_file, is_vendored_or_generated_path
+from repowise.core.code_origin import (
+    is_build_file,
+    is_migration_path,
+    is_vendored_or_generated_path,
+)
 from repowise.core.ingestion.languages.js_config_values import TEST_SETUP_KEYS
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
+from repowise.core.ingestion.ts_declarations import DECLARATION_SUFFIXES
 
 # Non-code languages (registry passthrough languages plus "unknown").
 _NON_CODE_LANGUAGES: frozenset[str] = _LANG_REGISTRY.unparseable_or_unknown_languages()
@@ -28,6 +33,18 @@ _NON_CODE_LANGUAGES: frozenset[str] = _LANG_REGISTRY.unparseable_or_unknown_lang
 _DEAD_CODE_EXEMPT_LANGUAGES: frozenset[str] = (
     _NON_CODE_LANGUAGES | _LANG_REGISTRY.dead_code_exempt_languages()
 )
+
+# Languages whose private symbols the unused-internal pass never judges. Rust:
+# the compiler's ``dead_code`` lint already reports these, with macro expansion
+# and types a static graph cannot match. The exempt languages (COBOL) are
+# entered by a runtime the graph cannot see, as in the file and export passes;
+# a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
+_UNJUDGED_INTERNAL_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
+
+# What a source-text pass still judges inside an exempt language, as
+# ``{language: (unit, confidence)}``: the pass reads its confidence from here
+# and the coverage statement names the unit, so no surface lists languages.
+_EXEMPT_LANGUAGE_UNITS: dict[str, tuple[str, float]] = {"cobol": ("paragraphs", 0.3)}
 
 # Extensions a JS tool's config file may take.
 _JS_TOOL_EXTS: tuple[str, ...] = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
@@ -47,6 +64,15 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*.sh",
     "*.bash",
     "*.zsh",
+    # Ruby tools load these by filename or convention, not by imports.
+    "*.rake",
+    "*.jbuilder",
+    "Capfile",
+    "*/Capfile",
+    "Guardfile",
+    "*/Guardfile",
+    "Vagrantfile",
+    "*/Vagrantfile",
     # An Apex trigger is run by the platform on DML, and an anonymous-Apex
     # script by a person or a CI job; nothing names either.
     "*.trigger",
@@ -55,16 +81,18 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*__main__.py",
     "*conftest.py",
     "*alembic/env.py",
-    # Alembic loads version scripts reflectively; many setups use
-    # ``alembic/versions/``, which ``*migrations*`` does not match.
-    "*/alembic/versions/*.py",
     "*manage.py",
     "*wsgi.py",
     "*asgi.py",
+    # Any path naming ``migrations``. Migration directories under other names
+    # (``alembic/versions``, ``db/migrate``, a singular ``migration/``) are
+    # ``code_origin.is_migration_path``, asked by ``never_flag_path``.
     "*migrations*",
     "*schema*",
     "*seed*",
-    "*.d.ts",
+    *(f"*{suffix}" for suffix in DECLARATION_SUFFIXES),
+    # PEP 561 type stubs: type checkers load these by path, never imported at runtime.
+    "*.pyi",
     "*setup.py",
     "*setup.cfg",
     # JS tooling loads its config by file name: ``<tool>.config.<ext>`` (and
@@ -81,23 +109,6 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*/sitecustomize.py",
     "usercustomize.py",
     "*/usercustomize.py",
-    # Next.js / Remix / SvelteKit framework route files — loaded by the
-    # framework at runtime, never imported via module imports.
-    "*/page.tsx",
-    "*/page.ts",
-    "*/page.jsx",
-    "*/page.js",
-    "*/layout.tsx",
-    "*/layout.ts",
-    "*/route.tsx",
-    "*/route.ts",
-    "*/loading.tsx",
-    "*/error.tsx",
-    "*/not-found.tsx",
-    "*/template.tsx",
-    "*/default.tsx",
-    # Nuxt route pages
-    "*/pages/*.vue",
     # ---- Qt / QML ---------------------------------------------------
     # Instantiated by type name and loaded by the runtime (qrc, Loader,
     # qmlRegisterType), so a QML file never has a static importer.
@@ -381,7 +392,6 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*_example.hpp",
     "*_example.cc",
     # Build output roots, in case the walker lets them in.
-    "*/build/**",
     "build/**",
     "*/cmake-build-*/**",
     "cmake-build-*/**",
@@ -441,38 +451,6 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "deps/**/*.cpp",
     "deps/**/*.cxx",
     "deps/**/*.hpp",
-    "*/external/**/*.c",
-    "*/external/**/*.h",
-    "*/external/**/*.cc",
-    "*/external/**/*.cpp",
-    "*/external/**/*.cxx",
-    "*/external/**/*.hpp",
-    "*/external/**/*.hxx",
-    "external/**/*.c",
-    "external/**/*.h",
-    "external/**/*.cc",
-    "external/**/*.cpp",
-    "external/**/*.cxx",
-    "external/**/*.hpp",
-    "*/extern/**/*.c",
-    "*/extern/**/*.h",
-    "*/extern/**/*.cc",
-    "*/extern/**/*.cpp",
-    "*/extern/**/*.hpp",
-    "extern/**/*.c",
-    "extern/**/*.h",
-    "extern/**/*.cc",
-    "extern/**/*.cpp",
-    "*/contrib/**/*.c",
-    "*/contrib/**/*.h",
-    "*/contrib/**/*.cc",
-    "*/contrib/**/*.cpp",
-    "*/contrib/**/*.cxx",
-    "*/contrib/**/*.hpp",
-    "contrib/**/*.c",
-    "contrib/**/*.h",
-    "contrib/**/*.cc",
-    "contrib/**/*.cpp",
     "*/submodules/**",
     "submodules/**",
     "*/.deps/**",
@@ -633,70 +611,24 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*/generated/*.tsx",
     "*/generated/*.js",
     "*/__generated__/*",
-    # More Next.js app router convention files. The ``*/foo.ts`` form requires
-    # the literal basename, so ``mymiddleware.ts`` is not exempt.
-    "*/instrumentation.ts",
-    "*/instrumentation-client.ts",
-    "*/middleware.ts",
-    "*/middleware.js",
-    # Next.js 16 renamed ``middleware`` to ``proxy``.
-    "*/proxy.ts",
-    "*/proxy.js",
-    "*/global-error.tsx",
-    "*/global-error.ts",
-    "*/forbidden.tsx",
-    "*/unauthorized.tsx",
-    "*/sitemap.ts",
-    "*/sitemap.tsx",
-    "*/robots.ts",
-    "*/robots.tsx",
-    "*/manifest.ts",
-    "*/manifest.tsx",
-    "*/icon.tsx",
-    "*/icon.ts",
-    "*/apple-icon.tsx",
-    "*/opengraph-image.tsx",
-    "*/opengraph-image.ts",
-    "*/twitter-image.tsx",
-    "*/twitter-image.ts",
-    # Repo-root variants (no leading directory) for monorepos where the
-    # app lives at root.
-    "instrumentation.ts",
-    "middleware.ts",
-    "proxy.ts",
-    "sitemap.ts",
-    "robots.ts",
-    # Remix root/entry files — invoked by the framework runtime.
+    # Remix / React Router entry files. Path-only on purpose: the name is the
+    # framework's alone, and a preview or sub-app is often run by a CLI whose
+    # dependency another workspace declares, so no package.json names it.
+    # Upgrade path: read app roots from ``react-router.config.*`` beside them.
     "*/entry.client.ts",
     "*/entry.client.tsx",
     "*/entry.server.ts",
     "*/entry.server.tsx",
-    "*/next-env.d.ts",
-    "next-env.d.ts",
-    # SvelteKit + Nuxt convention files.
-    "*/+page.svelte",
-    "*/+page.ts",
-    "*/+page.server.ts",
-    "*/+layout.svelte",
-    "*/+layout.ts",
-    "*/+layout.server.ts",
-    "*/+server.ts",
-    "*/+error.svelte",
-    # Astro file-based routes: every page under src/pages is a route, and a
-    # .ts/.js/.mjs file there is an endpoint (``robots.txt.ts``, ``api/[id].json.ts``).
-    "*src/pages/*.astro",
-    # shortcut: exempts src/pages/*.{ts,js,mjs} in every repo, not only Astro ones, and _-prefixed non-routes (fnmatch ``*`` crosses ``/``), gate on an Astro stack signal or filter in code if a repo reports hidden dead code.
-    "*src/pages/*.ts",
-    "*src/pages/*.js",
-    "*src/pages/*.mjs",
-    # ESM declaration outputs in dist trees.
-    "*/dist/*.d.ts",
     # ---- JVM (Java + Kotlin) conventions ---------------------------------
     # Module / package metadata files, which declare no importable symbols.
     "*/module-info.java",
     "module-info.java",
     "*/package-info.java",
     "package-info.java",
+    # Gradle's build-logic project: its classes are used by name from
+    # ``.gradle`` / ``.gradle.kts`` scripts, which the graph does not read.
+    "buildSrc/**",
+    "*/buildSrc/**",
     # Gradle / Maven test source sets. ``*Test`` / ``*Tests`` catch
     # project-specific source-set names without an allowlist.
     "*/src/test/java/*",
@@ -771,7 +703,83 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*/benchmark/*.dart",
     # build_runner wires lib/builder.dart in via build.yaml, not imports.
     "*/lib/builder.dart",
+    # ---- Elixir / Mix conventions -----------------------------------------
+    # Read by path, never imported: the formatter and Credo read their config
+    # files, Mix evaluates ``config/*.exs`` at boot, and data files under
+    # ``priv/`` are loaded with ``Code.eval_file`` or ``File.read!``. A
+    # ``*/x/*`` glob misses a root-level ``x/``, so root and nested (umbrella
+    # ``apps/<app>/``) forms both need an entry. ``priv/repo/seeds.exs`` and
+    # migrations are already covered by ``*seed*`` and ``*migrations*``.
+    ".formatter.exs",
+    "*/.formatter.exs",
+    ".credo.exs",
+    "*/.credo.exs",
+    "config/*.exs",
+    "*/config/*.exs",
+    "priv/*.exs",
+    "*/priv/*.exs",
 )
+
+# Type annotations a JVM framework finds the class by and instantiates. One
+# table for the export pass (prefix match, through ``_FRAMEWORK_DECORATORS``)
+# and the file pass (``jvm_reachability``, exact match).
+JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
+    # Spring and Spring Boot
+    "Component", "Service", "Repository", "Controller", "RestController", "Configuration",
+    "ControllerAdvice", "RestControllerAdvice", "SpringBootApplication",
+    "SpringBootConfiguration", "EnableAutoConfiguration", "AutoConfiguration",
+    "ManagementContextConfiguration", "TestConfiguration", "TestComponent", "Configurable",
+    "Endpoint", "RestControllerEndpoint", "WebEndpoint", "ServletEndpoint",
+    "ControllerEndpoint", "EndpointWebExtension", "EndpointJmxExtension",
+    "JsonComponent", "JacksonComponent", "JsonMixin", "JacksonMixin",
+    "GrpcService", "GrpcAdvice", "RepositoryRestController", "RepositoryRestResource",
+    "BasePathAwareController", "FeignClient", "WebMvcTest", "DataJpaTest",
+    # Jakarta EE, CDI, JAX-RS, JAX-WS, WebSocket, JSF
+    "Entity", "MappedSuperclass", "Embeddable", "Converter", "StaticMetamodel",
+    "WebServlet", "WebFilter", "WebListener", "WebService", "WebServiceProvider", "Path",
+    "Provider", "ApplicationPath", "PreMatching", "ApplicationScoped", "RequestScoped",
+    "SessionScoped", "ConversationScoped", "ViewScoped", "Singleton", "Stateless",
+    "Stateful", "MessageDriven", "Dependent", "Interceptor", "Decorator",
+    "ServerEndpoint", "ClientEndpoint", "FacesConverter", "FacesValidator",
+    # Quarkus, Micronaut
+    "QuarkusMain", "QuarkusTest", "QuarkusIntegrationTest", "NativeImageTest",
+    "RegisterForReflection", "OpenApiFilter", "ConfigMapping", "Startup", "Unremovable",
+    "MicronautApplication", "MicronautTest", "Factory", "Prototype", "EachBean",
+    "EachProperty", "ServerFilter", "ClientFilter",
+    # Plugin loaders: Google AutoService, Quartz jobs. Log4j's ``@Plugin`` and
+    # PF4J's ``@Extension`` stay out: the export pass matches by prefix, and
+    # those names start many unrelated annotations.
+    "AutoService", "DisallowConcurrentExecution",
+    "PersistJobDataAfterExecution",
+    # Dagger, Hilt, Metro, Anvil, Glide; MapStruct and MyBatis
+    "Module", "ContributesBinding", "ContributesTo", "ContributesIntoSet",
+    "ContributesIntoMap", "ContributesMultibinding", "BindingContainer", "GlideModule",
+    "Mapper",
+    # JMH runs these by reflection; ``Benchmark`` sits on the methods.
+    "State", "BenchmarkMode", "Benchmark",
+})
+
+# Method annotations a JVM framework dispatches to. A class declaring such a
+# method is one the framework holds, so nothing names it in code.
+JVM_HANDLER_ANNOTATIONS: frozenset[str] = frozenset({
+    "EventListener", "TransactionalEventListener",
+    "ApplicationModuleListener", "Scheduled", "Schedule", "JmsListener", "KafkaListener",
+    "RabbitListener", "RabbitHandler", "SqsListener", "StreamListener", "PulsarListener",
+    "Incoming", "ConsumeEvent", "OnOpen", "OnMessage", "RequestMapping", "GetMapping",
+    "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "MessageMapping",
+    "SubscribeMapping", "QueryMapping", "MutationMapping", "SchemaMapping", "BatchMapping",
+    "ExceptionHandler", "ServerExceptionMapper", "ServerRequestFilter",
+    "ServerResponseFilter", "RouteFilter", "Route", "GET", "POST", "PUT", "DELETE", "PATCH",
+    "HEAD", "OPTIONS", "ReadOperation", "WriteOperation", "DeleteOperation", "XxlJob",
+    "JobWorker", "CommandHandler", "EventSourcingHandler", "QueryHandler", "ServiceActivator",
+})
+
+# A parameter annotation that makes the method an event observer (CDI ``@Observes``).
+JVM_OBSERVER_PARAMETER_RE = re.compile(r"@(?:[\w.]+\.)?Observes(?:Async)?\b")
+
+# Annotations whose bearing class registers the public types nested in it
+# (``JacksonComponentModule`` adds each nested serializer and deserializer).
+JVM_NESTED_TYPE_REGISTRARS: frozenset[str] = frozenset({"JsonComponent", "JacksonComponent"})
 
 # Decorator patterns that indicate framework usage (route handlers, fixtures, etc.)
 _FRAMEWORK_DECORATORS: tuple[str, ...] = (
@@ -825,55 +833,9 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     # Typer — same shape.
     "typer.command",
     "typer.callback",
-    # ---- JVM: Spring / Jakarta / Quarkus / Micronaut stereotypes ----
-    # Bare-name match against ``@Foo``; wired in by reflection.
-    "Component",
-    "Service",
-    "Repository",
-    "Controller",
-    "RestController",
-    "Configuration",
-    "ControllerAdvice",
-    "RestControllerAdvice",
-    "Mapper",  # MapStruct + MyBatis
-    "SpringBootApplication",
-    "SpringBootConfiguration",
-    "EnableAutoConfiguration",
-    "Configurable",
-    "Endpoint",
-    "RestControllerEndpoint",
-    "WebMvcTest",
-    "DataJpaTest",
-    "Entity",
-    "MappedSuperclass",
-    "Embeddable",
-    "Converter",  # JPA AttributeConverter
-    "QuarkusMain",
-    "QuarkusTest",
-    "QuarkusIntegrationTest",
-    "NativeImageTest",
-    "MicronautApplication",
-    "MicronautTest",
-    "Path",  # JAX-RS
-    "Provider",
-    "WebServlet",
-    "WebFilter",
-    "WebListener",
-    "WebService",  # JAX-WS
-    "WebServiceProvider",
-    "ApplicationScoped",
-    "RequestScoped",
-    "SessionScoped",
-    "Singleton",
-    "Stateless",
-    "Stateful",
-    "Dependent",
-    "Factory",
+    # ---- JVM: types a framework instantiates (see the table above) ----
+    *sorted(JVM_REGISTERING_TYPE_ANNOTATIONS),
     "Bean",
-    # JMH: the harness instantiates @State classes and runs @Benchmark
-    # methods (and every @BenchmarkMode class) by reflection.
-    "Benchmark",
-    "State",
     # ---- JVM: lifecycle / event / scheduling / messaging callbacks --
     "PostConstruct",
     "PreDestroy",
@@ -898,22 +860,12 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "Modified",
     "PactTestFor",
     "Pact",
-    # Dagger / Hilt: the generated component loads modules and calls their
-    # provider methods (prefix match covers ``BindsInstance``).
-    "Module",
     "Provides",
     "Binds",
     # Metro / Anvil: the generated graph constructs a contributed binding and
     # loads a contributed binding container, so nothing names either.
-    "ContributesBinding",
-    "ContributesTo",
-    "ContributesIntoSet",
-    "ContributesIntoMap",
-    "ContributesMultibinding",
-    "BindingContainer",
     # Glide: its annotation processor generates ``GeneratedAppGlideModule``,
     # which instantiates the annotated class. Nothing in source names it.
-    "GlideModule",
     # Compose previews, rendered by the IDE (prefix match covers
     # ``PreviewLightDark``, ``PreviewScreenSizes`` and the other presets).
     "Preview",
@@ -939,7 +891,6 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "JsonProperty",
     "Mojo",  # Maven plugin entry
     "Goal",
-    "RegisterForReflection",
     # ---- JVM: routing / HTTP-verb annotations -----------------------
     # Route handlers, invoked by the framework dispatcher.
     "RequestMapping",
@@ -1127,6 +1078,18 @@ _FRAMEWORK_INNER_CLASS_NAMES: dict[str, frozenset[str]] = {
     "python": frozenset({"Meta", "Config"}),
 }
 
+# Inner class names a framework reads only in a module that imports it, so the
+# name alone is not enough: Graphene's ``Mutation`` metaclass reads ``class
+# Arguments`` as the field's arguments, but ``Arguments`` is a common class
+# name elsewhere. Keyed by language, then inner name to the top-level packages
+# one of which the declaring file must import. Ceiling: a mutation module that
+# reaches Graphene only through a local base class, with no ``graphene``
+# import of its own, stays reported; reading the outer class's bases would
+# lift that.
+_IMPORT_GATED_INNER_CLASS_NAMES: dict[str, dict[str, frozenset[str]]] = {
+    "python": {"Arguments": frozenset({"graphene"})},
+}
+
 
 # Default dynamic patterns (plugins, handlers, etc.)
 _DEFAULT_DYNAMIC_PATTERNS: tuple[str, ...] = (
@@ -1238,12 +1201,14 @@ def _never_flag_suffix_index(
     scans the whole path.
 
     The filter is sound because ``fnmatch.translate`` ends *each* alternative
-    with ``\\Z`` and the join keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z``),
-    so every branch has to match the whole string. A pattern whose text after
-    its last ``*`` is the literal ``S`` can therefore only match a path ending
-    in ``S``: testing it against a path that does not end in ``S`` is wasted
-    work, never a dropped match. Patterns ending in ``*`` constrain nothing at
-    the tail and stay in one always-tried group.
+    with ``\\Z`` (before Python 3.14) or ``\\z`` (Python 3.14+), and the join
+    keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z`` or
+    ``(?s:A)\\z|(?s:B)\\z``), so every branch has to match the whole string.
+    A pattern whose text after its last ``*`` is the literal ``S`` can
+    therefore only match a path ending in ``S``: testing it against a path
+    that does not end in ``S`` is wasted work, never a dropped match. Patterns
+    ending in ``*`` constrain nothing at the tail and stay in one always-tried
+    group.
 
     Branches keep their translated form, so ``fnmatch``'s atomic groups
     behave as in the single alternation; order is irrelevant to a boolean.
@@ -1271,17 +1236,57 @@ def _never_flag_suffix_index(
     )
 
 
+# Without a checkout we cannot inspect library licenses. Keep the historical
+# C/C++ shelf exemptions for those callers, including their exact suffixes.
+_PATH_ONLY_PATTERNS = (
+    *_NEVER_FLAG_PATTERNS,
+    "*/external/**/*.c",
+    "*/external/**/*.h",
+    "*/external/**/*.cc",
+    "*/external/**/*.cpp",
+    "*/external/**/*.cxx",
+    "*/external/**/*.hpp",
+    "*/external/**/*.hxx",
+    "external/**/*.c",
+    "external/**/*.h",
+    "external/**/*.cc",
+    "external/**/*.cpp",
+    "external/**/*.cxx",
+    "external/**/*.hpp",
+    "*/extern/**/*.c",
+    "*/extern/**/*.h",
+    "*/extern/**/*.cc",
+    "*/extern/**/*.cpp",
+    "*/extern/**/*.hpp",
+    "extern/**/*.c",
+    "extern/**/*.h",
+    "extern/**/*.cc",
+    "extern/**/*.cpp",
+    "*/contrib/**/*.c",
+    "*/contrib/**/*.h",
+    "*/contrib/**/*.cc",
+    "*/contrib/**/*.cpp",
+    "*/contrib/**/*.cxx",
+    "*/contrib/**/*.hpp",
+    "contrib/**/*.c",
+    "contrib/**/*.h",
+    "contrib/**/*.cc",
+    "contrib/**/*.cpp",
+)
+
+
 @lru_cache(maxsize=131072)
-def never_flag_match(path: str) -> bool:
+def never_flag_match(path: str, *, path_only: bool = True) -> bool:
     """Memoized never-flag match for the default pattern set.
 
-    Equivalent to ``_never_flag_regex(_NEVER_FLAG_PATTERNS).match(...)``, and
-    pinned to it path-for-path by ``test_never_flag_regex.py``. The pattern
+    Path-only callers also apply the historical library-shelf globs. The pattern
     set is a module constant, so process-wide memoization is sound; several
     detector passes ask about the same node ids.
     """
     norm = os.path.normcase(path)
-    always, by_suffix, suffix_lengths = _never_flag_suffix_index(_NEVER_FLAG_PATTERNS)
+    always, by_suffix, suffix_lengths = _never_flag_suffix_index(
+        _PATH_ONLY_PATTERNS if path_only else _NEVER_FLAG_PATTERNS
+    )
     if always is not None and always.match(norm):
         return True
     for length in suffix_lengths:
@@ -1293,14 +1298,20 @@ def never_flag_match(path: str) -> bool:
     return False
 
 
-def never_flag_path(path: str) -> bool:
-    """The never-flag globs, plus vendored, generated and build files by path.
+def never_flag_path(path: str, repo_root: os.PathLike[str] | None = None) -> bool:
+    """The never-flag globs, plus vendored, generated, build and migration files by path.
 
     A copied library or a generator's output is not this repository's to
-    delete, whatever its importers look like, and a build tool runs a build
-    file by its name, so it has no importer by design.
+    delete, whatever its importers look like, a build tool runs a build file
+    by its name, and a migration runner loads its scripts from their
+    directory, so neither has an importer by design.
     """
-    return never_flag_match(path) or is_vendored_or_generated_path(path) or is_build_file(path)
+    return (
+        never_flag_match(path, path_only=repo_root is None)
+        or is_vendored_or_generated_path(path, repo_root=repo_root)
+        or is_build_file(path)
+        or is_migration_path(path)
+    )
 
 
 def _is_fixture_path(path: str) -> bool:

@@ -30,10 +30,13 @@ const FRESHNESS_SEGMENT = "/coverage";
  * into the presentational ``DocsHeader`` ui shell.
  */
 export function DocsHeader({
+  leading,
   children,
   menuGroups = [],
   menuBusy = false,
 }: {
+  /** In-flow control before the view switch (the pages-tree toggle). */
+  leading?: React.ReactNode;
   children?: React.ReactNode;
   /** The page's own More items (export, present...). The view link is added here. */
   menuGroups?: DocsMenuGroup[];
@@ -86,7 +89,7 @@ export function DocsHeader({
   ];
 
   return (
-    <DocsHeaderShell tabs={tabs} LinkComponent={Link}>
+    <DocsHeaderShell tabs={tabs} LinkComponent={Link} leading={leading}>
       {children}
       <DocsMoreMenu
         label={td("explorer.more")}

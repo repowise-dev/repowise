@@ -28,6 +28,12 @@ from repowise.core.support_paths import (
         # anchored to the repo root.
         "crates/render/examples/window.rs",
         "packages/core/benches/walk.py",
+        # A compound name whose head word is plural samples or examples.
+        "aeron-samples/src/main/java/io/aeron/samples/BasicPublisher.java",
+        "modules/spring_examples/App.java",
+        # Apps a test or a guide runs, with any separator.
+        "test_apps/openapi_test_app/main.py",
+        "packages/sample-app/src/main.ts",
     ],
 )
 def test_example_dirs_are_examples(path: str):
@@ -47,6 +53,9 @@ def test_example_dirs_are_examples(path: str):
         "include/benchmark/benchmark.h",
         # Not a whole segment.
         "src/examples_helper/util.py",
+        # The head word decides: these are about examples, or one example.
+        "src/examples-api/routes.ts",
+        "hello-example/main.py",
     ],
 )
 def test_production_paths_are_not_examples(path: str):

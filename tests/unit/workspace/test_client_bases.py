@@ -115,7 +115,9 @@ def test_a_static_field_read_through_the_class_name(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("comment", ["// the base class", "// base class for the api client"])
-def test_a_comment_naming_class_above_the_header_keeps_the_class_name(tmp_path: Path, comment: str) -> None:
+def test_a_comment_naming_class_above_the_header_keeps_the_class_name(
+    tmp_path: Path, comment: str
+) -> None:
     text = (
         f"{comment}\n"
         "export class Api {\n"
@@ -137,7 +139,9 @@ def test_a_comment_naming_class_above_the_header_keeps_the_class_name(tmp_path: 
         "Reflect.set(Api, 'BASE', '/v2');",
     ],
 )
-def test_a_static_field_the_file_writes_from_outside_is_no_constant(tmp_path: Path, write: str) -> None:
+def test_a_static_field_the_file_writes_from_outside_is_no_constant(
+    tmp_path: Path, write: str
+) -> None:
     text = (
         "export class Api {\n"
         "  static BASE = '/api';\n"
@@ -242,6 +246,21 @@ def test_a_wrappers_own_request_is_no_route(tmp_path: Path, definition: str) -> 
     assert "/api/v1" not in {p for _m, p in _paths(tmp_path, "src/w.ts", text)}
 
 
+def test_a_wrapper_that_appends_its_path_after_a_parameter_is_no_route(tmp_path: Path) -> None:
+    # The trailing hole follows ``${id}``, so it is still the wrapper's own parameter:
+    # the call must be left out, not read as ``/api/repos/{param}``.
+    text = (
+        "async function apiFetch(endpoint: string) {\n"
+        "  return fetch(`/api/repos/${id}${endpoint}`);\n"
+        "}\n"
+        "export function show(id: string, page: number) {\n"
+        "  const qs = `?page=${page}`;\n"
+        "  return fetch(`/api/files/${id}${qs}`);\n"
+        "}\n"
+    )
+    assert {p for _m, p in _paths(tmp_path, "src/w.ts", text)} == {"/api/files/{param}"}
+
+
 def test_a_trailing_hole_that_is_no_parameter_still_reads_its_path(tmp_path: Path) -> None:
     # A query string built in the body, a path parameter segment, a name some
     # other function takes, and a condition all keep their route.
@@ -312,3 +331,187 @@ def test_a_receiver_named_like_a_logger_is_still_a_request(tmp_path: Path) -> No
         "export const a = () => apiRequest('/recent');\n"
     )
     assert "/api/logs/recent" in {p for _m, p in _paths(tmp_path, "src/e.ts", text)}
+
+
+def test_a_wrapper_with_relative_path_and_prefix(tmp_path: Path) -> None:
+    api_mod = (
+        "import axios from 'axios';\n"
+        "export default function api() { return axios.create({ baseURL: '/' }); }\n"
+        "export const apiRequestGet = (url: string) => api().get('/api/' + url);\n"
+    )
+    client_mod = (
+        "import api, { apiRequestGet } from './api';\n"
+        "api().get('/api/v1/accounts');\n"
+        "apiRequestGet('v1/accounts');\n"
+        "const c = axios.create(); c.get('/api/v1/bound');\n"
+    )
+    repo = tmp_path
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "api.ts").write_text(api_mod, encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(client_mod, encoding="utf-8")
+    paths = {
+        (c.meta["client"], c.meta["method"], c.meta["path"])
+        for c in HttpExtractor().extract(repo, "web")
+        if c.role == "consumer"
+    }
+    assert paths == {
+        ("axios", "GET", "/api/v1/accounts"),
+        ("axios", "GET", "/api/v1/bound"),
+        ("wrapper", "GET", "/api/v1/accounts"),
+    }
+
+
+def test_a_wrapper_with_relative_path_and_no_prefix_is_ignored(tmp_path: Path) -> None:
+    text = (
+        "import { baseFetch } from './base';\n"
+        "export async function apiFetch(endpoint: string) {\n"
+        "  return baseFetch(endpoint);\n"
+        "}\n"
+        "export const list = () => apiFetch('relative/path');\n"
+    )
+    assert _paths(tmp_path, "src/w.ts", text) == set()
+
+
+def test_a_block_body_arrow_wrapper_keeps_prefix(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export const apiFetch = (endpoint: string) => {\n"
+        "  return axios.get(`/api/v1${endpoint}`);\n"
+        "};\n"
+        "export const a = () => apiFetch('/users');\n"
+    )
+    assert "/api/v1/users" in {p for _m, p in _paths(tmp_path, "src/w.ts", text)}
+
+
+def test_a_wrapper_prefix_not_applied_to_unrelated_import(tmp_path: Path) -> None:
+    api_mod = (
+        "import axios from 'axios';\n"
+        "export function apiGet(url: string) { return axios.get(`/api${url}`); }\n"
+    )
+    unrelated_mod = "export function apiGet(url: string, opts?: any) { return fetch(url, opts); }\n"
+    client_mod = "import { apiGet } from './unrelated';\napiGet('/users', { method: 'GET' });\n"
+    repo = tmp_path
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "api.ts").write_text(api_mod, encoding="utf-8")
+    (repo / "src" / "unrelated.ts").write_text(unrelated_mod, encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(client_mod, encoding="utf-8")
+    paths = {
+        (c.meta["client"], c.meta["path"])
+        for c in HttpExtractor().extract(repo, "web")
+        if c.role == "consumer"
+    }
+    assert ("wrapper", "/users") in paths
+    assert ("wrapper", "/api/users") not in paths
+
+
+def test_wrapper_prefix_not_leaked_across_same_named_modules_in_different_dirs(
+    tmp_path: Path,
+) -> None:
+    src_api = (
+        "import axios from 'axios';\n"
+        "export function apiGet(url: string) { return axios.get(`/api${url}`); }\n"
+    )
+    lib_api = "export function apiGet(url: string, opts?: any) { return fetch(url, opts); }\n"
+    lib_client = "import { apiGet } from './api';\napiGet('/users', { method: 'GET' });\n"
+    src_client = "import { apiGet } from './api';\napiGet('/items', { method: 'GET' });\n"
+    repo = tmp_path
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "lib").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "api.ts").write_text(src_api, encoding="utf-8")
+    (repo / "lib" / "api.ts").write_text(lib_api, encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(src_client, encoding="utf-8")
+    (repo / "lib" / "client.ts").write_text(lib_client, encoding="utf-8")
+    paths = {
+        (c.meta["client"], c.meta["path"])
+        for c in HttpExtractor().extract(repo, "web")
+        if c.role == "consumer"
+    }
+    assert ("wrapper", "/api/items") in paths
+    assert ("wrapper", "/users") in paths
+    assert ("wrapper", "/api/users") not in paths
+
+
+def test_default_import_does_not_take_named_export_prefix(tmp_path: Path) -> None:
+    api_mod = (
+        "import axios from 'axios';\n"
+        "export const request = (url: string) => axios.get(`/api${url}`);\n"
+        "export default function req(url: string, opts?: any) { return fetch(url, opts); }\n"
+    )
+    client_mod = "import request from './api';\nrequest('/users', { method: 'GET' });\n"
+    repo = tmp_path
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "api.ts").write_text(api_mod, encoding="utf-8")
+    (repo / "src" / "client.ts").write_text(client_mod, encoding="utf-8")
+    paths = {
+        (c.meta["client"], c.meta["path"])
+        for c in HttpExtractor().extract(repo, "web")
+        if c.role == "consumer"
+    }
+    assert ("wrapper", "/users") in paths
+    assert ("wrapper", "/api/users") not in paths
+
+
+def test_an_id_after_a_lone_separator_is_a_route_segment_not_a_wrapper_path(
+    tmp_path: Path,
+) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class PetService {\n"
+        "  private entityUrl = 'http://localhost:9966/api/pets';\n"
+        "  private typesUrl = 'http://localhost:9966/api/pettypes';\n"
+        "  constructor(private http: HttpClient) {}\n"
+        "  getPet(petId: number) { return this.http.get(this.entityUrl + '/' + petId); }\n"
+        "  getType(typeId: number) { return this.http.get((this.typesUrl + '/' + typeId)); }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "pet.service.ts", text) == {
+        ("GET", "/api/pets/{param}"),
+        ("GET", "/api/pettypes/{param}"),
+    }
+
+
+def test_an_id_after_a_literal_path_is_a_route_segment(tmp_path: Path) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class ProfileService {\n"
+        "  constructor(private readonly http: HttpClient) {}\n"
+        "  get(username: string) {\n"
+        "    return this.http.get<{ profile: Profile }>('/profiles/' + username);\n"
+        "  }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "profile.service.ts", text) == {("GET", "/profiles/{param}")}
+
+
+@pytest.mark.parametrize("param", ["p", "object"])
+def test_a_bare_literal_prefix_before_another_parameter_is_still_a_wrapper(
+    tmp_path: Path, param: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        f"export function get({param}) {{ return axios.get('/api/' + {param}); }}\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        "export const request = (path) => axios.get(API_URL + '/' + path);\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "url", ["(API_URL + '/' + pathname)", "(('/api/' + url))"]
+)
+def test_a_wrapper_path_stays_the_wrappers_in_parentheses_or_named_pathname(
+    tmp_path: Path, url: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        f"export const request = ({url.split('+ ')[-1].strip(')')}) => axios.get({url});\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()

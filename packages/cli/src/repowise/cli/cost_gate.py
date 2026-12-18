@@ -39,6 +39,13 @@ class CostGateDeclined(Exception):  # noqa: N818 — a control-flow signal, not 
     """
 
 
+def _is_noninteractive_stream() -> bool:
+    """True when stdin is not a terminal or ``--progress json`` owns stdout."""
+    from repowise.cli.agent_events import active
+
+    return not sys.stdin.isatty() or active() is not None
+
+
 def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bool:
     """Render the cost-gate prompt with visual padding. True means "spend it".
 
@@ -74,7 +81,7 @@ def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bo
         "no spend. Add a key and run [bold]repowise generate[/bold] to write "
         "the subsystem pages later.[/dim]"
     )
-    if not sys.stdin.isatty():
+    if _is_noninteractive_stream():
         console.print(
             "  [dim]Not a terminal, so nothing to ask: building from structure. "
             "Re-run with --yes to accept the cost and write the subsystem pages "
@@ -126,7 +133,7 @@ def cost_gate_blocks(
     """
     if est.estimated_cost_usd <= COST_GATE_USD or yes:
         return False
-    if not sys.stdin.isatty():
+    if _is_noninteractive_stream():
         if defer_without_terminal:
             return True
         raise reasoned_error(

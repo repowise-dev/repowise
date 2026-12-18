@@ -91,7 +91,7 @@ class TokenCache:
         value = self._memo.get(memo_key)
         if value is not None:
             return value
-        key = (kind, hashlib.sha1(blob).digest())
+        key = (kind, hashlib.sha1(blob, usedforsecurity=False).digest())
         value = self._stored.get(key)
         if value is None:
             interned = self._interned

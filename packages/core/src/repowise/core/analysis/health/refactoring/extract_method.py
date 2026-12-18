@@ -117,13 +117,16 @@ from ..complexity.cyclomatic import _is_boolean_operator, is_markup
 from ..complexity.languages import get_language_map
 from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
+from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
+from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
+from ..duplication.detector import clone_ranges
 from ..effort import effort_bucket
 from ..gain import removal_gain
 from ..models import Severity
 from ..perf.dialects import PERF_DIALECTS
 from ..scoring import severity_deduction
-from . import render
+from . import extract_paragraph, render
 from .anchors import Scope, anchor_plan, file_source, function_scope
 from .declarative import declarative_flat
 from .helper_naming import ScopeNames, placeholder_names
@@ -136,6 +139,7 @@ if TYPE_CHECKING:
     from ..dataflow import Definition, FunctionAnalysis
     from ..dataflow.dialects.base import BaseDefUseDialect, Receiver
     from ..models import Severity
+    from .extract_paragraph import CobolProcedure
 
 # The function-level structural biomarkers this detector answers. A function is
 # only offered an extraction when one of these flagged it, so the suggestion
@@ -196,6 +200,10 @@ class ExtractMethodDetector(RefactoringDetector):
         analyses: list[FunctionAnalysis] = list(getattr(ctx, "function_analyses", []) or [])
         if not analyses:
             return []
+        if ctx.language == "cobol":
+            out = [s for a in analyses for s in self._paragraph(ctx, a)]
+            out.sort(key=lambda s: (-s.impact_delta, s.target_symbol, s.line_start or 0))
+            return out
         lmap = get_language_map(ctx.language)
         if lmap is None:
             return []
@@ -286,6 +294,36 @@ class ExtractMethodDetector(RefactoringDetector):
         )
         fields = {"suggested_name": name, **async_fields, **symbol}
         _serve_anchored(out, self._single_suggestion(ctx, analysis, best, matched, fields), matched, scope)
+
+    def _paragraph(
+        self, ctx: RefactoringContext, proc: CobolProcedure
+    ) -> list[RefactoringSuggestion]:
+        """A COBOL procedure's Extract Paragraph plan (``extract_paragraph``):
+        its spans through the same offer gates, with no signature to infer."""
+        matched = self._findings_for(proc, ctx.findings)
+        if not matched:
+            return []
+        reason = extract_paragraph.refusal(proc)
+        refused: set[str] = set()
+        best = None
+        if reason is None:
+            copied = clone_ranges(ctx.file_path, ctx.clones, cross_file_only=True)
+            spans = extract_paragraph.paragraph_spans(proc, refused, copied)
+            best = _choose(proc, spans, _marker_severities(matched))
+        place = extract_paragraph.placement(proc)
+        if best is None or place is None:
+            why = reason or (min(refused) if refused else None)
+            if why:
+                _mark_refused(matched, why)
+            return []
+        name = extract_paragraph.claim_name(proc, placeholder_names(ctx.language))
+        fields = _paragraph_fields(proc, best, place, name)
+        suggestion = self._single_suggestion(ctx, proc, best, matched, fields)
+        # The copybooks a program includes are not read: the proof is the text's.
+        suggestion.confidence = "medium"
+        out: list[RefactoringSuggestion] = []
+        _serve_anchored(out, suggestion, matched, extract_paragraph.paragraph_scope(proc))
+        return out
 
     def _single_suggestion(
         self,
@@ -438,6 +476,48 @@ def _scope(fn_node: Any, files: dict[str, Any]) -> Scope | None:
     if "source" not in files and fn_node is not None:
         files["source"] = file_source(fn_node)
     return function_scope(fn_node, files.get("source"))
+
+
+def _paragraph_fields(
+    proc: CobolProcedure,
+    best: Extraction,
+    place: extract_paragraph.Placement,
+    name: str | None,
+) -> dict[str, Any]:
+    """An Extract Paragraph plan's fields: a header, ``PERFORM`` for a call,
+    where the paragraph goes, and no signature to infer."""
+    texts = render.render(
+        render.HelperShape(language="cobol", name=name, kind="paragraph", is_async=False)
+    )
+    call = texts.call if texts else None
+    if call and extract_paragraph.ends_sentence(proc, best):
+        call += "."
+    return {
+        "suggested_name": name,
+        "needs_async": False,
+        "new_symbol": {
+            "kind": "paragraph",
+            "async": False,
+            "receiver": None,
+            "uses_receiver": None,
+            "assigns": None,
+            "params": [],
+            "returns": [],
+            "signature_text": texts.signature if texts else None,
+            "return_text": None,
+            "place_after": {"name": place.after, "line": place.line},
+            "notes": [
+                f"Put the new paragraph after {place.after} (line {place.line}), where "
+                "control never falls into it, and end its last sentence with a period."
+            ],
+        },
+        "call_site": {
+            "replace_span": {"start": best.start_line, "end": best.end_line},
+            "new_text": call,
+        }
+        if call
+        else None,
+    }
 
 
 def _serve_anchored(
@@ -747,6 +827,11 @@ def _render_fields(
         "return_text": texts.returns if texts else None,
     }
     notes = [*(texts.notes if texts else ()), *_undeclared_outputs_note(analysis, extraction)]
+    if extraction.needs_async and language in CSHARP_TAGS:
+        context_free = awaits_context_free(fn_node, extraction.start_line, extraction.end_line)
+        notes.append(
+            render.csharp_async_note(returns_value=bool(returns), context_free=context_free)
+        )
     if notes:
         rendered["notes"] = notes
     span = {"start": extraction.start_line, "end": extraction.end_line}
@@ -829,6 +914,15 @@ NARROWING_LOST = "narrowing_lost"
 #: Why a span was refused: it assigns a name declared outside it that it
 #: neither takes nor returns, so the helper's assignment names nothing.
 OUTER_DECLARATION = "outer_declaration"
+#: Why a span was refused: a Rust helper would take a value and, in another
+#: argument, a live mutable borrow into it, which the borrow checker rejects.
+BORROW_CONFLICT = "borrow_conflict"
+#: Why a span was refused: it uses a C# ``ref`` / ``out`` name without
+#: returning it, so a write in the helper would not reach the aliased variable.
+BY_REF_LOST = "by_ref_lost"
+#: Why a span was refused: it awaits, and its C# helper would take or return a
+#: ``Span<T>``, which no async method may.
+ASYNC_STACK_ONLY = "async_stack_only"
 
 
 def _writable_spans(
@@ -842,9 +936,13 @@ def _writable_spans(
     if analysis.fn_node is None:
         return list(spans)
     def_lines = _def_lines(analysis)
+    borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
+    tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines)
+        reason = _unwritable(analysis, x, language, def_lines, borrows)
+        if reason is None and tied is not None:
+            reason = _tied_to_caller(analysis, x, tied)
         if reason is None:
             kept.append(x)
         else:
@@ -857,13 +955,35 @@ def _unwritable(
     x: Extraction,
     language: str | None,
     def_lines: dict[str, list[int]],
+    borrows: Mapping[str, frozenset[str]],
 ) -> str | None:
     """Why *x*'s helper cannot be written as planned, None when it can."""
     if _assigns_outer_declaration(analysis, x):
         return OUTER_DECLARATION
     if language in _NARROWING_LANGUAGES and _loses_narrowing(analysis, x, language, def_lines):
         return NARROWING_LOST
+    if borrows and _borrow_conflict(x, borrows):
+        return BORROW_CONFLICT
     return None
+
+
+def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals) -> str | None:
+    """Why a C# helper cannot take *x*'s names by value, None when it can. A
+    by-ref name the span declares itself stays inside the helper."""
+    if x.needs_async and tied.stack_only & {*x.params, *x.returns}:
+        return ASYNC_STACK_ONLY
+    inside = range(x.start_line, x.end_line + 1)
+    held = [d for d in analysis.def_use.definitions if d.var in tied.by_ref and d.line in inside]
+    written = {d.var for d in held} - {d.var for d in held if d.declares}
+    return BY_REF_LOST if (written | set(x.params)) & tied.by_ref - set(x.returns) else None
+
+
+def _borrow_conflict(x: Extraction, borrows: Mapping[str, frozenset[str]]) -> bool:
+    """Whether *x*'s helper would take a mutable borrower and the value it
+    borrows from (``rust.mut_borrow_roots``): the receiver counts as taken
+    when the span uses it."""
+    taken = set(x.params) | ({"self"} if x.uses_receiver else set())
+    return any(borrows.get(p, frozenset()) & taken for p in x.params)
 
 
 def _assigns_outer_declaration(analysis: FunctionAnalysis, x: Extraction) -> bool:

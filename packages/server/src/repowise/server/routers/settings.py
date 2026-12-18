@@ -12,13 +12,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.settings import AREAS, Setting, all_settings, get
 from repowise.core.settings.views import APPLIES, requirement, resolve_many, view
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.routers._local_git import local_repo_path
+from repowise.server.routers.plugins import forget_report
 from repowise.server.schemas.settings import (
     SettingChangeResponse,
     SettingsResponse,
@@ -81,6 +82,7 @@ async def list_settings(
 async def change_setting(
     repo_id: str,
     body: SettingUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Set one setting, or reset it to its default, in ``.repowise/config.yaml``.
@@ -103,6 +105,19 @@ async def change_setting(
             f"{setting.key} is saved for your user account, not this repository.",
             remedy=f"Run `repowise config set {setting.key} <value>` in a terminal.",
         )
+    if setting.key == "provider" and not body.reset and isinstance(body.value, str):
+        from repowise.core.extras import missing_message
+        from repowise.core.providers.llm.registry import provider_missing_extra
+
+        extra = provider_missing_extra(body.value)
+        if extra:
+            # Never installed from here: the command runs where repowise is installed.
+            _refuse(
+                409,
+                "extra_missing",
+                missing_message(extra, f"The {body.value} provider"),
+                remedy="Run that command, then set the provider again.",
+            )
     try:
         if body.reset:
             change = reset_value(repo_path, setting.key)
@@ -119,4 +134,6 @@ async def change_setting(
         )
     except ValueError as exc:
         _refuse(400, "invalid_value", str(exc), accepts=requirement(setting))
+    # A plugin's settings decide what the plugins panel shows.
+    forget_report(request.app, repo_path)
     return change_report("reset" if body.reset else "set", change)

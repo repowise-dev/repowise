@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..declared_versions import DeclaredVersion, json_key_line
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -48,6 +49,9 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 continue
             seen.add(name)
             version = _normalize_version(raw_version)
+            package = _alias_package(version)
+            if package == name:
+                package = None
             records.append(
                 ExternalSystemRecord(
                     name=name,
@@ -55,15 +59,28 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                     declared_in=declared_in,
                     version=version,
                     display_name=display_name_for(name),
-                    category=classify(name),
-                    io_kind=classify_io_kind(name),
+                    category=classify(package or name),
+                    io_kind=classify_io_kind(package or name),
                     is_dev_dep=is_dev,
+                    package=package,
                 )
             )
     return records
 
 
 _LOCAL_PROTOCOLS = ("workspace:", "link:", "file:")
+_ALIAS_PROTOCOL = "npm:"
+
+
+def _alias_package(version: str | None) -> str | None:
+    """The package of an alias version (``npm:pg@^8``, ``npm:@sentry/node@^8``), else None."""
+    if version is None or not version.startswith(_ALIAS_PROTOCOL):
+        return None
+    spec = version[len(_ALIAS_PROTOCOL) :]
+    # The range follows the last "@" that is not the leading "@" of a scope.
+    at = spec.find("@", 1)
+    package = (spec if at == -1 else spec[:at]).strip()
+    return package or None
 
 
 def _is_local(version: object) -> bool:
@@ -75,3 +92,24 @@ def _normalize_version(value: object) -> str | None:
         return None
     v = value.strip()
     return v or None
+
+
+def node_engine(data: dict) -> str | None:
+    """``engines.node`` of a parsed ``package.json``, as written, or None."""
+    engines = data.get("engines")
+    node = engines.get("node") if isinstance(engines, dict) else None
+    return node.strip() if isinstance(node, str) and node.strip() else None
+
+
+def declared_node_engine(manifest_path: Path, repo_root: Path) -> DeclaredVersion | None:
+    """The ``node`` runtime a ``package.json`` declares in ``engines.node``, or None."""
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    version = node_engine(data) if isinstance(data, dict) else None
+    if version is None:
+        return None
+    file = manifest_path.relative_to(repo_root).as_posix()
+    return DeclaredVersion("node", version, file, json_key_line(text, "engines", "node"))

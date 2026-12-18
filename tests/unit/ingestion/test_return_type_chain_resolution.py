@@ -245,19 +245,19 @@ def test_module_level_chain_keeps_structural_receiver(tmp_path: Path) -> None:
 
 
 def _python_chain_edges(tmp_path: Path, use_source: str) -> set[tuple[int, str]]:
-    (tmp_path / "tools").mkdir()
+    (tmp_path / "jobs").mkdir()
     (tmp_path / "app").mkdir()
     parsed = {}
     parsed.update(
         _parse(
             tmp_path,
-            "tools/confirm.py",
+            "jobs/confirm.py",
             "python",
             "def resolve(key):\n    return key\n\n\nclass Job:\n    def start(self):\n        pass\n",
         )
     )
     parsed.update(_parse(tmp_path, "app/run.py", "python", use_source))
-    imports = {"tools/confirm.py": set(), "app/run.py": {"tools/confirm.py"}}
+    imports = {"jobs/confirm.py": set(), "app/run.py": {"jobs/confirm.py"}}
     resolver = CallResolver(parsed, imports, repo_path=str(tmp_path))
     calls = parsed["app/run.py"].calls
     return {(e.line, e.callee_id) for e in resolver.resolve_file("app/run.py", calls)}
@@ -278,17 +278,17 @@ def test_python_chain_on_a_call_result_never_binds_a_module_function(tmp_path: P
 def test_python_chain_keeps_a_bare_name_method(tmp_path: Path) -> None:
     edges = _python_chain_edges(tmp_path, "def make(x):\n    return x\n\nmake(1).start()\n")
 
-    assert edges == {(4, "app/run.py::make"), (4, "tools/confirm.py::Job::start")}
+    assert edges == {(4, "app/run.py::make"), (4, "jobs/confirm.py::Job::start")}
 
 
 def test_python_chain_on_a_repo_function_may_reach_a_module_function(tmp_path: Path) -> None:
     # A lazy module accessor hands back a module, whose functions are its attributes.
     edges = _python_chain_edges(
         tmp_path,
-        "def _lazy():\n    from tools import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
+        "def _lazy():\n    from jobs import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
     )
 
-    assert (5, "tools/confirm.py::resolve") in edges
+    assert (5, "jobs/confirm.py::resolve") in edges
 
 
 def _java_chain_call(parsed: dict[str, ParsedFile], path: str, outer: str):
@@ -468,6 +468,57 @@ def test_go_chain_on_an_external_return_type_refuses_the_bare_name(tmp_path: Pat
     # hand back a package, so the bare name stays.
     assert [edge.callee_id for edge in before] == ["logging/log.go::Err"]
     assert after == []
+
+
+_GO_ENGINE = (
+    'package web\n\nimport "net/http"\n\ntype Engine struct{}\n\n'
+    "func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n"
+)
+
+
+def _go_web_chain(tmp_path: Path, caller: str, outer: str) -> list[str]:
+    """Callee ids of the chained call *outer* in ``web/use.go``, one package with ``Engine``."""
+    (tmp_path / "web").mkdir(exist_ok=True)
+    parsed = {}
+    parsed.update(_parse(tmp_path, "web/engine.go", "go", _GO_ENGINE))
+    parsed.update(_parse(tmp_path, "web/use.go", "go", caller))
+    call = next(c for c in parsed["web/use.go"].calls if c.target_name == outer and c.receiver_call)
+    resolver = CallResolver(parsed, {}, repo_path=str(tmp_path))
+    return [edge.callee_id for edge in resolver.resolve_file("web/use.go", [call])]
+
+
+def test_go_chain_on_a_library_call_is_not_a_repo_method(tmp_path: Path) -> None:
+    """``http.FileServer(fs).ServeHTTP(w, r)`` is the library handler's method, not the
+    package's one ``ServeHTTP``: a chain on a library call keeps no bare-name edge."""
+    caller = (
+        'package web\n\nimport "net/http"\n\n'
+        "func serve(fs http.FileSystem, w http.ResponseWriter, r *http.Request) {\n"
+        "\thttp.FileServer(fs).ServeHTTP(w, r)\n}\n"
+    )
+    assert _go_web_chain(tmp_path, caller, "ServeHTTP") == []
+
+
+def test_go_chain_on_a_repo_function_value_keeps_the_bare_name(tmp_path: Path) -> None:
+    """``engine()`` calls a function value the package declares, so its result may be the
+    package's ``Engine`` and the bare name stays (the lane cannot type a variable)."""
+    caller = (
+        'package web\n\nimport (\n\t"net/http"\n\t"sync"\n)\n\n'
+        "var engine = sync.OnceValue(func() *Engine { return &Engine{} })\n\n"
+        "func serve(w http.ResponseWriter, r *http.Request) {\n\tengine().ServeHTTP(w, r)\n}\n"
+    )
+    assert _go_web_chain(tmp_path, caller, "ServeHTTP") == ["web/engine.go::Engine::ServeHTTP"]
+
+
+def test_go_chain_on_a_variable_holding_a_library_function_is_not_a_repo_method(
+    tmp_path: Path,
+) -> None:
+    """``var h = http.NotFoundHandler``: ``h()`` returns the library's handler."""
+    caller = (
+        'package web\n\nimport "net/http"\n\n'
+        "var h = http.NotFoundHandler\n\n"
+        "func serve(w http.ResponseWriter, r *http.Request) {\n\th().ServeHTTP(w, r)\n}\n"
+    )
+    assert _go_web_chain(tmp_path, caller, "ServeHTTP") == []
 
 
 def test_go_chain_on_a_repository_return_type_binds_its_method(tmp_path: Path) -> None:
@@ -1450,3 +1501,443 @@ def test_single_candidate_with_different_argument_count_is_not_matched(tmp_path:
     assert "Z.java::B::tag" not in resolved_callees
 
 
+
+
+_CPP_TWO_NAMES = (
+    "struct Rule { const char* name() const { return 0; } };\n"
+    "struct Pool { const char* name() const { return 0; } };\n"
+)
+
+
+def _cpp_chain_edges(tmp_path: Path, source: str, outer: str) -> list[str]:
+    parsed = _parse(tmp_path, "example.cpp", "cpp", source)
+    calls = [
+        c
+        for c in parsed["example.cpp"].calls
+        if c.target_name == outer and getattr(c, "receiver_call", None)
+    ]
+    assert calls
+    edges = CallResolver(parsed, {}).resolve_file("example.cpp", calls)
+    return [edge.callee_id for edge in edges]
+
+
+def test_cpp_chain_on_an_unknown_type_skips_a_name_two_classes_declare(tmp_path: Path) -> None:
+    source = _CPP_TWO_NAMES + "Ext make() { return {}; }\nvoid use() { make().name(); }\n"
+
+    assert _cpp_chain_edges(tmp_path, source, "name") == []
+
+
+def test_cpp_chain_never_names_a_free_function(tmp_path: Path) -> None:
+    source = (
+        "int helper() { return 0; }\nExt make() { return {}; }\nvoid use() { make().helper(); }\n"
+    )
+
+    assert _cpp_chain_edges(tmp_path, source, "helper") == []
+
+
+def test_cpp_chain_binds_the_method_its_return_type_declares(tmp_path: Path) -> None:
+    source = (
+        _CPP_TWO_NAMES
+        + "struct Edge { const Rule& rule() const { return *rule_; } Rule* rule_; };\n"
+        + "void use(Edge* e) { e->rule().name(); }\n"
+    )
+
+    assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
+
+
+def test_cpp_chain_keeps_a_name_one_class_declares(tmp_path: Path) -> None:
+    source = (
+        "struct Rule { const char* name() const { return 0; } };\n"
+        "Ext make() { return {}; }\nvoid use() { make().name(); }\n"
+    )
+
+    assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
+
+
+def test_cpp_chain_counts_same_named_classes_in_two_namespaces(tmp_path: Path) -> None:
+    parsed = {}
+    for path, scope in (("a.h", "a"), ("b.h", "b")):
+        source = f"namespace {scope} {{ struct Rule {{ void name() {{}} }}; }}\n"
+        parsed.update(_parse(tmp_path, path, "cpp", source))
+    parsed.update(
+        _parse(
+            tmp_path,
+            "use.cpp",
+            "cpp",
+            '#include "a.h"\n#include "b.h"\nExt make() { return {}; }\n'
+            "void use() { make().name(); }\n",
+        )
+    )
+    calls = [c for c in parsed["use.cpp"].calls if c.target_name == "name"]
+    imports = {"a.h": set(), "b.h": set(), "use.cpp": {"a.h", "b.h"}}
+
+    assert CallResolver(parsed, imports).resolve_file("use.cpp", calls) == []
+
+
+def test_cpp_chain_on_a_class_without_the_method_is_refused(tmp_path: Path) -> None:
+    source = (
+        "struct Rule { void other() {} };\n"
+        "struct Pool { void name() {} };\n"
+        "Rule make() { return {}; }\nvoid use() { make().name(); }\n"
+    )
+
+    assert _cpp_chain_edges(tmp_path, source, "name") == []
+
+
+# Two classes declare ``LengthSq``, so no bare-name tier can bind it.
+_CPP_VECTORS = (
+    "#define JPH_INLINE inline\n"
+    "class Vec3 {\npublic:\n"
+    "  Vec3(float x) {}\n  Vec3(int x) {}\n"
+    "  float LengthSq() const { return 0; }\n"
+    "  static JPH_INLINE Vec3 sZero() { return Vec3(0); }\n};\n"
+    "class Quat {\npublic:\n"
+    "  float LengthSq() const { return 0; }\n"
+    "  static JPH_INLINE Quat sZero() { return Quat(); }\n};\n"
+)
+
+
+def _cpp_files_edges(
+    tmp_path: Path,
+    files: dict[str, str],
+    imports: dict[str, set[str]],
+    outer: str,
+    heritage: dict[str, set[str]] | None = None,
+) -> list[str]:
+    parsed: dict[str, ParsedFile] = {}
+    for path, source in files.items():
+        parsed.update(_parse(tmp_path, path, "cpp", source))
+        # The parse read these bytes; a text write would add carriage returns on Windows.
+        (tmp_path / path).write_bytes(source.encode())
+    caller = list(files)[-1]
+    calls = [c for c in parsed[caller].calls if c.target_name == outer and c.receiver_call]
+    assert calls
+    resolver = CallResolver(parsed, imports, heritage_parents=heritage or {})
+    return [edge.callee_id for edge in resolver.resolve_file(caller, calls)]
+
+
+def test_cpp_chain_binds_a_class_its_includes_reach_only_transitively(tmp_path: Path) -> None:
+    files = {
+        "vec.h": _CPP_VECTORS,
+        "body.h": '#include "vec.h"\nclass Body {\npublic:\n  Vec3 Pos() const { return Vec3(0); }\n};\n',
+        "use.cpp": '#include "body.h"\nvoid use(const Body& body)\n{\n  body.Pos().LengthSq();\n}\n',
+    }
+    imports = {"vec.h": set(), "body.h": {"vec.h"}, "use.cpp": {"body.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "LengthSq") == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_takes_the_same_named_class_its_includes_reach(tmp_path: Path) -> None:
+    files = {
+        "math.h": "class Mat44 {\npublic:\n  Mat44 Transposed() const { return *this; }\n};\n",
+        "shader.h": "struct Mat44 {\n  Mat44 Transposed() const { return *this; }\n};\n",
+        "body.h": '#include "math.h"\nclass Body {\npublic:\n  Mat44 GetRotation() const;\n};\n',
+        "body.cpp": '#include "body.h"\nMat44 Body::GetRotation() const { return Mat44(); }\n',
+        "use.cpp": '#include "body.h"\nvoid use(const Body& body)\n{\n  body.GetRotation().Transposed();\n}\n',
+    }
+    imports = {
+        "math.h": set(),
+        "shader.h": set(),
+        "body.h": {"math.h"},
+        "body.cpp": {"body.h"},
+        "use.cpp": {"body.h"},
+    }
+
+    assert _cpp_files_edges(tmp_path, files, imports, "Transposed") == ["math.h::Mat44::Transposed"]
+
+
+def test_cpp_chain_binds_the_method_a_base_class_declares(tmp_path: Path) -> None:
+    source = (
+        "class StatusBase {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Reply {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Status : public StatusBase {\n};\n"
+        "class Database {\npublic:\n  Status Get(int key) { return Status(); }\n};\n"
+        "void use(Database* db)\n{\n  db->Get(1).ok();\n}\n"
+    )
+    heritage = {"use.cpp::Status": {"use.cpp::StatusBase"}}
+
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": source}, {"use.cpp": set()}, "ok", heritage)
+
+    assert edges == ["use.cpp::StatusBase::ok"]
+
+
+@pytest.mark.parametrize(
+    ("body", "outer"),
+    [
+        # Three links: the middle one is typed from the first.
+        (
+            "class Motion {\npublic:\n  Vec3 Velocity() const { return Vec3(0); }\n};\n"
+            "class Body {\npublic:\n  Motion& GetMotion() { return m; }\n  Motion m;\n};\n"
+            "void use(Body& body)\n{\n  body.GetMotion().Velocity().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A return type written through an alias that adds const.
+        (
+            "using Vec3Arg = const Vec3;\n"
+            "class Matrix {\npublic:\n  Vec3Arg Column() const { return Vec3(0); }\n};\n"
+            "void use(const Matrix& mat)\n{\n  mat.Column().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A head macro before the return type.
+        (
+            "class Matrix {\npublic:\n  JPH_INLINE Vec3 GetAxisX() const { return Vec3(0); }\n};\n"
+            "void use(const Matrix& mat)\n{\n  mat.GetAxisX().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A construction whose two one-argument constructors tie.
+        ("void use(double d)\n{\n  Vec3(d).LengthSq();\n}\n", "LengthSq"),
+    ],
+)
+def test_cpp_chain_types_the_value_its_head_yields(tmp_path: Path, body: str, outer: str) -> None:
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, outer)
+
+    assert edges == ["use.cpp::Vec3::LengthSq"]
+
+
+def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) -> None:
+    body = (
+        "template <class Vec3> class Holder {\npublic:\n  Vec3 Get() const { return v; }\n  Vec3 v;\n};\n"
+        "void use(const Holder<Quat>& holder)\n{\n  holder.Get().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == []
+
+
+def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path) -> None:
+    vec, quat = _CPP_VECTORS.split("class Quat")
+    files = {
+        "vec.h": vec,
+        "quat.h": "#define JPH_INLINE inline\nclass Quat" + quat,
+        "use.cpp": '#include "vec.h"\n#include "quat.h"\nvoid use()\n{\n  Vec3::sZero().LengthSq();\n}\n',
+    }
+    imports = {"vec.h": set(), "quat.h": set(), "use.cpp": {"vec.h", "quat.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "LengthSq") == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_on_a_static_call_reads_the_qualifier_class(tmp_path: Path) -> None:
+    """``Maker::Make()`` is Maker's beside a same-file ``Other::Make``, so Vec3 types the chain."""
+    body = (
+        "class Maker {\npublic:\n  static Vec3 Make() { return Vec3(0); }\n};\n"
+        "class Other {\npublic:\n  static Quat Make() { return Quat(); }\n};\n"
+        "void use()\n{\n  Maker::Make().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == ["use.cpp::Vec3::LengthSq"]
+
+
+def test_cpp_chain_on_a_library_qualified_return_type_binds_nothing(tmp_path: Path) -> None:
+    body = (
+        "class Box {\npublic:\n  const physics::Vec3& Get() { return v; }\n};\n"
+        "void use(Box& box)\n{\n  box.Get().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == []
+
+
+_CPP_FACTORIES = {
+    "vec.h": _CPP_VECTORS,
+    "vec_maker.h": '#include "vec.h"\nclass VecMaker {\npublic:\n  static Vec3 make(int n) { return Vec3(n); }\n};\n',
+    "quat_maker.h": '#include "vec.h"\nclass QuatMaker {\npublic:\n  static Quat make(int n) { return Quat(); }\n};\n',
+}
+_CPP_FACTORY_IMPORTS = {
+    "vec.h": set(),
+    "vec_maker.h": {"vec.h"},
+    "quat_maker.h": {"vec.h"},
+    "use.cpp": {"vec_maker.h", "quat_maker.h"},
+}
+_CPP_USE_FACTORIES = '#include "vec_maker.h"\n#include "quat_maker.h"\n'
+
+
+def test_cpp_chains_on_one_line_keep_their_own_heads(tmp_path: Path) -> None:
+    files = {
+        **_CPP_FACTORIES,
+        "use.cpp": _CPP_USE_FACTORIES
+        + "void use()\n{\n  VecMaker::make(1).LengthSq(); QuatMaker::make(1).LengthSq();\n}\n",
+    }
+
+    edges = _cpp_files_edges(tmp_path, files, _CPP_FACTORY_IMPORTS, "LengthSq")
+
+    assert edges == ["vec.h::Vec3::LengthSq", "vec.h::Quat::LengthSq"]
+
+
+def test_cpp_chain_head_is_not_a_call_inside_its_arguments(tmp_path: Path) -> None:
+    files = {
+        **_CPP_FACTORIES,
+        "use.cpp": _CPP_USE_FACTORIES
+        + "void use()\n{\n  VecMaker::make(QuatMaker::make(0).Size()).LengthSq();\n}\n",
+    }
+
+    edges = _cpp_files_edges(tmp_path, files, _CPP_FACTORY_IMPORTS, "LengthSq")
+
+    assert edges == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_takes_the_nearest_base_declaration(tmp_path: Path) -> None:
+    source = (
+        "class Root {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Middle : public Root {\npublic:\n  bool ok() const { return false; }\n};\n"
+        "class Leaf : public Middle {\n};\n"
+        "class Store {\npublic:\n  Leaf Get() { return Leaf(); }\n};\n"
+        "void use(Store& store)\n{\n  store.Get().ok();\n}\n"
+    )
+    heritage = {"use.cpp::Leaf": {"use.cpp::Middle"}, "use.cpp::Middle": {"use.cpp::Root"}}
+
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": source}, {"use.cpp": set()}, "ok", heritage)
+
+    assert edges == ["use.cpp::Middle::ok"]
+
+
+def test_cpp_chain_reads_no_return_type_from_a_comment(tmp_path: Path) -> None:
+    body = (
+        "class Matrix {\npublic:\n"
+        "  JPH_INLINE Vec3 /* Quat GetAxisX() */ GetAxisX() const { return Vec3(0); }\n};\n"
+        "void use(const Matrix& mat)\n{\n  mat.GetAxisX().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == ["use.cpp::Vec3::LengthSq"]
+
+
+def test_cpp_chain_of_many_links_ends_without_exhausting_the_stack(tmp_path: Path) -> None:
+    body = (
+        "class Node {\npublic:\n  Node& next() { return *this; }\n};\n"
+        "void use(Node& node)\n{\n  node" + ".next()" * 200 + ".next();\n}\n"
+    )
+    parsed = _parse(tmp_path, "use.cpp", "cpp", body)
+    outer = max(parsed["use.cpp"].calls, key=lambda c: c.start_byte)
+
+    CallResolver(parsed, {}).resolve_file("use.cpp", [outer])
+
+
+def test_cpp_chain_never_takes_a_method_of_a_class_the_value_is_not(tmp_path: Path) -> None:
+    files = {
+        "vec.h": "class Vec3 {\npublic:\n  float LengthSq() const { return 0; }\n};\n",
+        "other.h": "class Box {\npublic:\n  void Seal() {}\n};\n",
+        "use.cpp": '#include "vec.h"\n#include "other.h"\n'
+        "class Body {\npublic:\n  Vec3 Pos() const { return Vec3(); }\n};\n"
+        "void use(const Body& body)\n{\n  body.Pos().Seal();\n}\n",
+    }
+    imports = {"vec.h": set(), "other.h": set(), "use.cpp": {"vec.h", "other.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "Seal") == []
+
+
+# A repository handle whose ``operator->`` yields its parameter, and two
+# classes declaring ``Center`` so that no bare-name tier binds it.
+_CPP_HANDLES = (
+    "template <class T> class Ref\n{\npublic:\n"
+    "  inline T * operator -> () const { return mPtr; }\n"
+    "  inline T * GetPtr() const { return mPtr; }\n"
+    "  void Release() {}\n  T * mPtr;\n};\n"
+    "template <class T> class Box\n{\npublic:\n  T Get() const;\n  T * mPtr;\n};\n"
+    "class Shape {\npublic:\n  float Center() const { return 0; }\n  void Release() {}\n};\n"
+    "class Mesh {\npublic:\n  float Center() const { return 0; }\n};\n"
+)
+
+
+def _cpp_handle_edges(tmp_path: Path, body: str, outer: str) -> list[str]:
+    source = _CPP_HANDLES + body
+    parsed = _parse(tmp_path, "use.cpp", "cpp", source)
+    (tmp_path / "use.cpp").write_bytes(source.encode())
+    calls = [c for c in parsed["use.cpp"].calls if c.target_name == outer]
+    calls = [c for c in calls if c.caller_symbol_id and "use.cpp::Ref" not in c.caller_symbol_id]
+    assert calls
+    return [edge.callee_id for edge in CallResolver(parsed, {}).resolve_file("use.cpp", calls)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A field held through the handle.
+        "class Body {\npublic:\n  float f() const { return mShape->Center(); }\n  Ref<Shape> mShape;\n};\n",
+        # A parameter.
+        "float use(const Ref<Shape> &inShape)\n{\n  return inShape->Center();\n}\n",
+        # The handle's own accessor, then the arrow.
+        "float use(Ref<Shape> shape)\n{\n  return shape.GetPtr()->Center();\n}\n",
+        # A call that returns the handle.
+        "class Settings {\npublic:\n  Ref<Shape> Create() const { return Ref<Shape>(); }\n};\n"
+        "float use(const Settings& settings)\n{\n  return settings.Create()->Center();\n}\n",
+        # The standard library's handles.
+        "float use(std::unique_ptr<Shape>& shape)\n{\n  return shape.get()->Center();\n}\n",
+        "class Holder {\npublic:\n  float f() { return mWeak.lock()->Center(); }\n"
+        "  std::weak_ptr<Shape> mWeak;\n};\n",
+        "class Settings {\npublic:\n  std::shared_ptr<Shape> Create() const { return nullptr; }\n};\n"
+        "float use(const Settings& settings)\n{\n  return settings.Create()->Center();\n}\n",
+    ],
+)
+def test_cpp_arrow_through_a_handle_reaches_the_class_it_holds(tmp_path: Path, body: str) -> None:
+    assert _cpp_handle_edges(tmp_path, body, "Center") == ["use.cpp::Shape::Center"]
+
+
+def test_cpp_dot_call_on_a_handle_stays_on_the_handle(tmp_path: Path) -> None:
+    body = "void use(Ref<Shape> shape)\n{\n  shape.Release();\n  shape->Release();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Release") == [
+        "use.cpp::Ref::Release",
+        "use.cpp::Shape::Release",
+    ]
+
+
+def test_cpp_template_without_a_forwarding_arrow_is_no_handle(tmp_path: Path) -> None:
+    body = "float use(Box<Shape>* box)\n{\n  return box->Center();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Center") == []
+
+
+def test_cpp_arrow_on_a_pointer_to_a_handle_reaches_the_handle(tmp_path: Path) -> None:
+    body = (
+        "class Settings {\npublic:\n  Ref<Shape>* Create() const { return nullptr; }\n};\n"
+        "void use(Ref<Shape>* shape, const Settings& settings)\n{\n"
+        "  shape->Release();\n  settings.Create()->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_handle_name_also_declared_as_a_pointer_types_nothing(tmp_path: Path) -> None:
+    body = (
+        "void spare(Ref<Mesh> shape) {}\n"
+        "void use(Ref<Shape>* shape)\n{\n  shape->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_comment_before_a_dot_call_does_not_make_it_an_arrow(tmp_path: Path) -> None:
+    body = "void use(Ref<Shape> shape)\n{\n  shape. // ->\n    Release();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Release") == ["use.cpp::Ref::Release"]
+
+
+def test_cpp_arrow_get_is_the_held_class_own_method(tmp_path: Path) -> None:
+    body = (
+        "class Part {\npublic:\n  Mesh* get() { return nullptr; }\n  float Center() { return 0; }\n};\n"
+        "float use(std::shared_ptr<Part> part)\n{\n  return part->get()->Center();\n}\n"
+    )
+
+    assert "use.cpp::Part::Center" not in _cpp_handle_edges(tmp_path, body, "Center")
+
+
+def test_cpp_declaration_scan_stays_linear_on_long_whitespace(tmp_path: Path) -> None:
+    body = (
+        "Ref<Shape>" + " " * 20000 + "different;\n"
+        "float use(Ref<Shape> shape)\n{\n  return shape->Center();\n}\n"
+    )
+
+    assert _cpp_handle_edges(tmp_path, body, "Center") == ["use.cpp::Shape::Center"]

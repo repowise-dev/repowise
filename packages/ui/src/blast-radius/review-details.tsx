@@ -1,8 +1,9 @@
 "use client";
 
-import type { AffectedSignal, BlastRadiusResponse } from "@repowise-dev/types/blast-radius";
+import type { AffectedSignal, BlastRadiusResponse, ChangeReview } from "@repowise-dev/types/blast-radius";
 import { CollapsibleSection } from "../shared/collapsible-section";
 import { CochangeTable } from "./cochange-table";
+import { ChangeSize } from "./change-review";
 import { PathRef } from "./blast-radius-verdict";
 import { missingPartners, missingPartnersTotal } from "./blast-prompt-input";
 import type { Reach } from "./blast-map-model";
@@ -12,9 +13,9 @@ type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[]; missi
 
 /**
  * The details a review rarely needs first, collapsed and last: changed files
- * with no test, and the files history says
- * usually change with these that this change leaves out. Each section stays
- * out when it has nothing in it.
+ * with no test, the files history says usually change with these that this
+ * change leaves out, and the change's size. Each section stays out when it
+ * has nothing in it.
  */
 function UntestedList({ paths, fileHref }: { paths: string[]; fileHref: ((path: string) => string) | undefined }) {
   return (
@@ -28,13 +29,24 @@ function UntestedList({ paths, fileHref }: { paths: string[]; fileHref: ((path: 
   );
 }
 
-export function ReviewDetails({ result, reach, fileHref }: { result: Result; reach: Reach; fileHref: ((path: string) => string) | undefined }) {
+export function ReviewDetails({
+  result,
+  reach,
+  fileHref,
+  review,
+}: {
+  result: Result;
+  reach: Reach;
+  fileHref: ((path: string) => string) | undefined;
+  /** The change's score and tests; its size shows here when there is one. */
+  review?: ChangeReview | null | undefined;
+}) {
   // One meaning per number: changed files with no test. Tests and files the
   // index does not have yet are not in it.
   const changed = reach.changed.filter((m) => m.untested).map((m) => m.path);
   const partners = missingPartnersTotal(result);
   const listed = missingPartners(result).length;
-  if (changed.length === 0 && partners === 0) return null;
+  if (changed.length === 0 && partners === 0 && !review) return null;
   return (
     <div>
       {changed.length > 0 && (
@@ -55,6 +67,7 @@ export function ReviewDetails({ result, reach, fileHref }: { result: Result; rea
           )}
         </CollapsibleSection>
       )}
+      {review && <ChangeSize risk={review.risk} />}
     </div>
   );
 }

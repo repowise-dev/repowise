@@ -4,7 +4,7 @@ import { movedTabHref } from "./tabs";
 
 /**
  * `/repos/[id]/code-health`. A server shell so a link to a tab that moved out
- * (Tests, Security, Doc drift, blast radius) redirects before anything
+ * (Tests, Security, Production, Doc drift, blast radius) redirects before anything
  * paints, instead of flashing the Map first.
  */
 export default async function CodeHealthPage({

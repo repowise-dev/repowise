@@ -247,6 +247,7 @@ export function CopyLine({
   value,
   label,
   copyLabel,
+  plain = false,
   className,
 }: {
   value: string;
@@ -254,6 +255,9 @@ export function CopyLine({
   label?: string;
   /** What the copy button copies, for its accessible name. Defaults to `label`. */
   copyLabel?: string;
+  /** A read-only fact (a path, a URL) set as plain wrapping text: the boxed
+   *  look reads as an input, and people try to edit it. */
+  plain?: boolean;
   className?: string;
 }) {
   const [copied, setCopied] = React.useState(false);
@@ -281,7 +285,14 @@ export function CopyLine({
     <div className={cn("min-w-0", className)}>
       {label && <p className={cn(SETTINGS_MICRO_LABEL, "mb-1.5")}>{label}</p>}
       <div className="flex items-start gap-2">
-        <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+        <code
+          className={cn(
+            "min-w-0 flex-1 font-mono",
+            plain
+              ? "break-all py-1 text-sm text-[var(--color-text-secondary)]"
+              : "overflow-x-auto whitespace-pre rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2 text-xs text-[var(--color-text-primary)]",
+          )}
+        >
           {value}
         </code>
         <button

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { Suspense } from "react";
 import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getTimeZone, getTranslations } from "next-intl/server";
@@ -21,6 +22,9 @@ import { UpgradeBanner } from "@/components/layout/upgrade-banner";
 import { ReleaseMoment } from "@/components/layout/release-moment";
 import { ViewTelemetry } from "@/components/layout/view-telemetry";
 import { TimeZoneSync } from "@/components/layout/time-zone-sync";
+import { RouteError } from "@repowise-dev/ui/shared/route-states";
+import { callerBearer } from "@/lib/api/caller-credential";
+import { ApiClientError } from "@/lib/api/client";
 import { listRepos } from "@/lib/api/repos";
 import { getWorkspace } from "@/lib/api/workspace";
 import type { WorkspaceResponse } from "@/lib/api/types";
@@ -58,6 +62,7 @@ export default async function RootLayout({
   // The viewer's zone, from the same request config (cookie, else UTC).
   const timeZone = await getTimeZone();
   const t = await getTranslations("shell");
+  const te = await getTranslations("errors");
   // Fetch repos + workspace info server-side for the sidebar.
   //
   // A rejection is NOT an empty account. Falling back to `[]` silently made
@@ -67,13 +72,23 @@ export default async function RootLayout({
   let repos: Awaited<ReturnType<typeof listRepos>> = [];
   let workspace: WorkspaceResponse | null = null;
   let reposUnavailable = false;
+  // The API answered, and this caller may not read it: say that, rather than
+  // the first-run invitation or an error page per section.
+  let refused = false;
   try {
     const [reposResult, wsResult] = await Promise.allSettled([
       listRepos(),
       getWorkspace(),
     ]);
     if (reposResult.status === "fulfilled") repos = reposResult.value;
-    else reposUnavailable = true;
+    else {
+      reposUnavailable = true;
+      const { reason } = reposResult;
+      refused =
+        reason instanceof ApiClientError &&
+        (reason.status === 401 || reason.status === 403) &&
+        callerBearer(await headers()) !== null;
+    }
     if (wsResult.status === "fulfilled") workspace = wsResult.value;
   } catch {
     reposUnavailable = true;
@@ -112,8 +127,10 @@ export default async function RootLayout({
               {/* Printed, the shell unclips so a long page (a chat
                   transcript) flows across sheets instead of one viewport. */}
               <div className="flex h-screen flex-col overflow-hidden print:block print:h-auto print:overflow-visible">
-                <UpgradeBanner />
-                <ReleaseMoment firstRepoId={repos[0]?.id ?? null} />
+                <div className="contents print:hidden">
+                  <UpgradeBanner />
+                  <ReleaseMoment firstRepoId={repos[0]?.id ?? null} />
+                </div>
                 <div className="flex flex-1 overflow-hidden print:block print:overflow-visible">
                 <Sidebar
                   repos={repos}
@@ -136,7 +153,11 @@ export default async function RootLayout({
                     id="main-content"
                     className="relative flex flex-1 flex-col overflow-auto min-w-0 print:block print:overflow-visible"
                   >
-                    {children}
+                    {refused ? (
+                      <RouteError title={te("accessTitle")} message={te("accessBody")} />
+                    ) : (
+                      children
+                    )}
                   </main>
                 </div>
                 </div>

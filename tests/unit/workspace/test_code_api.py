@@ -14,14 +14,16 @@ three field rules do the work unchanged.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
-from repowise.core.ingestion import ASTParser, FileTraverser
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
+    _consumed_exports,
     build_code_surface,
     find_published_packages,
 )
@@ -71,10 +73,6 @@ def _parse(repo: Path) -> dict[str, list]:
 
 async def _extract(root: Path, lib_source: str, monkeypatch) -> ContractStore:
     """A two-repo .NET workspace: `lib` publishes the package, `app` imports it."""
-    from repowise.core.workspace import contracts as contracts_mod
-
-    monkeypatch.setattr(contracts_mod, "save_contract_store", lambda store, path: path)
-
     lib = root / "lib"
     (lib / ".repowise").mkdir(parents=True, exist_ok=True)
     (lib / "Contoso.Orders.csproj").write_text(CSPROJ, encoding="utf-8")
@@ -95,6 +93,13 @@ async def _extract(root: Path, lib_source: str, monkeypatch) -> ContractStore:
             ("Program.cs", "external:nuget:Contoso.Orders.Models", ["OrderService"])
         ],
     )
+    return await _extract_both(root, lib_index, app_index, monkeypatch)
+
+
+async def _extract_both(root: Path, lib_index, app_index, monkeypatch) -> ContractStore:
+    from repowise.core.workspace import contracts as contracts_mod
+
+    monkeypatch.setattr(contracts_mod, "save_contract_store", lambda store, path: path)
     config = WorkspaceConfig(
         repos=[RepoEntry(path="lib", alias="lib"), RepoEntry(path="app", alias="app")],
         contracts=ContractConfig(),
@@ -173,6 +178,16 @@ class TestTheReportedCase:
             "code::Contoso.Orders::OrderService",
             "code::Contoso.Orders::OrderService.PlaceOrder",
         ]
+
+
+def test_the_exports_an_import_consumes_come_in_the_order_of_their_names() -> None:
+    """The members of a type are a set; the contracts made from them keep one order."""
+    members = {f"Adapter.{name}" for name in "hgfedcba"} | {"Adapter", "Adapter2.x", "Other.a"}
+
+    assert _consumed_exports("Adapter", members) == [
+        "Adapter",
+        *(f"Adapter.{name}" for name in "abcdefgh"),
+    ]
 
 
 class TestPublishability:
@@ -425,6 +440,14 @@ class TestTheImportJoin:
         )
         assert _package_for("@scope/ui-icons", {"@scope/ui": ui}) is None
 
+    def test_the_longest_import_name_wins(self):
+        from repowise.core.workspace.code_api import PublishedPackage, _package_for
+
+        names = ("Contoso", "Contoso.Orders")
+        by_import = {n: PublishedPackage(n, "nuget", "lib", "m", "") for n in names}
+        package = _package_for("nuget:Contoso.Orders.Models", by_import)
+        assert package is by_import["Contoso.Orders"]
+
 
 class TestSurfaceScope:
     """Published, not merely public."""
@@ -498,3 +521,245 @@ class TestSurfaceScope:
         finally:
             await index.close()
         assert surface.for_repo("app") == []
+
+
+# ---------------------------------------------------------------------------
+# Maven modules
+# ---------------------------------------------------------------------------
+
+DEPLOYS = "<distributionManagement></distributionManagement>"
+CHARGE = "public String charge(String id) { return id; }"
+
+
+def _pom(artifact: str, extra: str = "", parent: str = "") -> str:
+    group = f"<parent><groupId>com.acme</groupId><artifactId>{parent}</artifactId></parent>"
+    own = group if parent else "<groupId>com.acme</groupId>"
+    return f"<project>{own}<artifactId>{artifact}</artifactId>{extra}</project>"
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+
+
+def _java(module: str, name: str, body: str) -> dict[str, str]:
+    """The file of class *name* (``com.acme.Api``) in *module*, its package line added."""
+    package = name.rpartition(".")[0]
+    path = f"{module}/src/main/java/{name.replace('.', '/')}.java".removeprefix("/")
+    return {path: f"package {package};\n{body}\n"}
+
+
+async def _jvm_index(repo: Path, alias: str):
+    """The index of *repo*, with the import edges a real graph build writes."""
+    builder = GraphBuilder(repo)
+    for info in FileTraverser(repo).traverse():
+        builder.add_file(ASTParser().parse_file(info, (repo / info.path).read_bytes()))
+    edges = [
+        (source, target, list(data.get("imported_names", [])))
+        for source, target, data in builder.build().edges(data=True)
+        if data.get("edge_type") == "imports" and target.startswith("external:")
+    ]
+    return await make_repo_index(repo, _parse(repo), alias=alias, external_edges=edges)
+
+
+#: A class of the module `core`, and the names of it another package can use.
+JAVA_NAMES = {
+    "com.acme.Api": (
+        "@lombok.extern.slf4j.Slf4j(access = lombok.AccessLevel.PUBLIC)\n"
+        "public class Api { public static final int MAX = 1; public void run() {}"
+        " void local() {} protected void hook() {} }\nclass Hidden { public void x() {} }",
+        {"Api", "Api.run"},
+    ),
+    "com.acme.Order": (
+        "public class Order { public static class Item { public static class Tag {"
+        " public void read() {} } } static class Draft { public void x() {} } }",
+        {"Order", "Order.Item", "Order.Item.Tag", "Order.Item.Tag.read"},
+    ),
+    "com.acme.Twice": (
+        "public class Twice { public static class A { public static class B { public void x() {} } }"
+        " public static class C { public static class B { public void y() {} } } }",
+        {"Twice", "Twice.A", "Twice.A.B", "Twice.C", "Twice.C.B"},
+    ),
+    "com.acme.Anon": (
+        "public class Anon { public static class Task {} static { new Task() { public void a() {} }; }"
+        " public Anon() { new Task() { public void b() {} }; }"
+        " public Task job() { return new Task() { public void c() {} }; }\n"
+        " public enum Kind { A { public String label() { return null; } }; } }",
+        {"Anon", "Anon.Anon", "Anon.Task", "Anon.job", "Anon.Kind"},
+    ),
+    "com.acme.Port": (
+        "public interface Port { void send(); enum Mode { ON; public void flip() {} } }",
+        {"Port", "Port.send", "Port.Mode", "Port.Mode.flip"},
+    ),
+    "com.acme.Over": (
+        "public class Over { public void call() {} public void call(int times) {} }",
+        {"Over", "Over.call"},
+    ),
+    "com.acme.Deal": (
+        "public class Deal { @lombok.Builder public static class Part { private int count; } }",
+        {"Deal", "Deal.Part", "Deal.Part.builder", "Deal.Part.PartBuilder"}
+        | {f"Deal.Part.PartBuilder.{n}" for n in ("count", "build", "toString")},
+    ),
+    "com.acme.model.Api": (
+        "public class Api { public void load() {} }",
+        {"model.Api", "model.Api.load"},
+    ),
+}
+#: An import of the repo `app`, and the names of `core` it consumes.
+JAVA_IMPORTS = {
+    "com.acme.Api": {"Api", "Api.run"},
+    "static com.acme.Api.run": {"Api.run"},
+    "static com.acme.Api.*": {"Api", "Api.run"},
+    "static com.acme.Api.MAX": {"Api"},
+    "com.acme.Order.Item": {"Order.Item", "Order.Item.Tag", "Order.Item.Tag.read"},
+    "com.acme.model.Api": {"model.Api", "model.Api.load"},
+    "com.acme.*": set(),
+    "com.acme.shared.Half": set(),
+    "com.acme.shared.Both": set(),
+}
+
+
+@pytest.fixture(scope="module")
+def jvm_surface(tmp_path_factory: pytest.TempPathFactory):
+    """`lib` publishes `core`, not `service`; each import of the repo `app` is a file of its own."""
+    root = tmp_path_factory.mktemp("jvm")
+    half, both = "public class Half { public void x() {} }", "public class Both {}"
+    modules = "<modules><module>core</module><module>service</module></modules>"
+    boot = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>"
+    _write(
+        root / "lib",
+        {
+            "pom.xml": _pom("parent", f"<packaging>pom</packaging>{modules}{DEPLOYS}"),
+            "core/pom.xml": _pom("core", parent="parent"),
+            "service/pom.xml": _pom("service", boot, parent="parent"),
+            **_java("core", "com.acme.shared.Half", half),
+            **_java("service", "com.acme.shared.Half", half),
+            **_java("core", "com.acme.shared.Both", both),
+            **{f: t for n, (body, _) in JAVA_NAMES.items() for f, t in _java("core", n, body).items()},
+            "core/src/main/java/Bare.java": "public class Bare {}\n",
+            "core/src/main/java/com/acme/Util.kt": "package com.acme.core\n\nfun util() {}\n",
+            "core/src/test/java/com/acme/Fake.java": "package com.acme;\npublic class Fake {}\n",
+            **_java("core", "com.acme.SmokeTest", "public class SmokeTest {}"),
+        },
+    )
+    _write(
+        root / "twin",
+        {
+            "pom.xml": _pom("twin", DEPLOYS),
+            **_java("", "com.acme.shared.Both", both),
+            "package.json": '{"name": "com.acme.Over", "main": "index.ts"}',
+            "index.ts": "export function go() {}\n",
+        },
+    )
+    _write(
+        root / "app",
+        {
+            "over.ts": "import { go } from 'com.acme.Over';\n",
+            "src/main/kotlin/K.kt": "package com.shop\n\nimport com.acme.Api\n",
+        },
+    )
+    for n, target in enumerate(JAVA_IMPORTS):
+        _write(root / "app", _java("", f"com.shop.U{n}", f"import {target};\nclass U{n} {{}}"))
+
+    async def build():
+        indexes = {alias: await _jvm_index(root / alias, alias) for alias in ("lib", "twin", "app")}
+        try:
+            return build_code_surface(
+                {alias: root / alias for alias in indexes},
+                WorkspaceIndex(indexes),
+                make_exclude_predicate(),
+            )
+        finally:
+            for index in indexes.values():
+                await index.close()
+
+    return asyncio.run(build())
+
+
+class TestJvmModules:
+    """A module that deploys provides what Java lets another package use."""
+
+    async def test_deleting_a_published_method_names_the_repo_that_imports_its_type(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        stores = []
+        for step, method in (("a", CHARGE), ("b", "")):
+            lib, app = tmp_path / step / "lib", tmp_path / step / "app"
+            client = f"public class Client {{ {method} }}"
+            _write(lib, {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", client)})
+            _write(app, _java("", "com.shop.Shop", "import com.acme.Client;\nclass Shop {}"))
+            indexes = [await _jvm_index(lib, "lib"), await _jvm_index(app, "app")]
+            stores.append(await _extract_both(tmp_path / step, *indexes, monkeypatch))
+
+        changes = detect_breaking_changes(*stores).changes
+        assert [(c.kind, c.contract_id) for c in changes] == [
+            ("removed_endpoint", "code::com.acme:client::com.acme.Client.charge")
+        ]
+        assert [i.repo for i in changes[0].impacted_consumers] == ["app"]
+
+    @pytest.mark.parametrize("name", JAVA_NAMES)
+    def test_a_java_file_provides_the_names_another_package_can_use(self, jvm_surface, name: str):
+        file = f"core/src/main/java/{name.replace('.', '/')}.java"
+        provided = {c.symbol_name for c in jvm_surface.for_repo("lib") if c.file_path == file}
+        assert provided == {f"com.acme.{n}" for n in JAVA_NAMES[name][1]}
+
+    def test_only_the_main_java_files_of_a_package_provide_names(self, jvm_surface):
+        files = {c.file_path.rpartition("/")[2] for c in jvm_surface.for_repo("lib")}
+        assert files == {"Half.java", "Both.java", *(f"{n.rpartition('.')[2]}.java" for n in JAVA_NAMES)}
+
+    @pytest.mark.parametrize("target", JAVA_IMPORTS)
+    def test_an_import_consumes_what_its_java_name_reaches(self, jvm_surface, target: str):
+        file = f"src/main/java/com/shop/U{list(JAVA_IMPORTS).index(target)}.java"
+        consumed = {c.contract_id for c in jvm_surface.for_repo("app") if c.file_path == file}
+        assert consumed == {f"code::com.acme:core::com.acme.{n}" for n in JAVA_IMPORTS[target]}
+
+    @pytest.mark.parametrize(
+        ("file", "consumed"),
+        [
+            ("src/main/kotlin/K.kt", {"com.acme:core::com.acme.Api", "com.acme:core::com.acme.Api.run"}),
+            ("over.ts", {"com.acme.Over::go"}),
+        ],
+        ids=["kotlin", "npm-package-of-a-java-name"],
+    )
+    def test_an_import_in_another_language(self, jvm_surface, file: str, consumed: set[str]):
+        found = {c.contract_id for c in jvm_surface.for_repo("app") if c.file_path == file}
+        assert found == {f"code::{name}" for name in consumed}
+
+    def test_each_name_of_a_class_two_modules_hold_is_counted_and_an_overload_is_not(self, jvm_surface):
+        counted = {repo: s.get("code_ambiguous_export") for repo, s in jvm_surface.stats.items()}
+        assert counted == {"lib": 3, "twin": 1, "app": None}
+
+    @pytest.mark.parametrize(
+        ("files", "published", "counted"),
+        [
+            ({"pom.xml": _pom("lib", DEPLOYS)}, {"com.acme:lib": "pom.xml"}, None),
+            ({"pom.xml": "", "g/build.gradle": "apply plugin: 'maven-publish'\n"}, {}, "code_unpublished_manifest"),
+            ({"a/b/c/d/pom.xml": _pom("deep", DEPLOYS)}, {"com.acme:deep": "a/b/c/d/pom.xml"}, None),
+            (
+                {"pom.xml": _pom("lib", DEPLOYS), "examples/demo/pom.xml": _pom("demo", DEPLOYS)},
+                {"com.acme:lib": "pom.xml"},
+                "code_unpublished_manifest",
+            ),
+            ({"pom.xml": _pom("lib")}, {}, "code_unpublished_manifest"),
+            ({"pom.xml": _pom("${name}", DEPLOYS)}, {}, "code_unpublished_manifest"),
+            (
+                {
+                    "a/pom.xml": _pom("a", DEPLOYS),
+                    "a/src/main/java/module-info.java": "module a {}",
+                    "b/pom.xml": _pom("b", DEPLOYS),
+                    "b/src/test/java/module-info.java": "module b {}",
+                },
+                {"com.acme:b": "b/pom.xml"},
+                "code_unsupported_ecosystem",
+            ),
+        ],
+        ids=["deploys", "gradle", "deep", "outside-the-root-build", "does-not", "open-name", "module-info"],
+    )
+    def test_a_module_that_deploys_is_published_under_the_name_its_build_gives(
+        self, tmp_path: Path, files: dict[str, str], published: dict[str, str], counted: str | None
+    ):
+        _write(tmp_path, files)
+        packages, counts = find_published_packages("r", tmp_path)
+        assert {p.name: p.manifest for p in packages} == published
+        assert counts == ({counted: 1} if counted else {})

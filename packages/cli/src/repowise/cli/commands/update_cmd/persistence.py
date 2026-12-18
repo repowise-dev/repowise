@@ -12,7 +12,7 @@ import contextlib
 import math
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +29,13 @@ from repowise.cli.helpers import (
 )
 from repowise.core.analysis.health import health_analyzer_changed
 from repowise.core.analysis.security.patterns import security_scanner_changed
-from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.ingestion.git_indexer import (
+    GIT_HISTORY_VERSION,
+    GIT_HISTORY_VERSION_KEY,
+    git_history_stale,
+)
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
@@ -184,6 +189,28 @@ def keep_decisions_current(repo_path: Path) -> None:
 
     sync_on_update(Path(repo_path))
     refresh_decisions_manifest(Path(repo_path))
+
+
+def prune_orphan_vectors(repo_path: Path) -> int:
+    """Prune orphaned vectors whose SQL page/decision row is gone.
+
+    Runs under the update lock on every non-dry-run ``repowise update``,
+    matching ``FullTextSearch.prune_orphans`` for the vector store.
+    Failure-isolated like :func:`_repair_module_attribution`: an unreadable
+    vector store never fails ``update`` (``doctor`` still reports it).
+    """
+    from repowise.cli.providers.vector_store import prune_orphaned_vectors
+
+    try:
+        pruned = run_async(prune_orphaned_vectors(Path(repo_path)))
+    except Exception as exc:
+        log.debug("orphan_vector_prune_failed", error=str(exc))
+        return 0
+    if pruned:
+        console.print(
+            f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]"
+        )
+    return pruned
 
 
 def refresh_decisions_manifest(repo_path: Path) -> str:
@@ -428,21 +455,162 @@ def _stamp_git_history(
         new_state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
 
 
+_GIT_COVERAGE_KEYS = (
+    "files_with_history",
+    "files_measured",
+    "files_indexed",
+    "retained_commits",
+    "global_commits",
+)
+
+
+def _has_git_history_coverage(coverage: Any) -> bool:
+    """Whether *coverage* records a completed git pass over files or commits."""
+    return isinstance(coverage, Mapping) and any(
+        isinstance(v, int) and not isinstance(v, bool) and v > 0
+        for v in (coverage.get(k) for k in _GIT_COVERAGE_KEYS)
+    )
+
+
+def _sqlite_db_missing(db_url: str) -> bool:
+    """Whether *db_url* points at a file-backed SQLite database not yet on disk."""
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(db_url)
+    if parsed.get_backend_name() != "sqlite":
+        return False
+    db_file = parsed.database
+    if not db_file or db_file == ":memory:" or db_file.startswith("file:"):
+        return False
+    return not Path(db_file).exists()
+
+
+async def _has_full_text_rows(repo_path: Any) -> bool | None:
+    """Whether full-text search holds a live row for *repo_path*, or None unread."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_repository_by_path,
+        get_session,
+    )
+    from repowise.core.persistence.search import PageFtsState, page_fts_state
+
+    try:
+        db_url = get_db_url_for_repo(repo_path)
+        if _sqlite_db_missing(db_url):
+            return None
+    except (OSError, SQLAlchemyError, ValueError) as exc:
+        log.debug("full_text_scope_check_failed", error=str(exc))
+        return None
+    engine = create_engine(db_url)
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
+            repo_id = repo.id
+        if engine.dialect.name == "sqlite" and await page_fts_state(engine) != PageFtsState.PRESENT:
+            return None
+        sql = (
+            "SELECT 1 FROM page_fts f JOIN wiki_pages p ON p.id = f.page_id "
+            "WHERE p.repository_id = :repo_id AND p.freshness_status != 'tombstone' LIMIT 1"
+            if engine.dialect.name == "sqlite"
+            else "SELECT 1 FROM wiki_pages "
+            "WHERE repository_id = :repo_id AND freshness_status != 'tombstone' LIMIT 1"
+        )
+        async with engine.connect() as conn:
+            return (await conn.execute(text(sql), {"repo_id": repo_id})).scalar() is not None
+    except (OSError, SQLAlchemyError) as exc:
+        log.debug("full_text_scope_check_failed", error=str(exc))
+        return None
+    finally:
+        await engine.dispose()
+
+
+def _has_fast_signals(scope: Mapping[str, Any]) -> bool:
+    """Whether *scope* already carries markers exclusive to a fast (index-only) run."""
+    return (
+        scope["run_mode"] == "fast"
+        or scope["git_tier"] == "essential"
+        or "generation" in scope["analysis"]["skipped"]
+        or scope["upgrade"]["next_stage"] == "git_backfill"
+    )
+
+
+def _infer_legacy_run_mode(new_state: Mapping[str, Any], scope: Mapping[str, Any]) -> str:
+    """Infer ``run_mode`` for a legacy state without promoting fast/index-only indexes."""
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    if _has_fast_signals(scope):
+        return "fast"
+    if scope["content_provenance"] == "none":
+        return "unknown"
+    has_docs = resolve_docs_mode(new_state) in ("deterministic", "llm") or scope[
+        "content_provenance"
+    ] in ("template", "model", "mixed")
+    return "standard" if has_docs else "unknown"
+
+
+def _should_backfill_git_tier(
+    scope: Mapping[str, Any], run_mode: str, coverage: Any, failed_steps: list[str]
+) -> bool:
+    """Whether missing ``git_tier`` can be filled as ``full`` from this run's coverage."""
+    return (
+        scope["git_tier"] == "unknown"
+        and run_mode == "standard"
+        and "Git persist" not in failed_steps
+        and _has_git_history_coverage(coverage)
+    )
+
+
+def _backfill_legacy_scope(
+    repo_path: Any,
+    new_state: dict,
+    scope: Mapping[str, Any],
+    coverage: Any,
+    failed_steps: list[str],
+) -> dict[str, Any]:
+    """Fill missing pre-0.51 scope fields from evidence this update holds."""
+    updates: dict[str, Any] = {}
+    run_mode = scope["run_mode"]
+    if run_mode == "unknown":
+        run_mode = _infer_legacy_run_mode(new_state, scope)
+        if run_mode != "unknown":
+            new_state["run_mode"] = run_mode
+            updates["run_mode"] = run_mode
+    if _should_backfill_git_tier(scope, run_mode, coverage, failed_steps):
+        new_state["git_tier"] = "full"
+        updates["git_tier"] = "full"
+    if scope["search"]["full_text"] == "unknown":
+        has_fts = run_async(_has_full_text_rows(repo_path))
+        if has_fts is not None:
+            updates["search"] = {"full_text": "available" if has_fts else "unavailable"}
+    return updates
+
+
 def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> None:
     """Stamp the index scope, counting this run's failed steps as unavailable."""
     from repowise.core.index_scope import resolve_index_scope, stamp_index_scope
 
-    scope = resolve_index_scope(new_state, load_config(repo_path))
+    config = load_config(repo_path)
+    scope = resolve_index_scope(new_state, config)
+    coverage = new_state.get("git_history_coverage")
+    updates = _backfill_legacy_scope(repo_path, new_state, scope, coverage, failed_steps)
     unavailable = set(scope["analysis"]["unavailable"])
     unavailable.update(str(step) for step in failed_steps)
     stamp_index_scope(
         new_state,
-        load_config(repo_path),
-        git_history_coverage=new_state.get("git_history_coverage"),
+        config,
+        git_history_coverage=coverage,
         analysis={
             "unavailable": sorted(unavailable),
             "skipped": scope["analysis"]["skipped"],
         },
+        **updates,
     )
 
 
@@ -576,6 +744,19 @@ async def _load_page_paths_and_hotspots(repo_path: Any) -> tuple[set[str], set[s
         await engine.dispose()
 
 
+def _hold_content_pointers(
+    new_state: dict, state: dict, content_snapshot: dict | None, *, clean: bool
+) -> None:
+    """Keep the null pointers of a content-synced run that left work behind.
+
+    No repair marker can name a range without a commit, so the old baseline and
+    the null pointers are what make the next update diff these files again.
+    """
+    if content_snapshot is not None and not clean:
+        new_state["last_sync_commit"] = state.get("last_sync_commit")
+        new_state["last_docs_commit"] = state.get("last_docs_commit")
+
+
 def _persist_index_only_update(
     repo_path: Any,
     graph_builder: Any,
@@ -609,8 +790,12 @@ def _persist_index_only_update(
     deferred_page_scope: str | None = None,
     deferred_page_paths: list[str] | None = None,
     stale_config_buckets: Collection[str] = (),
+    retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
+    content_snapshot: dict[str, str] | None = None,
+    content_docs_pending: bool = False,
+    dead_code_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -628,6 +813,11 @@ def _persist_index_only_update(
     are kept from the stored state so the next run sees exactly those buckets
     as changed, instead of the whole config (#5944).
 
+    ``retain_config_fingerprint`` keeps the stored broad config fingerprint
+    too: a config re-embed that failed leaves its work owed, so the next run
+    must still read the config as changed and embed again. Everything else
+    this run did, the sync pointer included, is saved.
+
     ``timings`` is the run's phase table. Its ``run`` row is closed here, at
     the state write, and the whole table lands in ``state.json`` as
     ``phase_timings`` the way ``init`` records its own run.
@@ -635,6 +825,11 @@ def _persist_index_only_update(
     DB persistence delegates to :mod:`repowise.core.pipeline.incremental`;
     state-file updates and console reporting stay here. Best-effort steps
     that fail land in ``degraded`` and surface in the completion panel.
+
+    ``content_snapshot`` is set on an index synced by file content (no commit
+    to diff from, see ``repowise.core.ingestion.content_baseline``).
+    ``content_docs_pending`` says model-written pages still owe this change, as
+    ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
 
@@ -658,6 +853,7 @@ def _persist_index_only_update(
             dead_code_report,
             partial_health_report,
             changed_paths,
+            dead_code_failed=dead_code_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -718,7 +914,11 @@ def _persist_index_only_update(
         "last_full_rescore_at": last_full_rescore_at,
         "health_analyzer_version": health_analyzer_version,
         "security_scanner_version": security_scanner_version,
-        "config_fingerprint": config_fingerprint(repo_path),
+        "config_fingerprint": (
+            state.get("config_fingerprint")
+            if retain_config_fingerprint
+            else config_fingerprint(repo_path)
+        ),
         "config_dependency_fingerprints": stamped_dependency_fps,
         # Record the renderer this run rendered with. Without this an index-only
         # update that regenerated stale file pages leaves the stored fingerprint
@@ -761,6 +961,8 @@ def _persist_index_only_update(
             "[yellow]Some data for this commit range was not persisted; "
             "the next update will re-cover it.[/yellow]"
         )
+    content_clean = not (failed_steps or prune_refusals or content_docs_pending)
+    _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     backfill_docs_pointer(new_state, state)
     if knowledge_graph_result is not None:
         try:
@@ -777,6 +979,9 @@ def _persist_index_only_update(
     _stamp_scope(repo_path, new_state, failed_steps)
     stamp_file_page_scope(repo_path, new_state, parsed_files, graph_builder, git_meta_map)
     save_state(repo_path, new_state)
+    from repowise.core.ingestion.content_baseline import advance_baseline
+
+    advance_baseline(repo_path, head, content_snapshot, clean=content_clean)
     elapsed = time.monotonic() - start
     from repowise.core.index_scope import upgrade_command
 
@@ -793,7 +998,22 @@ def _persist_index_only_update(
         template_wiki=template_wiki,
         changed_paths=changed_paths,
         upgrade_command=upgrade_command(new_state.get("index_scope")),
+        ladder_step=_ladder_step(repo_path),
     )
+
+
+def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
+    """The setup ladder's next step as a ``(command, what it does)`` row; None unread."""
+    from repowise.cli.commands.next_cmd import next_pointer
+
+    pointer = next_pointer(Path(repo_path))
+    if pointer is None:
+        return None
+    if pointer["command"] is None:  # restart the configured agent and ask it
+        return pointer["title"] or "", pointer["impact"] or ""
+    title = pointer["title"] or ""
+    # A gloss beside a command, lower case like the serve row under it.
+    return pointer["command"], title[:1].lower() + title[1:]
 
 
 class PageCheckpointer:
@@ -894,6 +1114,7 @@ def _persist_full_update(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -939,6 +1160,7 @@ def _persist_full_update(
             provider=provider,
             partial_health_report=partial_health_report,
             dead_code_report=dead_code_report,
+            dead_code_failed=dead_code_failed,
             graph_builder=graph_builder,
             knowledge_graph_result=knowledge_graph_result,
             degraded=degraded,
@@ -975,6 +1197,7 @@ async def _persist_full_update_async(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -1003,6 +1226,7 @@ async def _persist_full_update_async(
         provider=provider,
         partial_health_report=partial_health_report,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         graph_builder=graph_builder,
         knowledge_graph_result=knowledge_graph_result,
         doc_drift_report=doc_drift_report,
@@ -1023,7 +1247,7 @@ async def _persist_full_update_async(
         changed_paths=(
             [parsed.file_info.path for parsed in parsed_files or []]
             if reconcile_full_scope
-            else [fd.path for fd in file_diffs]
+            else persisted_paths(file_diffs, graph_builder)
         ),
         log=console.print,
         degraded=degraded,
@@ -1098,6 +1322,13 @@ def _run_full_health_rescore(
     # metrics fall back to lazy computation.
     with contextlib.suppress(Exception):
         run_async(graph_builder.compute_metrics_parallel())
+
+    # The re-score rewrites the graph node rows from this graph, which has no
+    # co-change edges, and saves no snapshot: the stored metric memo no longer
+    # stands for those rows, so the next update computes and writes them.
+    from repowise.core.pipeline.incremental.graph_seed import discard_snapshot_metrics
+
+    discard_snapshot_metrics(repo_path)
 
     try:
         with timed(timings, "rescore"):
@@ -1266,10 +1497,14 @@ def rescan_security_if_changed(repo_path: Any, state: dict, exclude_patterns: li
 def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     """Whether a full health re-score is due this update.
 
-    Two independent triggers:
+    Three independent triggers:
 
     * the analyzer changed since these rows were written — re-score now, so a
       correction lands on the next update rather than waiting out the timer;
+    * this update re-reads the whole git history over rows a stamped walk
+      wrote (rules changed, or a linked bug issue came or went): every file's
+      git rows move, prior-defect counts among them, and a finding scored over
+      the old rows would outlive them;
     * the periodic idle-file cadence (#728).
 
     The version check is deliberately ahead of the ``head_ts`` guard: an
@@ -1280,6 +1515,8 @@ def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     recovered baseline.
     """
     if health_analyzer_changed(state):
+        return True
+    if GIT_HISTORY_VERSION_KEY in state and git_history_stale(state):
         return True
     if head_ts is None:
         return False

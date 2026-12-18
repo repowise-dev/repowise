@@ -186,3 +186,26 @@ def test_a_return_after_an_async_header_on_its_line_is_read(tmp_path):
     callees = _callees(tmp_path, use)
 
     assert (_CATALOG, "receiver_typed_import") not in callees.get("held", set())
+
+
+def test_a_name_rebound_to_another_module_later_in_the_body_types_nothing(tmp_path):
+    # Typing ``q`` types the whole body, which asks what ``m`` holds at
+    # ``m.first`` while the body's map is half built. The later rebinding makes
+    # ``m`` ambiguous, so ``m.backend_of`` must not reach either module.
+    library = {
+        **_LIBRARY,
+        "pkg/catalog.py": (
+            "def backend_of(x):\n    return x\n\n\ndef first(x):\n    return x\n\n\n"
+            "def trigger():\n    return 1\n"
+        ),
+    }
+    use = (
+        _HEAD
+        + "def load_catalog():\n    return catalog\n\n\n"
+        + "def load_other():\n    return other\n\n\n"
+        + "def run():\n    q = load_catalog()\n    q.trigger()\n    m = load_catalog()\n"
+        + "    value = m.first(1)\n    m = load_other()\n    m.backend_of(2)\n"
+    )
+    targets = {callee for callee, _ in _callees(tmp_path, use, library).get("run", set())}
+    assert "pkg/catalog.py::trigger" in targets
+    assert _CATALOG not in targets and _OTHER not in targets

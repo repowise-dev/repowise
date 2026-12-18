@@ -54,6 +54,14 @@ export interface NextActionsProps {
    * would push everything else below the fold. Defaults to open.
    */
   defaultOpen?: boolean;
+  /** Rows shown before "Show all". Defaults to 5. */
+  preview?: number;
+  /**
+   * When set, a view with no work in either time frame renders only the title
+   * and this one quiet line, instead of the time frames and an empty list.
+   * Setup steps do not count as work: the host's setup card offers them.
+   */
+  emptyLine?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -227,6 +235,8 @@ export function NextActions({
   unavailableHint,
   showCliCommands,
   defaultOpen = true,
+  preview = PREVIEW,
+  emptyLine,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -255,9 +265,16 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
+  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
+    return (
+      <OverviewSection title={c.title}>
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
+      </OverviewSection>
+    );
+  }
 
   const h = data.horizons[horizon];
-  const shown = expanded ? rows : rows.slice(0, PREVIEW);
+  const shown = expanded ? rows : rows.slice(0, preview);
   const total = h.total - (h.actions.length - rows.length);
   const unavailable = Object.keys(data.unavailable);
 
@@ -307,14 +324,14 @@ export function NextActions({
     <OverviewSection
       title={defaultOpen ? c.title : c.titleCount(work(horizon), setup(horizon))}
       description={data.summary?.[horizon] ?? fallbackSummary(data, horizon)}
-      // A folded section has no header action slot, so the time frame sits
-      // under the summary, above the list it filters, and the toggle carries
-      // the count.
-      action={defaultOpen ? timeFrame : undefined}
-      collapsible={!defaultOpen}
+      // Always foldable, open unless the host says otherwise. A folding
+      // heading has no action slot (a control inside <summary> would toggle
+      // it), so the time frame sits under the summary, above the list it
+      // filters; folded, the title carries the count.
+      collapsible
       defaultOpen={defaultOpen}
     >
-      {!defaultOpen && timeFrame}
+      {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (
         <p className="py-2 text-sm text-[var(--color-text-secondary)]">
           {c.allAnswered}
@@ -347,7 +364,7 @@ export function NextActions({
       )}
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-        {rows.length > PREVIEW && (
+        {rows.length > preview && (
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -476,7 +493,7 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-start gap-3 px-1 py-3.5 sm:gap-4 ${
+      className={`${CLICKABLE_ROW_CLS} group group/row flex items-center gap-3 px-1 py-2.5 sm:gap-4 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
@@ -499,28 +516,11 @@ export function ActionRow({
             {location}
           </p>
         ) : null}
-        <p className="mt-1 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+        {/* One line of impact; the figures behind it (gain, finding, size,
+            severity) live in the drawer the row opens, so the list stays a scan. */}
+        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
           {renderActionTitle(action.impact)}
         </p>
-        <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-          {action.why.map((w) => (
-            <div key={w.label} className="flex min-w-0 items-baseline gap-1.5">
-              <dt>{w.label}</dt>
-              <dd
-                className={`min-w-0 font-mono tabular-nums [overflow-wrap:anywhere] ${
-                  w.basis === "unknown"
-                    ? "text-[var(--color-text-tertiary)]"
-                    : "text-[var(--color-text-secondary)]"
-                }`}
-              >
-                {w.value}
-                {w.basis === "inferred" && (
-                  <span className="ml-1 font-sans text-[var(--color-text-tertiary)]">{c.inferred}</span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="text-xs text-[var(--color-text-tertiary)]">

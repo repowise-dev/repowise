@@ -34,6 +34,7 @@ from repowise.core.analysis.health.rows import detail_map, field, json_field
 from repowise.core.analysis.health.worth import LOW_PRIORITY_LABEL, STATIC_COSTS
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from .actionability import to_investigate
 from .opportunities import PERFORMANCE_MODEL_VERSION
 from .opportunity_rank import NON_LEADING_MARKERS, evidence_state
 
@@ -236,6 +237,27 @@ SCOPES: dict[str, dict[str, Any]] = {
     "production": {"actionability": ANY, "proof": ANY, "role": "all"},
     "all": {"context": "all", "actionability": ANY, "proof": ANY, "role": "all"},
 }
+
+
+_MISSING = object()
+
+
+def scope_groups(rows: Iterable[Any]) -> list[tuple[Any, ...]]:
+    """``(*SCOPED_GROUP_FIELDS, count)`` over opportunity rows held in memory:
+    the grouped aggregate ``performance_facet_counts(scoped=True)`` reads off
+    the stored table, for :func:`scope_counts` and :func:`fold_scoped_facets`.
+
+    Each row is read by field name and must carry every one of
+    :data:`SCOPED_GROUP_FIELDS`; a missing field raises ``KeyError`` rather
+    than counting as ``None``.
+    """
+    counts: dict[tuple[Any, ...], int] = {}
+    for row in rows:
+        key = tuple(field(row, name, _MISSING) for name in SCOPED_GROUP_FIELDS)
+        if _MISSING in key:
+            raise KeyError(SCOPED_GROUP_FIELDS[key.index(_MISSING)])
+        counts[key] = counts.get(key, 0) + 1
+    return [(*key, count) for key, count in counts.items()]
 
 
 def scope_counts(groups: Iterable[Sequence[Any]], *, judged: bool = True) -> dict[str, int]:
@@ -685,6 +707,9 @@ def serialize(
         # Why it can wait; the stored rank already orders by loop size.
         "lower_priority": LOW_PRIORITY_LABEL.get(perf_low_priority(row) or ""),
     }
+    if to_investigate(payload["biomarker_type"], payload["actionability_state"], details):
+        # Only on such a row, so every other row reads as before.
+        payload["investigate"] = True
     if workloads is not None and (
         mark := evidence_mark(details.get("facets") or {}, workloads)
     ):
@@ -909,6 +934,7 @@ __all__ = [
     "rescope_summary",
     "row_sort_key",
     "scope_counts",
+    "scope_groups",
     "serialize",
     "served_position",
     "sort_keys",

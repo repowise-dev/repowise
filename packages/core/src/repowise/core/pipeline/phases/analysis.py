@@ -84,6 +84,7 @@ async def _run_dead_code_analysis(
             repo_root=repo_path,
             unindexed_source_files=unindexed_source_files,
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            build_units=getattr(graph_builder, "build_units", None),
         )
 
         def _step(_stage: str) -> None:
@@ -547,6 +548,12 @@ async def _add_session_decisions(
             progress.on_message("warning", f"Session decision mining skipped: {exc}")
 
 
+def _aside(reason: str) -> str:
+    """A source's reason as the aside in a list: "switched off", not "(This source is switched off)"."""
+    text = reason.rstrip(".").removeprefix("This source is ")
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
 def _report_decision_sources(
     progress: ProgressCallback,
     report: Any,
@@ -594,7 +601,7 @@ def _report_decision_sources(
                 f"so this run found none there: {failures[source]}",
             )
     skipped = [
-        f"{label.removeprefix('from ')} ({runtime[source].reason.rstrip('.')})"
+        f"{label.removeprefix('from ')} ({_aside(runtime[source].reason)})"
         for source, label in _DECISION_SOURCE_LABELS
         if source in not_run
     ]

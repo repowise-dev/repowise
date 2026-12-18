@@ -81,6 +81,9 @@ ALTERNATIVE = "_alternative"
 _DEMOTED_SYMBOL_PENALTY = 30.0
 _NAMED_FILE_BOOST = 15.0
 
+# Every origin a query can ask for; with none asked for, production leads kind.
+_ALL_DEMOTED = demoted_origins("")
+
 
 def _tokens(text: str | None) -> set[str]:
     """Lowercase token set, splitting on non-alnum AND camelCase humps.
@@ -475,6 +478,7 @@ async def search_symbols_single(
                 path=row.file_path,
                 language=row.language,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
+                by_origin=demoted >= _ALL_DEMOTED,
             ),
             row.symbol_id or "",
         )

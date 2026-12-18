@@ -355,7 +355,7 @@ export const DEFAULT_OWNERSHIP_LABELS: OwnershipLabels = {
   colSoleOwner: "Sole owner",
   colSoleOwnerHint: "Owned files nobody else has touched",
   colDeadLines: "Dead lines",
-  colDeadLinesHint: "Unreachable lines still attributed here",
+  colDeadLinesHint: "Lines in open dead-code findings this person owns, production code only",
   colLastTouched: "Last touched",
   kindPerson: "Person",
   kindBot: "Bot",
