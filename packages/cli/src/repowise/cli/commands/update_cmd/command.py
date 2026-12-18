@@ -137,7 +137,11 @@ STALE_PAGES_PLANNED_KEY = "stale_pages_planned_commit"
 
 
 def _fail_on_embed_failure(
-    repo_path: Path, embedder: str | None, embed_failed_pages: int, emitter: Any
+    repo_path: Path,
+    embedder: str | None,
+    embed_failed_pages: int,
+    emitter: Any,
+    error_type: str | None = None,
 ) -> None:
     """Exit non-zero, and say semantic search is unavailable, after a failed embed.
 
@@ -164,6 +168,11 @@ def _fail_on_embed_failure(
     save_state(repo_path, state)
     if emitter is not None:
         emitter.error(message)
+    if error_type:
+        from repowise.cli.platform import telemetry
+
+        # The class of what failed it (a timeout, a refused key), never its text.
+        telemetry.add_command_outcome(embed_error_type=error_type)
     raise reasoned_error(message, reason="embed_failed")
 
 
@@ -2230,6 +2239,7 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             deterministic_embedder_name(run.cfg, repo_path=repo_path),
             pages.render_stats["embed_failed_pages"],
             run.emitter,
+            pages.render_stats.get("embed_error_type"),
         )
     return _emit_done(
         run,
@@ -2423,13 +2433,14 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
-        failed = _embed_config_pages(vector_store, pages.pages)
+        failed, error_type = _embed_config_pages(vector_store, pages.pages)
         if failed:
             # The render step embeds a subset of these pages (structure pages),
             # so take the larger count rather than the sum. The run then exits through
             # _fail_on_embed_failure once the index and state are saved.
             stats = pages.render_stats
             stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
+            stats["embed_error_type"] = stats.get("embed_error_type") or error_type
     return vector_store
 
 
@@ -2445,8 +2456,8 @@ def _full_generation_page_ids(
     return None
 
 
-def _embed_config_pages(vector_store, pages: list) -> int:
-    """Re-embed every page a config change re-rendered; return how many failed.
+def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
+    """Re-embed every page a config change re-rendered: how many failed, and the error's class.
 
     A failure here is reported like any other failed embed rather than
     aborting the run: the graph, pages and sync pointer still land, and
@@ -2483,8 +2494,8 @@ def _embed_config_pages(vector_store, pages: list) -> int:
             f"({escape(f'{type(exc).__name__}: {exc}')}). "
             "Semantic search will miss them; run `repowise reindex` to repair."
         )
-        return failed
-    return 0
+        return failed, type(exc).__name__
+    return 0, None
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -2877,6 +2888,7 @@ def _fail_if_embed_failed(run: UpdateRun, docs: DocsPass) -> None:
             resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path),
             docs.full_stats["embed_failed_pages"],
             run.emitter,
+            docs.full_stats.get("embed_error_type"),
         )
 
 

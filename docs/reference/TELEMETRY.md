@@ -126,6 +126,11 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
+| `source_not_configured` | The source named by --source lacks a setting it needs. |
+| `source_refused` | The source's far side refused a value its settings hold. |
+| `source_unavailable` | The source's far side could not be reached. |
+| `source_failed` | The source's sync raised an error. |
+| `source_not_stored` | The source named by --source ended without storing. |
 | `bad_host` | --host names an address this machine cannot bind. |
 | `bind_failed` | The API server could not bind its host and port. |
 | `port_in_use` | The port was taken before the API server could bind it. |
@@ -285,6 +290,8 @@ A few other commands add fixed labels, booleans or ranges of their own:
 |---|---|---|
 | `properties.outcome`, `properties.refusal_reason`, `properties.pages_written_bucket`, `properties.provider`, `properties.provider_kind` | `generate` | How the run ended (`generated`, `partial`, `failed`, `dry_run`, `refused`), why it refused (`declined`, `no_documentation`, `nothing_selected`), a range of pages written, the provider name and how it runs |
 | `properties.outcome` | `publish` | How the publish ended, a fixed label |
+| `properties.page_failure_kind` | `generate` ending `all_pages_failed` | The provider failure most failed pages share: `auth`, `rate_limit`, `unreachable`, `model_not_found`, `not_found`, else `other` |
+| `properties.embed_error_type` | `update` ending `embed_failed` | The class name of the exception that failed the embed |
 | `properties.transport`, `properties.transport_outcome` | `mcp` | The MCP transport (`stdio`, `streamable-http`, `sse`) and how the session ended |
 | `properties.link_anon_status`, `properties.already_signed_in` | `login` | The HTTP status of the install-id link (see below) and whether a session already existed |
 | `properties.client` | Codex and Cursor hooks (`augment`) | The same `client` field as above, set to `codex` or `cursor` from the hook's `--client` flag instead of the environment |
