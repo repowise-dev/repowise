@@ -43,6 +43,7 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
 
 /** Public symbols the change removed or changed in a way not known to be safe. */
 async function MayBreak({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
   const t = await getTranslations("views.changes");
   return (
     <Group title={t("structureMayBreak")}>
@@ -61,6 +62,7 @@ async function MayBreak({ rows }: { rows: Row[] }) {
 }
 
 async function Files({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
   const t = await getTranslations("views.changes");
   return (
     <Group title={t("structureFiles")}>
@@ -78,6 +80,7 @@ async function Files({ rows }: { rows: Row[] }) {
 }
 
 async function Dependencies({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
   const t = await getTranslations("views.changes");
   return (
     <Group title={t("structureDependencies")}>
@@ -96,6 +99,7 @@ async function Dependencies({ rows }: { rows: Row[] }) {
 }
 
 async function Links({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
   const t = await getTranslations("views.changes");
   return (
     <Group title={t("structureLinks")}>
@@ -114,7 +118,30 @@ async function Links({ rows }: { rows: Row[] }) {
   );
 }
 
+/** Why a fact was not read, or where its list was cut short. */
+async function Notes({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
+  const t = await getTranslations("views.changes");
+  return (
+    <ul className="space-y-0.5 text-xs text-[var(--color-text-tertiary)]">
+      {rows.map((r, i) => (
+        <li key={`${i}-${String(r.fact)}`}>
+          {t("structureNotRead", { fact: String(r.fact), reason: String(r.reason ?? "") })}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Paths the change removed: they are not on the map. */
+function removedPaths(item: EvidenceItem): Set<string> {
+  return new Set(
+    (item.details as Row[]).filter((r) => r.kind === "file" && r.status === "removed").map((r) => String(r.path)),
+  );
+}
+
 async function OnTheMap({ repoId, targets }: { repoId: string; targets: { name: string; path: string }[] }) {
+  if (targets.length === 0) return null;
   const t = await getTranslations("views.changes");
   return (
     <div className="space-y-1">
@@ -146,10 +173,7 @@ export async function ChangeStructure({
   repoId: string;
 }) {
   const t = await getTranslations("views.changes");
-  const removed = new Set(
-    (item.details as Row[]).filter((r) => r.kind === "file" && r.status === "removed").map((r) => String(r.path)),
-  );
-  const targets = mapTargets(components, removed);
+  const targets = mapTargets(components, removedPaths(item));
   if (item.value == null) {
     return (
       <OverviewSection title={t("detailStructure")}>
@@ -168,20 +192,12 @@ export async function ChangeStructure({
     <OverviewSection title={t("detailStructure")} description={t("structureNote")}>
       <div className="space-y-3">
         {empty && <p className="text-xs text-[var(--color-text-secondary)]">{t("structureNothing")}</p>}
-        {api.length > 0 && <MayBreak rows={api} />}
-        {files.length > 0 && <Files rows={files} />}
-        {deps.length > 0 && <Dependencies rows={deps} />}
-        {links.length > 0 && <Links rows={links} />}
-        {targets.length > 0 && <OnTheMap repoId={repoId} targets={targets} />}
-        {notes.length > 0 && (
-          <ul className="space-y-0.5 text-xs text-[var(--color-text-tertiary)]">
-            {notes.map((r, i) => (
-              <li key={`${i}-${String(r.fact)}`}>
-                {t("structureNotRead", { fact: String(r.fact), reason: String(r.reason ?? "") })}
-              </li>
-            ))}
-          </ul>
-        )}
+        <MayBreak rows={api} />
+        <Files rows={files} />
+        <Dependencies rows={deps} />
+        <Links rows={links} />
+        <OnTheMap repoId={repoId} targets={targets} />
+        <Notes rows={notes} />
       </div>
     </OverviewSection>
   );

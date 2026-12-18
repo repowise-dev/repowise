@@ -297,8 +297,7 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     moved, and is left out. ``callers`` counts production callers outside the
     change in the index; a removed symbol has none left there to count, so it
     reads ``None``."""
-    from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
-    from repowise.core.analysis.signature_effect import EFFECT_COMPATIBLE, EFFECT_NONE
+    from repowise.core.analysis.change_contracts import CHANGE_REMOVED
 
     head_public = public_ids(inputs.head_parsed)
     # Public symbols at head, by file, to tell a move from a removal.
@@ -310,19 +309,9 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     }
     rows = []
     for c in impact.changes:
-        if c.symbol_id not in inputs.public:
+        if c.symbol_id not in inputs.public or not _may_break(c, landed):
             continue
-        local = _local(c.symbol_id)
-        moved = any(n == local and k == c.kind and p != c.file for n, k, p in landed)
-        if c.change == CHANGE_REMOVED and not moved:
-            effect = None
-        elif c.change == CHANGE_SIGNATURE and c.signature_effect not in (
-            EFFECT_NONE,
-            EFFECT_COMPATIBLE,
-        ):
-            effect = c.signature_effect
-        else:
-            continue
+        removed = c.change == CHANGE_REMOVED
         rows.append(
             {
                 "kind": "api",
@@ -330,14 +319,26 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
                 "path": c.file,
                 "symbol": c.name,
                 "symbol_id": c.symbol_id,
-                "effect": effect,
+                "effect": None if removed else c.signature_effect,
                 "reason": c.signature_reason,
-                "callers": None
-                if c.change == CHANGE_REMOVED
-                else c.outside_production_callers_total,
+                "callers": None if removed else c.outside_production_callers_total,
             }
         )
     return rows
+
+
+def _may_break(c: Any, landed: set[tuple[str, str, str]]) -> bool:
+    """A removal that is not a move, or a signature change not known to be safe."""
+    from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
+    from repowise.core.analysis.signature_effect import EFFECT_COMPATIBLE, EFFECT_NONE
+
+    if c.change == CHANGE_REMOVED:
+        local = _local(c.symbol_id)
+        return not any(n == local and k == c.kind and p != c.file for n, k, p in landed)
+    return c.change == CHANGE_SIGNATURE and c.signature_effect not in (
+        EFFECT_NONE,
+        EFFECT_COMPATIBLE,
+    )
 
 
 def _local(symbol_id: str) -> str:
