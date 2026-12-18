@@ -101,7 +101,34 @@ async def test_no_parsed_files_keeps_the_text_scope(tmp_path):
 async def test_negated_clauses_and_inline_rejected_options_bind_nothing(tmp_path):
     d = await _adr(
         tmp_path,
-        "# Locking\n\n## Decision\n\nBuild locks on `LockFile.acquire`, never on `runLoop`; "
+        "# Locking\n\n## Decision\n\nBuild locks on `LockFile.acquire`. Never on `runLoop`; "
         "do not touch `src/retry.ts`.\n\nRejected alternatives:\n\n- Call `pruneStale` first.\n",
     )
     assert d.affected_files == ["src/locks.ts"]
+
+
+async def test_a_negated_list_and_bare_prose_words_bind_nothing(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locking\n\n## Decision\n\nNever call `runLoop`, `pruneStale` or `retryWithBackoff` "
+        "from a lock. Avoid: `sharedHelper`, `LockFile.acquire`. The LockFile and pruneStale "
+        "helpers stay as they are.\n",
+    )
+    assert d.affected_files == []
+
+
+async def test_options_considered_and_qualified_owners_bind_nothing(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locking\n\n## Decision\n\nWrap `vendor.LockFile.acquire` once.\n\n"
+        "Options considered:\n\n- `pruneStale` on every call.\n",
+    )
+    assert d.affected_files == []
+
+
+async def test_a_named_test_file_binds_nothing(tmp_path):
+    d = await _adr(
+        tmp_path,
+        "# Locking\n\n## Decision\n\nKeep the cases in `../../src/SessionStore.test.ts`.\n",
+    )
+    assert d.affected_files == []

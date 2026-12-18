@@ -9,7 +9,7 @@ Only the decision is read. The context names the code as it stood before the
 decision, and the rejected or considered options name what was turned down,
 so neither says what the rule governs. The parser already gives the decision
 its own field, and a prose-only ADR's decision is whatever that parser lifts.
-Inside it, a "Rejected alternatives:" line ends what is read, and a clause
+Inside it, a "Rejected alternatives:" line ends what is read, and a sentence
 that names something only to rule it out ("never fall back to ``legacyFallback()``")
 binds nothing.
 
@@ -19,11 +19,11 @@ not take a rule's scope):
 
 * **Paths**: backticked paths and Markdown links, read by the doc-drift
   extractor and resolved against the ADR's own folder as a reader would.
-* **Identifiers**: the names ``rule_check`` reads out of a rule. A plain name
-  binds only when it is code-shaped (snake, camel) and exactly one production
-  file defines it; ``Owner.member`` binds the one production file where
+* **Identifiers**: the backticked names ``rule_check`` reads out of a rule.
+  A plain name binds only when it is code-shaped (snake, camel) and exactly
+  one production file defines it; ``Owner.member`` binds the one production file where
   ``member`` is a member of ``Owner`` or is defined in a module named
-  ``Owner``. Anything defined twice, or nowhere (an external package, a
+  ``Owner`` (a longer qualified name binds nothing). Anything defined twice, or nowhere (an external package, a
   builtin), binds nothing, so a symbol id or a package name is never stored
   as a file.
 
@@ -56,32 +56,37 @@ _PATH_KINDS = (DriftKind.PATH, DriftKind.LINK)
 #: inside its Decision section ("Rejected alternatives:", "**Considered:**")
 #: rather than under a heading of their own.
 _REJECTED_LABEL_RE = re.compile(
-    r"^\W*(?:rejected|considered|alternatives)\b[^:\n]{0,40}:", re.IGNORECASE | re.MULTILINE
+    r"^\W*(?:options?\s+)?(?:rejected|considered|alternatives)\b[^:\n]{0,40}:",
+    re.IGNORECASE | re.MULTILINE,
 )
-#: A code span, kept whole, or a clause boundary outside one.
+#: A code span, kept whole, or a sentence boundary outside one. A sentence and
+#: not a clause, so a negation covers the list it opens ("never call `a`, `b`
+#: or `c`", "avoid: `x`, `y`").
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
-_CLAUSE_RE = re.compile(r"(`[^`\n]*`)|[.;:,!?](?=\s|$)|\n|\u2014|\s-\s")
-#: A clause that names something only to rule it out ("never fall back to
+_SENTENCE_RE = re.compile(r"(`[^`\n]*`)|[.;!?](?=\s|$)|\n")
+#: A sentence that names something only to rule it out ("never fall back to
 #: `legacyFallback()`", "do not touch `src/legacy.ts`") is not about that thing.
 _NEGATION_RE = re.compile(
-    r"\b(?:never|not|no|nor|without|instead|rather|avoid|don't|doesn't|won't)\b", re.IGNORECASE
+    r"\b(?:never|not|no|nor|cannot|without|instead|rather|avoid\w*|forbid\w*|disallow\w*"
+    r"|deprecat\w*|\w+n['\u2019]t)\b",
+    re.IGNORECASE,
 )
 
 
 def _affirmed(text: str) -> str:
-    """*text* less its rejected options and every clause that negates what it names."""
+    """*text* less its rejected options and every sentence that negates what it names."""
     label = _REJECTED_LABEL_RE.search(text)
     if label:
         text = text[: label.start()]
-    clauses: list[str] = []
+    sentences: list[str] = []
     start = 0
-    for m in _CLAUSE_RE.finditer(text):
+    for m in _SENTENCE_RE.finditer(text):
         if m.group(1):
             continue
-        clauses.append(text[start : m.start()])
+        sentences.append(text[start : m.start()])
         start = m.end()
-    clauses.append(text[start:])
-    return "\n".join(c for c in clauses if not _NEGATION_RE.search(_CODE_SPAN_RE.sub(" ", c)))
+    sentences.append(text[start:])
+    return "\n".join(s for s in sentences if not _NEGATION_RE.search(_CODE_SPAN_RE.sub(" ", s)))
 
 
 class AdrFileBinder:
@@ -127,7 +132,10 @@ class AdrFileBinder:
             return []
         prose = _affirmed(strip_code_blocks(decision_text))
         named = self._named_paths(prose, adr_path)
-        for name in sorted(cited_identifiers([prose])):
+        # Backticked names only: a bare camel word is as often a product name
+        # ("GitHub", "PostgreSQL") as code.
+        spans = " ".join(_CODE_SPAN_RE.findall(prose))
+        for name in sorted(cited_identifiers([spans])):
             home = self._home(name)
             if home:
                 named.append(home)
@@ -138,17 +146,20 @@ class AdrFileBinder:
         for ref in extract_references(text, adr_path):
             if ref.kind not in _PATH_KINDS:
                 continue
-            for path in readings(adr_path, ref.raw, ref.target, is_link=ref.kind is DriftKind.LINK):
-                if path in self._code and self._is_production(path):
-                    out.append(path)
-                    break
+            paths = readings(adr_path, ref.raw, ref.target, is_link=ref.kind is DriftKind.LINK)
+            # The first reading that is indexed code is what the ADR names.
+            path = next((p for p in paths if p in self._code), None)
+            if path and self._is_production(path):
+                out.append(path)
         return out
 
     def _home(self, name: str) -> str | None:
         """The one production file defining *name*, or None when it is not exactly one."""
         owner, _, member = name.rpartition(".")
+        if "." in owner:
+            return None  # a qualified owner may be another package's
         if owner:
-            files = self._members.get((owner.rpartition(".")[2], member), set())
+            files = self._members.get((owner, member), set())
         elif _code_shaped(name):
             files = self._defined.get(name, set())
         else:

@@ -512,12 +512,12 @@ class DecisionExtractor:
             rel, content = loaded
             parsed = self._parse_adr(content, rel)
             if parsed is not None:
+                # Only a parsed decision is the ADR's own words to bind from.
+                self._bind_adr_files(parsed)
                 decisions.append(parsed)
             elif provider:
                 decisions.extend(await self._mine_unstructured_adr(provider, rel, content))
 
-        for d in decisions:
-            self._bind_adr_files(d)
         return decisions
 
     def _bind_adr_files(self, decision: ExtractedDecision) -> None:
