@@ -171,6 +171,23 @@ async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, r
             repo_id = (await upsert_repository(session, name="repo", local_path=str(root))).id
             await upsert_changes(session, repo_id, [row])
         provider = _Provider()
+        # An update that started stops the run before it pays for a call.
+        assert await sm.summarize_pending(factory, repo_id, root, provider, stop=lambda: True) == 0
+        assert provider.prompts == []
+        # A store that refuses the write loses that one summary, never the run.
+        import repowise.core.persistence.crud as crud
+
+        real = crud.keep_change_summary
+
+        async def busy(*a, **k):
+            raise RuntimeError("database is locked")
+
+        crud.keep_change_summary = busy
+        try:
+            assert await sm.summarize_pending(factory, repo_id, root, provider) == 0
+        finally:
+            crud.keep_change_summary = real
+        provider.prompts.clear()
         assert await sm.summarize_pending(factory, repo_id, root, provider) == 1
         # The model is told the measured facts, so it cannot contradict them.
         assert '"files_added": [\n  "web.py"\n ]' in provider.prompts[0]
@@ -197,6 +214,8 @@ def test_a_list_row_shows_the_headline_only_where_it_fits_the_title():
     assert _what(row, "Downloads can resume") == {"headline": "Downloads can resume"}
     assert _what(row, "x" * 80) == {"title": row.title}
     assert _what(row, None) == {"title": row.title}
+    # Escaping counts: a headline that only fits unescaped does not replace the title.
+    assert _what(SimpleNamespace(title="abcdefgh"), '"q"q"q"q') == {"title": "abcdefgh"}
 
 
 def test_the_cli_prints_the_summary_and_leaves_out_none():

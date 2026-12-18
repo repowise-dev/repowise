@@ -92,8 +92,11 @@ async def _run(repo_path: Path, repo_id: str) -> int:
     from repowise.core.persistence import create_engine, create_session_factory
     from repowise.core.persistence.database import resolve_db_url
 
-    from .summary import build_provider, summarize_pending
+    from .summary import build_provider, summaries_wanted, summarize_pending
 
+    # Read again after the wait: the switch, offline mode or the model may have changed.
+    if not summaries_wanted(repo_path):
+        return 0
     engine = create_engine(resolve_db_url(repo_path))
     try:
         factory = create_session_factory(engine)
@@ -115,7 +118,11 @@ def _log(repo_path: Path, text: str) -> None:
 
 def _arm_deadline(repo_path: Path) -> threading.Timer:
     def _expire() -> None:
+        from repowise.core.update_lock import release_change_summary_lock
+
         _log(repo_path, f"change summaries stopped at their {RUN_SECONDS:.0f} s cap")
+        # Every reply is kept as it lands, so exiting loses only calls in flight.
+        release_change_summary_lock(repo_path)
         os._exit(0)
 
     timer = threading.Timer(RUN_SECONDS, _expire)
@@ -139,6 +146,7 @@ def main(argv: list[str]) -> int:
             return 0
         deadline = _arm_deadline(repo_path)
         kept = asyncio.run(_run(repo_path, repo_id))
+        # Every run leaves a line: it is what a reader's cooldown is timed from.
         _log(repo_path, f"{time.strftime('%Y-%m-%dT%H:%M:%S')} kept {kept} change summaries")
     except Exception:
         import traceback

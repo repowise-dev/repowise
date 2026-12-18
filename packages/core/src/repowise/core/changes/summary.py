@@ -87,9 +87,17 @@ def _structure_facts(facts: Any) -> dict[str, Any]:
 
 
 def _diff_paths(files: Sequence[Mapping[str, Any]], origins: Mapping[str, str]) -> list[str]:
-    """Production files first, then the rest; generated and vendored files never."""
+    """Files in a language the index reads, production first; generated and
+    vendored files never. A file in no known language (``.env``, keys, data,
+    lockfiles) is never sent: the file list names it, the diff does not."""
+    from repowise.core.analysis.change_health.analyzer import language_of
+
     skipped = {"generated", "vendored", "build"}
-    paths = [f["path"] for f in files if origins.get(f["path"]) not in skipped]
+    paths = [
+        f["path"]
+        for f in files
+        if origins.get(f["path"]) not in skipped and language_of(f["path"]) is not None
+    ]
     return sorted(paths, key=lambda p: origins.get(p) != "production")[:25]
 
 
@@ -171,16 +179,37 @@ def build_provider(repo_path: Path | str, tracker: Any) -> Any:
     return provider
 
 
-async def _ask(provider: Any, text: str, gate: asyncio.Semaphore) -> dict[str, str] | None:
-    async with gate:
-        try:
-            reply = await provider.generate(
-                SYSTEM_PROMPT, text, max_tokens=MAX_TOKENS, temperature=0.2, reasoning="low"
-            )
-        except Exception as exc:  # one failed call costs its own change only
-            logger.debug("change_summary_failed", error=f"{type(exc).__name__}: {exc}")
-            return None
+async def _ask(provider: Any, text: str) -> dict[str, str] | None:
+    try:
+        reply = await provider.generate(
+            SYSTEM_PROMPT, text, max_tokens=MAX_TOKENS, temperature=0.2, reasoning="low"
+        )
+    except Exception as exc:  # one failed call costs its own change only
+        logger.debug("change_summary_failed", error=f"{type(exc).__name__}: {exc}")
+        return None
     return read_reply(reply.content)
+
+
+async def _keep(session_factory: Any, repo_id: str, row: Any, summary: dict, provider: Any) -> bool:
+    """Store one reply as soon as it lands, so a stopped run loses no paid answer."""
+    from repowise.core.persistence.crud import keep_change_summary
+    from repowise.core.persistence.database import get_session
+
+    try:
+        async with get_session(session_factory) as session:
+            await keep_change_summary(
+                session,
+                repo_id,
+                row.head_sha,
+                PROMPT_VERSION,
+                summary,
+                provider=str(getattr(provider, "provider_name", "") or ""),
+                model=str(getattr(provider, "model_name", "") or ""),
+            )
+    except Exception as exc:  # a busy store or a twin run's row: the next run reads it
+        logger.debug("change_summary_keep_failed", change=row.change_id, error=str(exc))
+        return False
+    return True
 
 
 async def _inputs(
@@ -215,10 +244,11 @@ async def summarize_pending(
 ) -> int:
     """Summarise the newest *newest* changes that have none; returns how many were kept.
 
-    *stop* is a callable checked before each write: true when an update has
+    *stop* is a callable checked before each call: true when an update has
     started, so this run yields the store and the next one picks up the rest.
+    Each reply is kept as it lands.
     """
-    from repowise.core.persistence.crud import changes_without_summary, keep_change_summary
+    from repowise.core.persistence.crud import changes_without_summary
     from repowise.core.persistence.database import get_session
 
     root = Path(repo_root)
@@ -228,26 +258,23 @@ async def summarize_pending(
     if not work:
         return 0
     gate = asyncio.Semaphore(CONCURRENCY)
+    store = asyncio.Lock()  # one writer from this run at a time
+
+    async def one(row: Any, text: str) -> bool:
+        async with gate:
+            if stop is not None and stop():
+                return False
+            summary = await _ask(provider, text)
+        if summary is None:
+            return False
+        async with store:
+            return await _keep(session_factory, repo_id, row, summary, provider)
+
     tracker = getattr(provider, "_cost_tracker", None)
     scope = tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext()
     with scope:
-        replies = await asyncio.gather(*(_ask(provider, text, gate) for _, text in work))
-    kept = 0
-    for (row, _), summary in zip(work, replies, strict=True):
-        if summary is None or (stop is not None and stop()):
-            continue
-        async with get_session(session_factory) as session:
-            await keep_change_summary(
-                session,
-                repo_id,
-                row.head_sha,
-                PROMPT_VERSION,
-                summary,
-                provider=str(getattr(provider, "provider_name", "") or ""),
-                model=str(getattr(provider, "model_name", "") or ""),
-            )
-        kept += 1
-    return kept
+        done = await asyncio.gather(*(one(row, text) for row, text in work))
+    return sum(done)
 
 
 async def summaries_for(
@@ -265,15 +292,34 @@ async def start_if_missing(session: Any, repo_id: str, repo_path: Path | str) ->
     """For a surface: start a run when one of the newest changes has no summary.
 
     What gets an ``init``'s changes summarised when no update has run since.
-    One SQL read when summaries do not run here or every change has one.
+    One SQL read when every change has one; the spawn runs off the event loop.
     """
     from repowise.core.persistence.crud import changes_without_summary
 
-    if not repo_path or not summaries_wanted(repo_path):
+    if not repo_path:
         return False
     if not await changes_without_summary(session, repo_id, PROMPT_VERSION, newest=NEWEST):
         return False
-    return start_summaries(repo_path, repo_id, reader=True)
+    return await asyncio.to_thread(start_summaries, repo_path, repo_id, reader=True)
+
+
+async def start_after_update(session_factory: Any, repo_id: str, repo_path: Path | str) -> bool:
+    """For an update whose index has committed: start a run when one of the
+    newest changes has no summary. Never raises."""
+    from repowise.core.persistence.crud import changes_without_summary
+    from repowise.core.persistence.database import get_session
+
+    try:
+        if not summaries_wanted(repo_path):
+            return False
+        async with get_session(session_factory) as session:
+            pending = await changes_without_summary(
+                session, repo_id, PROMPT_VERSION, newest=NEWEST
+            )
+    except Exception as exc:
+        logger.debug("change_summary_check_failed", error=str(exc))
+        return False
+    return bool(pending) and start_summaries(repo_path, repo_id)
 
 
 def start_summaries(repo_path: Path | str, repo_id: str, *, reader: bool = False) -> bool:
@@ -304,6 +350,7 @@ __all__ = [
     "build_input",
     "build_provider",
     "read_reply",
+    "start_after_update",
     "start_if_missing",
     "start_summaries",
     "summaries_for",

@@ -974,9 +974,9 @@ async def _write(ctx: IncrementalPersist) -> None:
             )
         # The new changes' summaries, written by a detached process once this
         # run releases its locks; nothing when no model is configured.
-        from repowise.core.changes.summary import start_summaries
+        from repowise.core.changes.summary import start_after_update
 
-        start_summaries(ctx.repo_path, ctx.repo_id)
+        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
 
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 

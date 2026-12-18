@@ -86,7 +86,7 @@ def _what(row: Any, headline: str | None) -> dict[str, str]:
     model-written headline that fits in the title's own size, key included, so
     a row says what changed and never grows."""
     title = row.title or ""
-    if headline and len('"headline":""') + len(headline) <= len('"title":""') + len(title):
+    if headline and len(json.dumps({"headline": headline})) <= len(json.dumps({"title": title})):
         return {"headline": headline}
     return {"title": title}
 
@@ -185,7 +185,8 @@ async def _change_card(
     if linked:
         card["linked_issues"] = linked
     if summary and kept:
-        card["summary"] = {k: v for k, v in kept.items() if k != "headline"}
+        # The headline too: the card shows it only where it fits the title.
+        card["summary"] = dict(kept)
     return card
 
 
