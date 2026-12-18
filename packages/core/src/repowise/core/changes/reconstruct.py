@@ -144,14 +144,19 @@ def _body_title(body: str) -> str | None:
     return None
 
 
-def change_title(subject: str, body: str, is_merge: bool) -> str:
-    """The change's title: a merge's own boilerplate subject gives way to its body."""
+def change_title(
+    subject: str,
+    body: str,
+    is_merge: bool,
+    fallback_subject: str | None = None,
+) -> str:
+    """The change's title: a merge's body, branch fallback, then boilerplate subject."""
     if not is_merge:
         return subject
     if m := _AZURE_MERGED.match(subject):
         return m.group(1).strip()
     if subject.startswith(_BOILERPLATE_MERGE):
-        return _body_title(body) or subject
+        return _body_title(body) or fallback_subject or subject
     return subject
 
 
@@ -171,9 +176,14 @@ def without_own_ref(title: str, number: str) -> str:
     return title
 
 
-def _shown_title(head: _Commit, kind: str, value: str) -> str:
+def _shown_title(
+    head: _Commit,
+    kind: str,
+    value: str,
+    fallback_subject: str | None = None,
+) -> str:
     """The change's title less the ref a surface prints beside it."""
-    title = change_title(head.subject, head.body, head.is_merge)
+    title = change_title(head.subject, head.body, head.is_merge, fallback_subject)
     if kind == KIND_PR:
         return without_own_ref(title, value)
     if kind == KIND_CHANGELIST:
@@ -464,7 +474,12 @@ class _Builder:
             shape = SHAPE_SQUASH
         else:
             shape = SHAPE_COMMIT
-        title = _shown_title(head, kind, value)
+        fallback_subject = None
+        if head.is_merge and kind == KIND_MERGE and commits:
+            # ``commits`` is newest first, so the fallback reflects the latest
+            # work carried by an otherwise unnamed merge.
+            fallback_subject = self.graph[commits[0]].subject
+        title = _shown_title(head, kind, value, fallback_subject)
         self.out.append(
             ReconstructedChange(
                 change_id=change_id,
