@@ -142,7 +142,7 @@ describe("SinceYouLooked", () => {
       }),
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    expect(await screen.findByText(/Nothing merged since your last visit on Dec/)).toBeTruthy();
+    expect(await screen.findByText(/Nothing merged since the newest change you saw \(Dec/)).toBeTruthy();
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "since", "plain", "2026-12-06T00:00:00+00:00");
     expect(screen.queryByText("Last 7 days line")).toBeNull();
   });
@@ -155,6 +155,20 @@ describe("SinceYouLooked", () => {
     seen({ briefing: briefing() });
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     await waitFor(() => expect(window.localStorage.getItem(`${SEEN_CHANGES_PREFIX}r1`)).toBe(UNTIL));
+  });
+
+  it("keeps the marker of a reader who looks at less than they missed", async () => {
+    window.localStorage.setItem(`${SEEN_CHANGES_PREFIX}r1`, "2026-11-01T00:00:00+00:00");
+    seen({ briefing: briefing() });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByText("Since you looked");
+    expect(window.localStorage.getItem(`${SEEN_CHANGES_PREFIX}r1`)).toBe("2026-11-01T00:00:00+00:00");
+  });
+
+  it("keeps a shown briefing on screen when a later poll fails", async () => {
+    mocks.hook.mockReturnValue({ briefing: briefing(), error: new Error("blip"), notFound: false, isLoading: false });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("Since you looked")).toBeTruthy();
   });
 
   it("shows the seven-day line alone when the repository has no changes indexed", async () => {

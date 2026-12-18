@@ -8,6 +8,7 @@ import {
   readVisitMarker,
   sinceParam,
   SEEN_CHANGES_PREFIX,
+  windowCoversVisit,
 } from "./since-marker";
 
 afterEach(() => {
@@ -59,5 +60,14 @@ describe("since marker", () => {
     expect(readVisitMarker("r1")).toBeNull();
     keepSeenMarker("r1", "2026-12-09T00:00:00+00:00");
     expect(readVisitMarker("r1")).toBeNull();
+  });
+
+  it("moves only for a window that reaches back to the visit's marker", () => {
+    const marker = "2026-11-01T00:00:00+00:00";
+    expect(windowCoversVisit(null, { kind: "7d", since: "2026-12-02T00:00:00+00:00" })).toBe(true);
+    expect(windowCoversVisit(marker, { kind: "since", since: "2026-11-01T00:00:01+00:00" })).toBe(true);
+    // Away a month, looked at seven days: the rest is still unseen.
+    expect(windowCoversVisit(marker, { kind: "7d", since: "2026-12-02T00:00:00+00:00" })).toBe(false);
+    expect(windowCoversVisit(marker, { kind: "30d", since: "2026-10-30T00:00:00+00:00" })).toBe(true);
   });
 });

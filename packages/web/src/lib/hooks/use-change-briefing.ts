@@ -60,6 +60,8 @@ export function useChangeBriefing(
     () => getChangeBriefing(repoId!, { window: kind, since, depth }),
     {
       revalidateOnFocus: false,
+      // The app-wide 60 s dedupe would swallow every poll below a minute.
+      dedupingInterval: BRIEFING_POLL_MS / 2,
       refreshInterval: (latest) =>
         briefingPending(latest) && Date.now() - started.current.at < BRIEFING_POLL_LIMIT_MS
           ? BRIEFING_POLL_MS

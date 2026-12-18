@@ -76,6 +76,22 @@ export function keepSeenMarker(repoId: string, until: string | null | undefined)
   }
 }
 
+/**
+ * Whether a briefing shown for `window` covers everything since the visit's
+ * marker, so the marker may move: always for a first visit or a `since`
+ * window, and for 7 or 30 days only when they reach back to the marker. A
+ * reader away for a month who looks at seven days has not seen the rest.
+ */
+export function windowCoversVisit(
+  visitMarker: string | null,
+  window: { kind: string; since?: string | null },
+): boolean {
+  if (!visitMarker || window.kind === "since") return true;
+  const start = parsed(window.since);
+  const marker = parsed(visitMarker);
+  return start != null && marker != null && start <= marker;
+}
+
 /** The window a visit opens on: since the marker when there is one. */
 export function defaultWindow(marker: string | null): BriefingWindowKind {
   return marker ? "since" : "7d";

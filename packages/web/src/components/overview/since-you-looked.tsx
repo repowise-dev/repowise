@@ -30,7 +30,7 @@ import type {
   ChangeBriefingResponse,
 } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
-import { defaultWindow, keepSeenMarker, readVisitMarker } from "@/lib/since-marker";
+import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 
 type Briefing = ChangeBriefingResponse;
 type T = ReturnType<typeof useTranslations<"overview.since">>;
@@ -73,12 +73,16 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
   }, [repoId]);
 
   const { briefing, error } = useChangeBriefing(marker === undefined ? null : repoId, kind, depth, marker ?? null);
-  // Only once a briefing has rendered does the reader count as having seen it.
+  // Only once a briefing has rendered, and only one that reaches back to the
+  // visit's marker, does the reader count as having seen it.
   useEffect(() => {
-    if (briefing) keepSeenMarker(repoId, briefing.window.until);
-  }, [repoId, briefing]);
+    if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
+      keepSeenMarker(repoId, briefing.window.until);
+    }
+  }, [repoId, briefing, marker]);
 
-  if (marker === undefined || error) return <>{weekLine}</>;
+  // A failed poll after a briefing has shown keeps the briefing on screen.
+  if (marker === undefined || (error && !briefing)) return <>{weekLine}</>;
   return (
     <>
       {marker ? null : weekLine}
@@ -116,6 +120,8 @@ export function BriefingPanel({
   // A briefing for another window is still on screen while the new one loads.
   const current = briefing && briefing.window.kind === kind ? briefing : undefined;
   const modelOff = current?.prose_status === "off";
+  // Technical picked before the answer said there is no model reads as Plain.
+  const shownDepth = modelOff ? "plain" : depth;
   const controls = (
     <div className="flex flex-wrap items-center gap-2">
       <Segmented<BriefingWindowKind>
@@ -130,7 +136,7 @@ export function BriefingPanel({
       />
       <Segmented<BriefingDepth>
         label={t("depthLabel")}
-        value={depth}
+        value={shownDepth}
         onChange={onDepth}
         options={[
           { value: "plain", label: t("depthPlain") },
@@ -201,6 +207,7 @@ function BriefingBody({ repoId, briefing, marker }: { repoId: string; briefing: 
 function statusNotes(b: Briefing, t: T): string[] {
   const notes: string[] = [];
   if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
+  if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing") notes.push(t("proseWriting"));
   if (b.prose_status === "failed") notes.push(t("proseFailed"));
   return notes;
@@ -214,7 +221,14 @@ function Prose({ content }: { content: string }) {
   const [overflows, setOverflows] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el) setOverflows(el.scrollHeight > el.clientHeight + 1);
+    if (!el) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    // A narrower window or a larger font can fold text that fit before.
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [content]);
   return (
     <div className="flex flex-col gap-2">
