@@ -281,8 +281,8 @@ async def _capped_estate(tmp_path: Path, *, cap: int | None, commits: int) -> di
 async def test_a_capped_history_says_so_in_the_churn_line(tmp_path):
     churn = (await _capped_estate(tmp_path, cap=5000, commits=5000))["churn-hotspots"]
     assert churn["details"][0] == (
-        "web: 1 of 1 code file(s), 5000 commits indexed, the newest 5000 of a longer "
-        "history: app.py"
+        "web: 1 of 1 code file(s), 5000 commits indexed, at the commit cap; older "
+        "commits are not read: app.py"
     )
 
 

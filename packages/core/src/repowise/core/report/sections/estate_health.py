@@ -158,7 +158,9 @@ def _commits_indexed(facts: dict[str, Any]) -> str:
     count = facts["commits"]
     cap = facts.get("commit_cap")
     if isinstance(cap, int) and cap > 0 and count >= cap:
-        return f"{count} commits indexed, the newest {cap} of a longer history"
+        # A count at the cap says the read stopped there, not that the history is
+        # longer: a repo of exactly ``cap`` commits looks the same from here.
+        return f"{count} commits indexed, at the commit cap; older commits are not read"
     return f"{count} commits indexed"
 
 
