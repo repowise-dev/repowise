@@ -52,6 +52,7 @@ from repowise.core.analysis.decisions.lifecycle import (
 from repowise.core.analysis.decisions.provenance import normalize_text
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.analysis.git_cli import run_git
+from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.symbol_spans import symbol_at
 
 logger = structlog.get_logger(__name__)
@@ -167,10 +168,12 @@ def cited_literals(texts: Iterable[str]) -> set[str]:
     return out
 
 
-#: A sentence that names something to set aside: a rejected option, or what
-#: the decision replaces. What it names is not what the code should hold.
+#: A sentence that names something to set aside: a rejected option, what the
+#: decision replaces, or what it only allows for. What it names is not what the
+#: code has to hold.
 _SET_ASIDE_RE = re.compile(
     r"\b(?:instead of|rather than|not|never|no longer|nor|avoid\w*|reject\w*|"
+    r"if|unless|may|might|could|would|optional\w*|future|legacy|old|former\w*|dies?|gone|"
     r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|without|over|unlike|don't|doesn't|won't|isn't|aren't)\b",
     re.IGNORECASE,
 )
@@ -180,8 +183,23 @@ _OPTIONS_LEAD_RE = re.compile(
     r"^[ \t>*_]*(?:#+[^\n]*|[^\n]*:[ \t*_]*)$(?<=\S)",
     re.MULTILINE,
 )
-_OPTIONS_WORD_RE = re.compile(r"\b(?:alternatives?|options?|rejected|considered)\b", re.IGNORECASE)
-_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_OPTIONS_WORD_RE = re.compile(
+    r"\b(?:alternatives?|options?|rejected|considered|out of scope|non-goals?|future)\b",
+    re.IGNORECASE,
+)
+#: A fenced example, and a table row: usage sketches and mappings onto other
+#: tools' settings, not names the code is held to.
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*$", re.MULTILINE)
+#: A link target or bare URL: its words name a page, not code.
+_URL_TEXT_RE = re.compile(r"\]\([^)\s]*\)|<?\b\w+://\S+")
+#: A name on the old side of a rename (``MaterialState`` => ``WidgetState``).
+_RENAMED_RE = re.compile(r"`[^`\n]+`\s*(?:=>|->|\u2192)")
+#: A template slot (``TW-XXXX``, ``vMAJOR.MINOR.PATCH``): three capitals in a row.
+_TEMPLATE_RE = re.compile(r"[A-Z]{3}")
+#: Sentence ends, blank lines and list items. A single newline is a wrapped
+#: line inside a sentence, so the words that set a name aside stay with it.
+_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=[ \t]*(?:[-*+]|\d+[.)]|#)[ \t])")
 #: Where a path a rule names stops being literal: a placeholder or a glob.
 _PATH_STOP_RE = re.compile(r"[<{\[*$%]")
 _URL_RE = re.compile(r"^\w+://")
@@ -214,8 +232,10 @@ def _file_name(path: str) -> str | None:
 def _anchor_of(token: str) -> str | None:
     """What of a cited identifier code would hold: a dotted call reads by its own name."""
     # ``fs.open`` is ``open``, too generic to count; ``pool.acquire_lease`` is ``acquire_lease``.
+    # One with no lower-case letter and no underscore (``X4EU3J``) is an id, not a name.
     leaf = token.rsplit(".", 1)[-1]
-    return leaf if _code_shaped(leaf) else None
+    readable = "_" in leaf.strip("_") or any(c.islower() for c in leaf)
+    return leaf if readable and _code_shaped(leaf) else None
 
 
 def _literal_anchor(lit: str) -> bool:
@@ -226,8 +246,9 @@ def _literal_anchor(lit: str) -> bool:
     """
     return (
         len(lit) >= 4
-        and not any(c.isdigit() or c.isspace() or c in "/<>()" for c in lit)
+        and not any(c.isdigit() or c.isspace() or c in "/<>():" for c in lit)
         and not _PATH_STOP_RE.search(lit)
+        and not _TEMPLATE_RE.search(lit)
         and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
     )
 
@@ -257,11 +278,19 @@ def _anchors_in(sentence: str) -> set[str]:
     out |= {a for i in cited_identifiers(f"`{s}`" for s in callees) if (a := _anchor_of(i))}
     out |= _bare_names(_BACKTICK_RE.sub(" ", sentence))
     out |= {s for lit in cited_literals([sentence]) if _literal_anchor(s := lit.strip("\"'"))}
-    return out
+    # A document's name is a reference to prose, never code.
+    return {a for a in out if not _a_document(a)}
+
+
+def _a_document(name: str) -> bool:
+    return "." in name and f".{name.rsplit('.', 1)[-1].lower()}" in DOC_EXTENSIONS
 
 
 def _chosen(text: str) -> str:
-    """*text* up to a line that opens the options it weighed (``Rejected alternatives:``)."""
+    """*text* up to a line that opens the options it weighed (``Rejected alternatives:``),
+    without its fenced examples and tables."""
+    text = _TABLE_ROW_RE.sub("", _FENCE_RE.sub("", text))
+    text = _RENAMED_RE.sub(" ", _URL_TEXT_RE.sub(" ", text))
     for lead in _OPTIONS_LEAD_RE.finditer(text):
         if _OPTIONS_WORD_RE.search(lead.group()):
             return text[: lead.start()]
@@ -873,12 +902,19 @@ def unbuilt_rules(
     repo = str(repo_path)
     if not claims:
         return {}
+    if _partial_clone(repo):  # a tree-wide grep there fetches every missing blob
+        return None
     head_sha = _rev_parse(repo, head)
     wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
     if wanted is None:
         return None
     anchors = {a for names in wanted.values() for a in names}
     absent = _absent_from_tree(repo, head_sha, anchors, holds_code) if anchors else set()
+    if absent is None:
+        return None
+    # Only names that would decide a verdict are asked again, alone.
+    deciding = {a for names in wanted.values() if len(names & absent) >= UNBUILT_MIN for a in names & absent}
+    absent = _confirm_absent(repo, head_sha, deciding, holds_code)
     if absent is None:
         return None
     out: dict[str, RuleCheck] = {}
@@ -888,6 +924,23 @@ def unbuilt_rules(
             basis = f"{NOT_IN_CODE}:{', '.join(missing[:_UNBUILT_NAMED])}"
             out[cid] = RuleCheck(DRIFTED, basis, head_sha)
     return out
+
+
+def _partial_clone(repo: str) -> bool:
+    import contextlib
+
+    from repowise.core.git_repo import Repo
+    from repowise.core.ingestion.git_indexer.indexer import GitIndexer
+
+    try:
+        handle = Repo(repo, search_parent_directories=True)
+    except Exception:
+        return False
+    try:
+        return GitIndexer._partial_clone_filter(handle) is not None
+    finally:
+        with contextlib.suppress(Exception):
+            handle.close()
 
 
 def _absent_from_tree(
@@ -901,10 +954,9 @@ def _absent_from_tree(
     present = {anchor for path, anchor in found if holds_code(path)}
     # A folder counts wherever it is; a file only as code (not ``tests/src/x.py``).
     code_files = [p for p in tracked if holds_code(p)]
-    absent = {
+    return {
         a for a in anchors - present if not _a_tracked_path(a, tracked if a.endswith("/") else code_files)
     }
-    return _confirm_absent(repo, head, absent, holds_code)
 
 
 def _confirm_absent(
@@ -914,7 +966,7 @@ def _confirm_absent(
 
     One alternation reports the longest of two anchors that overlap in a line
     (``foo_bar`` in ``foo_bar_baz`` hides ``bar_baz``), so each anchor read as
-    absent is asked again alone. Few are: only those a record's own files lacked.
+    absent is asked again alone. Few are: only those that would decide a verdict.
     """
     out: set[str] = set()
     for anchor in sorted(absent):

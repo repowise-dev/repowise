@@ -163,3 +163,13 @@ def test_a_call_is_named_by_its_callee() -> None:
         "get_user",
         "save_user",
     }
+
+
+def test_a_partial_clone_is_not_read(repo: Path, monkeypatch) -> None:
+    """A tree-wide grep there would fetch every missing blob from the remote."""
+    from repowise.core.ingestion.git_indexer.indexer import GitIndexer
+
+    monkeypatch.setattr(GitIndexer, "_partial_clone_filter", staticmethod(lambda r: "blob:none"))
+
+    claim = RuleClaim(texts=(_LOCK_ADR,), quotes=(), scope=(), anchor=datetime.now(UTC))
+    assert unbuilt_rules(repo, {"d": claim}, _production) is None
