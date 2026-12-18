@@ -167,14 +167,19 @@ def _unit_names(named: dict[str, str], repo_name: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
         own = _unit_slug(named[root]) or (_slug(repo_name) if not root else "") or "repo"
-        cands = [own, *(_names(root) if root else [])]
-        name = next((c for c in cands if c and c.lower() not in taken), "")
-        n = 1
-        while not name or name.lower() in taken:
-            name, n = f"{own[:56]}-{n}", n + 1
+        name = _free_name([own, *(_names(root) if root else [])], taken)
         taken.add(name.lower())
         out[root] = name
     return out
+
+
+def _free_name(cands: list[str], taken: set[str]) -> str:
+    """The first of *cands* not in *taken* (lower-cased), else the first numbered."""
+    name = next((c for c in cands if c and c.lower() not in taken), "")
+    n = 1
+    while not name or name.lower() in taken:
+        name, n = f"{cands[0][:56]}-{n}", n + 1
+    return name
 
 
 def _unit_slug(text: str) -> str:
