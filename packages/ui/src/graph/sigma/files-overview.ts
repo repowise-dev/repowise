@@ -42,6 +42,10 @@ export interface OverviewData {
  * Co-change and low-confidence edges do not count as a link here: they are
  * off by default, so a file held only by them would be a dot with no line.
  *
+ * When no file has a dependency edge (a few scripts and a README, say), the
+ * rule would leave an empty canvas while the repo plainly has files, so every
+ * file is drawn instead: unlinked files on a map are better than no map.
+ *
  * `pinned` (a `?node=` link from a file page, a symbol, a dead-code finding)
  * is always drawn, with every edge it has to a drawn file and the files at
  * the far end of those edges, whatever the rules above say: a link that
@@ -70,13 +74,17 @@ export function filterOverviewData(
 
   const linked = new Set<string>();
   if (pinned && present.has(pinned)) linked.add(pinned);
+  let anyDependency = false;
   for (const l of data.links) {
     if (l.source === l.target) continue;
     if (!present.has(l.source) || !present.has(l.target)) continue;
-    if (!isStructuralLink(l) && l.source !== pinned && l.target !== pinned) continue;
+    const structural = isStructuralLink(l);
+    if (!structural && l.source !== pinned && l.target !== pinned) continue;
+    if (structural) anyDependency = true;
     linked.add(l.source);
     linked.add(l.target);
   }
+  if (!anyDependency) for (const id of present) linked.add(id);
   const nodes = data.nodes.filter((n) => linked.has(n.node_id));
   const links = data.links.filter((l) => linked.has(l.source) && linked.has(l.target));
   let shownExternal = 0;
@@ -328,6 +336,9 @@ export function layoutFilesOverview(graph: SigmaGraph): OverviewMeta {
   const forced = new Set<string>();
   const byDegree = [...degree.entries()].sort((p, q) => q[1] - p[1] || (p[0] < q[0] ? -1 : 1));
   for (const [n] of byDegree.slice(0, GLOBAL_LABELS)) forced.add(n);
+  // A map this small names every file, linked or not: ranking by degree
+  // would leave a file with no edge as an unnamed dot.
+  if (graph.order <= GLOBAL_LABELS) graph.forEachNode((n) => forced.add(n));
   for (const cluster of clusters) {
     if (cluster.count < COMMUNITY_LABEL_MIN) continue;
     let top: string | null = null;

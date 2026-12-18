@@ -1861,6 +1861,8 @@
       "openFileHint": "双击文件即可打开。",
       "loading": "正在绘制依赖地图…",
       "loadingHint": "正在读取文件以及它们之间的链接。仓库越大，所需时间越长。",
+      "empty": "此范围内没有可绘制的内容",
+      "emptyHint": "试试上方的其他范围或视图。",
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",

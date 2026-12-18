@@ -121,6 +121,21 @@ describe("GraphLegend before the canvas has anything to key", () => {
     expect(screen.queryByText("Community")).toBeNull();
   });
 
+  it("keys the drawn communities by number when the host lists none", () => {
+    // A small repo's groups fall under the summary's floor. Six stock
+    // "Community N" rows stood in, in hues no mark carried, even over an
+    // empty canvas.
+    render(<GraphLegend {...base} communityLabels={new Map()} drawnCommunityIds={new Set([7, 3])} />);
+    expect(screen.getByText("Community 1")).toBeTruthy();
+    expect(screen.getByText("Community 2")).toBeTruthy();
+    expect(screen.queryByText("Community 3")).toBeNull();
+  });
+
+  it("keys no community when nothing is drawn", () => {
+    render(<GraphLegend {...base} drawnCommunityIds={new Set()} />);
+    expect(screen.queryByText(/^Community \d/)).toBeNull();
+  });
+
   it("keys only the communities the canvas is drawing", () => {
     render(
       <GraphLegend
