@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.settings.model import flag
 
+from ...code_origin import UNMAINTAINED_ORIGINS
 from ...ingestion.git_indexer.function_blame import BlameIndex
 from ...ingestion.package_roots import module_for as _module_for
 from ..graph_view import HasEdge
@@ -338,7 +339,8 @@ class FileEvaluator:
     ) -> list[RefactoringSuggestion]:
         """The file's refactorings; *extract_method* is that detector's output
         when an :class:`ExtractMethodJob` already computed it."""
-        if not self.run.refactoring_enabled:
+        # A copied library or generated file is refactored upstream, not here.
+        if not self.run.refactoring_enabled or assessed.ctx.code_origin in UNMAINTAINED_ORIGINS:
             return []
         return self._suggestions(
             pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
@@ -359,6 +361,7 @@ class FileEvaluator:
             not self.run.refactoring_enabled
             or "extract_method" in (self.run.disabled_refactorings or ())
             or not _wants_extract_method(findings)
+            or self._code_origin(pf) in UNMAINTAINED_ORIGINS
         ):
             return None
         source = self.analyzer.read_source(pf.file_info.abs_path)

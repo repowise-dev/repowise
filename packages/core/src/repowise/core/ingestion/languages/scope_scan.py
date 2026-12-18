@@ -11,7 +11,7 @@ emission are shared.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -107,22 +107,39 @@ def emit_scope_edges(
                         names.append(declared_name(ident))
                 break
 
-        for target, (names, hint) in sorted(found.items()):
-            if not graph.has_node(path) or not graph.has_node(target):
-                continue
-            if graph.has_edge(path, target):
-                continue  # a real import (or stronger evidence) wins
-            if may_link is not None and not may_link(path, target):
-                continue  # the build graph forbids this direction
-            graph.add_edge(
-                path,
-                target,
-                edge_type="imports",
-                imported_names=names,
-                hint_source=hint,
-            )
-            count += 1
+        count += add_hint_edges(graph, path, found, may_link)
 
+    return count
+
+
+def add_hint_edges(
+    graph: nx.DiGraph,
+    path: str,
+    found: Mapping[str, tuple[list[str], str]],
+    may_link: Callable[[str, str], bool] | None = None,
+) -> int:
+    """Add an ``imports`` edge from *path* to each target of *found*.
+
+    *found* maps a declaring file to ``(names referenced, hint)``. An edge
+    that already exists wins, and *may_link* can veto one. Returns the
+    number of edges added.
+    """
+    count = 0
+    for target, (names, hint) in sorted(found.items()):
+        if not graph.has_node(path) or not graph.has_node(target):
+            continue
+        if graph.has_edge(path, target):
+            continue  # a real import (or stronger evidence) wins
+        if may_link is not None and not may_link(path, target):
+            continue  # the build graph forbids this direction
+        graph.add_edge(
+            path,
+            target,
+            edge_type="imports",
+            imported_names=names,
+            hint_source=hint,
+        )
+        count += 1
     return count
 
 

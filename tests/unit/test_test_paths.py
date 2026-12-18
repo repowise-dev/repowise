@@ -266,6 +266,25 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("apps/web/src/features/test-suite/List.tsx", None, ""),
     ("docs/test-suites/overview.md", None, ""),
     ("conformance/test-suite/run.py", None, ""),
+    # a folder of test projects named for the kind of test, as a build module:
+    # spring-boot's smoke-test sample apps
+    ("smoke-test/spring-boot-smoke-test-jetty/src/main/java/smoketest/jetty/App.java", None, "test"),
+    ("integration-test/app-it/src/main/java/x/Stub.java", None, "test"),
+    ("smoke-test/app/src/main/resources/application.properties", None, "test"),
+    # ...only with the JVM project shape below it, and not as a compound or a
+    # published starter
+    ("tools/smoke-test/run.py", None, ""),
+    ("packages/smoke-test/src/cli.ts", None, ""),
+    ("integration-test/src/lib.rs", None, ""),
+    ("assets_smoke_test/src/main.rs", None, ""),
+    ("starter/spring-boot-starter-integration-test/src/main/java/x/A.java", None, ""),
+    # a Gradle source set spelt with a separator, as `src/integrationTest` is
+    ("config/src/integration-test/java/x/LdapConfigs.java", None, "test"),
+    ("app/src/functional-test/kotlin/x/Flow.kt", None, "test"),
+    # ...only above a JVM source root, so a product folder under src stays
+    ("src/ab-test/index.ts", None, ""),
+    ("src/smoke-test/index.ts", None, ""),
+    ("web/src/landing-test/resources/logo.svg", None, ""),
     # ...so a word that merely contains a test token, or a compound that is
     # *about* testing, is not a test tree
     ("src/latest-release/api.py", None, ""),
@@ -388,6 +407,27 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("Foo.IntegrationTests/Sql/Db.cs", None, "test"),
     ("Foo.IntegrationTests/Helpers/Db.cs", None, "support"),
     ("src/Polly.Testing/ResiliencePipelineExtensions.cs", None, ""),
+    # A dotted .NET project name with a test word that is not last is a test
+    # project too (Quartz, Akka.NET). The word must match a declared suffix
+    # exactly and in case: a shipped Foo.Testing library, Foo.Contest and
+    # Foo.Attestation stay production, and singular Foo.Test.* does as Foo.Test/
+    # does. A lowercase dotted folder (a host name) reads only by its last word.
+    ("src/Quartz.Tests.Unit/TestAssemblySetup.cs", None, "test"),
+    ("src/Quartz.Tests.Integration/Impl/AdoJobStore/JobStoreTest.cs", None, "test"),
+    ("src/Quartz.Tests.Integration/Impl/AdoJobStore/DbSchema.cs", None, "test"),
+    ("src/core/Akka.Tests.Performance/Dispatch/Throughput.cs", None, "test"),
+    ("src/core/Akka.Streams.Tests.Performance/FlowThroughput.cs", None, "test"),
+    ("src/Foo.Tests.Shared/Builders.cs", None, "test"),
+    ("src/Foo.UnitTests.Common/Clock.cs", None, "test"),
+    ("src/Foo.Specs.Steps/Login.cs", None, "test"),
+    ("src/MassTransit.Testing/InMemoryTestHarness.cs", None, ""),
+    ("src/MassTransit.Testing.Shared/Harness.cs", None, ""),
+    ("src/Foo.Contest/Entry.cs", None, ""),
+    ("src/Foo.Attestation/Verify.cs", None, ""),
+    ("src/Foo.Test.Data/Row.cs", None, ""),
+    ("src/Foo.tests.Shared/Row.cs", None, ""),
+    ("Tests.Shared/Row.cs", None, ""),
+    ("hosts/api.tests.example.com/handler.go", None, ""),
     # A name ending in "test" and a scaffolding word is the support for some
     # module's tests, wherever it sits (openclaw keeps them beside the module).
     ("extensions/telegram/src/bot.create-telegram-bot.test-harness.ts", None, "support"),

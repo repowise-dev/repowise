@@ -297,12 +297,15 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. A C# `partial` class is measured from its
-part and cleared when the repository holds another part of the same type (the .NET index
-links them, a designer or generated part included), when no .NET index was built (a check
-over a change's files alone), when two parts share a file, when a source generator completes it (a `partial`
-member or an attributed field), or when it is markup code-behind (`.xaml.cs`, `.axaml.cs`,
-`.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
+of TCC: it assigns every field it is handed, so a class built by constructor
+injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
+the same reason). It stays with the class and never joins an extracted group. A C# `partial`
+class is measured from its part and cleared when the repository holds another part of the
+same type (the .NET index links them, a designer or generated part included), when no .NET
+index was built (a check over a change's files alone), when two parts share a file, when a
+source generator completes it (a `partial` member or an attributed field), or when it is
+markup code-behind (`.xaml.cs`, `.axaml.cs`, `.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
@@ -506,6 +509,11 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- A .NET project folder is a test project when a word after its first dot is a test
+  suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
+  `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
+  (`Quartz.Benchmark.Competitors/`) is tooling, as a `benchmarks/` folder is. Words match
+  whole, so a shipped `Foo.Testing/` library stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -579,9 +587,12 @@ stored with no extent, and the other fixes reach past their lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that
-is one else-if or ternary chain; long but CCN under 20 and nesting under 5; a single
-complex condition or error site. CCN 80, 400 lines or nesting 8 is worth doing
-regardless; the hot-file bonus orders but never lifts out of `later`. Items carry up to
+is one else-if or ternary chain; long but CCN under 20 and nesting under 5; flat at any
+CCN, with measured nesting under 4 and cognitive complexity at most 1.15 times CCN
+(`worth.FLAT_COGNITIVE`), which is how a per-field validator, update or mapping method
+reads; a single complex condition or error site. Otherwise CCN 80, 400 lines or nesting
+8 is worth doing regardless; the hot-file bonus orders but never lifts out of `later`.
+Every size finding stores its function's `max_nesting` so the flat rule can read it. Items carry up to
 `MAX_TESTS` (5) tests. The findings list uses the same rule (`lower_priority` on the
 rest; class-design and history-only findings, and performance unless production code
 runs it over growing data).

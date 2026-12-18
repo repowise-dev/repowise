@@ -617,6 +617,73 @@ def _class_member_refs(
     )
 
 
+def _constructor_indices(
+    method_nodes: list[Node], method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[int]:
+    """Indices of the methods that construct the class, as LCOM4 leaves them out.
+
+    A constructor assigns every field it is handed, so linking through it joins
+    every method into one component, and a class built by constructor injection
+    always read LCOM4 1. LCOM4 (Hitz and Montazeri) and TCC (Bieman and Kang)
+    leave constructors out for this reason.
+
+    Only the declaration says so where the language has one: a constructor node
+    kind (Java ``int C()`` is a method) or a reserved name (Python ``__init__``,
+    so ``def C(self)`` is a method). A name-pattern constructor (Go ``NewX``,
+    Rust ``new`` / ``from_x``) is a free function with no receiver, so a method
+    of that name that reads its fields is an ordinary method. C++ has neither
+    and keeps the class-name match.
+    """
+    pattern = lmap.ctor_name_pattern
+    declared = bool(lmap.ctor_kinds or lmap.ctor_names)
+    return frozenset(
+        i
+        for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
+        if fc.is_constructor
+        and not (pattern is not None and pattern.fullmatch(fc.name))
+        and (not declared or node.type in lmap.ctor_kinds or fc.name in lmap.ctor_names)
+    )
+
+
+def _linking_refs(
+    members_per_method: list[set[str]],
+    method_fcs: list[FunctionComplexity],
+    constructors: frozenset[int],
+) -> list[set[str]]:
+    """Each method's references as cohesion links.
+
+    A constructor links nothing, neither through the methods it calls nor
+    through a method that names it (``this(...)``, a bare type name): it stays
+    with the class and wires whatever a split extracts, so it never belongs to
+    an extracted group.
+    """
+    ctor_names = {method_fcs[i].name for i in constructors}
+    return [
+        set() if i in constructors else members - ctor_names
+        for i, members in enumerate(members_per_method)
+    ]
+
+
+def _constructor_bridged(
+    members_per_method: list[set[str]],
+    method_names: set[str],
+    constructors: frozenset[int],
+    groups: list[CohesionGroup],
+) -> bool:
+    """Whether a constructor's fields and calls span two or more of *groups*:
+    the components it would have joined had it linked (``self.a = 1`` and
+    ``self.set_a()`` initialise the same way)."""
+    for i in constructors:
+        fields = members_per_method[i] - method_names
+        calls = members_per_method[i] & method_names
+        joined = sum(
+            1 for g in groups if fields.intersection(g.fields) or calls.intersection(g.methods)
+        )
+        if joined >= 2:
+            return True
+    return False
+
+
 def _contract_indices(
     method_nodes: list[Node],
     method_fcs: list[FunctionComplexity],
@@ -797,6 +864,7 @@ def _compute_lcom4(
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     refs: _MemberRefs | None = None,
+    constructors: frozenset[int] = frozenset(),
 ) -> tuple[int, int, list[CohesionGroup], float]:
     """Return ``(lcom4, field_count, components, tcc)`` for a class.
 
@@ -829,14 +897,16 @@ def _compute_lcom4(
         return 1, 0, [], 1.0
     if refs is None:
         refs = _explicit_refs(method_nodes, lmap)
-    members_per_method = refs.per_method
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
-    all_members: set[str] = set().union(*members_per_method)
+    all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
+    members_per_method = _linking_refs(refs.per_method, method_fcs, constructors)
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
-    tcc = _tcc([members - method_names for members in members_per_method])
+    tcc = _tcc(
+        [m - method_names for i, m in enumerate(members_per_method) if i not in constructors]
+    )
 
     if not all_members:
         return 1, field_count, [], tcc
@@ -850,7 +920,11 @@ def _compute_lcom4(
         groups = _stateful_groups(indexed, refs.contracts)
         return max(len(groups), 1), field_count, groups, tcc
     components = [g for _, g in indexed]
-    return max(sum(1 for g in components if g.fields), 1), field_count, components, tcc
+    # Methods a constructor used to join may each read one field: accessors,
+    # not responsibilities, so only components that hold state count then.
+    bridged = _constructor_bridged(refs.per_method, method_names, constructors, components)
+    counts = holds_state if bridged else (lambda g: bool(g.fields))
+    return max(sum(1 for g in components if counts(g)), 1), field_count, components, tcc
 
 
 def _collect_namespace_names(root_node: Node) -> set[str]:
@@ -1008,7 +1082,9 @@ def _class_complexity(
     if contract_impl or generated:
         lcom4, field_count, components, tcc = 1, 0, [], 1.0
     else:
-        lcom4, field_count, components, tcc = _compute_lcom4(body.methods, method_fcs, lmap, refs)
+        lcom4, field_count, components, tcc = _compute_lcom4(
+            body.methods, method_fcs, lmap, refs, _constructor_indices(body.methods, method_fcs, lmap)
+        )
     return ClassComplexity(
         name=cname,
         start_line=class_node.start_point[0] + 1,

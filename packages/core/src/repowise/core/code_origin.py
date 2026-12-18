@@ -52,6 +52,7 @@ from .test_paths import is_test_related_path
 __all__ = [
     "CODE_ORIGINS",
     "CONTENT_TEST_SUFFIXES",
+    "UNMAINTAINED_ORIGINS",
     "CodeOrigin",
     "code_origin",
     "declares_test",
@@ -71,6 +72,10 @@ __all__ = [
 CodeOrigin = Literal[
     "production", "test", "vendored", "docs_example", "generated", "tooling", "build", "data"
 ]
+
+#: Code this repository does not write by hand: a copied library or a
+#: generator's output. Changes belong upstream or in the generator's input.
+UNMAINTAINED_ORIGINS: frozenset[CodeOrigin] = frozenset({"vendored", "generated"})
 
 CODE_ORIGINS: tuple[CodeOrigin, ...] = (
     "production",
@@ -1599,6 +1604,7 @@ def _is_tooling(
 ) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
+        or _in_benchmark_project(normalized)
         or _is_pascal_tools_script(normalized, name, dirs)
         or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
         or _is_migration(name, dirs)
@@ -1646,12 +1652,30 @@ _GO_BENCHMARK_RE = re.compile(r"^Benchmark(?![a-z])\w*$")
 _PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
 
 
+# A .NET benchmark project named for its product (``Quartz.Benchmark/``,
+# ``Quartz.Benchmark.Competitors/``, ``Foo.Benchmarks/``) is a benchmarks
+# folder at any depth: a word after the first dot names it, never the first
+# (``Benchmark.Core/``).
+# The words match in their case, as a .NET project spells them, so a lowercase
+# dotted bundle (``org.foo.benchmark.model/``) stays as it was.
+_BENCHMARK_PROJECT_WORDS = frozenset({"Benchmark", "Benchmarks"})
+
+
+def _in_benchmark_project(path: str) -> bool:
+    """Whether a folder of repo-relative *path*, in its own case, is a benchmark project."""
+    return any(
+        not _BENCHMARK_PROJECT_WORDS.isdisjoint(d.split(".")[1:])
+        for d in path.replace("\\", "/").split("/")[:-1]
+    )
+
+
 def is_benchmark_path(path: str) -> bool:
     """Whether the code file at repo-relative *path* holds benchmarks by its path.
 
-    A benchmarks directory at any depth (``benches/`` is Cargo's), a
-    ``*_benchmark`` stem, ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit
-    in ordinary ``_test.go`` files: :func:`is_benchmark_function` finds those.
+    A benchmarks directory at any depth (``benches/`` is Cargo's) or .NET
+    benchmark project (``Foo.Benchmarks/``), a ``*_benchmark`` stem,
+    ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit in ordinary
+    ``_test.go`` files: :func:`is_benchmark_function` finds those.
     """
     lowered = path.lower().replace("\\", "/")
     *dirs, name = lowered.split("/")
@@ -1659,6 +1683,7 @@ def is_benchmark_path(path: str) -> bool:
         return False
     return (
         not _BENCHMARK_DIRS.isdisjoint(dirs)
+        or _in_benchmark_project(path)
         or _is_benchmark_file(name)
         or bool(_BENCHMARK_NAME_RE.match(name))
     )
