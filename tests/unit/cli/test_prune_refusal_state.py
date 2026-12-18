@@ -409,7 +409,8 @@ def test_workspace_cli_reports_refusal_as_failure(repo):
     assert events[-1]["ok"] is False
 
 
-def test_held_docs_retry_pays_for_no_pages(repo, monkeypatch):
+@pytest.mark.parametrize("docs_flag", [(), ("--docs",)])
+def test_held_docs_retry_pays_for_no_pages(repo, monkeypatch, docs_flag):
     """A docs-mode retry under a hold the prune still refuses calls no model (#5410).
 
     The prune decides inside the persist transaction, after generation, so a
@@ -431,7 +432,9 @@ def test_held_docs_retry_pays_for_no_pages(repo, monkeypatch):
         return await real_generate(self, *args, **kwargs)
 
     monkeypatch.setattr(MockProvider, "generate", counting_generate)
-    result = CliRunner().invoke(cli, ["update", str(root), "--provider", "mock", "--no-workspace"])
+    result = CliRunner().invoke(
+        cli, ["update", str(root), *docs_flag, "--provider", "mock", "--no-workspace"]
+    )
     assert result.exit_code == 1, (result.output, result.exception)
     assert "writes no documentation" in result.output
     assert "Sync pointers held" in result.output
