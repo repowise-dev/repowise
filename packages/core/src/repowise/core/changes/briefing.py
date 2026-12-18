@@ -423,7 +423,6 @@ async def _complete(factory: Any, repo_id: str, root: Path, req: Request) -> tup
     model is configured; returns ``(key, prose)``, the key naming the window
     of changes the prose is about (``None`` without prose)."""
     from repowise.core.persistence.database import get_session
-    from repowise.core.pipeline.commit_health_drain import _run_active
 
     _, facts, key, kept = await _read(factory, repo_id, root, req)
     if facts is not None and facts.pending:
@@ -432,16 +431,23 @@ async def _complete(factory: Any, repo_id: str, root: Path, req: Request) -> tup
         _, facts, key, kept = await _read(factory, repo_id, root, req)
     if key is None or facts is None:
         return None
-    # Prose written before the structure is read would say nothing breaks, and
-    # be kept; and nothing is spent or written beside a running index.
-    if kept or facts.pending or not prose_wanted(root) or _run_active(root):
-        return (key, kept) if kept else None
-    if time.monotonic() - _FAILED.get(key, -RETRY_SECONDS) < RETRY_SECONDS:
+    if kept:
+        return key, kept
+    if not _may_write(facts, root, key):
         return None
     prose = await _write_and_keep(factory, repo_id, root, req, facts, key)
     if prose is None:
         _FAILED[key] = time.monotonic()
     return (key, prose) if prose else None
+
+
+def _may_write(facts: WindowFacts, root: Path, key: str) -> bool:
+    """Whether to call the model now. Prose written before the structure is
+    read would say nothing breaks, and be kept; nothing is spent or written
+    beside a running index; a failed call waits out :data:`RETRY_SECONDS`."""
+    if facts.pending or not prose_wanted(root) or _index_running(root):
+        return False
+    return time.monotonic() - _FAILED.get(key, -RETRY_SECONDS) >= RETRY_SECONDS
 
 
 async def _write_and_keep(
@@ -522,14 +528,20 @@ def _result(task: asyncio.Task[_Done]) -> _Done:
 
 
 def _status(
-    task: asyncio.Task[_Done] | None, wanted: bool, prose: str | None, pending: bool
+    task: asyncio.Task[_Done] | None,
+    wanted: bool,
+    prose: str | None,
+    facts: WindowFacts,
+    root: Path,
 ) -> str:
+    if not facts.rows:
+        return "none"
     if prose:
         return "ready"
     if not wanted:
         return "off"
-    # Still running, or the prose waits on structure a running index kept from being kept.
-    if pending or (task is not None and not task.done()):
+    # Still running, or waiting out a running index (and the structure it kept from being kept).
+    if (task is not None and not task.done()) or facts.pending or _index_running(root):
         return "writing"
     return "failed"
 
@@ -557,18 +569,22 @@ async def briefing(
     task = _start(factory, repo_id, root, req, facts, wanted and not kept)
     if task is not None and await _waited(task, wait):
         window, facts, key, kept = await _read(factory, repo_id, root, req)
-        done = _result(task)
-        # Prose about another set of changes (one landed meanwhile) is not this window's.
-        kept = kept or (done[1] if done and done[0] == key else None)
+        kept = kept or _prose_for(task, key)
     if window is None or facts is None:  # the changes were dropped meanwhile
         return None
     out = build_briefing(
         window, facts, rank_components(facts.changes, facts.component_of), req.depth
     )
     out["prose"] = kept
-    waiting = bool(facts.pending) or _index_running(root)
-    out["prose_status"] = _status(task, wanted, kept, waiting) if facts.rows else "none"
+    out["prose_status"] = _status(task, wanted, kept, facts, root)
     return out
+
+
+def _prose_for(task: asyncio.Task[_Done], key: str | None) -> str | None:
+    """The finished task's prose when it is about the window read now; prose
+    about another set of changes (one landed meanwhile) is not this window's."""
+    done = _result(task)
+    return done[1] if done and done[0] == key else None
 
 
 def _index_running(root: Path) -> bool:
