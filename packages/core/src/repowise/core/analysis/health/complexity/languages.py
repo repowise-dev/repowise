@@ -157,6 +157,10 @@ class LanguageNodeMap:
     # so its cohesion groups are not a class of their own. ``None`` where the
     # heritage syntax is not read.
     extends_class: Callable[[Node], bool] | None = None
+    # A file is one program whose units share its data (a COBOL program's
+    # paragraphs read one WORKING-STORAGE and run by ``PERFORM ... THRU``),
+    # so no unit can move to another file: Split File never applies.
+    file_is_one_program: bool = False
 
     # ------------------------------------------------------------------
     # Assertion detection (test-quality smells). Both fields default to
@@ -1951,6 +1955,7 @@ _PHP = LanguageNodeMap(
 # COBOL procedures are header leaves with sibling bodies, so ``cobol.py`` walks
 # them; this map only marks the language as walked.
 _COBOL = LanguageNodeMap(
+    file_is_one_program=True,
     function_kinds=frozenset(),
     lambda_kinds=frozenset(),
     branch_kinds=frozenset(),

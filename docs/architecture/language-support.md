@@ -811,7 +811,7 @@ dependency surface their syntax supports.
 | Full | **Go** | `.go` | Multi-module `go.mod` discovery; a package import fans out to every file in the package |
 | Full | **Rust** | `.rs` | `use crate::` / `super::` / `self::` with `Cargo.toml` |
 | Full | **C++** | `.cpp` `.cc` `.cxx` `.h` `.hh` `.hpp` `.hxx` `.inl` `.ipp` `.tpp` `.inc` | `#include` via `compile_commands.json` plus CMake and Bazel header maps, header/implementation pairing |
-| Full | **C#** | `.cs` | `using`, `global using` and aliases via `.csproj` / `.sln`, MSBuild project graph, `partial` class linking |
+| Full | **C#** | `.cs` | `using`, `global using` and aliases via `.csproj` / `.sln`, MSBuild project graph, same-namespace and namespace-qualified type references (`Ns.Type` resolved through each enclosing namespace), `partial` class linking |
 | Full | **Scala** | `.scala` | The shared JVM index, with SBT and Mill build parsing as fallback |
 | Full | **Ruby** | `.rb` | `require` / `require_relative` with `$LOAD_PATH` probing, Gemfile externals, Rails / Zeitwerk autoloading |
 | Full | **Apex** | `.cls` `.trigger` `.apex` | No imports: names resolve within the file's sfdx project, a declared package dependency or a namespace prefix |
