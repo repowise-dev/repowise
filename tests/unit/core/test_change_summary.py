@@ -131,7 +131,7 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
 
 
 @pytest.mark.asyncio
-async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, repo):
+async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, repo, monkeypatch):
     from repowise.core.changes.record import change_record
     from repowise.core.persistence import (
         create_engine,
@@ -171,9 +171,10 @@ async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, r
             repo_id = (await upsert_repository(session, name="repo", local_path=str(root))).id
             await upsert_changes(session, repo_id, [row])
         provider = _Provider()
-        # An update that started stops the run before it pays for a call.
-        assert await sm.summarize_pending(factory, repo_id, root, provider, stop=lambda: True) == 0
-        assert provider.prompts == []
+        # While an index runs, the run waits before it calls or writes.
+        busy_checks = iter([True, True])
+        monkeypatch.setattr(sm, "QUIET_POLL_SECONDS", 0.0)
+        stop = lambda: next(busy_checks, False)  # noqa: E731
         # A store that refuses the write loses that one summary, never the run.
         import repowise.core.persistence.crud as crud
 
@@ -182,11 +183,12 @@ async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, r
         async def busy(*a, **k):
             raise RuntimeError("database is locked")
 
-        crud.keep_change_summary = busy
+        monkeypatch.setattr(crud, "keep_change_summary", busy)
         try:
-            assert await sm.summarize_pending(factory, repo_id, root, provider) == 0
+            assert await sm.summarize_pending(factory, repo_id, root, provider, stop=stop) == 0
         finally:
-            crud.keep_change_summary = real
+            monkeypatch.setattr(crud, "keep_change_summary", real)
+        assert next(busy_checks, None) is None  # both busy checks were waited out
         provider.prompts.clear()
         assert await sm.summarize_pending(factory, repo_id, root, provider) == 1
         # The model is told the measured facts, so it cannot contradict them.
@@ -203,6 +205,26 @@ async def test_a_run_summarises_once_and_a_rebuild_keeps_the_summary(tmp_path, r
             kept = await sm.summaries_for(session, repo_id, [head])
             record = change_record(await get_change(session, repo_id, "pr-7"), summary=kept[head])
         assert record["summary"] == {"headline": "Adds a web entry point", "watch": "none"}
+        # A reply that is not the asked-for JSON is kept as nothing: never paid
+        # for again, and every reader sees no summary.
+        async with get_session(factory) as session:
+            from sqlalchemy import delete
+
+            from repowise.core.persistence.models import ChangeSummary
+
+            await session.execute(delete(ChangeSummary))
+
+        async def prose(system, user, **kw):
+            provider.prompts.append(user)
+            return SimpleNamespace(content="Sure! Here is a summary.")
+
+        provider.generate = prose
+        provider.prompts.clear()
+        assert await sm.summarize_pending(factory, repo_id, root, provider) == 0
+        assert await sm.summarize_pending(factory, repo_id, root, provider) == 0
+        assert len(provider.prompts) == 1
+        async with get_session(factory) as session:
+            assert await sm.summaries_for(session, repo_id, [head]) == {}
     finally:
         await engine.dispose()
 

@@ -39,6 +39,9 @@ NEWEST = 50
 #: Calls in flight at once.
 CONCURRENCY = 4
 
+#: How often a run waiting out an index looks again.
+QUIET_POLL_SECONDS = 2.0
+
 #: The label the spend is recorded under (``repowise costs``).
 OPERATION = "change_summary"
 
@@ -112,7 +115,17 @@ def build_input(repo_root: Path | str, row: Any, facts: Any, origins: Mapping[st
         f"  {f['path']} (+{f.get('added', 0)} -{f.get('deleted', 0)})" for f in files[:40]
     )
     paths = _diff_paths(files, origins)
-    diff = _read(root, ["diff", "-U2", f"{row.head_sha}^1", row.head_sha, "--", *paths]) if paths else ""
+    # Against the first parent, a root commit against nothing; paths literal,
+    # so a file named like a pathspec magic word cannot widen the diff.
+    diff = (
+        _read(
+            root,
+            ["show", "--format=", "-U2", "--diff-merges=first-parent", row.head_sha, "--"]
+            + [f":(literal){p}" for p in paths],
+        )
+        if paths
+        else ""
+    )
     return (
         f"Change {row.change_id} ({row.shape}, +{row.lines_added} -{row.lines_deleted}, "
         f"{row.files_changed} files)\nTitle: {row.title}\n\nMessage:\n{message}\n\n"
@@ -179,7 +192,14 @@ def build_provider(repo_path: Path | str, tracker: Any) -> Any:
     return provider
 
 
+#: What is kept for a reply that is not the asked-for JSON: the same input is
+#: not paid for again, and every reader takes it as no summary.
+UNREADABLE: dict[str, str] = {}
+
+
 async def _ask(provider: Any, text: str) -> dict[str, str] | None:
+    """The reply's fields, :data:`UNREADABLE` for an answer that is not the asked-for
+    JSON, ``None`` when the call failed (tried again next run)."""
     try:
         reply = await provider.generate(
             SYSTEM_PROMPT, text, max_tokens=MAX_TOKENS, temperature=0.2, reasoning="low"
@@ -187,7 +207,13 @@ async def _ask(provider: Any, text: str) -> dict[str, str] | None:
     except Exception as exc:  # one failed call costs its own change only
         logger.debug("change_summary_failed", error=f"{type(exc).__name__}: {exc}")
         return None
-    return read_reply(reply.content)
+    return read_reply(reply.content) or UNREADABLE
+
+
+async def _until_quiet(stop: Any) -> None:
+    """Wait while an index runs: the store is its own until it finishes."""
+    while stop is not None and stop():
+        await asyncio.sleep(QUIET_POLL_SECONDS)
 
 
 async def _keep(session_factory: Any, repo_id: str, row: Any, summary: dict, provider: Any) -> bool:
@@ -244,9 +270,9 @@ async def summarize_pending(
 ) -> int:
     """Summarise the newest *newest* changes that have none; returns how many were kept.
 
-    *stop* is a callable checked before each call: true when an update has
-    started, so this run yields the store and the next one picks up the rest.
-    Each reply is kept as it lands.
+    *stop* is a callable: true while an update or init runs. Each call and each
+    write waits until it is false, so this run never writes beside an index,
+    and each reply is kept as it lands.
     """
     from repowise.core.persistence.crud import changes_without_summary
     from repowise.core.persistence.database import get_session
@@ -262,18 +288,21 @@ async def summarize_pending(
 
     async def one(row: Any, text: str) -> bool:
         async with gate:
-            if stop is not None and stop():
-                return False
+            await _until_quiet(stop)
             summary = await _ask(provider, text)
         if summary is None:
             return False
         async with store:
-            return await _keep(session_factory, repo_id, row, summary, provider)
+            await _until_quiet(stop)
+            return await _keep(session_factory, repo_id, row, summary, provider) and bool(summary)
 
     tracker = getattr(provider, "_cost_tracker", None)
     scope = tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext()
     with scope:
         done = await asyncio.gather(*(one(row, text) for row, text in work))
+    if tracker is not None:
+        await _until_quiet(stop)
+        await tracker.flush()  # buffered: cost rows land once, outside any index
     return sum(done)
 
 

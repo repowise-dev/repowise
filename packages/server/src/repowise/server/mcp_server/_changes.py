@@ -81,12 +81,17 @@ def _row_provenance(row: Any) -> dict[str, Any] | None:
     return {"label": row.provenance, "coverage": round(row.provenance_known / commits, 4)}
 
 
+def _wire(value: dict[str, str]) -> int:
+    """Bytes on the wire, as the transport sends it (UTF-8, unescaped)."""
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
 def _what(row: Any, headline: str | None) -> dict[str, str]:
     """``{"headline": ...}`` in place of ``{"title": ...}`` when the change has a
     model-written headline that fits in the title's own size, key included, so
     a row says what changed and never grows."""
     title = row.title or ""
-    if headline and len(json.dumps({"headline": headline})) <= len(json.dumps({"title": title})):
+    if headline and _wire({"headline": headline}) <= _wire({"title": title}):
         return {"headline": headline}
     return {"title": title}
 

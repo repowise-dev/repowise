@@ -100,7 +100,8 @@ async def _run(repo_path: Path, repo_id: str) -> int:
     engine = create_engine(resolve_db_url(repo_path))
     try:
         factory = create_session_factory(engine)
-        provider = build_provider(repo_path, CostTracker(session_factory=factory, repo_id=repo_id))
+        tracker = CostTracker(session_factory=factory, repo_id=repo_id, buffered=True)
+        provider = build_provider(repo_path, tracker)
         if provider is None:
             return 0
         return await summarize_pending(

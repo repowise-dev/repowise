@@ -564,7 +564,8 @@ async def get_change_summaries(
         )
         for sha, raw in rows.tuples():
             with contextlib.suppress(TypeError, ValueError):
-                out[sha] = json.loads(raw)
+                if kept := json.loads(raw):  # {} marks a reply that was not a summary
+                    out[sha] = kept
     return out
 
 
