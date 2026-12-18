@@ -5,6 +5,7 @@ import {
   historyFilters,
   isNarrowed,
   parseCommitFilters,
+  widenEmptyDefault,
   windowRange,
 } from "./commit-filters";
 
@@ -57,7 +58,28 @@ describe("commit filters", () => {
       window: "quarter",
       area: "src",
     });
-    expect(commitFiltersQuery(new URLSearchParams("window=custom&since=2026-10-01"), { window: "month" })).toBe("");
+    // A picked window is written, past month included: left out, it would
+    // read as no choice and widen again on an empty month.
+    expect(commitFiltersQuery(new URLSearchParams("window=custom&since=2026-10-01"), { window: "month" })).toBe(
+      "window=month",
+    );
+    // A patch that leaves the window alone leaves it as the URL had it.
+    expect(commitFiltersQuery(new URLSearchParams("window=month"), { impact: "better" })).toBe(
+      "window=month&health=better",
+    );
+    expect(commitFiltersQuery(new URLSearchParams("window=decade"), { impact: "better" })).toBe("health=better");
+    expect(commitFiltersQuery(new URLSearchParams(""), { hotspots: true })).toBe("hotspots=1");
+  });
+
+  it("widens an empty default window to all time, and only that", () => {
+    // Last commit older than a month: the default opened on an empty list.
+    expect(widenEmptyDefault({ commit: "abc", author: "a@b" }, 0, 3)).toBe("commit=abc&author=a%40b&window=all");
+    expect(widenEmptyDefault({}, 0, 3)).toBe("window=all");
+    // A window the reader picked stays, even when empty.
+    expect(widenEmptyDefault({ window: "month" }, 0, 3)).toBeNull();
+    expect(widenEmptyDefault({}, 2, 3)).toBeNull();
+    // No commits at all: the page's own empty state says why.
+    expect(widenEmptyDefault({}, 0, 0)).toBeNull();
   });
 
   it("reads the whole history as not narrowed", () => {

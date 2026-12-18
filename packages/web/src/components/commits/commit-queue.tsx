@@ -17,7 +17,7 @@ import {
 } from "@repowise-dev/ui/commits/history-filters";
 import type { HistoryFilters as ApiHistoryFilters } from "@repowise-dev/types/history";
 import type { CommitResponse, Paginated } from "@/lib/api/types";
-import { commitFiltersQuery } from "@/lib/commit-filters";
+import { commitFiltersQuery, effectiveWindow } from "@/lib/commit-filters";
 import { useHealthDeltaLabels, useHistoryFilterLabels } from "./history-labels";
 import { useCommitFilterChips } from "./commit-filter-chips";
 import { useCommitPages, type CommitListQuery } from "./use-commit-pages";
@@ -78,6 +78,16 @@ export function CommitQueue({
     startTransition(() => router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false }));
   };
   const { chips, clearAll } = useCommitFilterChips({ filters, search, query, applyFilters, setSearch, refine });
+  // Only the window narrows: an empty list is about the window, and one step
+  // widens it.
+  const shownWindow = effectiveWindow(filters);
+  const windowOnly =
+    shownWindow !== "all" &&
+    filters.impact === "all" &&
+    !filters.hotspots &&
+    !filters.author &&
+    !filters.area &&
+    query.kind === "all";
 
   return (
     <div className="space-y-4">
@@ -109,6 +119,15 @@ export function CommitQueue({
           onLoadMore={pages.loadMore}
           healthLabels={healthLabels}
           hotspotLabel={t("hotspotMark")}
+          emptyWindow={
+            windowOnly
+              ? {
+                  title: t(`emptyWindow.${shownWindow}`),
+                  actionLabel: t("showAllTime"),
+                  onAction: () => applyFilters({ window: "all" }),
+                }
+              : undefined
+          }
         />
       </div>
     </div>

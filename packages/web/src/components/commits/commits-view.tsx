@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
@@ -12,7 +13,7 @@ import { CommitDetailSheet } from "./commit-detail-sheet";
 import { CommitDistribution } from "./commit-distribution";
 import { CommitsPeriod } from "./commits-period";
 import { HistoryGroupToggle } from "./commits-view-toggle";
-import { historyFilters, isNarrowed, parseCommitFilters } from "@/lib/commit-filters";
+import { historyFilters, isNarrowed, parseCommitFilters, widenEmptyDefault } from "@/lib/commit-filters";
 import {
   getAgentTrend,
   getCommitEvolution,
@@ -91,6 +92,14 @@ export async function CommitsView({
       }),
     ),
   ]);
+
+  // A repo whose last commit is older than the default window opened on an
+  // empty month under "No matches". The whole history is the useful default
+  // there, and the URL says so, so every filter after it keeps it.
+  const widened = firstPage
+    ? widenEmptyDefault(searchParams, firstPage.total, stats?.total_commits ?? recent?.total ?? 0)
+    : null;
+  if (widened !== null) redirect(`${base}/commits?${widened}`);
 
   if (!firstPage || (stats?.total_commits ?? firstPage.total) === 0) {
     return (

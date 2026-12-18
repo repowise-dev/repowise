@@ -327,6 +327,13 @@
       "listTitle": "提交历史",
       "listDescription": "最新的在前，每行先显示它对代码健康的影响。筛选作用于整个仓库，而不仅是当前页。",
       "hotspotMark": "热点",
+      "emptyWindow": {
+        "week": "过去一周没有提交",
+        "month": "过去一个月没有提交",
+        "quarter": "过去一个季度没有提交",
+        "custom": "此日期范围内没有提交"
+      },
+      "showAllTime": "显示全部时间",
       "period": {
         "week": "过去一周",
         "month": "过去一个月",
