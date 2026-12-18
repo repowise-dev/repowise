@@ -125,3 +125,16 @@ export function sinceLight(nodes: readonly ZoomNode[], ranked: readonly Ranked[]
   addAncestors(ownerOf.keys(), byId, highlightIds);
   return { highlightIds, ownerOf, cardOf, unplaced };
 }
+
+/**
+ * The highlighted components a card stands for: the one that owns it, then any
+ * whose directory the map folds into it (their panel entries select it too).
+ */
+export function componentsOf(light: SinceLight | null, cardId: string): string[] {
+  if (!light) return [];
+  const out = new Set<string>();
+  const owner = light.ownerOf.get(cardId);
+  if (owner) out.add(owner);
+  for (const [component, card] of light.cardOf) if (card === cardId) out.add(component);
+  return [...out];
+}

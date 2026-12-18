@@ -48,7 +48,7 @@ import { useZoomC4, ZoomC4Provider } from "@/components/zoom/zoom-detail-c4";
 import {
   useGraphSince,
   ZoomSincePanel,
-  ZoomSinceSection,
+  ZoomSinceSections,
   ZoomSinceToggle,
 } from "@/components/zoom/zoom-since";
 
@@ -252,7 +252,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
                   relationVerbs={relationVerbs}
                   onClose={closeSheet}
                   onZoom={flyTo}
-                  extra={<ZoomSinceSection repoId={repoId} briefing={since.briefing} component={sinceMode.component} />}
+                  extra={<ZoomSinceSections repoId={repoId} briefing={since.briefing} components={sinceMode.components} />}
                 />
               </ZoomC4Provider>
             </ZoomSheet>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ZoomNode } from "@repowise-dev/ui/zoom";
-import { normalizeRoot, sinceLight } from "./since-mode";
+import { componentsOf, normalizeRoot, sinceLight } from "./since-mode";
 
 function node(id: string, parent: string | null, kind: ZoomNode["kind"], path: string, level: number): ZoomNode {
   return {
@@ -115,5 +115,20 @@ describe("sinceLight", () => {
   it("dims nothing when no component is highlighted", () => {
     expect(sinceLight(NODES, ranked([["views", "app/views", false]])).highlightIds).toBeNull();
     expect(sinceLight(NODES, []).highlightIds).toBeNull();
+  });
+
+  it("names every component a card stands for, so the sheet matches the panel entry", () => {
+    // "legacy" has no card inside its directory, so it lands on "app"'s folder.
+    const light = sinceLight(
+      NODES,
+      ranked([
+        ["app", "app", true],
+        ["legacy", "app/legacy", true],
+      ]),
+    );
+    expect(light.cardOf.get("legacy")).toBe("D:app");
+    expect(componentsOf(light, "D:app")).toEqual(["app", "legacy"]);
+    expect(componentsOf(light, "F:main")).toEqual(["app"]);
+    expect(componentsOf(null, "D:app")).toEqual([]);
   });
 });

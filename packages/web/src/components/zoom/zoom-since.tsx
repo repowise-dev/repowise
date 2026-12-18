@@ -26,9 +26,10 @@ import {
   ThemeChanges,
   windowSummary,
 } from "@/components/overview/since-you-looked";
-import { sinceLight, type SinceLight } from "./since-mode";
+import { componentsOf, sinceLight, type SinceLight } from "./since-mode";
 
 const WINDOWS: readonly BriefingWindowKind[] = ["since", "7d", "30d"];
+const NO_COMPONENTS: string[] = [];
 
 export function isWindowKind(value: string | null | undefined): value is BriefingWindowKind {
   return WINDOWS.includes(value as BriefingWindowKind);
@@ -223,6 +224,25 @@ export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (c
   );
 }
 
+/** The detail sheet's sections for a lit card, one per component it stands for. */
+export function ZoomSinceSections({
+  repoId,
+  briefing,
+  components,
+}: {
+  repoId: string;
+  briefing: ChangeBriefingResponse | undefined;
+  components: readonly string[];
+}) {
+  return (
+    <>
+      {components.map((c) => (
+        <ZoomSinceSection key={c} repoId={repoId} briefing={briefing} component={c} />
+      ))}
+    </>
+  );
+}
+
 /** The detail sheet's section for a lit card: its component's changes, counts and what might break there. */
 export function ZoomSinceSection({
   repoId,
@@ -322,6 +342,8 @@ export function useGraphSince({
     setOn: (next: boolean) => {
       // One dimming at a time: the lit cards replace a picked container.
       if (next) setContainer(null);
+      // A linked component belongs to the visit that opened it, not a later switch-on.
+      else void setComponentParam(null);
       void setOn(next || null);
     },
     pickContainer: (next: string | null) => {
@@ -330,6 +352,6 @@ export function useGraphSince({
     },
     since,
     highlightIds: on ? (since.light?.highlightIds ?? null) : containerIds,
-    component: on && selected ? since.light?.ownerOf.get(selected.id) : undefined,
+    components: on && selected ? componentsOf(since.light, selected.id) : NO_COMPONENTS,
   };
 }
