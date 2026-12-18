@@ -908,13 +908,7 @@ def unbuilt_rules(
     wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
     if wanted is None:
         return None
-    anchors = {a for names in wanted.values() for a in names}
-    absent = _absent_from_tree(repo, head_sha, anchors, holds_code) if anchors else set()
-    if absent is None:
-        return None
-    # Only names that would decide a verdict are asked again, alone.
-    deciding = {a for names in wanted.values() if len(names & absent) >= UNBUILT_MIN for a in names & absent}
-    absent = _confirm_absent(repo, head_sha, deciding, holds_code)
+    absent = _absent(repo, head_sha, wanted, holds_code)
     if absent is None:
         return None
     out: dict[str, RuleCheck] = {}
@@ -926,15 +920,30 @@ def unbuilt_rules(
     return out
 
 
+def _absent(
+    repo: str, head: str, wanted: dict[str, set[str]], holds_code: Callable[[str], bool]
+) -> set[str] | None:
+    """The anchors of *wanted* no code file at *head* holds; None if git failed."""
+    anchors = {a for names in wanted.values() for a in names}
+    absent = _absent_from_tree(repo, head, anchors, holds_code) if anchors else set()
+    if absent is None:
+        return None
+    # Only names that would decide a verdict are asked again, alone.
+    deciding = set().union(*(n & absent for n in wanted.values() if len(n & absent) >= UNBUILT_MIN))
+    return _confirm_absent(repo, head, deciding, holds_code)
+
+
 def _partial_clone(repo: str) -> bool:
     import contextlib
+
+    from git.exc import GitError
 
     from repowise.core.git_repo import Repo
     from repowise.core.ingestion.git_indexer.indexer import GitIndexer
 
     try:
         handle = Repo(repo, search_parent_directories=True)
-    except Exception:
+    except (GitError, OSError):
         return False
     try:
         return GitIndexer._partial_clone_filter(handle) is not None
