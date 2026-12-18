@@ -8,6 +8,8 @@ import pytest
 
 from repowise.core.components.catalog import Component
 from repowise.core.components.resolve import (
+    OUTSIDE_UNITS,
+    derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
     derive_from_services,
@@ -419,3 +421,91 @@ def test_cobol_beside_job_control_only_is_not_judged():
         dead_rows=[], dead_code_ran=True,
     )["dead_code"]
     assert facts["basis"] == "unavailable" and facts["not_judged_files"] == 1
+
+
+# -- build units ---------------------------------------------------------------
+
+DOTNET_FILES = [
+    "src/Libraries/Nop.Core/BaseEntity.cs",
+    "src/Libraries/Nop.Core/Caching/CacheKey.cs",
+    "src/Presentation/Nop.Web/Controllers/HomeController.cs",
+    "src/Presentation/Nop.Web/Areas/Admin/Controllers/ProductController.cs",
+    "src/Presentation/Nop.Web/Areas/Admin/Models/ProductModel.cs",
+    "build/pack.ps1",
+    ".github/workflows/ci.yml",
+]
+DOTNET_UNITS = [
+    ("Nop.Core", "src/Libraries/Nop.Core"),
+    ("Nop.Web", "src/Presentation/Nop.Web"),
+]
+
+
+def test_build_units_group_layer_folders_into_their_project():
+    derived = derive_from_build_units(DOTNET_UNITS, DOTNET_FILES, "nopCommerce")
+    resolved = resolve_components([], derived, DOTNET_FILES)
+    assert {c.name: c.source for c in resolved.components} == {
+        "Nop.Core": "build-unit",
+        "Nop.Web": "build-unit",
+        OUTSIDE_UNITS: "build-unit",
+    }
+    assert len(resolved.files["Nop.Web"]) == 3  # Admin, Models and Controllers are one project
+    # Files outside every unit are counted in their own component, dot-directories stay out.
+    assert resolved.files[OUTSIDE_UNITS] == ["build/pack.ps1"]
+    assert resolved.unassigned == [".github/workflows/ci.yml"]
+
+
+def test_a_root_unit_takes_what_no_deeper_unit_holds():
+    files = ["build.gradle", "core/src/A.java", "loan/src/B.java", "tools/gen.java"]
+    units = [(":", ""), ("core", "core"), ("loan", "loan")]
+    derived = derive_from_build_units(units, files, "fineract")
+    resolved = resolve_components([], derived, files)
+    assert OUTSIDE_UNITS not in resolved.files
+    assert resolved.files["fineract"] == ["build.gradle", "tools/gen.java"]
+    assert resolved.files["core"] == ["core/src/A.java"]
+
+
+def test_a_one_letter_unit_beats_the_repo_root_unit():
+    files = ["a/x.py", "y.py"]
+    resolved = resolve_components([], derive_from_build_units([("", ""), ("a", "a")], files, "r"), files)
+    assert resolved.files == {"r": ["y.py"], "a": ["a/x.py"]}
+
+
+def test_units_holding_under_half_the_code_fall_back():
+    files = ["docs/package.json", "docs/site.js", "svc/a.py", "svc/b.py", "lib/c.py"]
+    assert derive_from_build_units([("docs", "docs")], files, "r") == []
+    assert derive_from_build_units([], files, "r") == []
+
+
+def test_folders_of_type_folders_are_units():
+    files = [
+        "app/cbl/COSGN00C.cbl",
+        "app/cpy/COCOM01Y.cpy",
+        "app/jcl/ACCTFILE.jcl",
+        "app/app-vsam-mq/cbl/COACCT01.cbl",
+        "app/app-vsam-mq/csd/CRDDEMOM.csd",
+        "samples/jcl/SORT.jcl",
+        "scripts/run.sh",
+    ]
+    derived = derive_from_build_units([], files, "carddemo")
+    resolved = resolve_components([], derived, files)
+    assert resolved.files["app"] == ["app/cbl/COSGN00C.cbl", "app/cpy/COCOM01Y.cpy", "app/jcl/ACCTFILE.jcl"]
+    assert resolved.files["app-vsam-mq"] == [
+        "app/app-vsam-mq/cbl/COACCT01.cbl",
+        "app/app-vsam-mq/csd/CRDDEMOM.csd",
+    ]
+    # One type folder does not make a unit.
+    assert resolved.files[OUTSIDE_UNITS] == ["samples/jcl/SORT.jcl", "scripts/run.sh"]
+
+
+def test_type_folders_inside_a_build_unit_add_nothing():
+    files = ["web/package.json", "web/static/js/a.js", "web/static/css/a.css"]
+    derived = derive_from_build_units([("web", "web")], files, "r")
+    assert [c.name for c in derived] == ["web"]
+
+
+def test_unit_names_stay_unique_and_keep_dots():
+    units = [("Shared.Core", "a/Shared.Core"), ("Shared.Core", "b/Shared.Core"), (OUTSIDE_UNITS, "c")]
+    files = ["a/Shared.Core/x.cs", "b/Shared.Core/y.cs", "c/z.cs"]
+    names = sorted(c.name for c in derive_from_build_units(units, files, "r"))
+    assert len(set(n.lower() for n in names)) == len(names) == 3
+    assert "Shared.Core" in names

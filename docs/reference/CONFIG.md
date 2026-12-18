@@ -625,8 +625,9 @@ the same way, so a developer portal shares it. See
 | `repowise.dev/criticality` | `low`, `medium`, `high`, `critical`. |
 | `repowise.dev/tags`, `repowise.dev/capability` | Tags and capability. |
 
-- Without a file, components derive from workspace services, then module pages,
-  then top-level directories.
+- Without a file, components derive from workspace services, then build units
+  (when they hold at least half of the code files, with the rest in
+  `outside-build-units`), then module pages, then top-level directories.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.

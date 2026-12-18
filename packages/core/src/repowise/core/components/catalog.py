@@ -96,8 +96,9 @@ class Component:
     criticality: str | None = None
     tags: tuple[str, ...] = ()
     capability: str | None = None
-    #: "declared", or how a derived one was found: "service", "module", "directory",
-    #: or "repo" for one component covering a repo nothing else divides.
+    #: "declared", or how a derived one was found: "service", "build-unit",
+    #: "module", "directory", or "repo" for one component covering a repo
+    #: nothing else divides.
     source: str = "declared"
     #: The catalog file a declared component came from.
     declared_in: str | None = None

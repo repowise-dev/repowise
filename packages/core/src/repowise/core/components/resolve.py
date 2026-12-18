@@ -4,8 +4,15 @@ With no catalog file, components are derived from what the index already
 knows, first source that yields any:
 
 1. workspace system-graph services for this repo (``service``),
-2. module pages of the structural wiki (``module``),
-3. top-level directories, the module-health bucket (``directory``).
+2. build units (``build-unit``): the projects and modules build files declare
+   (a ``.csproj``, a Gradle or Maven module, a ``package.json`` workspace
+   package, a Go module, a Python package), plus each folder that keeps its
+   members in type folders (``app/cbl``, ``app/cpy``, ``app/jcl``: a mainframe
+   application, which no build file declares). They are used when they hold
+   at least half of the repo's code files. Files outside every unit go to one
+   component, ``outside-build-units``, so they are counted rather than dropped,
+3. module pages of the structural wiki (``module``),
+4. top-level directories, the module-health bucket (``directory``).
 
 A repo those sources cannot divide gets one component named after the repo
 (``repo``): no derived component that names a place claims a file (a flat
@@ -70,6 +77,111 @@ def compile_globs(globs: Iterable[str]) -> tuple[pathspec.PathSpec, list[str]]:
 def derive_from_services(services: Iterable[tuple[str, str]]) -> list[Component]:
     """Components for ``(name, service_path)`` pairs from the system graph."""
     return _derived(((path, name) for name, path in services), "service")
+
+
+#: The build-unit component holding every file no build unit holds.
+OUTSIDE_UNITS = "outside-build-units"
+
+
+def derive_from_build_units(
+    units: Iterable[tuple[str, str]], file_paths: Iterable[str], repo_name: str
+) -> list[Component]:
+    """Components for ``(name, root)`` build units, or none when they hold under half the code.
+
+    A unit at the repo root (``""``) takes every file no deeper unit holds and
+    is named after the repo when its own name is empty. Folders that keep their
+    members in type folders (:func:`type_folder_roots`) and lie outside every
+    unit count as units too. With no unit at the root, the files outside every
+    unit go to :data:`OUTSIDE_UNITS`.
+    """
+    files = [p for p in file_paths if not p.startswith(".")]
+    named: dict[str, str] = {}
+    for name, root in units:
+        named.setdefault((root or "").replace("\\", "/").strip("/"), name)
+    declared = list(named)
+    for root in type_folder_roots(files):
+        if not any(_contains(unit_root, root) for unit_root in declared):
+            named.setdefault(root, root.rpartition("/")[2] or repo_name)
+    code = _code_suffixes()
+    code_files = [p for p in files if p.lower().endswith(code)]
+    held = sum(1 for p in code_files if any(_contains(r, p) for r in named))
+    if not named or held * 2 < len(code_files):
+        return []
+    comps = [
+        Component(
+            name=name,
+            title=named[root] or None,
+            paths=(),
+            source="build-unit",
+            root=root or REPO_ROOT,
+        )
+        for root, name in _unit_names(named, repo_name).items()
+    ]
+    if "" not in named and any(not any(_contains(r, p) for r in named) for p in files):
+        comps.append(
+            Component(
+                name=OUTSIDE_UNITS,
+                title="Outside any build unit",
+                source="build-unit",
+                root=REPO_ROOT,
+            )
+        )
+    return comps
+
+
+def _contains(root: str, path: str) -> bool:
+    """Whether *path* is *root* or lies under it; ``""`` contains every path."""
+    return not root or path == root or path.startswith(f"{root}/")
+
+
+def _unit_names(named: dict[str, str], repo_name: str) -> dict[str, str]:
+    """A unique component name per unit root, from the unit's own name.
+
+    Names keep ``.`` and ``_`` (``Nop.Web``), as Backstage allows. A name a
+    shallower root already took, or :data:`OUTSIDE_UNITS`, falls back to the
+    root's derived names (:func:`_names`).
+    """
+    taken = {OUTSIDE_UNITS}
+    out: dict[str, str] = {}
+    for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
+        own = _unit_slug(named[root]) or (_slug(repo_name) if not root else "") or "repo"
+        cands = [own, *(_names(root) if root else []), f"{own}-{len(out)}"]
+        name = next(c for c in cands if c and c.lower() not in taken)
+        taken.add(name.lower())
+        out[root] = name
+    return out
+
+
+def _unit_slug(text: str) -> str:
+    """*text* as a Backstage name, keeping ``.`` and ``_`` between words."""
+    name = re.sub(r"[-_.]{2,}", "-", re.sub(r"[^a-zA-Z0-9_.]+", "-", text))
+    return name.strip("-_.")[:63].strip("-_.")
+
+
+def type_folder_roots(file_paths: Iterable[str]) -> list[str]:
+    """Folders that keep their members in two or more type folders, at least one of code.
+
+    A type folder is named after the extension most of its files carry
+    (``cbl`` of ``.cbl`` programs, ``jcl`` of ``.jcl`` jobs). A mainframe
+    application is laid out this way (``app/cbl``, ``app/cpy``, ``app/jcl``)
+    with no build file to declare it, so its folder is its unit. ``""`` is
+    the repo root.
+    """
+    exts: dict[str, dict[str, int]] = {}
+    for path in file_paths:
+        folder, _, name = path.rpartition("/")
+        if folder and "." in name:
+            ext = name.rpartition(".")[2].lower()
+            counts = exts.setdefault(folder, {})
+            counts[ext] = counts.get(ext, 0) + 1
+    code = _code_suffixes()
+    shelves: dict[str, list[bool]] = {}
+    for folder, counts in exts.items():
+        parent, _, leaf = folder.rpartition("/")
+        leaf = leaf.lower()
+        if counts.get(leaf, 0) * 2 > sum(counts.values()):
+            shelves.setdefault(parent, []).append(f".{leaf}" in code)
+    return sorted(p for p, kinds in shelves.items() if len(kinds) >= 2 and any(kinds))
 
 
 def derive_from_modules(modules: Iterable[tuple[str, str | None]]) -> list[Component]:
@@ -271,7 +383,12 @@ def _under(path: str, root: str | None) -> bool:
 def _deepest(path: str, derived: list[Component]) -> Component | None:
     best: Component | None = None
     for comp in derived:
-        deeper = best is None or len(comp.root or "") > len(best.root or "")
+        deeper = best is None or _depth(comp.root) > _depth(best.root)
         if deeper and _under(path, comp.root):
             best = comp
     return best
+
+
+def _depth(root: str | None) -> int:
+    """How deep *root* is, by length; the repo-wide root is shallower than any directory."""
+    return -1 if root == REPO_ROOT else len(root or "")
