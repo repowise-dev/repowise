@@ -126,6 +126,8 @@ class AdrFileBinder:
                 if sym.parent_name:
                     self._members[(sym.parent_name, sym.name)].add(path)
                     continue
+                if sym.kind == "property":
+                    continue  # a Rust field the parser leaves without its struct
                 self._defined[sym.name].add(path)
                 for module in modules:
                     self._members[(module, sym.name)].add(path)
