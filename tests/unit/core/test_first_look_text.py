@@ -188,6 +188,20 @@ def test_numbers_carry_units_and_denominators() -> None:
     assert anchors == "2 anchors that match no heading: `#gone`, `#also-gone`."
 
 
+def test_header_and_summary_print_one_health_figure() -> None:
+    from dataclasses import replace
+
+    report = _report([_item("hygiene", "import_cycle", "src/m.py")])
+    report = replace(report, repo={**report.repo, "health": {"score": 7.65, "band_label": "Good"}})
+    doc = {**with_prose(report).to_json(), "prompts": {}, "app_url": None}
+    md = render_first_look_markdown(doc)
+    # 7.65 prints as 7.6 in both places, never 7.7 in the header beside 7.6 below it.
+    assert "health 7.6/10 (Good)" in md
+    assert "Health is 7.6 out of 10" in md
+    assert "7.7" not in md
+    assert "health 7.6/10 (Good)" in render_first_look_html(doc)
+
+
 def test_markdown_caps_a_section_and_groups_dead_code_by_file() -> None:
     items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(SECTION_CAP + 3)]
     dead = _item("dead_code", "safe_to_delete", "src/dead.py")

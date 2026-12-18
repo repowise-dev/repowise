@@ -66,7 +66,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         out.append(
             check(
                 "line-coverage",
-                reason="no coverage report is ingested; `repowise coverage add` ingests one",
+                reason="no coverage report is ingested; run repowise coverage add to ingest one",
                 method="NLOC-weighted line coverage from ingested coverage reports",
                 basis="unresolved",
             )
@@ -74,6 +74,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     figures: dict[str, dict[str, Any]] = {}
     outcomes = {"under half reached": 0, "half or more reached": 0, "unresolved": 0}
     quiet: list[str] = []
+    low: list[str] = []
     noted: list[dict[str, Any]] = []
     for name, rolled in sorted((n, r) for n, r in rollups.items() if n is not None):
         reach = figures[name] = rolled["test_reach"]
@@ -81,13 +82,18 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             outcomes["unresolved"] += 1
             noted.extend(_items(name, reach))
             continue
-        outcomes["under half reached" if reach["share"] < 0.5 else "half or more reached"] += 1
-        quiet.append(name)
+        if reach["share"] < 0.5:
+            outcomes["under half reached"] += 1
+            low.append(name)
+        else:
+            outcomes["half or more reached"] += 1
+            quiet.append(name)
     out.append(
         component_summary(
             "test-reach:components",
             outcomes=outcomes,
             quiet=quiet,
+            named={"under half reached": low},
             method="per-component test reach and line coverage; figures in data",
             basis="inferred",
             data={"components": figures},

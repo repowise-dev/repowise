@@ -307,8 +307,22 @@ async def test_test_reach_keeps_measured_and_inferred_apart(ctx):
     assert (items["line-coverage"]["basis"], items["line-coverage"]["score"]) == ("measured", 8.0)
     per = items["test-reach:components"]
     assert per["data"]["components"]["api"]["share"] == 0.5
-    assert per["details"] == ["nothing to note: api, web"]
+    # web reaches none of its files, so it is named as under half, never as quiet.
+    assert per["reason"] == "2 component(s); under half reached: 1, half or more reached: 1"
+    assert per["details"] == ["under half reached: web", "nothing to note: api"]
     assert "test-reach:api" not in items
+
+
+async def test_missing_coverage_reason_is_plain_text(ctx):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import HealthFileMetric
+
+    await ctx.session.execute(update(HealthFileMetric).values(line_coverage_pct=None))
+    items = await _section("test-reach", ctx)
+    reason = items["line-coverage"]["reason"]
+    assert "repowise coverage add" in reason
+    assert "`" not in reason  # renderers escape markup, so the source carries none
 
 
 async def test_unavailable_test_reach_is_said_once(ctx):
@@ -755,6 +769,43 @@ def test_generated_at_is_whole_seconds():
 
     doc = assemble({"kind": "repo", "name": "x"}, [], generated_at=_NOW.replace(microsecond=123456))
     assert doc["generated_at"] == "2026-10-01T00:00:00+00:00"
+
+
+async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ctx):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitMetadata
+
+    # Every file flagged: api/test_a.py is test code (no health row, origin read
+    # off its path) and never counts, as on the hotspot list and in the estate.
+    await ctx.session.execute(update(GitMetadata).values(is_hotspot=True))
+    ctx.session.add(GitMetadata(repository_id=ctx.repository_id, file_path="api/test_a.py",
+                                is_hotspot=True))
+    await ctx.session.flush()
+    rolled = await ctx.rollups()
+    assert "api/test_a.py" not in rolled["api"]["hotspots"]["top"]
+    assert rolled["api"]["hotspots"]["count"] == 2
+    items = await _section("hotspots", ctx)
+    rows = items["hotspots:api"]["data"]["count"] + items["hotspots:web"]["data"]["count"]
+    assert items["hotspots"]["data"]["count"] == rows == 3
+    assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
+
+
+async def test_hotspot_headline_says_how_many_sit_in_components(ctx):
+    from repowise.core.report.sections import hotspots
+
+    measured = {"basis": "measured", "method": "m"}
+    rolled = {
+        None: {"hotspots": {**measured, "count": 4, "top": []}},
+        "api": {"hotspots": {**measured, "count": 3, "top": []}},
+    }
+
+    async def rollups():
+        return rolled
+
+    ctx.rollups = rollups
+    items = _by_name(await hotspots.collect(ctx))
+    assert items["hotspots"]["reason"] == "4 hotspot file(s), 3 of them in 1 component(s)"
 
 
 async def test_component_hotspots_list_the_top_files_then_count_the_rest(ctx):

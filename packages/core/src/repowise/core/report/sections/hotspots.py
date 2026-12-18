@@ -13,7 +13,10 @@ from repowise.core.report.model import (
     report_sections,
 )
 
-_METHOD = "files git history flags as hotspots (high recent churn), from the component rollups"
+_METHOD = (
+    "files git history flags as hotspots (high recent churn), test, generated and "
+    "vendored code left out, from the component rollups"
+)
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
@@ -35,10 +38,16 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     )
     unresolved = [(n, h) for n, h in components if h["basis"] != "measured"]
     quiet = [n for n, h in components if h["basis"] == "measured" and not h["count"]]
+    # The whole-repo count also covers files no component holds, so say how
+    # many of them the component rows below account for when that differs.
+    in_components = sum(h["count"] for _, h in hot)
+    reason = f"{whole['count']} hotspot file(s) across {len(hot)} component(s)"
+    if in_components != whole["count"]:
+        reason = f"{whole['count']} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
     out = [
         check(
             "hotspots",
-            reason=f"{whole['count']} hotspot file(s) across {len(hot)} component(s)",
+            reason=reason,
             details=capped([f"{name}: {h['count']}" for name, h in hot]),
             method=_METHOD,
             basis="measured",
