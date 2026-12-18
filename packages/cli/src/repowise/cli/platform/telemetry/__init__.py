@@ -157,6 +157,14 @@ _KNOWN_MODULES = frozenset(
 )
 
 
+def _module_label(name: str) -> str:
+    """*name*'s top-level module when it is a known one, else a fixed label."""
+    top = name.split(".", 1)[0]
+    if top in _KNOWN_MODULES:
+        return top
+    return "tree_sitter_grammar" if top.startswith("tree_sitter_") else "other"
+
+
 def missing_module_label(exc: BaseException | None) -> str | None:
     """The top-level module a failed import names, as a fixed label, or None.
 
@@ -174,10 +182,7 @@ def missing_module_label(exc: BaseException | None) -> str | None:
         seen.add(id(current))
         name = getattr(current, "name", None) if isinstance(current, ImportError) else None
         if isinstance(name, str) and name:
-            top = name.split(".", 1)[0]
-            if top in _KNOWN_MODULES:
-                return top
-            return "tree_sitter_grammar" if top.startswith("tree_sitter_") else "other"
+            return _module_label(name)
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
         pending.append(current.__cause__)
