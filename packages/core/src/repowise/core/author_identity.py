@@ -182,7 +182,9 @@ def _node(name: str | None, email: str | None) -> str:
     host) names a box or an import's placeholder, which many people can share,
     so it is no identity: its observation is keyed by name, as one with no
     email is. A name node folds case (``AndreyMaz`` and ``andreymaz``) and
-    runs of whitespace, never spelling.
+    runs of whitespace, never spelling. With no name either, the address is
+    all there is: those observations stay one node, the unknown author, since
+    nothing tells them apart.
     """
     canon = (canonicalize_author_email(email) or "").strip().lower()
     if canon and not _is_machine_local(canon):
