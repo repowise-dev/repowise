@@ -165,6 +165,14 @@ back, so does the record. `update` makes no model call for decisions unless
 with the file recorded as the signer. The same decision found by two sources
 becomes one record with two evidence rows.
 
+An ADR governs the code files its Decision section names: a backticked or
+linked path, or a backticked identifier that exactly one production file
+defines (`SessionStore.save()` binds the file that defines `save` in
+`SessionStore`). Its Context, its rejected or considered options, and a
+sentence that rules something out ("never fall back to `legacyFallback()`")
+bind nothing, and at most 20 files bind. An ADR whose decision names no such file is scoped by the
+folders its text names.
+
 `repowise decision discover` turns the background into decisions. It prints a
 prompt that hands your agent the background records on the busiest production
 files (at most 20) to check against the code, put in force with evidence, or
