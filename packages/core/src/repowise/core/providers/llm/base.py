@@ -262,6 +262,10 @@ class BaseProvider(ABC):
     # a longer wait on calls that were going to fail regardless.
     interactive_timeout_s: float = 60.0
 
+    # True where ``auto`` already thinks least and ``low`` turns thinking on
+    # (Ollama): :func:`light_reasoning` then keeps ``auto``.
+    auto_reasoning_is_lightest: bool = False
+
     def __new__(cls, *args: Any, **kwargs: Any) -> BaseProvider:
         # Every provider is known to ``close_provider_clients``, so one that
         # gains a client later is closed without having to remember to register.
@@ -611,7 +615,10 @@ def provider_retry_wait(retry_state: Any) -> float:
 def light_reasoning(provider: Any) -> ReasoningMode:
     """``low`` where the provider and model offer it, else ``auto``: for short
     prose calls that need no thinking. ``auto`` is accepted by every provider
-    (:func:`ensure_reasoning_supported`), so the call never fails on the mode."""
+    (:func:`ensure_reasoning_supported`), so the call never fails on the mode.
+    A provider whose ``auto`` already thinks least keeps it."""
+    if getattr(provider, "auto_reasoning_is_lightest", False):
+        return "auto"
     try:
         modes = provider.supported_reasoning_modes()
     except Exception:  # a probe that cannot answer (a CLI not installed) keeps the default

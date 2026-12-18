@@ -37,9 +37,14 @@ def _build(name: str) -> Any:
 
 @pytest.fixture(autouse=True)
 def _no_cli_catalog_probes(monkeypatch) -> None:
-    """The CLI providers read their model catalog by running the CLI; answer for them
-    so the test never shells out (Codex offers ``low``, OpenCode reports nothing)."""
+    """The CLI providers find their CLI on PATH and read its model catalog by running
+    it; answer for them so the test needs no CLI installed and never shells out
+    (Codex offers ``low``, OpenCode reports nothing). LiteLLM reads its bundled
+    price map rather than downloading one."""
     from repowise.core.providers.llm.codex_cli import CodexModelReasoning
+
+    monkeypatch.setattr("shutil.which", lambda cmd, *a, **k: cmd)
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
     monkeypatch.setattr(
         "repowise.core.providers.llm.codex_cli._load_codex_model_catalog",
@@ -67,6 +72,13 @@ def test_the_summary_reasoning_mode_is_one_every_provider_accepts(name: str) -> 
     # The same check every provider runs before it sends a request.
     assert ensure_reasoning_supported(name, provider.model_name, mode, modes) == mode
     assert mode in {"auto", "low"}
+
+
+def test_ollama_keeps_auto_which_is_its_lightest_mode() -> None:
+    # On Ollama ``low`` turns a thinking model's thinking on and ``auto`` turns it off.
+    provider = _build("ollama")
+    assert "low" in provider.supported_reasoning_modes()
+    assert light_reasoning(provider) == "auto"
 
 
 def test_a_probe_that_cannot_answer_keeps_the_default() -> None:
@@ -126,7 +138,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def endpoint() -> Iterator[str]:
+def endpoint(monkeypatch) -> Iterator[str]:
+    # A proxy set in the environment must not carry the loopback calls away.
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     _Handler.seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

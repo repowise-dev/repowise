@@ -237,7 +237,7 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 
 ### changes
 
-`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist. A change with a model-written summary carries `headline` in place of `title` when the headline is no longer than the title, so a row has one of the two.
+`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist. A change with a model-written summary carries `headline` in place of `title` when the headline, key included, takes no more bytes than the title, so a row has one of the two and never grows.
 
 - On a symbol target the rows are the changes that edited its lines (`changes_scope: "symbol"`), or the file's changes with `changes_scope: "file"` and `changes_scope_reason` (`no_line_range`, `no_indexed_commit`, `git_history_unavailable`) when git cannot walk them.
 - `ref` is the forge number (`#123`, `!12`). `provenance` label is `agent`, `human_attested` or `unknown`, absent below 30% coverage.
