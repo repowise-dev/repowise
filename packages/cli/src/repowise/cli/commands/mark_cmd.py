@@ -32,6 +32,20 @@ HINTS = {
 STATUSES = ("done", "ack", "false-positive", "snooze")
 
 
+def _mark_root(repo: str | None, repo_alias: str | None, no_workspace: bool, as_json: bool) -> Path:
+    """The repo to mark in: at a workspace root, the primary repo or the --repo alias."""
+    from repowise.cli.helpers import resolve_command_target
+    from repowise.cli.output import notice_console
+
+    target = resolve_command_target(
+        path=repo,
+        no_workspace_flag=no_workspace,
+        repo_alias=repo_alias,
+    )
+    # Under --json a workspace notice goes to stderr, so stdout stays the result.
+    return target.narrow(notice_console("json" if as_json else "table"), command="mark")
+
+
 async def _mark(root: Path, item_id: str, status: str, reason: str | None, days: int | None) -> Any:
     from repowise.core.report.first_look.marks import MarkError, mark_item
 
@@ -64,13 +78,32 @@ def _said(out: dict[str, Any]) -> str:
 )
 @click.option("--path", "repo", default=None, help="Repo path (defaults to cwd).")
 @click.option(
+    "--repo",
+    "repo_alias",
+    default=None,
+    help="Workspace repo alias to mark in (defaults to the primary repo).",
+)
+@click.option(
+    "--no-workspace",
+    is_flag=True,
+    default=False,
+    help="Force single-repo mode even when invoked from a workspace.",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
     help="Print {id, store, status, reason, until} as JSON; an error goes to stderr as JSON.",
 )
 def mark_command(
-    item_id: str, status: str, reason: str | None, days: int | None, repo: str | None, as_json: bool
+    item_id: str,
+    status: str,
+    reason: str | None,
+    days: int | None,
+    repo: str | None,
+    as_json: bool,
+    repo_alias: str | None,
+    no_workspace: bool,
 ) -> None:
     """Mark a repo report item done, acknowledged (ack), a false positive or
     snoozed. ID is the item's id (fl_...) from `repowise report --format json`,
@@ -81,7 +114,7 @@ def mark_command(
         raise click.UsageError("--days applies to snooze only.")
     if as_json:
         silence_logs_for_machine_output_until_close()  # stdout carries only the result
-    root = Path(repo or ".").resolve()
+    root = _mark_root(repo, repo_alias, no_workspace, as_json)
     try:
         out = run_async(_mark(root, item_id, status, reason, days))
     except MarkError as exc:
