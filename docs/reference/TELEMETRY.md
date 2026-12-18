@@ -291,7 +291,7 @@ A few other commands add fixed labels, booleans or ranges of their own:
 | `properties.subscription_cli_detected` | commands that check for signed-in agent CLIs, such as `init` | Whether a signed-in agent CLI was found, a boolean |
 | `properties.hint_shown` | any command | The fixed id of a one-line hint the command printed |
 | `properties.error_leaves`, `properties.error_leaf_count` | any command that crashes | Exception class names when several failures ended the run together, and how many |
-| `properties.missing_module` | any command a failed import ends | The top-level module the import named, from a fixed list of Repowise's own dependencies and the standard-library modules a broken Python can lack (`mcp`, `numpy`, `_sqlite3`), else `other` |
+| `properties.missing_module` | any command a failed import ends | The top-level module the import named, from a fixed list: Repowise's own dependencies (`mcp`, `numpy`) and the standard-library modules a broken Python can lack (`_sqlite3`). A grammar package reads as `tree_sitter_grammar`, anything else as `other` |
 
 ### `mcp_tool_call` - once per MCP tool call
 
