@@ -206,8 +206,16 @@ def _change_basis(e: dict[str, Any]) -> str:
 def _checklist_line(cl: dict[str, Any]) -> str:
     if not cl["kept"]:
         return "not built (--no-build)"
+    attention = [
+        item["kind"]
+        for item in cl.get("items") or ()
+        if item["status"] == "attention"
+    ]
+    attention_part = f"{cl['attention']} attention"
+    if attention:
+        attention_part += f" ({', '.join(attention)})"
     return (
-        f"{cl['ok']} ok, {cl['attention']} attention, {cl['unknown']} unknown; "
+        f"{cl['ok']} ok, {attention_part}, {cl['unknown']} unknown; "
         f"built {cl['generated_at']}"
     )
 
