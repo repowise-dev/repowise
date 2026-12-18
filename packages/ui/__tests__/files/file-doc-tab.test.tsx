@@ -40,6 +40,15 @@ describe("FileDocTab", () => {
     expect(screen.getByText("Logo")).toBeVisible();
   });
 
+  it("opens repository links in place and external links in a new tab", () => {
+    const content = "[guide](../guide.md) [top](#top) [site](https://example.com)\n\n~~~{r}\nx  y\n~~~";
+    render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content={content} />} />);
+    expect(screen.getByRole("link", { name: "guide" })).not.toHaveAttribute("target");
+    expect(screen.getByRole("link", { name: "top" })).not.toHaveAttribute("target");
+    expect(screen.getByRole("link", { name: "site" })).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("article").querySelector("pre code")?.textContent).toBe("x  y\n");
+  });
+
   it("leaves generated pages on loose diagrams and no extra pre", () => {
     const content = "~~~mermaid\ngraph LR\n~~~\n\n~~~\nplain\n~~~";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown content={content} />} />);

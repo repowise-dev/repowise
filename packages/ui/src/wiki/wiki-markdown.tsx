@@ -359,8 +359,10 @@ export function WikiMarkdown({
       renderers.pre = ({ node, children }) => {
         const first = node?.children[0];
         const classes = first?.type === "element" ? first.properties.className : undefined;
+        // Same test as `code`, so a fence `code` treats as inline (```{r})
+        // still gets a pre.
         const hasLanguage =
-          Array.isArray(classes) && classes.some((c) => String(c).startsWith("language-"));
+          Array.isArray(classes) && classes.some((c) => /^language-\w/.test(String(c)));
         return hasLanguage ? (
           <>{children}</>
         ) : (
@@ -370,6 +372,21 @@ export function WikiMarkdown({
         );
       };
       renderers.img = ({ alt }) => <>{alt}</>;
+      // A relative link or #anchor points into this repository, whose file
+      // pages mirror its paths, so it opens in place. Only external links
+      // get a new tab.
+      const External = renderers.a ?? "a";
+      renderers.a = ({ href, children }) =>
+        href && !/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) ? (
+          <a
+            href={href}
+            className="text-[var(--color-accent-primary)] underline underline-offset-2 hover:opacity-80 transition-opacity"
+          >
+            {children}
+          </a>
+        ) : (
+          <External href={href}>{children}</External>
+        );
     }
     return renderers;
   }, [wikiLinks, buildHref, LinkComponent, pathIndex, repositoryFile]);
