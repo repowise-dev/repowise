@@ -127,6 +127,11 @@ def _emit(text: str, fmt: str, out_path: str | None, document: dict) -> None:
         err_console.print(f"Wrote {fmt} report to {out_path}")
     else:
         click.echo(text, nl=False)
+    warn_failed_sections(document)
+
+
+def warn_failed_sections(document: dict) -> None:
+    """Warn on stderr about every section the document marks ``failed``."""
     failed = [
         f"{s['id']} ({s['repo']})" if s.get("repo") else s["id"]
         for s in document["sections"]

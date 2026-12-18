@@ -499,7 +499,10 @@ def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, v
         f"verdict: sized, precision: {precision}, n: {n}, source: audit}}\n",
     )
     assert finding_precision.verdict("dead_code", "unused_export", "python") == (verdict, reason)
-    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "preview")
+    assert finding_precision.verdict("dead_code", "unused_export", "java") == (
+        "observation",
+        "preview",
+    )
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
@@ -507,7 +510,10 @@ def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) 
         tmp_path,
         "  - {layer: security, kind: eval_call, family: '*', verdict: sized, source: benchmark}\n",
     )
-    assert finding_precision.verdict("security", "eval_call", "python") == ("observation", "no_audit_numbers")
+    assert finding_precision.verdict("security", "eval_call", "python") == (
+        "observation",
+        "no_audit_numbers",
+    )
     assert load_finding_precision().verdict("nothing", "x", None) == ("observation", "no_row")
 
 
@@ -708,6 +714,24 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
     assert listed["status"] == "false_positive"
 
 
+async def test_a_unit_id_made_under_a_workspace_alias_can_be_marked(ctx) -> None:
+    """The report hashes a member's ids with its workspace alias, which no row stores."""
+    from repowise.core.report.first_look.marks import mark_item
+    from repowise.core.report.model import ReportContext
+
+    (ctx.repo_root / ".repowise-workspace.yaml").write_text(
+        "version: 1\nrepos:\n- path: .\n  alias: payments\n", encoding="utf-8"
+    )
+    member = ReportContext(ctx.session, ctx.repository_id, ctx.repo_root, alias="payments")
+    units, _ = await collect_units(member, load_finding_precision())
+    unit = next(u for u in units if u["status"] == "open")
+    assert unit["repo"] == "payments" != ctx.repo_root.name
+    out = await mark_item(
+        ctx.session, ctx.repository_id, unit["id"], "ack", reason="known", repo_root=ctx.repo_root
+    )
+    assert out["id"] == unit["id"]
+
+
 async def test_the_reads_take_only_what_a_unit_uses(ctx) -> None:
     """On a large index a plan's evidence JSON, and the other findings on a file
     with a test gap, are most of the memory, and no unit reads them."""
@@ -782,3 +806,101 @@ async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
     monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
     await collect_units(ctx, load_finding_precision())
     assert set(opened) == {"scripts/tool.py", "README.md"}
+
+
+async def test_a_unit_carries_its_hotspot_and_defect_window_facts(ctx) -> None:
+    """The heat map, the unit's value and a sizer's churn multiplier read these."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.report.remediation.portfolio import unit_risk_level
+
+    await ctx.session.execute(
+        update(GitMetadata)
+        .where(GitMetadata.file_path == "src/core.py")
+        .values(is_hotspot=True, prior_defect_count=3)
+    )
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["hotspot"] is True and unit["facts"]["fix_count_6m"] == 3
+    assert unit_risk_level(unit) == "high"
+
+
+async def test_a_function_unit_carries_its_own_code_lines(ctx) -> None:
+    """A sizer sizes the function, not its file: the NLOC its own findings measured."""
+    from repowise.core.persistence.models import HealthFinding
+
+    ctx.session.add(
+        HealthFinding(
+            repository_id=ctx.repository_id,
+            file_path="src/core.py",
+            biomarker_type="long_method",
+            severity="high",
+            function_name="run",
+            details_json=json.dumps({"nloc": 48, "ccn": 31}),
+        )
+    )
+    await ctx.session.flush()
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["function_nloc"] == 48
+    assert unit["facts"]["ccn"] == 31  # the function's, not the file's maximum
+
+
+async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch) -> None:
+    """A file the reach walk leaves unreached is untested; a reached one names its tests."""
+    from repowise.core.analysis.test_reach import db
+    from repowise.core.analysis.test_reach.model import ReachedBy, ReachRow
+
+    async def test_files(*_a):
+        return frozenset({"tests/test_x.py"})
+
+    async def reaching(_s, _r, paths, **_k):
+        tests = {
+            "src/core.py": ["tests/test_x.py", "tests/Startup.cs"],
+            "src/settings.py": ["tests/Startup.cs"],
+        }
+        return {
+            p: ReachRow("reached", ReachedBy(tests[p], "import", total=len(tests[p])))
+            for p in paths
+            if p in tests
+        }
+
+    monkeypatch.setattr(db, "cached_test_files", test_files)
+    monkeypatch.setattr(db, "any_tests_reaching", reaching)
+    units, _ = await collect_units(ctx, load_finding_precision())
+    looked = [u for u in units if u["tests"]["basis"] == "graph" and u["locations"]]
+    assert looked
+    for unit in looked:
+        if unit["locations"][0]["path"] == "src/core.py":
+            assert unit["tests"]["reaching"] == ["tests/test_x.py"]
+            assert unit["tests"]["missing"] is False
+        if unit["locations"][0]["path"] == "src/settings.py":
+            # A test project's bootstrap reaches the file but tests nothing.
+            assert unit["tests"]["reaching"] == [] and unit["tests"]["missing"] is True
+    assert not [u for u in units if u["tests"]["basis"] == "unknown" and u["locations"]]
+
+
+def test_an_uncleared_extraction_step_reads_as_a_lead() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.remediation.units import _uncleared_step
+
+    fix = SimpleNamespace(
+        action=SimpleNamespace(
+            steps=(SimpleNamespace(text="Extract lines 10-40 of run into extractedHelper(a) -> b"),)
+        )
+    )
+    assert _uncleared_step(fix) == (
+        "Plan the break-up of run in stages behind tests. A first cut to check: lines 10-40"
+    )
+    fix.action.steps = (SimpleNamespace(text="Add a guard clause"),)
+    assert _uncleared_step(fix) is None

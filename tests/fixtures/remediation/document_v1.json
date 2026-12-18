@@ -470,7 +470,7 @@
         "share": 0.0
       },
       "acceptance": [
-        "units resolved",
+        "the unit resolved",
         "no new secret in these files"
       ],
       "phase": 0,
@@ -525,7 +525,7 @@
         "share": 0.0
       },
       "acceptance": [
-        "units resolved",
+        "the unit resolved",
         "every target function reached by a test"
       ],
       "phase": 1,
@@ -578,7 +578,7 @@
         "share": 0.0
       },
       "acceptance": [
-        "units resolved"
+        "the unit resolved"
       ],
       "phase": 1,
       "owner_team": null,
@@ -649,7 +649,7 @@
         "share": 0.25
       },
       "acceptance": [
-        "units resolved",
+        "all 2 units resolved",
         "no new complexity finding in these files",
         "health of the files at 4.0 or above",
         "every target function reached by a test"
@@ -697,7 +697,7 @@
         "share": 0.0
       },
       "acceptance": [
-        "units resolved",
+        "the unit resolved",
         "no reached advisory on this package"
       ],
       "phase": 0,
@@ -741,7 +741,7 @@
     },
     {
       "phase": 3,
-      "name": "Structural and knowledge",
+      "name": "Structure, knowledge and low-change areas",
       "packages": [],
       "hours": null,
       "size_points": 0

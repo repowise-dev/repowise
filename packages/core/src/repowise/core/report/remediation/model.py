@@ -56,7 +56,7 @@ PHASES: dict[int, str] = {
     0: "Contain",
     1: "Quick wins and safety net",
     2: "Reduce risk where change happens",
-    3: "Structural and knowledge",
+    3: "Structure, knowledge and low-change areas",
 }
 
 #: The rule each dependency edge records.
@@ -264,7 +264,29 @@ class PackageEffort(TypedDict, total=False):
     buckets: dict[str, int]
 
 
-class Package(TypedDict):
+class PhaseOverride(TypedDict):
+    #: The phase the rules gave the package.
+    computed: int
+    #: The phase the profile asked for. The package's ``phase`` is this, or
+    #: later when a package it depends on sits later.
+    requested: int
+
+
+class _PackageOptional(TypedDict, total=False):
+    #: Present only when the profile overrode the package's phase.
+    phase_override: PhaseOverride
+    #: What orders it inside its phase: ``value`` (0 to 4), ``bug_fixes_6m``, ``commits_90d``.
+    priority: dict[str, int]
+    #: True on the packages the report proposes as the first engagement.
+    first_engagement: bool
+    #: True on a one-unit package over the grouping maximum: it is planned in stages.
+    unsplittable: bool
+    #: Packages to schedule alongside: ``{"package", "reason"}``, read from imports
+    #: between their files and from files they share. Informational: no phase moves.
+    coordinate_with: list[dict[str, str]]
+
+
+class Package(_PackageOptional):
     id: str
     repo: str
     component: str | None
@@ -323,14 +345,22 @@ class PortfolioRow(TypedDict, total=False):
     files: int
     languages: list[str]
     health: dict[str, float | None]  # avg, hotspot, worst
-    at_risk_share: float | None
-    critical_risks: dict[str, int]
+    at_risk_share: float | None  # of ``scored_nloc``
+    scored_nloc: int
+    #: ``None`` for a risk the index holds no evidence on (no advisory file, no git history).
+    critical_risks: dict[str, int | None]
+    #: ``pct``, ``basis`` (measured, inferred, unresolved), ``share`` when
+    #: inferred, and ``reason`` ("not analysed for COBOL") when no production
+    #: language has a test convention to pair tests by.
     test_reach: dict[str, Any]
-    bus_factor_1_critical: int
+    bus_factor_1_critical: int | None
     activity_90d: dict[str, int]  # commits, authors (counted)
     backlog: dict[str, Any]  # units, packages, hours or size_points
     disposition: Disposition | None
     disposition_basis: str
+    #: Where activity and health alone place the repo, before an override or a
+    #: declared criticality. ``None`` when either is unknown.
+    quadrant: Disposition | None
     coverage_caveat: str | None
 
 
@@ -363,7 +393,7 @@ class Document(TypedDict):
 
 _DOC_KEYS = tuple(Document.__annotations__)
 _UNIT_KEYS = tuple(Unit.__annotations__)
-_PACKAGE_KEYS = tuple(Package.__annotations__)
+_PACKAGE_KEYS = tuple(sorted(Package.__required_keys__))
 
 
 def _vocab(errors: list[str], where: str, value: Any, allowed: tuple[Any, ...]) -> None:
@@ -413,6 +443,8 @@ def validate(document: dict[str, Any]) -> list[str]:
     package_ids = {p.get("id") for p in packages}
     if len(unit_ids) != len(units):
         errors.append("document: duplicate unit ids")
+    if len(package_ids) != len(packages):
+        errors.append("document: duplicate package ids")
     for unit in units:
         _check_unit(errors, unit)
     for pkg in packages:

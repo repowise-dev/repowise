@@ -81,28 +81,34 @@ def render_markdown(document: dict[str, Any]) -> str:
         *(f"| {' | '.join(_cell(v) for v in _index_line(r))} |" for r in document["repos"]),
     ]
     for section in document["sections"]:
-        lines += [
-            "",
-            f"## {_line(_heading(section))}",
-            "",
-            _line(section["summary"]),
-            "",
-            "| Check | Score | Basis | Reason |",
-            "|---|---|---|---|",
-        ]
-        for c in section["checks"]:
-            name = _code(c["name"]).replace("|", "\\|")
-            cells = (name, _score(c["score"]), c["basis"], _cell(c["reason"]))
-            lines.append(f"| {' | '.join(cells)} |")
-        for method in dict.fromkeys(c["method"] for c in section["checks"]):
-            lines += ["", f"Method: {_line(method)}."]
-        detailed = [c for c in section["checks"] if c["details"]]
-        if detailed:
-            lines.append("")
-            for c in detailed:
-                lines.append(f"- {_code(c['name'])}")
-                lines += [f"  - {_line(d)}" for d in c["details"]]
+        lines += section_markdown(section)
     return "\n".join(lines) + "\n"
+
+
+def section_markdown(section: dict[str, Any], level: int = 2) -> list[str]:
+    """One section's Markdown lines: heading, checks table, methods and details."""
+    lines = [
+        "",
+        f"{'#' * level} {_line(_heading(section))}",
+        "",
+        _line(section["summary"]),
+        "",
+        "| Check | Score | Basis | Reason |",
+        "|---|---|---|---|",
+    ]
+    for c in section["checks"]:
+        name = _code(c["name"]).replace("|", "\\|")
+        cells = (name, _score(c["score"]), c["basis"], _cell(c["reason"]))
+        lines.append(f"| {' | '.join(cells)} |")
+    for method in dict.fromkeys(c["method"] for c in section["checks"]):
+        lines += ["", f"Method: {_line(method)}."]
+    detailed = [c for c in section["checks"] if c["details"]]
+    if detailed:
+        lines.append("")
+        for c in detailed:
+            lines.append(f"- {_code(c['name'])}")
+            lines += [f"  - {_line(d)}" for d in c["details"]]
+    return lines
 
 
 _CSS = """
@@ -251,5 +257,6 @@ __all__ = [
     "render_json",
     "render_markdown",
     "report_renderers",
+    "section_markdown",
     "spreadsheet_cell",
 ]

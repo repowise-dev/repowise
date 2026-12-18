@@ -19,6 +19,7 @@ _SUBCOMMANDS: tuple[str, ...] = (
     "repowise.cli.commands.report_inventory_cmd:inventory_command",
     "repowise.cli.commands.report_changes_cmd:changes_command",
     "repowise.cli.commands.report_estate_cmd:estate_command",
+    "repowise.cli.commands.report_remediation_cmd:remediation_command",
     _REPO_REPORT,
     "repowise.cli.commands.report_first_look_cmd:first_look_alias",
 )
@@ -36,7 +37,8 @@ def report_group(ctx: click.Context, **options: object) -> None:
     For an agent: read the items, fix one, then record it by its id
       repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 
-    More reports for teams and audits: assessment, inventory, changes, estate.
+    More reports for teams and audits: assessment, inventory, changes, estate,
+    remediation.
     """
     if ctx.invoked_subcommand is None:
         ctx.invoke(_REPO, **options)

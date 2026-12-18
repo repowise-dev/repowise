@@ -509,3 +509,19 @@ async def test_scoped_replace_past_one_delete_chunk_keeps_exactly_the_right_rows
     assert [(r.file_path, r.status) for r in await _rows(async_session, other.id)] == [
         ("f0.py", "open")
     ]
+
+
+async def test_summary_counts_a_line_once_where_findings_overlap(async_session):
+    """An unused export inside an unreachable file is part of that file's
+    lines: a 57-line file and a 30-line export in it total 57, not 87."""
+    from repowise.core.persistence.crud.analysis import dead_code as dead_code_crud
+
+    repo = await insert_repo(async_session)
+    whole = {**_finding("dead.py", None, kind="unreachable_file"), "lines": 57}
+    inside = {**_finding("dead.py", "helper"), "lines": 30, "start_line": 5, "end_line": 34}
+    elsewhere = {**_finding("live.py", "unused"), "lines": 4, "start_line": 1, "end_line": 4}
+    await save_dead_code_findings(async_session, repo.id, [whole, inside, elsewhere])
+
+    summary = await dead_code_crud.get_dead_code_summary(async_session, repo.id)
+    assert summary["total_findings"] == 3
+    assert summary["total_lines"] == 61

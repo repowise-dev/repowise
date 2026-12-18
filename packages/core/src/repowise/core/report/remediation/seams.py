@@ -37,7 +37,10 @@ class Sizer(Protocol):
         ...
 
     def size_unit(self, unit: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any] | None:
-        """The unit's ``effort`` (``{"hours": [lo, point, hi], "breakdown": {...}}``) or ``None``."""
+        """The unit's ``effort`` (``{"hours": [lo, point, hi], "breakdown": {...}}``) or ``None``.
+
+        ``None`` on some units only makes every hour total that holds one partial.
+        """
         ...
 
     def size_package(
@@ -45,7 +48,8 @@ class Sizer(Protocol):
     ) -> dict[str, Any]:
         """Keys merged into the package's ``effort``: ``hours`` and ``breakdown``
         (setup, overhead, per unit, and ``cost`` as ``{"currency", "range"}``
-        when the profile has rates), or nothing for a sizer without hours."""
+        when the profile has rates), or nothing for a sizer without hours.
+        Not called for a baseline package with no open unit left."""
         ...
 
     def describe(self, profile: dict[str, Any]) -> dict[str, Any]:
@@ -68,6 +72,11 @@ RemediationRenderer = Callable[[dict[str, Any], RenderOptions], str | bytes]
 
 remediation_renderers: SeamRegistry[RemediationRenderer] = SeamRegistry("remediation-renderer")
 
+
+# The built-in sizer and renderers register themselves on these seams.
+# Imported last, so every reader of the seams sees them.
+from repowise.core.report.remediation import buckets as _buckets  # noqa: E402, F401
+from repowise.core.report.remediation import render as _render  # noqa: E402, F401
 
 __all__ = [
     "RemediationRenderer",

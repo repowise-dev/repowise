@@ -407,15 +407,10 @@ def cross_repo_cut_inputs(repo_path: Path, ws_root: Path | None) -> dict[str, An
     none: dict[str, Any] = {"lookup": None, "alias": None}
     if ws_root is None:
         return none
-    import yaml
+    from repowise.core.workspace.config import member_alias
 
-    from repowise.core.workspace.config import WorkspaceConfig
-
-    try:
-        alias = WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_path)
-    except (OSError, ValueError, yaml.YAMLError):  # an unreadable config cuts nothing
-        return none
-    if alias is None:
+    alias = member_alias(repo_path, ws_root)
+    if alias is None:  # not a member, or an unreadable config: nothing is cut
         return none
     from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 

@@ -26,6 +26,7 @@ repowise check main..HEAD
 repowise report assessment --format html --out assessment.html
 repowise report changes --since 2026-07-01 --format markdown --out q3-changes.md
 repowise report inventory --format csv --out inventory.csv
+repowise report remediation --workspace --format json --out remediation.json
 repowise report --since-last
 ```
 
@@ -133,11 +134,12 @@ opens offline.
 
 | Report | What it holds | Typical reader |
 |---|---|---|
-| `report assessment` | Component posture, hotspots, bus factor, dead code by tier, test reach, contracts, governing decisions, provenance coverage and what moved in the last quarter | Acquirer, board, platform lead, migration committee |
+| `report assessment` | Component posture, hotspots, bus factor, dead code by tier, test reach, contracts, governing decisions, provenance coverage, what moved in the last quarter and what the analysis could not see | Acquirer, board, platform lead, migration committee |
 | `report changes` | Every change merged in a period: components and owning teams, review record, reaching tests, policy verdict, provenance and later outcome, with a period summary | Auditor reviewing change management (SOC 2 CC8.1, ISO 27001 A.8.32, PCI DSS 6.5) |
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
-| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
+| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams, where to start and what the analysis could not see in each repo | Platform lead, acquirer, team taking over an estate |
+| `report remediation` | Units of work from stored findings, grouped into work packages with dependencies, quick wins, a phased roadmap, the estate portfolio with dispositions, and what the analysis could not see. Sized in size points, or in hours with a sizer plugin | Delivery lead, services firm scoping a remediation engagement |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`
@@ -191,7 +193,77 @@ refactoring plan is attached to a unit only when its plan type is cleared for
 the language. What is not sized is counted under `observations` by theme, kind
 and reason.
 `repowise mark` takes a unit id as it takes a repo report item id. The answer
-goes to the same stored rows, so it shows in both reports.
+goes to the same stored rows, so it shows in both reports. Run it in the
+repository the unit belongs to. An id from a workspace report resolves there too.
+
+`repowise report remediation` builds the document over a repository or every
+workspace member. Units are sized by a sizer on the `remediation-sizer` seam.
+The default, `buckets`, writes no hours. Packages and phases are counted in
+size points (S 1, M 2, L 3, XL 5). A sizer plugin writes hours per unit and per
+package, and packages then group in hours. A unit the sizer leaves without hours
+is grouped at the run's own hours per size point, and Markdown marks every hour
+total that misses a unit as partial. The `sizing` block records the sizer, its profile
+and every value it used. JSON is the canonical document. Markdown, CSV and any
+`remediation-renderer` plugin render that document and never read the index,
+so `--from remediation.json` renders it on another machine. Each repository
+also carries the `components`, `hotspots`, `bus-factor`, `test-reach` and
+`dead-code` sections of the assessment report. Markdown prints test reach and line
+coverage there as percentages, as everywhere else in the document.
+
+The `dead-code` section counts open findings as candidates to investigate. Its line
+total counts each line once, so an unused export inside an unreachable file adds
+nothing to that file's lines. When every production code language of a repository is
+one dead-code analysis leaves out, such as COBOL, the section reads "not analysed for
+COBOL" with basis `unresolved`, never 0. Test reach does the same when no test reached
+a file and none of the production languages has a test naming or layout convention.
+
+#### What the analysis could not see
+
+The `index-coverage` section (`estate-index-coverage` in the estate report)
+lists what the index holds no evidence about: files in languages with no symbol
+parser, files with parse errors, parsed files with no symbol, languages without
+health scores or dead-code claims, and a missing coverage report or advisory
+file. For COBOL and JCL it counts the files with a resolved link. What the index
+does not record, such as file types excluded at init, reads `unresolved`.
+
+#### Remediation portfolio and dispositions
+
+The remediation report gives each repository one portfolio row: production
+NLOC, health (average, hotspot and worst, NLOC-weighted over production code),
+the share of scored production NLOC at Needs work or At risk, critical risks open (live
+provider keys, advisories shown `package_called` or `imported`, and At risk hotspots
+with a bug fix in about six months), test reach, bus factor 1 on components
+declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
+The executive summary gives live secrets, reached advisories and At risk hotspots a
+column each. Its share of effort and the theme heat map read one calculation: hours when
+every open unit has them, else size points. When code outside any component holds the
+most effort, the summary says so and names the largest component beside it. Its lowest
+health names the file and its component.
+A risk with nothing to check (no advisory file imported, no git history) is `null` in the
+row and reads as not checked, never as 0. The estate's share at risk weighs each
+repository by its scored code.
+
+Each repository, and each component inside one, gets a disposition from two
+measured axes. Change activity is the commits in the last 90 indexed days
+against the estate median, and never against fewer than 13 (one a week), so a
+quiet estate is not active by its own median. A single repository is compared with
+the 13. Health is hotspot health, or average health when no hotspot is scored,
+against 7.0.
+
+| | Hotspot health below 7.0 | Hotspot health 7.0 or above |
+|---|---|---|
+| Active | Invest | Maintain |
+| Quiet | Contain | Leave |
+
+A quiet component declared `repowise.dev/criticality: critical` with a critical
+risk open in its files moves to Invest. A quiet repository moves when one of its
+components is declared critical and the repository has a critical risk open. A sizing profile can override a disposition by repo
+or `repo/component` (`disposition_overrides`), and the basis keeps the measured
+one. A repository with nothing open in its backlog is never Invest: it reads Maintain,
+and the basis says why. A Leave repository with 25% or more of its scored code at risk
+stays Leave, and the report asks for a review of its business criticality. The quadrant in the report places each repository by the two axes alone (`quadrant`
+in the row) and names a disposition set otherwise beside it. A row with no git history or no scored production file gets no
+disposition. The axes are change activity and code health, not business value.
 
 #### The change report period
 
@@ -203,6 +275,66 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 - `--since all` covers every indexed change. `--until` is exclusive.
 - A change with no kept evidence checklist gets one built and stored first. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
 - `--workspace` covers every workspace repo, `--repo ALIAS` one of them, and `--no-workspace` forces single-repo mode.
+
+#### Remediation work packages
+
+The remediation backlog groups its units of work by repo, component and theme. A
+repo's knowledge units make one package, split by component when it is over the cap.
+Knowledge units are listed only for components someone changed in the last 90 days, or
+declared critical, and only when more than one person is active. A
+package over the size cap (160 hours, or 40 size points without a sizer) splits by
+directory, keeping files that change together in one part. Packages under the floor
+(8 hours, or 2 points) fold into the repo's "small fixes" package of the same theme.
+Each dependency names its rule: characterization tests come before refactoring an
+untested function (`dep.tests_first`), dead code before refactoring in the same
+component (`dep.dead_first`), live secrets before anything else in the repo
+(`dep.secrets_first`), and breaking a cycle before splitting a file inside it
+(`dep.cycle_before_split`). Quick wins are small, high-confidence, tested or
+safe-to-delete units with a local blast radius, ranked by value times confidence over
+effort, at most 15 and 5 per theme. Live secrets are never quick wins. Phases run from
+0 (contain live secrets, high security findings and reached advisories) to 3 (cycles,
+splits, knowledge transfer and work in components set to Contain or Leave), and a
+package never sits in an earlier phase than a package it depends on, or before it
+inside a phase. Inside a phase, packages run by disposition and declared criticality,
+then by their highest unit value, bug fixes in 6 months and commits in 90 days over
+their files, then by smaller effort. The proposed first engagement is phases 0 and 1, then
+the first two code packages of the next phase with code work.
+Packages that change the same file, or whose files import each other's, list each
+other under "schedule alongside", which never moves a phase. A one-unit package over
+the cap is marked to plan in stages.
+
+A unit's tests are read from the stored test reach. When the file facts did not walk
+it, the report walks the import closure for that file, so a file no test reaches reads
+as untested. A repository with no test file at all reads as not looked up. A function
+unit carries the function's own code lines (`function_nloc`), as its title quotes them.
+A knowledge package is done when each component has had a walkthrough with notes,
+design notes are checked in, a second engineer has merged a change there reviewed by
+the owner, and a re-run shows a bus factor of 2 or above.
+
+#### Progress against a baseline
+
+A remediation report built against a baseline document carries a `delta` block. Each
+baseline unit gets one state: `resolved_verified` (no longer detected in a file the re-run
+analysed again, with a plan payoff of `applied`, a measure that moved the right way, or a
+change to the file since the baseline commit),
+`resolved_removed` (its file was deleted and no file left imports it), `open` (still detected,
+or deleted while another file still imports it, named in `still_referenced_from`), `withdrawn` (marked a false positive or
+acknowledged, with the reason), `not_assessed` (its repo, its layer's input or the
+`finding_precision.yaml` version differs in the re-run) or `unknown` (gone with no proof, never
+counted as progress). A unit that moved to another file, as a Split File does, stays open
+under its new id instead of reading as resolved plus new. Two runs under different analyzer
+stamps set `comparable: false`, and nothing counts as progress.
+
+Baseline work packages keep their ids, phases and units. Their scope, files, effort
+and acceptance follow the units still open, and a package with none left reads closed. Units new since the baseline go to new
+packages with an `-r2` suffix on the first re-run, `-r3` on the next. Each package reports
+units resolved and the size points or hours resolved, read from the baseline's own
+estimate. A unit resolved in one re-run stays in its package's total on the next. KPIs (health, at-risk share, live secrets, reached advisories, high-tier dead
+lines, test reach, bus factor 1 components) are compared over the repos in both runs, and
+the block names the repos left out. A KPI row says whether it is comparable. High-tier
+dead lines count each line once. Markdown prints each KPI on its own scale (health out of
+10, shares and coverage as percentages) and lists a KPI read in only one of the two runs
+once, as not compared.
 
 #### How to read them
 
