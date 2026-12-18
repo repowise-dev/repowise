@@ -359,7 +359,7 @@ def run_generate(
             f"No index found at {repo_path}. Run `repowise init` first.", reason="no_index"
         )
     if not dry_run and PRUNE_REFUSED_AT in state:
-        raise click.ClickException(PRUNE_HOLD_MESSAGE)
+        raise reasoned_error(PRUNE_HOLD_MESSAGE, reason="prune_held")
 
     cfg = load_config(repo_path)
 

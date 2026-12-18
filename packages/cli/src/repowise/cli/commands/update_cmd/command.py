@@ -28,7 +28,7 @@ from repowise.cli.commands._index_outcome import (
     refresh_repo_contracts,
     refresh_stale_routes,
 )
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     adopt_moved_repo_best_effort,
     clear_update_queued,
@@ -529,7 +529,7 @@ def update_command(
         refresh_git=refresh_git,
     )
     if outcome == UpdateOutcome.PRUNE_REFUSED:
-        raise click.exceptions.Exit(1)
+        raise failed_exit("prune_held")
 
 
 class UpdateOutcome(StrEnum):

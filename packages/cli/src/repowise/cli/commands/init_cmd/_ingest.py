@@ -97,9 +97,9 @@ async def _index_with_resume(
     engine = None
     repair_prune = PRUNE_REFUSED_AT in load_state(run.repo_path)
     if repair_prune and opts.resume:
-        from click import ClickException
+        from repowise.cli.errors import reasoned_error
 
-        raise ClickException(PRUNE_RECOVERY)
+        raise reasoned_error(PRUNE_RECOVERY, reason="prune_held")
     # The checkpoint only upserts GitMetadata; final full persistence has the
     # authoritative traversal and Git paths needed to reconcile a held prune.
     if not opts.dry_run and not repair_prune:
