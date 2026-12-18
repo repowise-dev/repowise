@@ -8,7 +8,7 @@ vi.mock("./client", () => ({
   apiPost: (...args: unknown[]) => apiPost(...args),
 }));
 
-import { listAllPages, listPageTree, regeneratePage } from "./pages";
+import { getPageVersions, listAllPages, listPageTree, regeneratePage } from "./pages";
 
 describe("listAllPages", () => {
   beforeEach(() => {
@@ -131,5 +131,27 @@ describe("regeneratePage", () => {
       page_id: "file_page:src/main.py",
       repo_id: "repo1",
     });
+  });
+});
+
+describe("getPageVersions", () => {
+  beforeEach(() => {
+    apiGet.mockReset();
+  });
+
+  it("names the repository, which a repository-scoped credential needs", async () => {
+    apiGet.mockResolvedValue([]);
+    await getPageVersions("repo_overview:api", "r1");
+    expect(apiGet).toHaveBeenCalledWith("/api/pages/lookup/versions", {
+      page_id: "repo_overview:api",
+      limit: 50,
+      repo_id: "r1",
+    });
+  });
+
+  it("leaves repo_id out when no repository is known", async () => {
+    apiGet.mockResolvedValue([]);
+    await getPageVersions("repo_overview:api");
+    expect(apiGet.mock.calls[0]![1]).not.toHaveProperty("repo_id");
   });
 });
