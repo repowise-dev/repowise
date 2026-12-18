@@ -258,7 +258,7 @@ async def test_worker_cancelled_while_claim_returns_records_terminal_status(
         await release.wait()
 
     run = AsyncMock()
-    record = AsyncMock(wraps=crud.cancel_job_if_status)
+    record = AsyncMock(wraps=crud.finish_job_if_status)
     if failed_write:
         record.side_effect = [
             OperationalError("UPDATE", {}, OSError("Connection dropped")),
@@ -266,7 +266,7 @@ async def test_worker_cancelled_while_claim_returns_records_terminal_status(
         ]
     with (
         patch("repowise.server.job_executor.get_session", pause_after_commit),
-        patch("repowise.server.job_executor.cancel_job_if_status", record),
+        patch("repowise.server.job_executor.finish_job_if_status", record),
         patch("repowise.server.job_executor._run_job_under_update_lock", run),
     ):
         worker = asyncio.create_task(execute_job(job_id, app.state))

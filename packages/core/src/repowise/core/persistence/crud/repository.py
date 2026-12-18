@@ -648,15 +648,20 @@ async def claim_pending_job(session: AsyncSession, job_id: str) -> GenerationJob
     )
 
 
-async def cancel_job_if_status(
-    session: AsyncSession, job_id: str, *, expected_status: str, reason: str
+async def finish_job_if_status(
+    session: AsyncSession,
+    job_id: str,
+    *,
+    expected_statuses: tuple[str, ...],
+    status: str,
+    reason: str,
 ) -> None:
-    """Record a worker cancellation without overwriting a newer job state."""
+    """Write a background job's terminal status if the row is still in scope."""
     now = _now_utc()
     await session.execute(
         update(GenerationJob)
-        .where(GenerationJob.id == job_id, GenerationJob.status == expected_status)
-        .values(status="cancelled", updated_at=now, finished_at=now, error_message=reason)
+        .where(GenerationJob.id == job_id, GenerationJob.status.in_(expected_statuses))
+        .values(status=status, updated_at=now, finished_at=now, error_message=reason)
     )
 
 

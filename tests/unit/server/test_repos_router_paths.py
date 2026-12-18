@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -18,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -790,6 +792,35 @@ async def test_launch_marks_an_early_cancel_cancelled(app, tmp_path: Path, monke
     job = await _job(app.state.session_factory, job_id)
     assert job.status == "cancelled"
     assert job.error_message == "Worker cancelled"
+
+
+@pytest.mark.asyncio
+async def test_launch_records_failed_claim_cleanup(app, tmp_path: Path, monkeypatch) -> None:
+    repo_id, job_id = await _pending_job(app.state.session_factory, tmp_path)
+    committed = asyncio.Event()
+    release = asyncio.Event()
+
+    @asynccontextmanager
+    async def pause_after_commit(factory):
+        async with get_session(factory) as session:
+            yield session
+        committed.set()
+        await release.wait()
+
+    record = AsyncMock(side_effect=OperationalError("UPDATE", {}, OSError("Connection dropped")))
+    monkeypatch.setattr("repowise.server.job_executor.get_session", pause_after_commit)
+    monkeypatch.setattr("repowise.server.job_executor.finish_job_if_status", record)
+    repos_module._launch_job_task(_request(app), job_id, repo_id)
+    try:
+        await asyncio.wait_for(committed.wait(), timeout=5)
+        app.state.job_tasks[job_id].cancel()
+    finally:
+        release.set()
+        await _drain(app.state)
+
+    job = await _job(app.state.session_factory, job_id)
+    assert job.status == "failed"
+    assert record.await_count == 2
 
 
 @pytest.mark.asyncio

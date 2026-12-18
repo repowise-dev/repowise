@@ -820,16 +820,12 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
     session_factory = _resolve_repo_session_factory(app_state, repo_id)
 
     async def _mark_terminal(status: str, reason: str) -> None:
+        expected = ("pending",) if status == "cancelled" else ("pending", "running")
         try:
             async with get_session(session_factory) as session:
-                if status == "cancelled":
-                    await crud.cancel_job_if_status(
-                        session, job_id, expected_status="pending", reason=reason
-                    )
-                else:
-                    await crud.update_job_status(
-                        session, job_id, status, error_message=reason[:500]
-                    )
+                await crud.finish_job_if_status(
+                    session, job_id, expected_statuses=expected, status=status, reason=reason[:500]
+                )
         except Exception:
             logger.exception("fallback_job_failure_record_failed", extra={"job_id": job_id})
 

@@ -27,8 +27,8 @@ from repowise.core.cancellation import (
 )
 from repowise.core.docs_mode import DocsMode
 from repowise.core.persistence.crud import (
-    cancel_job_if_status,
     claim_pending_job,
+    finish_job_if_status,
     get_repository,
     update_job_status,
 )
@@ -458,21 +458,22 @@ async def _cancel_committed_claim(
     if job is None:
         return
     try:
-        try:
-            await _record_claim_cancellation(session_factory, job.id)
-        except DBAPIError as exc:
-            if not isinstance(exc, OperationalError) and not exc.connection_invalidated:
-                raise
-            logger.warning("job_claim_cancellation_retry", job_id=job.id)
-            await _record_claim_cancellation(session_factory, job.id)
-    except Exception:
-        logger.exception("job_claim_cancellation_not_recorded", job_id=job.id)
+        await _record_claim_cancellation(session_factory, job.id)
+    except DBAPIError as exc:
+        if not isinstance(exc, OperationalError) and not exc.connection_invalidated:
+            raise
+        logger.warning("job_claim_cancellation_retry", job_id=job.id)
+        await _record_claim_cancellation(session_factory, job.id)
 
 
 async def _record_claim_cancellation(session_factory: Any, job_id: str) -> None:
     async with get_session(session_factory) as session:
-        await cancel_job_if_status(
-            session, job_id, expected_status="running", reason="Worker cancelled"
+        await finish_job_if_status(
+            session,
+            job_id,
+            expected_statuses=("running",),
+            status="cancelled",
+            reason="Worker cancelled",
         )
 
 
