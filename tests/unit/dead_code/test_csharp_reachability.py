@@ -386,8 +386,12 @@ def test_an_export_used_only_in_its_own_file_is_demoted_not_dropped(tmp_path: Pa
         "public class CreateRequest {}\npublic class Create { void F(CreateRequest r) {} }\n",
     )
     repo._symbol(
-        "App/Create.cs", "CreateRequest", kind="class", visibility="public",
-        start_line=1, end_line=1,
+        "App/Create.cs",
+        "CreateRequest",
+        kind="class",
+        visibility="public",
+        start_line=1,
+        end_line=1,
     )
     report = DeadCodeAnalyzer(
         repo.graph,
@@ -496,3 +500,33 @@ def test_a_project_with_a_static_main_is_a_program(tmp_path: Path) -> None:
 def test_an_instance_main_does_not_make_a_program(tmp_path: Path) -> None:
     findings = _main_findings(tmp_path, "public")
     assert ("zombie_package", "App") in findings
+
+
+def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
+    tmp_path: Path,
+) -> None:
+    """MVC finds a view component in every loaded module; other names keep the scope."""
+    repo = _two_projects(tmp_path, referenced=False)
+    repo.file(
+        "Lib/MenuViewComponent.cs",
+        "namespace Lib;\npublic class MenuViewComponent {}\n",
+        types=("MenuViewComponent",),
+    )
+    view = (
+        '@await Component.InvokeAsync("menu")\n@await Email.InvokeAsync("Sidebar")\n'
+        "<p>@Widget Sidebar</p>\n"
+    )
+    (tmp_path / "App/Views").mkdir(parents=True)
+    (tmp_path / "App/Views/Home.cshtml").write_text(view)
+    repo.source_map["App/Views/Home.cshtml"] = view.encode()
+    repo.file(
+        "Lib/SidebarViewComponent.cs",
+        "namespace Lib;\npublic class SidebarViewComponent {}\n",
+        types=("SidebarViewComponent",),
+    )
+    named = repo.named()
+    assert "Lib/MenuViewComponent.cs" in named
+    # Matched without case; another object's InvokeAsync and plain text are no
+    # invocation, and other names keep the scope.
+    assert "Lib/SidebarViewComponent.cs" not in named
+    assert "Lib/Widget.cs" not in named
